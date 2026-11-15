@@ -2061,6 +2061,33 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                         .zip(&rec.defs)
                         .all(|(a, b)| a.f == b.f && a.value == b.value && a.rel == b.rel)
             });
+            // (which products moved: definitions, contributions (the
+            // paragraph's profile, a page's items), output; and the
+            // contributed fields that moved)
+            let parts = old.as_ref().filter(|o| !o.provisional).map_or_else(String::new, |o| {
+                let d = o.defs.len() == rec.defs.len()
+                    && o.defs
+                        .iter()
+                        .zip(&rec.defs)
+                        .all(|(a, b)| a.f == b.f && a.value == b.value && a.rel == b.rel);
+                let mut moved: Vec<String> = Vec::new();
+                for (f, x) in &rec.contribs {
+                    if !o.contribs.iter().any(|(g, y)| g == f && y == x)
+                        && let Some(n) = eng.values().as_str(f.0)
+                        && !moved.contains(&n)
+                        && moved.len() < 4
+                    {
+                        moved.push(n);
+                    }
+                }
+                format!(
+                    "d{}c{}o{}:{}",
+                    u8::from(d),
+                    u8::from(o.contribs == rec.contribs),
+                    u8::from(o.output == rec.output),
+                    moved.join(",")
+                )
+            });
             let (run_ns, woke) = node
                 .dag
                 .lock()
@@ -2083,19 +2110,17 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                     ("Output", String::new(), i64::try_from(of.raw()).unwrap_or(-1))
                 }
                 Some(crate::api::Cause::Environment { field }) => ("Environment", fname(*field), -1),
-                Some(c) => (
-                    if matches!(c, crate::api::Cause::Edited) {
-                        "Edited"
-                    } else {
-                        "Other"
-                    },
+                Some(crate::api::Cause::Structure) => ("Structure", String::new(), -1),
+                Some(crate::api::Cause::Created { by }) => (
+                    "Created",
                     String::new(),
-                    -1,
+                    by.map_or(-1, |s| i64::try_from(s.raw()).unwrap_or(-1)),
                 ),
+                Some(crate::api::Cause::Edited) => ("Edited", String::new(), -1),
             };
             let out_dg = v.digest(rec.output);
             crate::obs::DAG_HIST.lock().push(format!(
-                "H\t{}\t{}\t{serial}\t{run_ns}\t{kind}\t{field}\t{site}\t{}\t{}\t{out_dg:x}",
+                "H\t{}\t{}\t{serial}\t{run_ns}\t{kind}\t{field}\t{site}\t{}\t{}\t{out_dg:x}\t{parts}",
                 node.id.raw(),
                 eng.op(node.op()).name(),
                 same.map_or("-", |s| if s { "1" } else { "0" }),
@@ -4436,14 +4461,21 @@ fn note_refute(
         return;
     }
     // (where in the reader's last run the field was first read: the share
-    // of its reads before it, what a resumption from there would keep)
-    let at = eng.node(reader).record().map_or(String::from("-"), |r| {
-        let k = r
-            .reads
-            .iter()
-            .position(|x| matches!(&x.kind(), ReadKind::Field { f: g, .. } if *g == f))
-            .unwrap_or(r.reads.len());
-        format!("{k}/{}", r.reads.len())
+    // of its reads before it, what a resumption from there would keep;
+    // "?" when the record's lock is held, as by a walk over the reader's
+    // own record that calls this with it held (`guard::of_record`): taken,
+    // the thread waited on itself, every -j8 build of acmart's sample and
+    // of Grail hung with this log on)
+    let rec = eng.node(reader).last.try_lock().map(|g| g.clone());
+    let at = rec.map_or(String::from("?"), |rec| {
+        rec.map_or(String::from("-"), |r| {
+            let k = r
+                .reads
+                .iter()
+                .position(|x| matches!(&x.kind(), ReadKind::Field { f: g, .. } if *g == f))
+                .unwrap_or(r.reads.len());
+            format!("{k}/{}", r.reads.len())
+        })
     });
     let v = eng.values();
     let show = |x: Option<ValueId>| {

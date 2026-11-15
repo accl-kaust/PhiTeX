@@ -7,6 +7,7 @@
 # build), the def-use dump of a -j1 build of the document and of a copy
 # with one word edited (PHITEX_HINDSIGHT, observe), and the refutations of
 # a -j8 build (PHITEX_REFUTE_LOG, observe+profile). Out in $L/out/<doc>*.
+# ONLY=dump: the dumps alone.
 set -u
 L=${L:-/tmp/hindsight-local}
 O=$L/out; mkdir -p $O
@@ -25,14 +26,18 @@ one() {
 }
 for doc in "$@"; do
   [ -f $L/STOP ] && break
-  one rel $doc 1 "" > /dev/null   # (warm: the format, Shelf's packs)
-  for i in 1 2 3; do one rel $doc 1 ""; one rel $doc 8 ""; done >> $O/times.txt
+  if [ "${ONLY:-}" != dump ]; then
+    one rel $doc 1 "" > /dev/null   # (warm: the format, Shelf's packs)
+    for i in 1 2 3; do one rel $doc 1 ""; one rel $doc 8 ""; done >> $O/times.txt
+  fi
   one obs $doc 1 "" > /dev/null
   rm -f $O/$doc.dag $O/$doc-prev.dag
   one obs $doc 1 "" PHITEX_HINDSIGHT=$O/$doc.dag >> $O/dumps.txt
   one obs $doc 1 "-edit" PHITEX_HINDSIGHT=$O/$doc-prev.dag >> $O/dumps.txt
-  one po $doc 8 "" > /dev/null
-  one po $doc 8 "" PHITEX_REFUTE_LOG=1 >> $O/dumps.txt
-  grep -E '^(refute|redo):' $O/last-err-po-$doc-j8.txt > $O/$doc-refute-j8.txt
+  if [ "${ONLY:-}" != dump ]; then
+    one po $doc 8 "" > /dev/null
+    one po $doc 8 "" PHITEX_REFUTE_LOG=1 >> $O/dumps.txt
+    grep -E '^(refute|redo):' $O/last-err-po-$doc-j8.txt > $O/$doc-refute-j8.txt
+  fi
   echo "$doc done" >> $O/dumps.txt
 done

@@ -144,7 +144,8 @@ def load(path):
                 ev.T[int(p[1])] = int(p[2])
             elif k == "H":
                 # node op serial run_ns kind field site same t out
-                ev.hist.append((int(p[1]), p[2], int(p[3]), int(p[4]), p[5], unq(p[6]), int(p[7]), p[8], int(p[9]), p[10]))
+                ev.hist.append((int(p[1]), p[2], int(p[3]), int(p[4]), p[5], unq(p[6]), int(p[7]), p[8], int(p[9]), p[10],
+                                p[11] if len(p) > 11 else ""))
     return evals
 
 
@@ -246,6 +247,15 @@ class Graph:
             self.deps[n] = out
         # a placed node waits for its placer's commit, or for its start when
         # the placer reads its output (the figure reads its picture)
+        # a child whose placer reads its output: it waits for the placer
+        # to reach that read (the placement), not for the placer's commit
+        self.progress = {}
+        for p in self.order:
+            for r in self.nodes[p]["reads"]:
+                if r[0] == "P" and r[2] in self.nodes and self.nodes[r[2]]["parent"] == p:
+                    t = min(max(r[1], 0), self.nodes[p]["T"])
+                    if r[2] not in self.progress or self.progress[r[2]][1] > t:
+                        self.progress[r[2]] = (p, t)
         self.placer = {}
         for n in self.order:
             p = self.nodes[n]["parent"]
@@ -255,17 +265,20 @@ class Graph:
 
     # -- the unbounded schedule -------------------------------------------
     def span(self, mode, avail=None, harm=None):
-        """Longest path with unbounded workers. avail(n, i, by) -> (time
-        source node or None, extra) override for read i of n: returns None
-        (wait for the definer) or a node whose commit makes the guess known
-        ("@0" for time 0). harm(n) -> whether n's readers wait for its
-        rerun (speculation with cutoff)."""
+        """Longest path with unbounded workers. avail(n, i, by) -> None (wait
+        for the definer) or (source, wrong): the guess is known at the
+        source's commit ("@0": at 0; ("chain", nodes): the first of them);
+        wrong: the reader reruns from the read once the definer commits.
+        harm(n) -> whether n's readers wait for that rerun (else they take
+        its speculative products: a cutoff). A placed node whose placer
+        reads its output (a picture child) waits only for its placer to
+        reach that read (its progress), not for its commit."""
         memo = {}
         spec_end = {}
         stalls = {}
+        partial = {}  # a node being evaluated: (time, offset) reached so far
         cyc = [0]
         sys.setrecursionlimit(1 << 24)
-
         self.cyc_keys = Counter()
 
         def end_of(w, key="?"):
@@ -274,7 +287,21 @@ class Graph:
                 cyc[0] += 1
                 self.cyc_keys[key] += 1
                 return None
-            return r
+            return r[1]
+
+        def at_progress(w, need):
+            """When w's run reaches offset need."""
+            if w in partial:
+                cur, off = partial[w]
+                return cur + max(need - off, 0)
+            r = ev(w)
+            if r is None:
+                cyc[0] += 1
+                return None
+            marks = r[2]
+            j = bisect.bisect_right(marks, (need, INF)) - 1
+            o, c = marks[j]
+            return c + need - o
 
         def ev(n):
             if n in memo:
@@ -282,96 +309,99 @@ class Graph:
             memo[n] = None
             nd = self.nodes[n]
             T = nd["T"]
-            deps = []
+            prog = self.progress.get(n)
+            raw = []
             pl = self.placer.get(n)
-            if pl:
-                p, reads_me = pl
-                if reads_me:
-                    pass  # starts with its placer: unbounded, at 0 of the placer's start
-                else:
-                    e = end_of(p)
-                    if e is not None:
-                        deps.append((0, e[1], "<placed>", p, False))
-            for (t, w, key, i) in self.deps[n]:
-                src = avail(n, i, w) if (avail and i >= 0) else None
-                if src is not None:
-                    g, wrong = src
-                    if g == "@0":
-                        ga = 0
-                    elif isinstance(g, tuple):
-                        es = [end_of(m) for m in g[1]]
-                        es = [e[1] for e in es if e is not None]
-                        ga = min(es) if es else 0
-                    else:
-                        e = end_of(g)
-                        ga = e[1] if e is not None else 0
-                    if not wrong:
-                        e = end_of(w)
-                        if e is not None:
-                            ga = min(ga, e[1])
-                        deps.append((t, ga, key, w, None))
-                        continue
-                    # wrong: speculate on the guess, then rerun from the read
-                    e = end_of(w)
-                    if e is None:
-                        continue
-                    deps.append((t, ga, key, w, e[1]))
-                    continue
-                e = end_of(w, key)
-                if e is None:
-                    continue
-                deps.append((t, e[1], key, w, None))
+            if pl and not pl[1]:
+                raw.append((0, pl[0], "<placed>", -1))
+            raw.extend(self.deps[n])
             if mode == "atomic":
-                deps = [(0,) + d[1:] for d in deps]
-            deps.sort(key=lambda d: d[0])
+                raw = [(0,) + d[1:] for d in raw]
+            raw.sort(key=lambda d: d[0])
             cur = 0
             off = 0
             st = []
+            marks = [(0, 0)]
             redo = 0  # the rerun from a wrong guess's read, once its answer is known
             start = 0
-            for t, a, key, w, true_a in deps:
-                if t == 0:
-                    start = max(start, a)
+            for (t, w, key, i) in raw:
                 cur += t - off
                 off = t
+                partial[n] = (cur, off)
+                true_a = None
+                is_prog = prog is not None and w == prog[0]
+                src = avail(n, i, w) if (avail and i >= 0) else None
+
+                def truth(w=w, key=key, is_prog=is_prog):
+                    if is_prog:
+                        return at_progress(w, prog[1] if mode != "atomic" else 0)
+                    return end_of(w, key)
+
+                if src is not None:
+                    g, wrong = src
+                    if g == "@0":
+                        a = 0
+                    elif isinstance(g, tuple):
+                        es = [end_of(m) for m in g[1]]
+                        es = [e for e in es if e is not None]
+                        a = min(es) if es else 0
+                    else:
+                        e = end_of(g)
+                        a = e if e is not None else 0
+                    e = truth()
+                    if not wrong:
+                        if e is not None:
+                            a = min(a, e)
+                    elif e is not None:
+                        true_a = e
+                else:
+                    a = truth()
+                    if a is None:
+                        continue
+                if t == 0:
+                    start = max(start, a)
                 if a > cur:
                     st.append((key, w, a - cur, a))
                     cur = a
+                    marks.append((off, cur))
                 if true_a is not None:
                     redo = max(redo, true_a + (T - t))
+            partial.pop(n, None)
             spec = cur + T - off
             end = max(spec, redo)
             vis = end if (harm is None or harm(n)) else spec
-            memo[n] = (start, vis)
+            memo[n] = (start, vis, marks)
             spec_end[n] = end
             stalls[n] = st
             return memo[n]
 
-        th_out = {}
-
         def go():
             for n in self.order:
                 ev(n)
-            th_out["ok"] = 1
 
         threading.stack_size(1 << 30)
-        t = threading.Thread(target=go)
-        t.start()
-        t.join()
+        th = threading.Thread(target=go)
+        th.start()
+        th.join()
         total = max([spec_end[n] for n in self.order] + [0])
         return total, memo, stalls, cyc[0]
 
     # -- bounded workers --------------------------------------------------
     def listsched(self, P, mode, prio, avail=None):
         """Event simulation on P workers. A node runs to its next read whose
-        source has not committed (resume) or waits for all of them (atomic)."""
+        source has not committed (resume) or waits for all of them (atomic);
+        a picture child waits for its placer to reach the read of its
+        output. Returns (makespan, forced): forced counts waits dropped to
+        break a cycle."""
         deps = {}
         for n in self.order:
             d = {}
             pl = self.placer.get(n)
             if pl and not pl[1]:
-                d[pl[0]] = 0
+                d[(pl[0], None)] = 0
+            prog = self.progress.get(n)
             for (t, w, key, i) in self.deps[n]:
+                need = None
                 src = avail(n, i, w) if (avail and i >= 0) else None
                 if src is not None and not src[1]:
                     g = src[0]
@@ -379,13 +409,17 @@ class Graph:
                         g = chain_src(self, g[1])
                     if g == "@0":
                         continue
-                    w = g
+                    if self.ordix.get(g, 0) < self.ordix.get(w, 0):
+                        w = g
+                if prog is not None and w == prog[0]:
+                    need = prog[1] if mode != "atomic" else 0
                 if w == n:
                     continue
                 tt = 0 if mode == "atomic" else t
-                if w not in d or d[w] > tt:
-                    d[w] = tt
-            deps[n] = sorted((t, w) for w, t in d.items())
+                k = (w, need)
+                if k not in d or d[k] > tt:
+                    d[k] = tt
+            deps[n] = sorted((t, w, need) for (w, need), t in d.items())
         done_at = {}
         waiters = defaultdict(list)  # w -> [n]
         pos = {n: 0 for n in self.order}  # index in deps
@@ -395,76 +429,75 @@ class Graph:
             heapq.heappush(ready, (prio[n], n))
         free = P
         now = 0
-        events = []  # (time, seq, kind, n, newoff)
+        events = []  # (time, seq, n, stop)
         seq = 0
-        busy = 0
         finished = 0
         N = len(self.order)
         forced = 0
+        running = set()
+
+        def ok(w, need, t_now):
+            if w in done_at and done_at[w] <= t_now:
+                return True
+            return need is not None and off[w] >= need and w not in running
 
         def next_block(n, t_now):
             dl = deps[n]
             i = pos[n]
             while i < len(dl):
-                t, w = dl[i]
-                if w in done_at and done_at[w] <= t_now:
+                t, w, need = dl[i]
+                if ok(w, need, t_now):
                     i += 1
                     continue
                 return i, t
             return i, None
 
+        def wake(w):
+            for x in waiters.pop(w, []):
+                heapq.heappush(ready, (prio[x], x))
+
         while finished < N:
-            # dispatch
             while free > 0 and ready:
                 _, n = heapq.heappop(ready)
+                if n in done_at or n in running:
+                    continue
                 i, t = next_block(n, now)
                 pos[n] = i
                 if t is not None and t <= off[n]:
-                    # blocked at its present offset: wait
                     waiters[deps[n][i][1]].append(n)
                     continue
                 free -= 1
+                running.add(n)
                 T = self.nodes[n]["T"]
                 stop = T if t is None else t
                 seq += 1
                 heapq.heappush(events, (now + stop - off[n], seq, n, stop))
             if not events:
-                # a cycle among the waiting: free the earliest node's wait
-                pend = [n for n in self.order if n not in done_at and pos[n] < len(deps[n])]
-                waiting = [n for ws in waiters.values() for n in ws]
+                waiting = sorted({x for ws in waiters.values() for x in ws}, key=lambda x: self.ordix[x])
                 if not waiting:
                     break
-                n = min(waiting, key=lambda x: self.ordix[x])
-                for w, ws in waiters.items():
+                n = waiting[0]
+                for w, ws in list(waiters.items()):
                     if n in ws:
                         ws.remove(n)
-                        break
                 pos[n] += 1
                 forced += 1
                 heapq.heappush(ready, (prio[n], n))
                 continue
             t_ev, _, n, stop = heapq.heappop(events)
-            busy += stop - off[n]
             now = t_ev
             off[n] = stop
+            running.discard(n)
             T = self.nodes[n]["T"]
+            free += 1
             if stop >= T:
                 done_at[n] = now
                 finished += 1
-                free += 1
-                for x in waiters.pop(n, []):
-                    heapq.heappush(ready, (prio[x], x))
+                wake(n)
                 continue
-            # reached a read: go on if its source has committed since
-            i, t = next_block(n, now)
-            pos[n] = i
-            if t is not None and t <= off[n]:
-                free += 1
-                waiters[deps[n][i][1]].append(n)
-                continue
-            stop2 = T if t is None else t
-            seq += 1
-            heapq.heappush(events, (now + stop2 - off[n], seq, n, stop2))
+            # reached a read: its source may have committed meanwhile
+            wake(n)
+            heapq.heappush(ready, (prio[n], n))
         return now, forced
 
 
@@ -580,6 +613,8 @@ def field_class(f):
         return "first use"
     if f.startswith("cont:"):
         return "continuation"
+    if f.startswith("pic:"):
+        return "picture start state"
     if (f in ("cs:par", "skind", "cs:if@nobreak", "toks:everypar", "cs:everypar", "cs:if@newlist", "cs:if@endpe",
               "cs:if@inlabel", "cs:if@noskipsec", "cs:@ifstar", "parshape")
             or f.startswith("param:") or f.startswith("vlist:")):
@@ -599,7 +634,7 @@ def cascades(ev):
         by_node[h[0]].append((h[8], i))
     parent = {}
     for i, h in enumerate(H):
-        n, op, ser, run, kind, f, site, same, t, out = h
+        n, op, ser, run, kind, f, site, same, t, out = h[:10]
         if kind in ("-", "Other") or same == "-":
             continue
         cand = by_node.get(site, [])
@@ -618,7 +653,7 @@ def cascades(ev):
             root[x] = r
         return r
 
-    out = defaultdict(lambda: {"roots": 0, "root_same": 0, "runs": 0, "ms": 0.0, "by_op": defaultdict(lambda: [0, 0.0, 0]), "fields": Counter()})
+    out = defaultdict(lambda: {"roots": 0, "root_same": 0, "runs": 0, "ms": 0.0, "by_op": defaultdict(lambda: [0, 0.0, 0, 0, 0, Counter()]), "fields": Counter()})
     first_ms = 0.0
     for i, h in enumerate(H):
         if h[7] == "-":
@@ -637,6 +672,13 @@ def cascades(ev):
         b[0] += 1
         b[1] += ms(h[3])
         b[2] += int(h[7] == "1")
+        parts = h[10]
+        if parts.startswith("d"):
+            b[3] += int(parts[1] == "1")  # state outputs equal
+            b[4] += int(parts[3] == "1")  # contributions (profile, items) equal
+            for x in parts.split(":", 1)[1].split(","):
+                if x:
+                    b[5][x] += 1
     return first_ms, out
 
 
@@ -668,11 +710,12 @@ def main():
     for k, c in sorted(cas.items(), key=lambda x: -x[1]["ms"]):
         print(f"  {k:24s} roots {c['roots']:5d} (equal {c['root_same']:4d}) reruns {c['runs']:6d} {c['ms']:8.1f} ms; "
               f"top fields {', '.join(f'{f}x{n}' for f, n in c['fields'].most_common(3))}")
-        for op, (cn, t, sm) in sorted(c["by_op"].items(), key=lambda x: (LAYER.get(x[0], 9), -x[1][1])):
-            print(f"      L{LAYER.get(op, '?')} {op:10s} {cn:6d} runs {t:8.1f} ms, products equal (cutoff) {sm}")
+        for op, (cn, t, sm, ds, cs, mv) in sorted(c["by_op"].items(), key=lambda x: (LAYER.get(x[0], 9), -x[1][1])):
+            print(f"      L{LAYER.get(op, '?')} {op:10s} {cn:6d} runs {t:8.1f} ms, products equal (cutoff) {sm}, "
+                  f"state equal {ds}, contributions equal {cs}; moved: {', '.join(f'{k}x{v}' for k, v in mv.most_common(3))}")
         res["rounds"]["classes"][k] = {"roots": c["roots"], "root_same": c["root_same"], "runs": c["runs"], "ms": c["ms"],
                                        "fields": c["fields"].most_common(6),
-                                       "by_op": {op: v for op, v in c["by_op"].items()}}
+                                       "by_op": {op: v[:5] + [dict(v[5].most_common(4))] for op, v in c["by_op"].items()}}
 
     # -- the ideal schedule ------------------------------------------------
     g = Graph(ev, a.pre)
@@ -708,25 +751,26 @@ def main():
     # run after that wait is on the path, under that read's key
     endt = {n: (res_memo[n][1] if res_memo.get(n) else 0) for n in g.order}
     n = max(g.order, key=lambda x: endt[x])
+    tau = endt[n]
     crit = Counter()
     crit_n = Counter()
     crit_op = Counter()
     links = 0
-    seen_ = set()
-    while n is not None and n not in seen_:
-        seen_.add(n)
-        st = res_stalls.get(n) or []
+    for _ in range(1000000):
+        st = [x for x in (res_stalls.get(n) or []) if x[3] <= tau + 1]
         if not st:
-            crit["<start>"] += endt[n]
-            crit_op[g.nodes[n]["op"]] += endt[n]
+            crit["<start>"] += tau
+            crit_op[g.nodes[n]["op"]] += tau
             break
         key, w, amt, at = st[-1]
-        own = endt[n] - at
+        own = tau - at
         crit[key] += own
         crit_n[key] += 1
         crit_op[g.nodes[n]["op"]] += own
         links += 1
-        n = w if w in g.nodes else None
+        if w not in g.nodes:
+            break
+        n, tau = w, at
     res["critical"] = {"links": links, "by_key": [(k, ms(v), crit_n[k]) for k, v in crit.most_common(25)],
                        "by_op": [(k, ms(v)) for k, v in crit_op.most_common()]}
     print(f"critical path (resume, -jinf): {links} links; by key (ms of the path after waiting on it, links): " +
@@ -826,45 +870,57 @@ def main():
             print(f"  class {k:24s} {c:6d} {s_:6d} ({100 * s_ / max(c, 1):.0f}%)")
         for k, (c, s_) in sorted(rates.items(), key=lambda x: -x[1][0])[:15]:
             print(f"  {k[:50]:50s} {c:6d} {s_:6d} ({100 * s_ / max(c, 1):.0f}%)")
-    best_of = {b["key"]: b["best"] for b in res["blocking"] if b["best"]}
-    rng = random.Random(a.seed)
-    harmless = {}
-    order_g = ("today", "prev", "pre")
+    # the best cold guesser per blocking key (by hit rate, then saving),
+    # else today's; the warm variant puts the last build's value first
+    best_cold = {}
+    for b in res["blocking"]:
+        gr = {k: v for k, v in b["guessers"].items() if k != "warm"}
+        if gr:
+            best_cold[b["key"]] = max(gr.items(), key=lambda x: (x[1][0] / max(x[1][1], 1), x[1][2]))[0]
+    res["speculate"] = {}
+    for variant in ("cold", "warm"):
+        rng = random.Random(a.seed)
+        harmless = {}
 
-    def spec_av(n, i, w):
-        key = g.nodes[n]["reads"][i][3]
-        cand = G.get((n, i), {})
-        gname = best_of.get(key)
-        if gname not in cand:
-            gname = next((x for x in order_g if x in cand), None)
-            if gname is None:
-                return None
-        src, right = cand[gname]
-        if gname == "today":
-            # today's guess is the last committed definition: right only
-            # from the chain's first commit; before it, the guess is the
-            # definer before the chain, wrong
-            return src, False
-        if not right and (n, i) not in harmless:
-            c, s_ = rates.get(key, (0, 0))
-            harmless[(n, i)] = rng.random() < (s_ / c if c else 0.0)
-        return src, not right
+        def spec_av(n, i, w, variant=variant, harmless=harmless, rng=rng):
+            key = g.nodes[n]["reads"][i][3]
+            cand = G.get((n, i), {})
+            gname = "warm" if (variant == "warm" and "warm" in cand) else best_cold.get(key)
+            if gname not in cand:
+                gname = next((x for x in ("prev", "pre", "today") if x in cand), None)
+                if gname is None:
+                    return None
+            src, right = cand[gname]
+            if not right and (n, i) not in harmless:
+                c, s_ = rates.get(key, (0, 0))
+                harmless[(n, i)] = rng.random() < (s_ / c if c else 0.0)
+            return src, not right
 
-    wrong_of = defaultdict(list)
+        def harm(n, harmless=harmless):
+            return not all(harmless.get((n, i), False) for i in range(len(g.nodes[n]["reads"])) if (n, i) in harmless)
 
-    def harm(n):
-        return not all(harmless.get((n, i), False) for i in range(len(g.nodes[n]["reads"])) if (n, i) in harmless)
+        t3, memo3, _, _ = g.span("resume", spec_av, harm)
+        t3n = g.span("resume", spec_av, lambda n: True)[0]
+        t3a = g.span("resume", spec_av, lambda n: False)[0]
+        def right_only(n, i, w, spec_av=spec_av):
+            x = spec_av(n, i, w)
+            return x if (x is not None and not x[1]) else None
 
-    t3, memo3, _, _ = g.span("resume", spec_av, harm)
-    t3n = g.span("resume", spec_av, lambda n: True)[0]
-    t3a = g.span("resume", spec_av, lambda n: False)[0]
-    res["speculate"] = {"inf": ms(t3), "inf_no_cutoff": ms(t3n), "inf_all_cutoff": ms(t3a),
-                        "wrong": len(harmless), "wrong_harmless": sum(harmless.values()),
-                        "best_of": best_of}
-    print(f"speculate (each blocking read takes its field's best guesser, else today's; a wrong guess reruns the reader "
-          f"from the read; its readers wait for the rerun unless it is harmless, drawn at the field's -j8 rate): "
-          f"-jinf {ms(t3):.1f} ms (no cutoff {ms(t3n):.1f}, every wrong guess harmless {ms(t3a):.1f}); "
-          f"wrong {len(harmless)}, harmless {sum(harmless.values())}")
+        _, memo3, _, _ = g.span("resume", right_only)
+        prio = {n: ((memo3[n][0] if memo3.get(n) else 0), g.ordix[n]) for n in g.order}
+
+        row = {"inf": ms(t3), "inf_no_cutoff": ms(t3n), "inf_all_cutoff": ms(t3a),
+               "wrong": len(harmless), "wrong_harmless": sum(harmless.values())}
+        for P in procs:
+            row[str(P)] = ms(g.listsched(P, "resume", prio, right_only)[0])
+        res["speculate"][variant] = row
+        print(f"speculate {variant} (each blocking read guessed, {'the last build first, then ' if variant == 'warm' else ''}its "
+              f"field's best cold guesser, else prev/pre/today; a wrong guess reruns the reader from the read and holds its "
+              f"readers unless harmless, drawn at the field's -j8 rate): -jinf {ms(t3):.1f} ms (no cutoff {ms(t3n):.1f}, "
+              f"every wrong guess harmless {ms(t3a):.1f}); " +
+              "  ".join(f"-j{P} {row[str(P)]:.1f}" for P in procs) +
+              f" (wrong guesses held as waits); wrong {len(harmless)}, harmless {sum(harmless.values())}")
+    res["speculate"]["best_cold"] = best_cold
 
     # -- candidate rules: a class of fields, one guesser ------------------------
     rules = [
@@ -898,12 +954,14 @@ def main():
         def rharm(n, harm_r=harm_r):
             return not all(harm_r.get((n, i), False) for i in range(len(g.nodes[n]["reads"])) if (n, i) in harm_r)
 
-        ti, memo_r, _, _ = g.span("resume", rav, rharm)
-        prio = {n: ((memo_r[n][0] if memo_r.get(n) else 0), g.ordix[n]) for n in g.order}
+        ti, _, _, _ = g.span("resume", rav, rharm)
 
         def rav_right(n, i, w, rav=rav):
             x = rav(n, i, w)
             return x if (x is not None and not x[1]) else None
+
+        _, memo_r, _, _ = g.span("resume", rav_right)
+        prio = {n: ((memo_r[n][0] if memo_r.get(n) else 0), g.ordix[n]) for n in g.order}
 
         row = {"inf": ms(ti)}
         for P in procs:
@@ -921,7 +979,7 @@ def main():
         early = []
         for n in g.order:
             nd = g.nodes[n]
-            if nd["ord"] <= po or nd["T"] < 2e6:
+            if nd["ord"] <= po or nd["T"] < 1e6:
                 continue
             blockers = Counter()
             for (t, w, key, i) in g.deps[n]:
@@ -932,7 +990,7 @@ def main():
                 early.append((nd["T"], n, nd["op"], nb, blockers.most_common(4), nd["text"][:60]))
         early.sort(reverse=True)
         res["early"] = [(ms(T), n, op, nb, bl, tx) for T, n, op, nb, bl, tx in early[:40]]
-        print(f"nodes of 2 ms or more after the preamble that read at most 8 values defined after it: "
+        print(f"nodes of 1 ms or more after the preamble that read at most 8 values defined after it: "
               f"{len(early)}, {ms(sum(e[0] for e in early)):.1f} ms")
         for T, n, op, nb, bl, tx in early[:15]:
             print(f"   {n:7d} {op:10s} {ms(T):8.1f} ms  {nb} reads: {', '.join(f'{k}x{c}' for k, c in bl)}  {tx}")
