@@ -74,6 +74,24 @@ impl Map {
     }
 }
 
+thread_local! {
+    /// (`PHITEX_HINDSIGHT`) When the run on this thread last wrote each
+    /// location: taken at the run's publication (`Run::finish`), so a
+    /// stopped run's are overwritten by the next run's or left for a
+    /// location it no longer writes, asked for only if that location is
+    /// published.
+    pub(crate) static DAG_WRITES: std::cell::RefCell<FxHashMap<Loc, std::time::Instant>> =
+        std::cell::RefCell::new(FxHashMap::default());
+}
+
+/// (`PHITEX_HINDSIGHT`) Notes a write of `loc` now.
+#[inline]
+fn dag_write(loc: Loc) {
+    if crate::exec::obs_str!("PHITEX_HINDSIGHT").is_some() {
+        DAG_WRITES.with(|w| w.borrow_mut().insert(loc, std::time::Instant::now()));
+    }
+}
+
 /// What the run holds for an item (spec §2.6), as [`State::held`] tells it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Held {
@@ -1997,6 +2015,7 @@ impl State {
     /// one, is the run's binding at its base level, which
     /// [`State::publication`] publishes by the one rule.
     pub(crate) fn set(&mut self, loc: Loc, val: Entry, global: bool, grp: Option<u32>) {
+        dag_write(loc);
         self.changing(loc);
         self.muts += 1;
         let mi = self.meta(loc);
@@ -2084,6 +2103,7 @@ impl State {
     }
 
     pub(crate) fn add(&mut self, v: &Values, loc: Loc, c: i32, global: bool) -> bool {
+        dag_write(loc);
         let g = if global { MAP_GLOBAL } else { MAP_LOCAL };
         if self.slot_ref(loc).is_some_and(|s| {
             s.e.flags & PRELOADED != 0

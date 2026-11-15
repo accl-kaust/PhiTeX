@@ -8,6 +8,21 @@ pub fn enabled() -> bool {
     cfg!(feature = "profile")
 }
 
+/// (`PHITEX_HINDSIGHT=<file>`, observe) Whether each run keeps when it
+/// made each read and each definition, for [`crate::Engine::dag_dump`]:
+/// the final def-use graph with times inside the runs and the values'
+/// digests, for the hindsight oracle (docs/note-hindsight.md).
+#[must_use]
+pub fn dag_on() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| cfg!(feature = "observe") && std::env::var_os("PHITEX_HINDSIGHT").is_some_and(|v| !v.is_empty()))
+}
+
+/// (`PHITEX_HINDSIGHT`) Every commit of the evaluation, in order: the
+/// node, why it ran, its run time and whether its products are its last
+/// record's (`H` lines of [`crate::Engine::dag_dump`], which takes them).
+pub(crate) static DAG_HIST: Mx<Vec<String>> = Mx::new(Vec::new());
+
 /// A snapshot of the probes.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {

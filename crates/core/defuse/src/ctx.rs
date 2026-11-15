@@ -105,6 +105,8 @@ pub struct Ctx<'a> {
     /// The ranges of this pass's reads that are of my own cut
     /// ([`Ctx::own_cut_reads`]).
     own_cut: Vec<std::ops::Range<usize>>,
+    /// (`PHITEX_HINDSIGHT`) When the run began.
+    dag_t0: Option<std::time::Instant>,
 }
 
 /// The check ([`Ctx::tick`]) from which a run's reads are looked at
@@ -162,6 +164,7 @@ impl<'a> Ctx<'a> {
                 base,
                 text: (me.op(), args),
                 told: false,
+                dag: crate::obs::dag_on().then(Box::default),
             },
             views: Vec::new(),
             ep: u64::MAX,
@@ -189,6 +192,17 @@ impl<'a> Ctx<'a> {
             overlay: None,
             passes_before: Vec::new(),
             own_cut: Vec::new(),
+            dag_t0: crate::obs::dag_on().then(std::time::Instant::now),
+        }
+    }
+
+    /// (`PHITEX_HINDSIGHT`) The run's last write of `f` was made at `t`.
+    pub fn dag_def_time(&mut self, f: Field, t: std::time::Instant) {
+        if let (Some(t0), Some(d)) = (self.dag_t0, self.product.dag.as_mut()) {
+            d.defs.insert(
+                f,
+                u64::try_from(t.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX),
+            );
         }
     }
 
@@ -350,6 +364,10 @@ impl<'a> Ctx<'a> {
     /// The product, with the output.
     pub(crate) fn into_product(mut self, output: ValueId) -> Product {
         self.product.output = output;
+        if let (Some(t0), Some(d)) = (self.dag_t0, self.product.dag.as_mut()) {
+            d.run_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            d.woke.clone_from(&self.woke);
+        }
         // (the reads of the passes before a second, `begin_again`, but
         // those the last pass made again with the same answer: one that
         // answered otherwise is kept beside it)
@@ -423,6 +441,10 @@ impl<'a> Ctx<'a> {
 
     fn record(&mut self, kind: ReadKind, path: PathId, seen: Option<ValueId>) {
         let epoch = if kind.field().is_some() { self.ep } else { u64::MAX };
+        if let (Some(t0), Some(d)) = (self.dag_t0, self.product.dag.as_mut()) {
+            let t = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            d.reads.entry((kind, path)).or_insert(t);
+        }
         self.product.reads.push(ReadRec::new(kind, path, seen, epoch));
     }
 

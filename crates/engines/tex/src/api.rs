@@ -4552,6 +4552,32 @@ impl Graph {
             if let (Ok(r), Some(path)) = (&res, crate::exec::env_str!("PHITEX_CHAIN_TSV")) {
                 dump_chain(&self.eng, r, path);
             }
+            // (`PHITEX_HINDSIGHT=<file>`, observe: the final def-use graph
+            // of each evaluation, appended, for the hindsight oracle,
+            // `bench/hindsight.py`; then each node's run time over all
+            // its attempts in this evaluation)
+            if let (Ok(r), Some(path)) = (&res, crate::exec::obs_str!("PHITEX_HINDSIGHT")) {
+                use std::io::Write as _;
+                if let Ok(f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let mut w = std::io::BufWriter::new(f);
+                    let tag = format!(
+                        "wall {} runs {} wasted {} threads {}",
+                        t0.elapsed().as_nanos(),
+                        r.runs,
+                        r.wasted_ns,
+                        self.threads
+                    );
+                    let _ = self.eng.dag_dump(&mut w, &tag);
+                    for (n, d) in &r.run_times {
+                        let _ = writeln!(w, "T\t{}\t{}", n.raw(), d.as_nanos());
+                    }
+                    let _ = w.flush();
+                }
+            }
             let (by_kind, busy, peak) = crate::exec::take_counters();
             crate::exec::after_evaluation();
             let r = match res {

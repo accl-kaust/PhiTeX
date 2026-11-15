@@ -2443,6 +2443,213 @@ impl Engine {
         out
     }
 
+    /// (`PHITEX_HINDSIGHT`, observe) The line as it stands, each node
+    /// with its last run's reads, definitions and contributions, when it
+    /// made them and the digests of their values (`Values::digest`, the
+    /// same in every build), and each read's reaching definer as it
+    /// stands, with the definers back while the answer stays the same:
+    /// the final def-use graph for the hindsight oracle
+    /// (docs/note-hindsight.md, `bench/hindsight.py`). Asked with the
+    /// line quiet. `tag` names the evaluation.
+    #[allow(clippy::too_many_lines)]
+    pub fn dag_dump(&self, w: &mut dyn std::io::Write, tag: &str) -> std::io::Result<()> {
+        use crate::node::{Anchor, ReadKind};
+        use crate::read::Reaching;
+        let v = &self.values;
+        let name = |f: Field| {
+            v.as_str(f.0)
+                .unwrap_or_else(|| v.render(f.0))
+                .replace(['\t', '\n'], " ")
+        };
+        let id = |n: Option<NodeId>| n.map_or(-1i64, |x| i64::try_from(x.raw()).unwrap_or(-1));
+        let dg = |x: Option<ValueId>| x.map_or(0, |x| v.digest(x));
+        writeln!(w, "# eval {tag}")?;
+        // (the paths each field is read through: a definition's value
+        // is given through each, so a guess of it is scored as its readers
+        // see it)
+        let mut paths: FxHashMap<Field, Vec<PathId>> = FxHashMap::default();
+        let units: Vec<UnitId> = (0..self.units.len())
+            .map(|u| UnitId(u32::try_from(u).unwrap_or(0)))
+            .collect();
+        let lines: Vec<(UnitId, Vec<NodeId>)> = units.iter().map(|&u| (u, self.order(u))).collect();
+        for (_, ns) in &lines {
+            for &n in ns {
+                let node = self.node(n);
+                if node.state() == State::Gone {
+                    continue;
+                }
+                let Some(rec) = node.record() else { continue };
+                for r in rec.reads.iter() {
+                    if r.path() != PathId::WHOLE
+                        && let Some(f) = r.kind().field()
+                    {
+                        let e = paths.entry(f).or_default();
+                        if !e.contains(&r.path()) {
+                            e.push(r.path());
+                        }
+                    }
+                }
+            }
+        }
+        let mut ord = 0u64;
+        for (u, ns) in &lines {
+            for &n in ns {
+                let node = self.node(n);
+                let state = node.state();
+                if state == State::Gone {
+                    continue;
+                }
+                ord += 1;
+                let args = node.args();
+                let text: String = args.first().map_or_else(String::new, |&a| {
+                    v.render(a)
+                        .chars()
+                        .take(100)
+                        .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
+                        .collect()
+                });
+                let args_dg =
+                    crate::values::hash_words(0x6172_6773, &args.iter().map(|&a| v.digest(a)).collect::<Vec<_>>());
+                let dag = node.dag.lock();
+                let run_ns = dag.as_ref().map_or(0, |d| d.run_ns);
+                let rec = node.record();
+                writeln!(
+                    w,
+                    "N\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{:x}\t{:x}\t{}\t{}\t{}",
+                    n.raw(),
+                    self.op(node.op()).name(),
+                    u.0,
+                    state,
+                    id(node.parent),
+                    run_ns,
+                    id(node.claimer()),
+                    node.runs.load(Ordering::Relaxed),
+                    args_dg,
+                    rec.as_ref().map_or(0, |r| v.digest(r.output)),
+                    node.full_ns.load(Ordering::Relaxed),
+                    ord,
+                    text
+                )?;
+                let Some(rec) = rec else { continue };
+                let time = |k: &ReadKind, p: PathId| {
+                    dag.as_ref()
+                        .and_then(|d| d.reads.get(&(*k, p)).copied())
+                        .map_or(-1i64, |t| i64::try_from(t).unwrap_or(-1))
+                };
+                for r in rec.reads.iter() {
+                    let t = time(r.kind(), r.path());
+                    let path = r.path().0;
+                    let seen = dg(r.seen());
+                    match *r.kind() {
+                        ReadKind::Field { f, at } => {
+                            let (kind, reach) = match at {
+                                Anchor::Me => ("me", reaching_at(self, f, n, false)),
+                                Anchor::Before(a) => ("before", reaching_at(self, f, a, false)),
+                                Anchor::AfterOwn(a) => ("afterown", reaching_at(self, f, a, true)),
+                                Anchor::End(_) => ("end", None),
+                                Anchor::Final => ("final", Some(crate::read::final_read(self, f))),
+                            };
+                            // (the definers before it with the same answer, the
+                            // first the one reaching it; "E": back to the
+                            // environment or nothing, all with that answer)
+                            let mut chain = String::new();
+                            if let Anchor::End(u) = at {
+                                chain = format!("U{}", u.0);
+                            }
+                            if let Some(r0) = reach {
+                                let a0 = crate::read::through(self, r0, r.path());
+                                let mut c = r0;
+                                let mut k = 0;
+                                loop {
+                                    let Some(by) = c.by else {
+                                        chain.push('E');
+                                        break;
+                                    };
+                                    chain.push_str(&by.raw().to_string());
+                                    chain.push(',');
+                                    k += 1;
+                                    if k >= 64 {
+                                        break;
+                                    }
+                                    let Some(c2) = reaching_at(self, f, by, false) else {
+                                        break;
+                                    };
+                                    if crate::read::through(self, c2, r.path()) != a0 {
+                                        break;
+                                    }
+                                    c = c2;
+                                }
+                            }
+                            writeln!(
+                                w,
+                                "R\t{t}\t{kind}\t{}\t{}\t{path}\t{seen:x}\t{chain}",
+                                name(f),
+                                id(reach.and_then(|x| x.by))
+                            )?;
+                        }
+                        ReadKind::Env { f } => writeln!(w, "R\t{t}\tenv\t{}\t-1\t{path}\t{seen:x}\t", name(f))?,
+                        ReadKind::Fold { f, from, to, incl } => writeln!(
+                            w,
+                            "F\t{t}\t{}\t{}\t{}\t{}\t{seen:x}",
+                            name(f),
+                            id(from),
+                            id(to),
+                            u8::from(incl)
+                        )?,
+                        ReadKind::Next { f, after } => {
+                            writeln!(w, "X\t{t}\t{}\t{}\t{seen:x}", name(f), id(after))?;
+                        }
+                        ReadKind::Placed { i, guess } => writeln!(
+                            w,
+                            "P\t{t}\t{}\t{}\t{seen:x}",
+                            id(rec.placed.get(i).copied()),
+                            u8::from(guess)
+                        )?,
+                        ReadKind::Following { i } => writeln!(w, "G\t{t}\t{i}")?,
+                        ReadKind::Hole => writeln!(w, "H\t{t}")?,
+                    }
+                }
+                for d in &rec.defs {
+                    let t = dag
+                        .as_ref()
+                        .and_then(|x| x.defs.get(&d.f).copied())
+                        .map_or(-1i64, |t| i64::try_from(t).unwrap_or(-1));
+                    let mut through = String::new();
+                    for &p in paths.get(&d.f).map_or(&[][..], Vec::as_slice) {
+                        let x = crate::read::through(
+                            self,
+                            Reaching {
+                                value: Some(d.value),
+                                by: Some(n),
+                                provisional: false,
+                            },
+                            p,
+                        );
+                        through.push_str(&format!("{}={:x},", p.0, dg(x)));
+                    }
+                    writeln!(
+                        w,
+                        "D\t{t}\t{}\t{:?}\t{}\t{:x}\t{through}",
+                        name(d.f),
+                        d.loc,
+                        u8::from(d.rel.is_some()),
+                        v.digest(d.value)
+                    )?;
+                }
+                for &(f, x) in &rec.contribs {
+                    writeln!(w, "C\t{}\t{:x}", name(f), v.digest(x))?;
+                }
+                for c in &rec.placed {
+                    writeln!(w, "K\t{}", c.raw())?;
+                }
+            }
+        }
+        for l in std::mem::take(&mut *crate::obs::DAG_HIST.lock()) {
+            writeln!(w, "{l}")?;
+        }
+        Ok(())
+    }
+
     pub fn node_info(&self, n: NodeId) -> Option<NodeInfo> {
         let node = self.nodes.get(usize::try_from(n.raw()).ok()?)?;
         let state = match node.state() {

@@ -7529,6 +7529,16 @@ impl<'c, 'a> Run<'c, 'a> {
         };
         {
             let (n, t_list) = (publication.len(), t_pub.elapsed());
+            if crate::exec::obs_str!("PHITEX_HINDSIGHT").is_some() {
+                for &(f, _, _) in &publication {
+                    let loc = self.loc_of(f);
+                    let t = crate::state::DAG_WRITES.with(|w| w.borrow().get(&loc).copied());
+                    if let Some(t) = t {
+                        self.cx.dag_def_time(f, t);
+                    }
+                }
+                crate::state::DAG_WRITES.with(|w| w.borrow_mut().clear());
+            }
             for &(f, w, l) in &publication {
                 match w {
                     // (a symbol written to the item: the alias it is,

@@ -323,6 +323,9 @@ pub(crate) struct Node {
     pub(crate) held: AtomicBool,
     /// How long its longest run that committed took, ns (`sched::work`).
     pub(crate) full_ns: AtomicU64,
+    /// (`PHITEX_HINDSIGHT`) When its last committed run made its reads and
+    /// definitions.
+    pub(crate) dag: Mx<Option<Box<DagRec>>>,
     /// Its order among the nodes placed after the same anchor in slot 1
     /// by different placers (`Ctx::rank_placement`): one of a lower rank
     /// stands before one of a higher; 0 none (placed right after the
@@ -428,6 +431,7 @@ impl Node {
             slot: AtomicU8::new(0),
             rank: AtomicU64::new(0),
             full_ns: AtomicU64::new(0),
+            dag: Mx::new(None),
             refuted: AtomicBool::new(false),
             moves: AtomicBool::new(false),
             edited: AtomicBool::new(false),
@@ -1146,4 +1150,17 @@ pub(crate) struct Product {
     pub(crate) text: (OpId, Arc<[ValueId]>),
     /// `Ctx::told_outside`.
     pub(crate) told: bool,
+    /// (`PHITEX_HINDSIGHT`) The run's times.
+    pub(crate) dag: Option<Box<DagRec>>,
+}
+
+/// (`PHITEX_HINDSIGHT`) When a run made its reads and definitions, ns from
+/// its start.
+#[derive(Default)]
+pub(crate) struct DagRec {
+    pub(crate) reads: crate::values::FxHashMap<(ReadKind, PathId), u64>,
+    pub(crate) defs: crate::values::FxHashMap<Field, u64>,
+    pub(crate) run_ns: u64,
+    /// Why the run was asked for.
+    pub(crate) woke: Option<Cause>,
 }

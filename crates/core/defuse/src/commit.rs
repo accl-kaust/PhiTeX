@@ -987,6 +987,18 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         st.void = true;
         return st;
     }
+    if let Some(mut d) = p.dag.take() {
+        // (`PHITEX_HINDSIGHT`: a run that went on from its last run's
+        // state keeps that run's reads, at their times there)
+        if p.resumed.get()
+            && let Some(old) = node.dag.lock().as_ref()
+        {
+            for (k, &t) in &old.reads {
+                d.reads.entry(*k).or_insert(t);
+            }
+        }
+        *node.dag.lock() = Some(d);
+    }
     // (a run whose last run stood that `commit_stood` left to a full
     // commit: that run's reads are this one's)
     if let Some(r) = p.stood.take() {
@@ -2036,6 +2048,59 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 eng.op(node.op()).name(),
                 u8::from(same)
             );
+        }
+        // (`PHITEX_HINDSIGHT`: the commit in the evaluation's history, with
+        // whether its products are its last record's, a cutoff's)
+        if crate::obs::dag_on() {
+            let same = old.as_ref().filter(|o| !o.provisional).map(|o| {
+                o.output == rec.output
+                    && o.contribs == rec.contribs
+                    && o.defs.len() == rec.defs.len()
+                    && o.defs
+                        .iter()
+                        .zip(&rec.defs)
+                        .all(|(a, b)| a.f == b.f && a.value == b.value && a.rel == b.rel)
+            });
+            let (run_ns, woke) = node
+                .dag
+                .lock()
+                .as_ref()
+                .map_or((0, None), |d| (d.run_ns, d.woke.clone()));
+            let v = eng.values();
+            let fname = |f: Field| v.render(f.0).replace(['\t', '\n'], " ");
+            let (kind, field, site) = match &woke {
+                None => ("-", String::new(), -1),
+                Some(crate::api::Cause::Rebind { field, .. }) => ("Rebind", fname(*field), -1),
+                Some(crate::api::Cause::Changed { field, site }) => (
+                    "Changed",
+                    fname(*field),
+                    site.map_or(-1, |s| i64::try_from(s.raw()).unwrap_or(-1)),
+                ),
+                Some(crate::api::Cause::Range { field, by }) => {
+                    ("Range", fname(*field), i64::try_from(by.raw()).unwrap_or(-1))
+                }
+                Some(crate::api::Cause::Output { of }) => {
+                    ("Output", String::new(), i64::try_from(of.raw()).unwrap_or(-1))
+                }
+                Some(crate::api::Cause::Environment { field }) => ("Environment", fname(*field), -1),
+                Some(c) => (
+                    if matches!(c, crate::api::Cause::Edited) {
+                        "Edited"
+                    } else {
+                        "Other"
+                    },
+                    String::new(),
+                    -1,
+                ),
+            };
+            let out_dg = v.digest(rec.output);
+            crate::obs::DAG_HIST.lock().push(format!(
+                "H\t{}\t{}\t{serial}\t{run_ns}\t{kind}\t{field}\t{site}\t{}\t{}\t{out_dg:x}",
+                node.id.raw(),
+                eng.op(node.op()).name(),
+                same.map_or("-", |s| if s { "1" } else { "0" }),
+                eng.now_ns(),
+            ));
         }
         // (`PHITEX_KREAD_KEYS=a|b|…` or `*`, with `PHITEX_REFUTE_LOG`: each
         // committed text run's reads of those fields, the value's id, for
