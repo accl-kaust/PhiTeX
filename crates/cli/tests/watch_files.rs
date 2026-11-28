@@ -672,3 +672,91 @@ fn a_main_file_in_a_folder_reads_its_names_from_there() {
     std::fs::write(root.join("notes/shared/x.tex"), "\\def\\shared{SHARED2}").expect("x");
     wait("FMTA-SHARED2-SUBY");
 }
+
+/// Whether the file system at `dir` finds a name in another case
+/// (macOS's and Windows's by default).
+fn case_insensitive(dir: &Path) -> bool {
+    let probe = dir.join("case-probe");
+    std::fs::write(&probe, "x").expect("a probe");
+    let folds = dir.join("CASE-PROBE").exists();
+    let _ = std::fs::remove_file(probe);
+    folds
+}
+
+/// A file renamed in case only on a case-insensitive file system (macOS,
+/// Windows: the `checks` workflow's runners): `part.tex` to `Part.tex`,
+/// `fig.png` to `FIG.PNG`, each then saved over. The build still reads
+/// each (TeX's `part` is `Part.tex` there), and the watch sees each save,
+/// though its events name the file in its new case. Where names are
+/// case-sensitive (Linux), there is no such rename: nothing to check.
+#[test]
+fn watch_sees_a_file_renamed_in_case_only() {
+    let dir = scratch("case-only");
+    if !case_insensitive(&dir) {
+        eprintln!("a case-sensitive file system here: nothing to check");
+        return;
+    }
+    let root = dir.join("project");
+    std::fs::create_dir_all(&root).expect("the project");
+    let doc = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\pdfcompresslevel=0\n\
+               \\pdfpagewidth=100bp \\pdfpageheight=100bp\n\
+               \\input part\n\
+               \\shipout\\hbox{\\pdfximage width 20bp {fig.png}\\pdfrefximage\\pdflastximage}\n\\end\n";
+    let lay = |at: &Path, part: usize, fig: usize, names: (&str, &str)| {
+        std::fs::create_dir_all(at).expect("a folder");
+        std::fs::write(at.join("doc.tex"), doc).expect("doc");
+        std::fs::write(at.join(names.0), PARTS[part]).expect("part");
+        std::fs::write(at.join(names.1), &images()[fig]).expect("fig");
+    };
+    // (the clean builds, each in a folder of its own with the files' first names)
+    let clean = |part: usize, fig: usize| {
+        let at = dir.join(format!("clean-{part}{fig}"));
+        lay(&at, part, fig, ("part.tex", "fig.png"));
+        let out = env(&mut Command::new(bin()), &dir)
+            .current_dir(&at)
+            .args(["build", "--no-synctex", "--ini", "--etex", "doc.tex"])
+            .output()
+            .expect("phitex build runs");
+        assert!(
+            out.status.success(),
+            "the clean build: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::read(at.join("doc.pdf")).expect("the clean PDF")
+    };
+    lay(&root, 0, 0, ("part.tex", "fig.png"));
+    let w = start(
+        &dir,
+        &root,
+        &[
+            "--write",
+            "--exact-pdf",
+            "--json",
+            "--no-view",
+            "--ini",
+            "--etex",
+            "doc.tex",
+        ],
+        false,
+    );
+    let pdf = root.join("doc.pdf");
+    wait_for(&w, &pdf, &clean(0, 0), "the first build");
+    std::fs::rename(root.join("part.tex"), root.join("Part.tex")).expect("renamed in case");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(root.join("Part.tex"), PARTS[1]).expect("Part.tex saved over");
+    wait_for(
+        &w,
+        &pdf,
+        &clean(1, 0),
+        "Part.tex, renamed in case, saved over",
+    );
+    std::fs::rename(root.join("fig.png"), root.join("FIG.PNG")).expect("renamed in case");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(root.join("FIG.PNG"), &images()[1]).expect("FIG.PNG saved over");
+    wait_for(
+        &w,
+        &pdf,
+        &clean(1, 1),
+        "FIG.PNG, renamed in case, saved over",
+    );
+}

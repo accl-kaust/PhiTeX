@@ -70,6 +70,11 @@ struct State {
     search: Option<Arc<Search>>,
     /// Where TeX runs ([`Files::set_job`]): what a name is from.
     job: JobDir,
+    /// The host's files are on a case-insensitive file system
+    /// ([`Files::set_case_insensitive`]): a name found in another case.
+    fold: bool,
+    /// The project's files' names in one case, each to its name as given.
+    folded: HashMap<String, String>,
     /// Packs asked of the host and not taken yet.
     asked: HashSet<String>,
     /// The host's answers, waiting to be taken: the bytes as served, or why not.
@@ -437,6 +442,14 @@ impl Files {
         };
     }
 
+    /// The host's project is on a case-insensitive file system (macOS's,
+    /// Windows's): a name TeX asks for in another case than the file's
+    /// (`part` for `Part.tex`, a file renamed in case only) is that file,
+    /// as pdflatex there finds it. Its exact name first.
+    pub fn set_case_insensitive(&self, on: bool) {
+        self.lock().fold = on;
+    }
+
     /// [`job_paths`] of `name` for the job set now.
     fn paths_of(s: &State, name: &str) -> Vec<String> {
         job_paths(&s.job.dir, s.job.root_first, name)
@@ -455,9 +468,17 @@ impl Files {
     /// the first of [`job_paths`] the host gave as the project's (its path
     /// `./`, not a bundled file's name).
     fn in_project(s: &State, paths: &[String]) -> Option<Kept> {
-        paths.iter().find_map(|p| match s.by_name.get(p) {
+        let given = |p: &str| match s.by_name.get(p) {
             Some(Entry::Given(Some(f))) if f.0.starts_with("./") => Some(f.clone()),
             _ => None,
+        };
+        paths.iter().find_map(|p| {
+            given(p).or_else(|| {
+                s.fold
+                    .then(|| s.folded.get(&p.to_lowercase()))
+                    .flatten()
+                    .and_then(|n| given(n))
+            })
         })
     }
 
@@ -666,6 +687,15 @@ impl Files {
                 (ContentKey::default(), b.clone()),
             );
         }
+        if file.as_ref().is_some_and(|(p, _)| p.starts_with("./")) {
+            s.folded.insert(name.to_lowercase(), name.to_owned());
+        } else if s
+            .folded
+            .get(&name.to_lowercase())
+            .is_some_and(|n| n == name)
+        {
+            s.folded.remove(&name.to_lowercase());
+        }
         s.by_name.insert(name.to_owned(), Entry::Given(file));
         drop(s);
         self.answered.notify_all();
@@ -685,6 +715,12 @@ impl Files {
         // (asked and not answered yet: a thread waits for the answer)
         if !matches!(s.by_name.get(name), Some(Entry::Given(_))) {
             return;
+        }
+        if s.folded
+            .get(&name.to_lowercase())
+            .is_some_and(|n| n == name)
+        {
+            s.folded.remove(&name.to_lowercase());
         }
         if let Some(Entry::Given(Some((p, _)))) = s.by_name.remove(name) {
             let p = p.strip_prefix("./").unwrap_or(&p).to_owned();
@@ -1121,6 +1157,32 @@ mod job_tests {
             f.job_file("../shared/macros.sty").as_deref(),
             Some("./notes/shared/macros.sty")
         );
+    }
+
+    /// On a case-insensitive file system (the host says so) a name in
+    /// another case is the file (`part` for `Part.tex`, renamed in case
+    /// only), its exact name first; elsewhere, not; withdrawn, nowhere.
+    #[test]
+    fn a_name_in_another_case_where_the_files_fold_case() {
+        let f = Arc::new(Files::default());
+        given(&f, "notes/a/Part.tex", b"P");
+        given(&f, "notes/a/fig.PNG", b"png");
+        f.set_job("notes/a", false);
+        assert_eq!(f.job_file("part.tex"), None, "case-sensitive: not found");
+        f.set_case_insensitive(true);
+        assert_eq!(
+            f.job_file("part.tex").as_deref(),
+            Some("./notes/a/Part.tex")
+        );
+        assert_eq!(f.job_file("Fig.png").as_deref(), Some("./notes/a/fig.PNG"));
+        given(&f, "notes/a/part.tex", b"p");
+        assert_eq!(
+            f.job_file("part.tex").as_deref(),
+            Some("./notes/a/part.tex"),
+            "the exact name first"
+        );
+        f.withdraw("notes/a/fig.PNG");
+        assert_eq!(f.job_file("fig.png"), None);
     }
 
     /// A name that was nowhere from the folder, `../` too, is asked again
