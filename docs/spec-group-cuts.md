@@ -239,3 +239,113 @@ Repro: `bench/group-cuts/` (`deck2.tex`, a 27-frame beamer fixture with
 overlay rows of pictures; `fixins.py` inserts a frame; `parfx.sh` runs
 six watch builds at once, `J` threads each, and prints each build's
 md5s). The clean build's md5 is `7930ee1ad4`, the edit's `ea27d8c13a`.
+
+## A placement's placer changes (tried 2026-11-28, not taken)
+
+The question: can a cut that appears, moves or goes in a later round be
+made cheap, so that a rule which does not cut on guessed states (and so
+does not depend on the thread count) keeps the deck's gain? The tried
+design and what measuring it showed.
+
+### The design
+
+Invariant: a node is a placement of `p` exactly while its `parent`
+names `p` (`Node::parent`, an atomic; `Node::owned_by`). A placer's
+record lists its placements, but an entry whose node another placer
+has taken over is stale and is ignored everywhere a record's placements
+are read: matching (`match_placements`), a run's look-ups
+(`Ctx::placed_keys_built`), answers to `Placed` reads, subtree and
+children ends, relocation's subtree, `placements_pending`, removal.
+
+A parent changes only by compare-and-swap from the placer it names, under
+the node's `place_mx` (`Node::hand`), and the new placer lists the node
+in its `inherit` under that placer's `inherit` lock (`commit::take_over`).
+The removal of a placer detaches each child by the same compare-and-swap
+(`Node::detach`), so exactly one of a take-over and a removal wins.
+State machine of a child `c`: owned by `p` -> (take-over by `q`: CAS
+`p`->`q`) owned by `q`, in `q.inherit` -> (a commit of `q` places it)
+in `q`'s record -> ... ; or (removal of its placer: CAS `p`->DETACHED)
+gone. No lock is held across two segments or two commits: the
+`inherit` lock and `place_mx` are taken for a CAS and a push.
+
+Three hand-overs, all in a placer `x`'s commit:
+- adoption (a cut later than before, or none): a placement `x`'s own
+  last run did not make is matched against `x`'s pool, the nodes
+  handed to it and the placements of its last run's continuation chain
+  (`commit::takeover_pool`), first those whose output its run read
+  (`Product::adopt`, from the run's look-ups through the same pool);
+  the placer it was taken from runs again;
+- hand-down (a cut earlier than before, or new): a placement `x` no
+  longer places goes to `x`'s new continuation, which runs again and
+  places it or removes it;
+- replacement: the placements of a placement made anew at the same
+  index with the same operation go to the new node.
+
+A node taken over is always relocated to where its new placer places
+it (`relocate`); relocation's `lift` moves a node only while its placer
+is still the one whose commit moves it (the same rule as the anchor
+check of 7d1e86ac4). A record carries the placer its run read before
+(`RunRecord::placer`); its reads before that placer are taken as reads
+before the placer it has now (`RunRecord::reads_for`). A relocated node
+whose record's reads all hold where it stands now commits that record
+again (`Ctx::moved_run_stands`) instead of running.
+
+Persisted graph: no format change. The parent is saved as it is at the
+quiet point; a record's placer is its node's parent on import; `inherit`
+is empty at a quiet point (every receiver runs before it).
+
+Hot path: an atomic load per placement entry read; the pool is built
+only for a placement no own entry matches.
+
+### What it measured (n11, release-like `fastdev`, seconds)
+
+The lab3 deck at -j1, the cut rule "a group close is a cut where the
+group ran at least N commands" (`PHITEX_GCUT_MIN`, which takes amsldoc
+back to dev's clean build at every N >= 50: -j8 2.0-2.1 against
+2.3-2.6 with every close, -j16 2.4-2.6 against 2.96):
+
+| N | lab3 clean -j1 | lab3 insert -j1 | lab3 insert -j8 |
+|---|---|---|---|
+| 0 (today) | 28.3 | 4.47 | 3.80-4.03 |
+| 50 | 49.4 | 4.92 | 4.73 (dev) |
+| 100 | 50.0 | 4.94 | 4.28-4.67 |
+| 200 | 54.4 | 4.83 | 4.58 |
+
+With the take-over in place the deck's pictures are taken over, not
+made anew (deck2 -j8 at N=400: 575 take-overs, the new pictures 211,
+as many as with every close), and still the clean build and the insert
+are no cheaper (deck2 -j8 clean 6.1 s, as without the change; lab3 -j8
+at N=100 35-44 s with it, 36 s without). Three reasons:
+
+1. A cut that appears in round 2 makes a continuation whose text never
+   ran as a node of its own: its first run is the whole text after the
+   cut, which the piece ran in round 1. No record exists to keep; this
+   is the re-split of "A cut of the confirmed state", and no parent
+   change avoids it. It alone is most of the deck's clean-build cost.
+2. A child taken over runs again anyway: a picture's view of its placer
+   (`pic:` overlay, `Run::pic_locals`) is the bindings the placer's run
+   made, and a run begun at the continuation has others than one begun
+   at the piece's start (the parent list's length, `@currenvir` bound,
+   the counter steps; 342 of 342 relocated nodes' checks failed on the
+   deck, pictures and finishers alike).
+3. Standing after a move is not sound in general: a run may decide on
+   the structure around it without a read (`Ctx::alive`,
+   `Ctx::ends_before`, `Ctx::placer_settled`), which a relocation
+   changes. The engine excluded relocated nodes from standing for that
+   reason, and the trial confirmed it is needed.
+
+The trial binary also hung in 2 of 9 lab3 builds at -j8 with take-overs
+on (0 of 3 with them off) and gave one wrong PDF in 7: a cycle of
+take-overs and re-asks between a placer and its continuation chain,
+not found. It is not merged; the code is on the branch `late-cuts`.
+
+So the late cut is not made cheap by a mutable parent. Every rule that
+lets the cut appear later than round 1 costs the deck's clean build
++70-90 % and part of the insert (4.8-4.9 s against 4.5 s at -j1), and
+today's rule (every close, no bar) stays, with its amsldoc cost at -j8
+and -j16. What would make a late cut cheap is a record that can be
+split after the fact: the piece's run keeping its state at each group
+close it passes (the continuation it would hand over), so that a cut
+found later takes the rest's half of the record as the continuation's
+first run. That is a change of what a run records, not of who places
+whom.
