@@ -349,3 +349,68 @@ close it passes (the continuation it would hand over), so that a cut
 found later takes the rest's half of the record as the continuation's
 first run. That is a change of what a run records, not of who places
 whom.
+
+## A record split after the fact (designed 2026-11-28, not built)
+
+The cut that appears late is dear because the rest's first run is a run
+of text the piece already ran (above). The idea: the piece's run keeps,
+at each group close it passes that would be a cut but for the rule's
+bar, a mark; a later run that cuts there gives the rest the second half
+of the old record as its first run instead of running it.
+
+### What a run would keep at a close it passes
+
+A mark per candidate close (one that passes every refusal of
+`Run::group_cut_refusal` but the bar): the lengths of the run's reads,
+contributions and placements then, the length of the state's
+definition log, and a fingerprint of the continuation (`Run::cont_encode`
+hashed). Measured, `PHITEX_SPLIT_PROBE` (the encoding and hash made and
+dropped at each such close, no group cut taken): amsldoc -j1 has about
+250 candidate closes and its clean build is 1.70-1.71 s against
+1.69-1.70 s without; para4000 has none. Keeping the marks is cheap:
+under 1 % of the clean build, a few words a close.
+
+### Why the second half cannot simply be the rest's first run
+
+1. The continuation is not the whole state. A rest's run starts from
+   the continuation (input, nest, open groups' bindings, conditionals)
+   and reads everything else from the engine at its own place. The old
+   run's second half used, besides its own reads, what its first half
+   wrote globally and what its first half had read and kept in the run's
+   table (`state::State::load_read`) without reading it again. For the
+   second half to be the rest's run, every such value must equal what
+   the rest would read at its place now: the first half's written
+   globals as of the close (the definition log has the names, not the
+   values then; the record has only final values), and every first-half
+   read the second half went on using (the table does not say which,
+   and the late cut exists because a first-half read moved: the `.nav`
+   loop's). A sound check needs either a per-read use mark in the state
+   table (the hot path of every look-up) or a fingerprint of the whole
+   table at each candidate close.
+2. The second half's products name the piece. The rest is another node,
+   and what the old run made after the close is keyed by the piece's id
+   and by counts from the run's start: its items are entries of the
+   piece's `PITEMS` unit, which the page layer names as
+   `Src::Piece { piece, item }` with the item's index in that unit, in
+   the records of loop nodes and finishers; its own cuts further on
+   define `cont:<piece>:<k>` and place `[flags, piece, k]` rests; its
+   pictures' fields count pictures from the run's start
+   (`pic:<hash>:<k>`). Taking them as the rest's means the client
+   rewriting every product of the half from one node's identity to
+   another's, and every reference other nodes hold to them. The engine
+   cannot do that (ids inside values are integers to it), and in
+   `phitex-tex` it is every place a piece's id or a run-relative count
+   enters a value or a field name.
+3. Keeping the piece as the second half (a new node before it for the
+   first half, so the half's products keep their names) does not
+   avoid it: the piece's text becomes the rest's (another operation and
+   arguments, so by `RunRecord::made_from` no record of it stands), and
+   its items unit would hold the first half's items too, which the new
+   node now contributes.
+
+So the split is not refused by its cost but by what a run's products
+are: of a node, named by it. It would take a second representation of
+a piece's products in `phitex-tex`, relative to a named split point
+instead of to the piece, through the page layer, the pictures and the
+continuations, and a sound check of 1. Not built; the cut rule stays
+(every close, no bar).
