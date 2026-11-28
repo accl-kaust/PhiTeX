@@ -119,18 +119,52 @@ struct Wanted {
     /// The settings' files ([`modern::Target::config_files`]), canonical
     /// where they are.
     config: HashSet<PathBuf>,
+    /// The links among the files read or asked for, by where each leads
+    /// (canonical, whether or not a file is there now): their names from
+    /// the watch's folder. A change where a link leads is its file's
+    /// change, the link leading nowhere for a while among them (the file
+    /// behind it removed, then written again: no event names the link).
+    links: HashMap<PathBuf, Vec<String>>,
 }
 
 type WantedRef = Arc<Mutex<Wanted>>;
 
 impl Wanted {
     fn of(w: phitex_live::session::Watched, root: &Path, config: HashSet<PathBuf>) -> Wanted {
+        let mut paths: HashSet<PathBuf> =
+            w.paths.iter().map(|p| canonical(&root.join(p))).collect();
+        let mut links: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        let read = w.paths.iter().map(|p| p.to_string_lossy().into_owned());
+        let asked = w.names.iter().flat_map(|n| [n.clone(), format!("{n}.tex")]);
+        for name in read.chain(asked) {
+            let at = root.join(&name);
+            let Ok(to) = std::fs::read_link(&at) else {
+                continue;
+            };
+            let to = canonical(&at.parent().unwrap_or(root).join(to));
+            let name = name.trim_start_matches("./").to_owned();
+            paths.insert(to.clone());
+            let names = links.entry(to).or_default();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
         Wanted {
             built: w.built,
-            paths: w.paths.iter().map(|p| canonical(&root.join(p))).collect(),
+            paths,
             names: w.names.into_iter().collect(),
             config,
+            links,
         }
+    }
+
+    /// The names of the links that lead to `p` (from the watch's folder).
+    fn links_to(&self, p: &Path) -> Vec<String> {
+        self.links
+            .get(&canonical(p))
+            .or_else(|| self.links.get(p))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The settings' files `files`, as [`Wanted::config`] holds them.
@@ -226,7 +260,7 @@ fn canonical(p: &Path) -> PathBuf {
 /// The system's watcher and the folders it watches outside the watch's
 /// own (each alone, not what is below it).
 struct Watching {
-    w: notify::RecommendedWatcher,
+    w: Shared,
     /// The watch's folder, canonical.
     root: PathBuf,
     outside: HashSet<PathBuf>,
@@ -237,7 +271,14 @@ impl Watching {
     /// watched too, those not yet.
     fn add(&mut self, wanted: &Wanted) {
         for d in wanted.folders_outside(&self.root) {
-            if !self.outside.contains(&d) && self.w.watch(&d, RecursiveMode::NonRecursive).is_ok() {
+            if !self.outside.contains(&d)
+                && self
+                    .w
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .watch(&d, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
                 self.outside.insert(d);
             }
         }
@@ -262,6 +303,89 @@ const WRITE_WAIT: Duration = Duration::from_millis(500);
 /// given up for any event, so it never delays an edit by more than a
 /// check; kept rare all the same.
 const GRAPH_IDLE: Duration = Duration::from_secs(30);
+
+/// The system's watcher, shared with the thread that watches the folders
+/// made under the watch's after it began ([`watcher`]).
+type Shared = Arc<Mutex<notify::RecommendedWatcher>>;
+
+/// Whether the watch walks its folder's tree itself, a watch a folder
+/// ([`tree_folders`]): inotify watches one folder at a time, and notify's
+/// recursive mode gave up the whole watch at the first folder it could
+/// not watch (one not readable, one removed while it walked: `phitex
+/// watch` ended with "can't watch"). The other systems watch a tree
+/// whole.
+const OWN_TREE: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// The folders of the tree at `root` a watch covers, `root` first, each
+/// once (a link to a folder followed, a loop's next visit not), and the
+/// entries that can't be read, each with why: a link that leads nowhere
+/// or round a loop, a folder gone while it was walked or not readable.
+/// Those are skipped (said once, by the caller) and the rest walked: an
+/// unreadable entry anywhere stops nothing.
+pub(crate) fn tree_folders(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let mut folders = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen = HashSet::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(c) = d.canonicalize() else {
+            skipped.push((d, "gone".to_owned()));
+            continue;
+        };
+        if !seen.insert(c) {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&d) {
+            Ok(e) => e,
+            Err(e) => {
+                skipped.push((d, e.to_string()));
+                continue;
+            }
+        };
+        folders.push(d);
+        let mut below = Vec::new();
+        for e in entries {
+            let Ok(e) = e else { continue };
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                below.push(e.path());
+            } else if t.is_symlink() {
+                // (a link: followed where it leads; one that leads nowhere said)
+                match std::fs::metadata(e.path()) {
+                    Ok(m) if m.is_dir() => below.push(e.path()),
+                    Ok(_) => {}
+                    Err(err) => skipped.push((e.path(), err.to_string())),
+                }
+            }
+        }
+        below.sort();
+        todo.extend(below.into_iter().rev());
+    }
+    (folders, skipped)
+}
+
+/// `skipped` ([`tree_folders`]'s) as one line: the first ten, and how
+/// many more.
+fn skipped_line(root: &Path, skipped: &[(PathBuf, String)]) -> String {
+    let named: Vec<String> = skipped
+        .iter()
+        .take(10)
+        .map(|(p, why)| {
+            let p = p.strip_prefix(root).unwrap_or(p);
+            format!("{} ({why})", p.display())
+        })
+        .collect();
+    let more = skipped.len().saturating_sub(10);
+    format!(
+        "not watched, can't be read: {}{}",
+        named.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    )
+}
 
 /// `changed` without the watch's own writes (`ours`: a change that
 /// leaves the bytes it wrote).
@@ -296,9 +420,14 @@ fn watcher(
     wanted: WantedRef,
     ours: Ours,
     tx: mpsc::Sender<(Instant, Event)>,
-) -> notify::Result<notify::RecommendedWatcher> {
+) -> notify::Result<(Shared, Vec<(PathBuf, String)>)> {
     use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind, RenameMode};
     let r = root.to_path_buf();
+    // (a folder made or moved in under the watch's, where the watch walks
+    // its tree itself: watched too, from a thread of its own (the
+    // watcher's own thread, which runs this, can't add a watch: it would
+    // wait for itself))
+    let (made_tx, made_rx) = mpsc::channel::<PathBuf>();
     // (the files written and not closed yet)
     let writing: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
     // (the system's events as they come, on standard error, with
@@ -326,6 +455,17 @@ fn watcher(
                 return;
             }
         };
+        if OWN_TREE
+            && matches!(
+                ev.kind,
+                EventKind::Create(CreateKind::Folder | CreateKind::Any)
+                    | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Any))
+            )
+        {
+            for p in ev.paths.iter().filter(|p| p.is_dir()) {
+                let _ = made_tx.send(p.clone());
+            }
+        }
         // (a rename's pair: its two halves come as `From` and `To` too)
         if matches!(
             ev.kind,
@@ -429,8 +569,30 @@ fn watcher(
             let _ = tx.send((Instant::now(), Event::Files(changed)));
         }
     })?;
-    w.watch(root, RecursiveMode::Recursive)?;
-    Ok(w)
+    if !OWN_TREE {
+        w.watch(root, RecursiveMode::Recursive)?;
+        return Ok((Arc::new(Mutex::new(w)), Vec::new()));
+    }
+    // (the folder itself must be watched; below it, what can't be is skipped)
+    w.watch(root, RecursiveMode::NonRecursive)?;
+    let (folders, skipped) = tree_folders(root);
+    for d in folders.iter().skip(1) {
+        let _ = w.watch(d, RecursiveMode::NonRecursive);
+    }
+    let shared: Shared = Arc::new(Mutex::new(w));
+    let weak = Arc::downgrade(&shared);
+    std::thread::spawn(move || {
+        for made in made_rx {
+            let Some(w) = weak.upgrade() else { break };
+            for d in tree_folders(&made).0 {
+                let _ = w
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .watch(&d, RecursiveMode::NonRecursive);
+            }
+        }
+    });
+    Ok((shared, skipped))
 }
 
 /// What the watch's loop did, newest last, each with when it began and
@@ -2150,12 +2312,18 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         config: config.clone(),
         ..Wanted::default()
     }));
-    let watching = RefCell::new(Watching {
-        w: watcher(&root, wanted.clone(), ours.clone(), tx.clone()).unwrap_or_else(|e| {
+    let (w, skipped) =
+        watcher(&root, wanted.clone(), ours.clone(), tx.clone()).unwrap_or_else(|e| {
             ui.error(&format!("can't watch {}: {e}", root.display()));
             crate::attach::forget();
             std::process::exit(crate::EXIT_INTERNAL);
-        }),
+        });
+    // (what of the folder can't be read: said once, the rest watched)
+    if !skipped.is_empty() {
+        ui.note(&skipped_line(&root, &skipped));
+    }
+    let watching = RefCell::new(Watching {
+        w,
         root: canonical(&root),
         outside: HashSet::new(),
     });
@@ -3707,9 +3875,21 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                     // would build again a document no file of changed)
                     let (settings, ps): (Vec<PathBuf>, Vec<PathBuf>) = {
                         let w = wanted.lock().unwrap_or_else(PoisonError::into_inner);
-                        ps.into_iter()
+                        let (settings, ps): (Vec<PathBuf>, Vec<PathBuf>) = ps
+                            .into_iter()
                             .filter(|p| w.wants(&root, p))
-                            .partition(|p| w.is_config(p))
+                            .partition(|p| w.is_config(p));
+                        // (a change where a link leads: the link's file changed)
+                        let mut all = ps.clone();
+                        for p in &ps {
+                            for l in w.links_to(p) {
+                                let l = root.join(l);
+                                if !all.contains(&l) {
+                                    all.push(l);
+                                }
+                            }
+                        }
+                        (settings, all)
                     };
                     if std::env::var_os("PHITEX_WATCH_EVENTS").is_some() {
                         eprintln!("phitex watch: the loop takes {ps:?} (settings {settings:?})");
@@ -4391,6 +4571,54 @@ fn build_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tree a watch covers: every folder once, a link to a folder
+    /// followed (one up to the root not again), what can't be read (a
+    /// link to nowhere, a loop, a link to itself, a folder not readable)
+    /// skipped and named, the folders after it walked all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_trees_folders_past_what_cant_be_read() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let d = std::env::temp_dir().join(format!("phitex-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for f in ["a/b", "c", "locked/in", "z"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        symlink("nowhere", d.join("gone")).unwrap();
+        symlink("missing.tex", d.join("a/stale.tex")).unwrap();
+        symlink("l2", d.join("l1")).unwrap();
+        symlink("l1", d.join("l2")).unwrap();
+        symlink("me", d.join("me")).unwrap();
+        symlink("..", d.join("a/up")).unwrap();
+        symlink("c", d.join("to-c")).unwrap();
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let locked_reads = std::fs::read_dir(d.join("locked")).is_ok();
+        let (folders, skipped) = tree_folders(&d);
+        let rel = |p: &Path| p.strip_prefix(&d).unwrap().to_string_lossy().into_owned();
+        let folders: Vec<String> = folders.iter().map(|p| rel(p)).collect();
+        let mut skipped: Vec<String> = skipped.iter().map(|(p, _)| rel(p)).collect();
+        skipped.sort();
+        let mut want_skipped = vec!["a/stale.tex", "gone", "l1", "l2", "me"];
+        let mut want_folders = vec!["", "a", "a/b", "c"];
+        if locked_reads {
+            want_folders.extend(["locked", "locked/in"]);
+        } else {
+            want_skipped.push("locked");
+        }
+        want_folders.push("z");
+        want_skipped.sort_unstable();
+        assert_eq!(folders, want_folders);
+        assert_eq!(skipped, want_skipped);
+        // (a folder gone before it is walked: skipped, not an error)
+        assert_eq!(tree_folders(&d.join("no-such")).0, Vec::<PathBuf>::new());
+        assert_eq!(
+            skipped_line(&d, &[(d.join("gone"), "No such file".into())]),
+            "not watched, can't be read: gone (No such file)"
+        );
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// The first page's time and the build's are on one clock: a page shown
     /// after a 2.80 s build is "on screen at 2.84 s", never a "first page"

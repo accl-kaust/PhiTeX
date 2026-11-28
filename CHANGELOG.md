@@ -88,6 +88,14 @@ Compare and Blame are now one thing: **± Changes** :)
   of text that repeats: clicking equation (2) no longer lands on (1).
 - **Fixed:** `files = texlive` finds TeX Live installed with Nix
   (home-manager's `texliveFull`, `texlive.withPackages`).
+- **Fixed:** a document in a subfolder finds its own files (a `.sty` or
+  `.cls` beside it, its `.bib`, its figures, `../shared/macros.sty`) from
+  its folder, as pdflatex run there does, in VS Code's built-in engine and
+  the web demo; on Overleaf, the project's top folder first, as Overleaf
+  compiles. VS Code also follows a `% !TEX root` comment to the main file.
+- **Fixed:** a link that leads nowhere, a folder you can't read or a file
+  deleted while the folder is read no longer stops VS Code's preview or
+  `phitex watch`: it is skipped and named once, and the rest loads.
 
 ## 1.0.4 (2026-11-17)
 

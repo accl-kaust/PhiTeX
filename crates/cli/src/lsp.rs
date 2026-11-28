@@ -534,7 +534,9 @@ pub(crate) fn find_main(root: &Path) -> Option<String> {
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
+            // (a regular file only: a FIFO named `.tex` would block its read)
             n.ends_with(".tex")
+                && root.join(n).is_file()
                 && std::fs::read(root.join(n))
                     .is_ok_and(|b| String::from_utf8_lossy(&b).contains("\\documentclass"))
         })
