@@ -1374,7 +1374,10 @@ pub(crate) fn documents_in(dir: &Path) -> Vec<String> {
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
+            // (a regular file only: a FIFO or a device named `.tex` would
+            // block its read for ever; a link that leads nowhere is none)
             n.ends_with(".tex")
+                && dir.join(n).is_file()
                 && std::fs::read(dir.join(n))
                     .is_ok_and(|b| config::is_document(&String::from_utf8_lossy(&b)))
         })
