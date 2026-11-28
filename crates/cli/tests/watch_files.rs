@@ -428,6 +428,7 @@ fn watch_lsp_rebuilds_on_every_file_saved_over() {
 
 /// The document of [`watch_goes_on_past_entries_it_cannot_read`]: its
 /// `\input` file and an image read through a link to a file.
+#[cfg(unix)]
 fn linked_document() -> String {
     "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\pdfcompresslevel=0\n\
      \\pdfpagewidth=100bp \\pdfpageheight=100bp\n\
@@ -470,7 +471,7 @@ fn linked_clean(dir: &Path, s: [usize; 3]) -> Vec<u8> {
 /// and a file not readable, a FIFO, a socket (kept while it is held), long,
 /// Unicode and non-UTF-8 names.
 #[cfg(unix)]
-fn lay_unreadable(dir: &Path, root: &Path) -> std::os::unix::net::UnixListener {
+fn lay_unreadable(dir: &Path, root: &Path) -> Option<std::os::unix::net::UnixListener> {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::PermissionsExt as _;
     // (what can't be read, all over the tree)
@@ -490,14 +491,17 @@ fn lay_unreadable(dir: &Path, root: &Path) -> std::os::unix::net::UnixListener {
     std::fs::write(root.join("locked.tex"), "secret").expect("locked.tex");
     let fifo = Command::new("mkfifo").arg(root.join("pipe.tex")).status();
     assert!(fifo.is_ok_and(|s| s.success()), "mkfifo");
-    let sock = std::os::unix::net::UnixListener::bind(root.join("sock.tex")).expect("a socket");
+    // (a socket, where its path is short enough: macOS's take 104 bytes)
+    let sock = std::os::unix::net::UnixListener::bind(root.join("sock.tex")).ok();
     let long = "l".repeat(255);
     std::fs::create_dir_all(root.join(&long)).expect("a long name");
     std::fs::write(root.join(&long).join("x.tex"), "x").expect("x");
     std::fs::create_dir_all(root.join("thèse #1 ü/ä b")).expect("Unicode names");
+    // (a name not UTF-8, where the file system takes one: macOS's refuses it)
     let bad = std::ffi::OsStr::from_bytes(b"bad-\xff\xfe");
-    std::fs::create_dir_all(root.join(bad)).expect("a name not UTF-8");
-    std::fs::write(root.join(bad).join("y.tex"), "y").expect("y");
+    if std::fs::create_dir_all(root.join(bad)).is_ok() {
+        std::fs::write(root.join(bad).join("y.tex"), "y").expect("y");
+    }
     std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000))
         .expect("chmod");
     std::fs::set_permissions(
@@ -554,7 +558,9 @@ fn watch_goes_on_past_entries_it_cannot_read() {
     let pdf = root.join("doc.pdf");
     wait_for(&w, &pdf, &linked_clean(&dir, [0, 0, 0]), "the first build");
     let said = w.said();
-    if !readable {
+    // (where the watch walks its tree itself, Linux's inotify: what it can't
+    // read named once; macOS's and Windows's watch the tree whole, nothing skipped)
+    if !readable && cfg!(any(target_os = "linux", target_os = "android")) {
         let notes: Vec<&str> = said
             .lines()
             .filter(|l| l.contains("not watched, can't be read"))

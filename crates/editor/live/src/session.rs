@@ -3361,7 +3361,17 @@ impl Session {
             .as_ref()
             .map(|b| b.tool_paths().into_iter().map(|(_, p)| p).collect())
             .unwrap_or_default();
-        let base_is = |p: &str, base: Option<&std::ffi::OsStr>| Path::new(p).file_name() == base;
+        // (the file name alike in any case: on a case-insensitive file
+        // system a file renamed in case only, `Part.tex` for the `part.tex`
+        // read, is the same file, which the host's same_file says)
+        let alike = |a: Option<&std::ffi::OsStr>, b: Option<&std::ffi::OsStr>| match (a, b) {
+            (Some(a), Some(b)) => {
+                a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }
+            _ => a == b,
+        };
+        let base_is =
+            |p: &str, base: Option<&std::ffi::OsStr>| alike(Path::new(p).file_name(), base);
         for c in changed {
             let mut any = false;
             for &i in self.inputs_by.change.get(c).into_iter().flatten() {
@@ -3374,7 +3384,7 @@ impl Session {
             let base = Path::new(c).file_name();
             for (i, (_, _, f, _)) in self.inputs.iter().enumerate() {
                 if let Some(f) = f
-                    && f.file_name() == base
+                    && alike(f.file_name(), base)
                     && self.host.same_file(&plain_name(&f.to_string_lossy()), c)
                 {
                     hit[i] = true;
