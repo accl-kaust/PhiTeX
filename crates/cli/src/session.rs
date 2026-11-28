@@ -269,10 +269,21 @@ impl Host for Machine {
         disk_stamp(path)
     }
 
-    /// Whether two names are one file on disk.
+    /// Whether two names are one file on disk: the same canonical path,
+    /// or (Unix) the same device and inode, which a case-insensitive
+    /// system's names in another case (`Part.tex` for `part.tex`, macOS's
+    /// realpath keeps the case it is given) and hard links are too.
     fn same_file(&self, a: &str, b: &str) -> bool {
         match (Path::new(a).canonicalize(), Path::new(b).canonicalize()) {
-            (Ok(x), Ok(y)) => x == y,
+            (Ok(x), Ok(y)) if x == y => true,
+            #[cfg(unix)]
+            (Ok(x), Ok(y)) => {
+                use std::os::unix::fs::MetadataExt as _;
+                matches!(
+                    (std::fs::metadata(x), std::fs::metadata(y)),
+                    (Ok(m), Ok(n)) if m.dev() == n.dev() && m.ino() == n.ino()
+                )
+            }
             _ => false,
         }
     }

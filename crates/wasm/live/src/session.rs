@@ -330,6 +330,8 @@ pub(crate) fn open(req: &[u8]) -> i32 {
         main.rsplit_once('/').map_or("", |(d, _)| d),
         req["rootOutDir"].as_bool().unwrap_or(false),
     );
+    // (the host's project on a case-insensitive file system: a name in another case found, as pdflatex there finds it)
+    files().set_case_insensitive(req["caseInsensitive"].as_bool().unwrap_or(false));
     if !rc.notes.is_empty() {
         event(&json!({"event": "latexmkrc", "notes": rc.notes}));
     }

@@ -125,6 +125,22 @@ struct Wanted {
     /// change, the link leading nowhere for a while among them (the file
     /// behind it removed, then written again: no event names the link).
     links: HashMap<PathBuf, Vec<String>>,
+    /// [`Wanted::paths`] and [`Wanted::names`] in one case ([`fold`]),
+    /// where the system's names are case-insensitive ([`CASE_FOLDS`]): a
+    /// file renamed in case only (`part.tex` to `Part.tex`) is the file
+    /// the build read, and its events name it in its new case.
+    folded: HashSet<String>,
+}
+
+/// Whether the system's file names are, by default, case-insensitive
+/// (Windows, macOS): its events may name a file the build read in another
+/// case. Where a volume is case-sensitive after all, a name of another
+/// case only builds once more for nothing.
+const CASE_FOLDS: bool = cfg!(any(windows, target_os = "macos"));
+
+/// `p` in one case, as [`Wanted::folded`] holds names.
+fn fold(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
 }
 
 type WantedRef = Arc<Mutex<Wanted>>;
@@ -149,12 +165,23 @@ impl Wanted {
                 names.push(name);
             }
         }
+        let names: HashSet<String> = w.names.into_iter().collect();
+        let folded = if CASE_FOLDS {
+            paths
+                .iter()
+                .map(|p| fold(p))
+                .chain(names.iter().map(|n| fold(Path::new(n))))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         Wanted {
             built: w.built,
             paths,
-            names: w.names.into_iter().collect(),
+            names,
             config,
             links,
+            folded,
         }
     }
 
@@ -189,6 +216,9 @@ impl Wanted {
         if self.paths.contains(&c) || self.paths.contains(p) {
             return true;
         }
+        if CASE_FOLDS && (self.folded.contains(&fold(&c)) || self.folded.contains(&fold(p))) {
+            return true;
+        }
         let Ok(rel) = p.strip_prefix(root) else {
             return false;
         };
@@ -202,6 +232,15 @@ impl Wanted {
             return true;
         }
         let r = rel.to_string_lossy();
+        if CASE_FOLDS {
+            let f = fold(rel);
+            if self.folded.contains(&f)
+                || f.strip_suffix(".tex")
+                    .is_some_and(|n| self.folded.contains(n))
+            {
+                return true;
+            }
+        }
         self.names.contains(r.as_ref())
             || r.strip_suffix(".tex")
                 .is_some_and(|n| self.names.contains(n))
