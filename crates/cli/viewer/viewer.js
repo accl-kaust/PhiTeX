@@ -15786,7 +15786,7 @@ var PreviewSession = class {
     const latexmk = rc && { files: rc, exact: false };
     const clean2 = this.fresh;
     this.fresh = false;
-    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files), clean: clean2 });
+    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files), clean: clean2, rootOutDir: this.o.rootOutDir });
     if (!r.ok) return this.sink.error((typeof r.json?.error === "string" ? r.json.error : void 0) ?? r.error ?? "open failed");
     this.sink.connection?.(true);
     if (r.json.building) {
