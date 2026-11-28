@@ -323,6 +323,13 @@ pub(crate) fn open(req: &[u8]) -> i32 {
         job.synctex = on;
     }
     files().set_search(rc.search);
+    // (TeX runs in the main file's folder, as latexmk -cd and `phitex watch
+    // DIR/main.tex` run it: its names from there; Overleaf's output
+    // directory, the project's root, first: `rootOutDir`)
+    files().set_job(
+        main.rsplit_once('/').map_or("", |(d, _)| d),
+        req["rootOutDir"].as_bool().unwrap_or(false),
+    );
     if !rc.notes.is_empty() {
         event(&json!({"event": "latexmkrc", "notes": rc.notes}));
     }
@@ -540,7 +547,12 @@ fn job(
         etex: engine.etex,
         file: main.to_owned(),
         path: PathBuf::from(main),
-        jobname: main.strip_suffix(".tex").unwrap_or(main).to_owned(),
+        // (the file's name, its folder not: pdflatex's `\jobname` wherever it
+        // runs, and the PDF's /ID made of `JOB.pdf`)
+        jobname: {
+            let base = main.rsplit_once('/').map_or(main, |(_, b)| b);
+            base.strip_suffix(".tex").unwrap_or(base).to_owned()
+        },
         out_dir: PathBuf::from("."),
         threads,
         spec: None,

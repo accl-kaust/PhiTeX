@@ -68,12 +68,70 @@ struct State {
     /// A `.latexmkrc`'s TEXINPUTS (`crate::session`'s open): where names
     /// are looked for, the project's folders before the default search.
     search: Option<Arc<Search>>,
+    /// Where TeX runs ([`Files::set_job`]): what a name is from.
+    job: JobDir,
     /// Packs asked of the host and not taken yet.
     asked: HashSet<String>,
     /// The host's answers, waiting to be taken: the bytes as served, or why not.
     arrived: HashMap<String, Result<Vec<u8>, String>>,
     /// The core ended ([`Files::end`]): the host answers nothing more.
     ended: bool,
+}
+
+/// Where the job's TeX runs, as `latexmk -cd` runs it: in the main file's
+/// folder ([`job_paths`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct JobDir {
+    /// The main file's folder, from the project's root (`""`: the root).
+    dir: String,
+    /// An output directory at the project's root is looked in first
+    /// (Overleaf's `latexmk -cd -outdir=$COMPILE_DIR`).
+    root_first: bool,
+}
+
+/// The project paths (from its root, `/`-separated, no `./`) where TeX
+/// run in folder `dir` (the main file's, from the root; `""` the root)
+/// opens file `name`, in TeX Live's order. The current directory is
+/// kpathsea's `.`, TEXINPUTS's first element, and the only place a name
+/// from `./` or `../` is looked for. With `root_first`, the name as it is
+/// from the root comes first: TeX Live's `open_input` looks in
+/// `-output-directory` before its search, and Overleaf runs `latexmk -cd
+/// -outdir=$COMPILE_DIR` (services/clsi/app/js/LatexRunner.js), its
+/// output directory the project's root. A name that leaves the project
+/// (`../` above its root) has no path in it; an absolute name is its own.
+#[must_use]
+pub fn job_paths(dir: &str, root_first: bool, name: &str) -> Vec<String> {
+    if name.starts_with('/') {
+        return vec![name.to_owned()];
+    }
+    let joined = |dir: &str| {
+        let mut parts: Vec<&str> = Vec::new();
+        for c in dir.split('/').chain(name.split('/')) {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                c => parts.push(c),
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("/"))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for d in [root_first.then_some(""), Some(dir)].into_iter().flatten() {
+        if let Some(p) = joined(d)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Whether kpathsea searches `name` along a path (not from `/`, `./` or
+/// `../`: those are where they say, from the current directory).
+fn searched(name: &str) -> bool {
+    !(name.starts_with('/') || name.starts_with("./") || name.starts_with("../"))
 }
 
 /// TEXINPUTS as the browser searches it: its elements, folders relative
@@ -277,9 +335,7 @@ impl Files {
     /// checked; the CLI's `--shelf` answers the same from its index).
     pub fn relocate(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<String> {
         let search = self.lock().search.clone();
-        let searched =
-            !(name.starts_with('/') || name.starts_with("./") || name.starts_with("../"));
-        let Some(search) = search.filter(|_| searched) else {
+        let Some(search) = search.filter(|_| searched(name)) else {
             return self.relocate_default(name, engine);
         };
         for e in &search.elements {
@@ -304,13 +360,37 @@ impl Files {
 
     fn relocate_default(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<String> {
         let s = self.lock();
-        if let Some(Entry::Given(f)) = s.by_name.get(name) {
+        let paths = Self::paths_of(&s, name);
+        if let Some((p, _)) = Self::in_project(&s, &paths) {
+            return Some(p);
+        }
+        let hidden = Self::hidden(&s, name, &paths);
+        if !searched(name) && !name.starts_with('/') {
+            if s.index.is_some() {
+                return None;
+            }
+            drop(s);
+            return paths
+                .iter()
+                .find_map(|p| self.by_name(self.lock(), p).map(|(p, _)| p));
+        }
+        if !hidden && let Some(Entry::Given(f)) = s.by_name.get(name) {
             return f.as_ref().map(|(p, _)| p.clone());
         }
         let Some(ix) = s.index.clone() else {
-            return self.by_name(s, name).map(|(p, _)| p);
+            drop(s);
+            for p in paths.iter().filter(|p| *p != name) {
+                if let Some((p, _)) = self.by_name(self.lock(), p) {
+                    return Some(p);
+                }
+            }
+            return if hidden {
+                None
+            } else {
+                self.by_name(self.lock(), name).map(|(p, _)| p)
+            };
         };
-        if Self::hosts(&s, &ix, name, engine) {
+        if !hidden && Self::hosts(&s, &ix, name, engine) {
             return self.by_name(s, name).map(|(p, _)| p);
         }
         drop(s);
@@ -345,13 +425,47 @@ impl Files {
         self.lock().search = search.map(Arc::new);
     }
 
+    /// The job's TeX runs in folder `dir` (the main file's, from the
+    /// project's root; `""` the root) from now on, as `latexmk -cd` and
+    /// `phitex watch DIR/main.tex` run it: a name is the project's file
+    /// from there ([`job_paths`]). `root_first`: an output directory at
+    /// the root is looked in first (Overleaf's).
+    pub fn set_job(&self, dir: &str, root_first: bool) {
+        self.lock().job = JobDir {
+            dir: dir.trim_matches('/').to_owned(),
+            root_first,
+        };
+    }
+
+    /// [`job_paths`] of `name` for the job set now.
+    fn paths_of(s: &State, name: &str) -> Vec<String> {
+        job_paths(&s.job.dir, s.job.root_first, name)
+    }
+
+    /// Whether `name` itself is the project's file at the root that TeX
+    /// run in the job's folder does not see there (not one of `paths`):
+    /// a file given with a `./` path is the project's, a bundled one's
+    /// path is its name.
+    fn hidden(s: &State, name: &str, paths: &[String]) -> bool {
+        !paths.iter().any(|p| p == name)
+            && matches!(s.by_name.get(name), Some(Entry::Given(Some((p, _)))) if p.starts_with("./"))
+    }
+
+    /// The project's own file TeX opens as `name` from the job's folder:
+    /// the first of [`job_paths`] the host gave as the project's (its path
+    /// `./`, not a bundled file's name).
+    fn in_project(s: &State, paths: &[String]) -> Option<Kept> {
+        paths.iter().find_map(|p| match s.by_name.get(p) {
+            Some(Entry::Given(Some(f))) if f.0.starts_with("./") => Some(f.clone()),
+            _ => None,
+        })
+    }
+
     fn find(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<Kept> {
         let search = self.lock().search.clone();
         // (an absolute name, or one from ./ or ../, is not searched:
         // kpathsea's rule)
-        let searched =
-            !(name.starts_with('/') || name.starts_with("./") || name.starts_with("../"));
-        let Some(search) = search.filter(|_| searched) else {
+        let Some(search) = search.filter(|_| searched(name)) else {
             return self.find_default(name, engine);
         };
         for e in &search.elements {
@@ -374,15 +488,45 @@ impl Files {
         None
     }
 
+    /// `name` as TeX run in the job's folder finds it with TEXINPUTS's
+    /// default: the project's file from that folder ([`job_paths`]), then
+    /// (a searched name) the host's bundled files and Shelf's tree. The
+    /// project's file of that name elsewhere (at the root, for a main
+    /// file in a folder) is not found: pdflatex run there does not see it.
     fn find_default(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<Kept> {
         let s = self.lock();
-        if let Some(Entry::Given(f)) = s.by_name.get(name) {
+        let paths = Self::paths_of(&s, name);
+        if let Some(f) = Self::in_project(&s, &paths) {
+            return Some(f);
+        }
+        let hidden = Self::hidden(&s, name, &paths);
+        if !searched(name) && !name.starts_with('/') {
+            // (from ./ or ../: the current directory's only; a host
+            // without Shelf's index asked for it there)
+            if s.index.is_some() {
+                return None;
+            }
+            drop(s);
+            return paths.iter().find_map(|p| self.by_name(self.lock(), p));
+        }
+        if !hidden && let Some(Entry::Given(f)) = s.by_name.get(name) {
             return f.clone();
         }
         let Some(ix) = s.index.clone() else {
-            return self.by_name(s, name);
+            drop(s);
+            // (no index: the host resolves names; the job's paths first)
+            for p in paths.iter().filter(|p| *p != name) {
+                if let Some(f) = self.by_name(self.lock(), p) {
+                    return Some(f);
+                }
+            }
+            return if hidden {
+                None
+            } else {
+                self.by_name(self.lock(), name)
+            };
         };
-        if Self::hosts(&s, &ix, name, engine) {
+        if !hidden && Self::hosts(&s, &ix, name, engine) {
             return self.by_name(s, name);
         }
         drop(s);
@@ -405,15 +549,29 @@ impl Files {
     /// name not given is asked of the host (a host that gives its
     /// binary files when asked, not before the build).
     pub fn project_font(self: &Arc<Self>, name: &str, ask: bool) -> Option<String> {
-        let plain = name.strip_prefix("./").unwrap_or(name);
-        if let Some(p) = self.given(plain) {
-            return Some(p);
-        }
-        if !ask || plain.starts_with('/') {
+        if name.starts_with('/') {
             return None;
         }
         let s = self.lock();
-        self.by_name(s, plain).map(|(p, _)| p)
+        let paths = Self::paths_of(&s, name);
+        if let Some((p, _)) = Self::in_project(&s, &paths) {
+            return Some(p);
+        }
+        if !ask {
+            return None;
+        }
+        drop(s);
+        paths
+            .iter()
+            .find_map(|p| self.by_name(self.lock(), p).map(|(p, _)| p))
+    }
+
+    /// The project's own file TeX opens as `name` from the job's folder
+    /// ([`job_paths`]), as the host gave it: its path (none: not given).
+    pub fn job_file(&self, name: &str) -> Option<String> {
+        let s = self.lock();
+        let paths = Self::paths_of(&s, name);
+        Self::in_project(&s, &paths).map(|(p, _)| p)
     }
 
     /// Shelf's file `name` (a name, or a path in TeX Live's tree) for
@@ -539,10 +697,13 @@ impl Files {
     /// at the next lookup, under the name and under each TEXINPUTS
     /// folder's (`dir/name`). A file given stays as given.
     pub fn look_again(&self, name: &str) {
+        let mut s = self.lock();
+        let paths = Self::paths_of(&s, name);
         let name = name.strip_prefix("./").unwrap_or(name);
         let under = format!("/{name}");
-        self.lock().by_name.retain(|n, e| {
-            !(matches!(e, Entry::Given(None)) && (n == name || n.ends_with(&under)))
+        s.by_name.retain(|n, e| {
+            !(matches!(e, Entry::Given(None))
+                && (n == name || n.ends_with(&under) || paths.contains(n)))
         });
     }
 
@@ -772,6 +933,229 @@ mod tests {
 }
 
 #[cfg(test)]
+mod job_tests {
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+    use super::{Files, Host, job_paths};
+
+    /// A name as TeX run in the main file's folder opens it (latexmk -cd,
+    /// `phitex watch DIR/main.tex`): from that folder, `./` and `../`
+    /// from it, never above the project's root; with an output directory
+    /// at the root (Overleaf's), the root's first.
+    #[test]
+    fn a_name_is_from_the_main_files_folder() {
+        let p = |dir: &str, root_first: bool, name: &str| job_paths(dir, root_first, name);
+        assert_eq!(p("", false, "format.sty"), ["format.sty"]);
+        assert_eq!(
+            p("notes/paper-a", false, "format.sty"),
+            ["notes/paper-a/format.sty"]
+        );
+        assert_eq!(
+            p("notes/paper-a", false, "./format.sty"),
+            ["notes/paper-a/format.sty"]
+        );
+        assert_eq!(
+            p("notes/paper-a", false, "fig/a.png"),
+            ["notes/paper-a/fig/a.png"]
+        );
+        assert_eq!(
+            p("notes/paper-a", false, "../shared/macros.sty"),
+            ["notes/shared/macros.sty"]
+        );
+        assert_eq!(
+            p("notes/paper-a", false, "../paper-b/chap.tex"),
+            ["notes/paper-b/chap.tex"]
+        );
+        assert_eq!(p("a/b/c", false, "../../../x.tex"), ["x.tex"]);
+        assert_eq!(
+            p("notes/paper-a", false, "./sub/../x.tex"),
+            ["notes/paper-a/x.tex"]
+        );
+        // (above the root: not in the project)
+        assert_eq!(p("", false, "../x.tex"), Vec::<String>::new());
+        assert_eq!(p("a", false, "../../x.tex"), Vec::<String>::new());
+        // (an absolute name is its own)
+        assert_eq!(p("a", false, "/abs/x.tex"), ["/abs/x.tex"]);
+        // (names with spaces, #, Unicode: as they are)
+        assert_eq!(
+            p("my docs", false, "my file#1.tex"),
+            ["my docs/my file#1.tex"]
+        );
+        assert_eq!(
+            p("thèse/ch", false, "../données.bib"),
+            ["thèse/données.bib"]
+        );
+        // (Overleaf: the root's (its output directory) first, then the folder's)
+        assert_eq!(
+            p("notes/paper-a", true, "format.sty"),
+            ["format.sty", "notes/paper-a/format.sty"]
+        );
+        assert_eq!(
+            p("notes/paper-a", true, "../shared/x.sty"),
+            ["notes/shared/x.sty"]
+        );
+        assert_eq!(p("", true, "x.sty"), ["x.sty"]);
+        // (a trailing or doubled slash in the folder)
+        assert_eq!(
+            p("notes//paper-a/", false, "x.sty"),
+            ["notes/paper-a/x.sty"]
+        );
+    }
+
+    /// A host that has some names (none given before the build: asked).
+    struct Has {
+        files: OnceLock<Arc<Files>>,
+        has: Mutex<Vec<(String, &'static [u8])>>,
+    }
+
+    impl Host for Has {
+        fn want(&self, name: &str) {
+            let got = self
+                .has
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, b)| (name.to_owned(), b.to_vec()));
+            if let Some(f) = self.files.get() {
+                // (bundled: its path its name)
+                f.provide(name, got);
+            }
+        }
+        fn fetch(&self, _pack: &str) {}
+    }
+
+    fn given(f: &Files, name: &str, bytes: &[u8]) {
+        f.provide(name, Some((format!("./{name}"), bytes.to_vec())));
+    }
+
+    fn bytes(f: &Arc<Files>, name: &str) -> Option<Vec<u8>> {
+        let p = f.locate(name, "pdftex")?;
+        f.read(&p).map(|b| b.to_vec())
+    }
+
+    /// The project's files as the main file's folder sees them: its own
+    /// over the root's and over the distribution's, `../` to a sibling
+    /// folder, the root's file of the same name not seen from a folder;
+    /// another document's folder its own files; Overleaf's root first.
+    #[test]
+    fn the_job_finds_its_folders_files() {
+        let host: &'static Has = Box::leak(Box::new(Has {
+            files: OnceLock::new(),
+            has: Mutex::new(vec![
+                ("article.cls".to_owned(), b"tree"),
+                ("format.sty".to_owned(), b"tree"),
+            ]),
+        }));
+        let f = Arc::new(Files::default());
+        let _ = host.files.set(f.clone());
+        f.set_host(host);
+        given(&f, "notes/paper-a/format.sty", b"a");
+        given(&f, "notes/paper-b/format.sty", b"b");
+        given(&f, "notes/shared/macros.sty", b"shared");
+        given(&f, "notes/paper-a/article.cls", b"local class");
+        given(&f, "notes/paper-a/fig/plot.png", b"png");
+        given(&f, "root.sty", b"root");
+        given(&f, "deep/a/b/c/x.tex", b"deep");
+        f.set_job("notes/paper-a", false);
+        assert_eq!(bytes(&f, "format.sty").as_deref(), Some(&b"a"[..]));
+        assert_eq!(
+            f.locate("format.sty", "pdftex").as_deref(),
+            Some("./notes/paper-a/format.sty")
+        );
+        assert_eq!(bytes(&f, "./format.sty").as_deref(), Some(&b"a"[..]));
+        assert_eq!(
+            bytes(&f, "../shared/macros.sty").as_deref(),
+            Some(&b"shared"[..])
+        );
+        assert_eq!(
+            bytes(&f, "../paper-b/format.sty").as_deref(),
+            Some(&b"b"[..])
+        );
+        assert_eq!(bytes(&f, "fig/plot.png").as_deref(), Some(&b"png"[..]));
+        // (the project's class over the distribution's of its name, as in TeX)
+        assert_eq!(
+            bytes(&f, "article.cls").as_deref(),
+            Some(&b"local class"[..])
+        );
+        // (the root's file is not in this folder: pdflatex run here does not see it)
+        assert_eq!(f.locate("root.sty", "pdftex"), None);
+        assert_eq!(f.locate("../../../x.tex", "pdftex"), None);
+        // (another document: its own folder's, nothing kept from the first)
+        f.set_job("notes/paper-b", false);
+        assert_eq!(bytes(&f, "format.sty").as_deref(), Some(&b"b"[..]));
+        assert_eq!(bytes(&f, "article.cls").as_deref(), Some(&b"tree"[..]));
+        f.set_job("deep/a/b/c", false);
+        assert_eq!(bytes(&f, "x.tex").as_deref(), Some(&b"deep"[..]));
+        assert_eq!(
+            bytes(&f, "../../../../root.sty").as_deref(),
+            Some(&b"root"[..])
+        );
+        // (the root's document: as before)
+        f.set_job("", false);
+        assert_eq!(bytes(&f, "root.sty").as_deref(), Some(&b"root"[..]));
+        assert_eq!(bytes(&f, "format.sty").as_deref(), Some(&b"tree"[..]));
+        assert_eq!(
+            bytes(&f, "notes/paper-a/format.sty").as_deref(),
+            Some(&b"a"[..])
+        );
+        // (Overleaf: the root (its output directory) first, then the folder)
+        f.set_job("notes/paper-a", true);
+        assert_eq!(bytes(&f, "root.sty").as_deref(), Some(&b"root"[..]));
+        assert_eq!(bytes(&f, "format.sty").as_deref(), Some(&b"a"[..]));
+        given(&f, "format.sty", b"root's");
+        assert_eq!(bytes(&f, "format.sty").as_deref(), Some(&b"root's"[..]));
+        f.set_job("notes/paper-a", false);
+        assert_eq!(bytes(&f, "format.sty").as_deref(), Some(&b"a"[..]));
+        // (a project font, fontspec's Path=, from the folder)
+        given(&f, "notes/paper-a/fonts/My.otf", b"otf");
+        assert_eq!(
+            f.project_font("fonts/My.otf", false).as_deref(),
+            Some("./notes/paper-a/fonts/My.otf")
+        );
+        assert_eq!(
+            f.project_font("./fonts/My.otf", false).as_deref(),
+            Some("./notes/paper-a/fonts/My.otf")
+        );
+        assert_eq!(
+            f.job_file("../shared/macros.sty").as_deref(),
+            Some("./notes/shared/macros.sty")
+        );
+    }
+
+    /// A name that was nowhere from the folder, `../` too, is asked again
+    /// at a Rebuild (`look_again`), and found once the host has it.
+    #[test]
+    fn a_folders_name_found_nowhere_is_asked_again() {
+        let host: &'static Has = Box::leak(Box::new(Has {
+            files: OnceLock::new(),
+            has: Mutex::new(Vec::new()),
+        }));
+        let f = Arc::new(Files::default());
+        let _ = host.files.set(f.clone());
+        f.set_host(host);
+        f.set_job("doc/a", false);
+        assert_eq!(f.locate("../late.sty", "pdftex"), None);
+        assert_eq!(f.locate("late2.sty", "pdftex"), None);
+        {
+            let mut h = host.has.lock().unwrap_or_else(PoisonError::into_inner);
+            h.push(("doc/late.sty".to_owned(), b"x"));
+            h.push(("doc/a/late2.sty".to_owned(), b"y"));
+        }
+        f.look_again("../late.sty");
+        f.look_again("late2.sty");
+        assert_eq!(
+            f.locate("../late.sty", "pdftex").as_deref(),
+            Some("doc/late.sty")
+        );
+        assert_eq!(
+            f.locate("late2.sty", "pdftex").as_deref(),
+            Some("doc/a/late2.sty")
+        );
+    }
+}
+
+#[cfg(test)]
 mod search_tests {
     use std::sync::Arc;
 
@@ -852,8 +1236,9 @@ mod search_tests {
             f.locate("x.sty", "pdflatex").as_deref(),
             Some("./common/tex/x.sty")
         );
-        // (./ names are not searched)
-        assert_eq!(f.locate("./x.sty", "pdflatex"), None);
+        // (./ names are not searched along TEXINPUTS: the current
+        // directory's, the root's here, as kpathsea opens them)
+        assert_eq!(f.locate("./x.sty", "pdflatex").as_deref(), Some("./x.sty"));
         f.set_search(None);
         assert_eq!(f.locate("x.sty", "pdflatex").as_deref(), Some("./x.sty"));
     }

@@ -61,7 +61,7 @@ export interface EditorHost {
 
 /** The core's requests (worker.ts's `Req`, less the routing fields). */
 export type CoreReq =
-  | { op: "open"; main: string; files: Record<string, string>; fuel: number; engine?: Engine; workers?: 1; latexmk?: { files: Record<string, string>; exact: boolean }; projectFiles?: string[]; clean?: boolean }
+  | { op: "open"; main: string; files: Record<string, string>; fuel: number; engine?: Engine; workers?: 1; latexmk?: { files: Record<string, string>; exact: boolean }; projectFiles?: string[]; clean?: boolean; rootOutDir?: boolean }
   | { op: "edit"; file: string; start: number; end: number; text: string; page: number; dpi: number }
   | { op: "set_file"; file: string; text: string }
   | { op: "png"; page: number; dpi: number; scale?: number; view?: [number, number, number, number] }
@@ -285,6 +285,13 @@ export interface PreviewSink {
 
 export interface Options {
   fuel: number;
+  /**
+   * TeX looks in the project's root before the main file's folder, which
+   * it runs in: Overleaf's (`latexmk -cd -outdir=$COMPILE_DIR`, whose
+   * output directory TeX Live searches first). Off: a name is from the
+   * main file's folder alone, as pdflatex and latexmk run there find it.
+   */
+  rootOutDir?: boolean;
   /** 1: the one-worker start (the offscreen document's two-worker start otherwise, where the machine allows it). */
   workers?: 1;
   dpi: number;
@@ -714,7 +721,7 @@ export class PreviewSession {
     const latexmk = rc && { files: rc, exact: false };
     const clean = this.fresh;
     this.fresh = false;
-    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files), clean });
+    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files), clean, rootOutDir: this.o.rootOutDir });
     if (!r.ok) return this.sink.error((typeof r.json?.error === "string" ? r.json.error : undefined) ?? r.error ?? "open failed");
     this.sink.connection?.(true);
     // (streamed: the pages come as they are shipped, onStream; then its end,
