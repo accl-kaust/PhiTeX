@@ -307,8 +307,13 @@ struct Watching {
 
 impl Watching {
     /// The folders of `wanted`'s files outside the watch's folder
-    /// watched too, those not yet.
-    fn add(&mut self, wanted: &Wanted) {
+    /// watched too, those not yet; the files of those folders written
+    /// since `since` (the build that read them began): a change made
+    /// after the build read a file and before its folder was watched told
+    /// by no event (a watch of `notes/paper-a/main.tex`'s `../shared/x.tex`
+    /// saved right after the first build), so read again.
+    fn add(&mut self, wanted: &Wanted, since: std::time::SystemTime) -> Vec<PathBuf> {
+        let mut late = Vec::new();
         for d in wanted.folders_outside(&self.root) {
             if !self.outside.contains(&d)
                 && self
@@ -318,9 +323,22 @@ impl Watching {
                     .watch(&d, RecursiveMode::NonRecursive)
                     .is_ok()
             {
-                self.outside.insert(d);
+                self.outside.insert(d.clone());
+                late.extend(
+                    wanted
+                        .paths
+                        .iter()
+                        .filter(|p| {
+                            p.parent() == Some(d.as_path())
+                                && std::fs::metadata(p)
+                                    .and_then(|m| m.modified())
+                                    .is_ok_and(|t| t >= since)
+                        })
+                        .cloned(),
+                );
             }
         }
+        late
     }
 }
 
@@ -2367,9 +2385,10 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         outside: HashSet::new(),
     });
     // (the settings' files outside the folder, watched from the start)
-    watching
-        .borrow_mut()
-        .add(&wanted.lock().unwrap_or_else(PoisonError::into_inner));
+    watching.borrow_mut().add(
+        &wanted.lock().unwrap_or_else(PoisonError::into_inner),
+        std::time::SystemTime::now(),
+    );
     // (the main file written since it was read, before the watcher ran: no
     // event will say so. A save that ended as the watch started (the file
     // truncated, then filled) had the target resolved on its empty text,
@@ -2432,6 +2451,8 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     // (the exact file's write when idle, on a thread of its own, says
     // when it is done)
     let compacted = tx.clone();
+    // (files changed before their folder outside the watch's was watched, told after a build)
+    let late_tx = tx.clone();
     drop(tx);
     if raw {
         ui.keys(keys::BAR);
@@ -3444,7 +3465,13 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         // (the files a change of rebuilds: what this build read, their
         // folders outside the watch's watched too)
         let w = Wanted::of(s.watched(), &root, config.clone());
-        watching.borrow_mut().add(&w);
+        let since = std::time::SystemTime::now()
+            .checked_sub(began.elapsed())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let late = watching.borrow_mut().add(&w, since);
+        if !late.is_empty() {
+            let _ = late_tx.send((Instant::now(), Event::Files(late)));
+        }
         *wanted.lock().unwrap_or_else(PoisonError::into_inner) = w;
         busy.borrow_mut().did("the last build", began);
         phitex_tex::timeline::end(&format!("build {builds}"));
