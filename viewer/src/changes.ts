@@ -434,6 +434,8 @@ export class Changes {
   private seenItems = new Set<string>();
   private lastCount = -1;
   private width: number | null = null;
+  /** Its right edge as dragged wider from the left (the grip): held there, the left edge at the pointer, until it closes. */
+  private heldRight: number | null = null;
   /** The look's options shown (⚙), else folded away. */
   private lookOpen = false;
   private blameSig = "";
@@ -563,6 +565,7 @@ export class Changes {
     if (v === this.open) return;
     this.open = v;
     this.el.hidden = !v;
+    this.heldRight = null;
     this.anchorState();
     if (v) {
       this.render();
@@ -625,10 +628,12 @@ export class Changes {
     const r = a.getBoundingClientRect();
     const pane = this.p.win.getBoundingClientRect();
     const lo = Math.max(0, pane.left), hi = Math.min(innerWidth, pane.right > lo ? pane.right : innerWidth);
-    // (narrow, docked to the pane's right side: about a third of the pages at most, the rest of them readable beside it)
+    // (narrow: about a third of the pages at most, the rest of them readable beside it; under its button, centred
+    // on it as the pane allows, so its pointer is at the button: docked to the pane's right side, it pointed at
+    // whatever the toolbar had there (Overleaf's ± Changes is left of the middle, the pointer at the contrast button))
     const w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
     this.el.style.setProperty("--chg-w", `${w}px`);
-    const left = Math.max(lo + 8, hi - w - 8);
+    const left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
     const top = r.bottom + 8;
     const bottom = Math.min(innerHeight, pane.bottom > top ? pane.bottom : innerHeight);
     this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
@@ -1343,7 +1348,7 @@ export class Changes {
     if (grip)
       grip.onpointerdown = (e) => {
         grip.setPointerCapture(e.pointerId);
-        const right = this.el.getBoundingClientRect().right;
+        const right = (this.heldRight = this.el.getBoundingClientRect().right);
         grip.onpointermove = (m) => {
           this.width = Math.max(300, Math.min(640, right - m.clientX));
           this.place();

@@ -9334,6 +9334,8 @@ var Changes = class {
   seenItems = /* @__PURE__ */ new Set();
   lastCount = -1;
   width = null;
+  /** Its right edge as dragged wider from the left (the grip): held there, the left edge at the pointer, until it closes. */
+  heldRight = null;
   /** The look's options shown (⚙), else folded away. */
   lookOpen = false;
   blameSig = "";
@@ -9444,6 +9446,7 @@ var Changes = class {
     if (v === this.open) return;
     this.open = v;
     this.el.hidden = !v;
+    this.heldRight = null;
     this.anchorState();
     if (v) {
       this.render();
@@ -9494,7 +9497,7 @@ var Changes = class {
     const lo = Math.max(0, pane2.left), hi = Math.min(innerWidth, pane2.right > lo ? pane2.right : innerWidth);
     const w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
     this.el.style.setProperty("--chg-w", `${w}px`);
-    const left = Math.max(lo + 8, hi - w - 8);
+    const left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
     const top = r.bottom + 8;
     const bottom = Math.min(innerHeight, pane2.bottom > top ? pane2.bottom : innerHeight);
     this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
@@ -10137,7 +10140,7 @@ var Changes = class {
     if (grip)
       grip.onpointerdown = (e) => {
         grip.setPointerCapture(e.pointerId);
-        const right = this.el.getBoundingClientRect().right;
+        const right = this.heldRight = this.el.getBoundingClientRect().right;
         grip.onpointermove = (m) => {
           this.width = Math.max(300, Math.min(640, right - m.clientX));
           this.place();

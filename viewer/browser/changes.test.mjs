@@ -592,6 +592,9 @@ test("Blame on a 16-page paper: words as a reader counts them, said as partial t
   await t.until(`$$(".slot svg.bl-paint rect").length > 40`, "the lines coloured", 30000);
   // (the title row: the title centred over the popover, ⚙ and ✕ at the right, no fold)
   assert.ok(await t.q(`(() => { const p = $(".chg-pop").getBoundingClientRect(), h = $(".chg-pop .ttl h2").getBoundingClientRect(); return !$("#chg-fold") && Math.abs((h.left + h.right) / 2 - (p.left + p.right) / 2) < 2 && $("#chg-gear").getBoundingClientRect().left > h.right; })()`), "the title centred, ⚙ and ✕ at the right, no fold");
+  // (under its button, its pointer at the button's middle: not docked right, pointing at whatever the bar had there)
+  const aim = await t.q(`(() => { const p = $(".chg-pop").getBoundingClientRect(), b = $("#b-changes").getBoundingClientRect(); const x = p.right - parseFloat(getComputedStyle($(".chg-pop")).getPropertyValue("--chg-arrow")) - 5; return { x, at: b.left + b.width / 2 }; })()`);
+  assert.ok(Math.abs(aim.x - aim.at) < 3, `the pointer at the Changes button: ${JSON.stringify(aim)}`);
   if (process.env.PHITEX_SHOTS) await t.shot(join(process.env.PHITEX_SHOTS, "watch-title-light.png"));
   await dark(t, true);
   if (process.env.PHITEX_SHOTS) (await sleep(300), await t.shot(join(process.env.PHITEX_SHOTS, "watch-title-dark.png")));
