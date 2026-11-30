@@ -9212,13 +9212,17 @@ ${COMMITS_CSS}
 .chg-pop .qb:hover { border-color: var(--phc-focus); }
 .chg-pop .hint { padding: 8px 12px; font-size: 12px; color: var(--phc-muted); border-bottom: 1px solid var(--phc-line); min-height: 34px; }
 .chg-pop .hint b { color: var(--phc-fg); font-weight: 600; }
-.chg-pop .filters { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); overflow-x: auto; scrollbar-width: none; align-items: center; }
+/* (wrapped, never scrolled: scrolled with its scrollbar hidden, Hide deletions was cut off at a narrow popover's edge) */
+.chg-pop .filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); align-items: center; }
 .chg-pop .fchip { font-size: 12px; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 2px 9px; cursor: pointer; display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; flex: none; transition: opacity .15s; }
 .chg-pop .fchip[aria-pressed="false"] { opacity: .45; }
 .chg-pop .fchip small { color: var(--phc-muted); font-size: inherit; }
 .chg-pop .grp { padding: 10px 12px 2px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--phc-muted); display: flex; justify-content: space-between; gap: 8px; }
 .chg-pop .grp span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chg-pop .citem { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 2px 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid transparent; background: transparent; padding: 7px 12px 7px 9px; cursor: pointer; transition: background .15s; }
+/* (the kinds one column as wide as the longest shown: a fixed 60 px put BIBLIOGRAPHY over its text) */
+.chg-pop .rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.chg-pop .rows > * { grid-column: 1 / -1; }
+.chg-pop .citem { display: grid; grid-template-columns: subgrid; gap: 2px 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid transparent; background: transparent; padding: 7px 12px 7px 9px; cursor: pointer; transition: background .15s; }
 .chg-pop .citem.new { animation: phc-in .2s ease-out both; }
 .chg-pop .citem:hover { background: var(--phc-chip); }
 .chg-pop .citem.cur { background: var(--phc-sel); border-left-color: var(--phc-focus); }
@@ -9961,7 +9965,7 @@ var Changes = class {
       const by = who ? html`<span class="av sm" style="${`background:${col}`}">${initials(who.name)}</span>${who.name}${who.time ? ` \xB7 ${agoWords(who.time, Date.now() / 1e3)}` : ""}${who.short ? html` · <code>${who.short}</code>` : ""}${who.via ? html` · <span class="refp">via merge</span>` : ""}${c.wip ? ` \xB7 and yours, ${mine}` : ""}` : c.wip ? html`<span class="av sm" style="${`background:${UNCOMMITTED}`}">Y</span>You · ${mine}` : html`<span>${c.file}</span>`;
       return html`<button type="button" class="${`citem${i === this.cur ? " cur" : ""}${isNew ? " new" : ""}`}" data-i="${i}" title="Show this change on the pages"><span class="k">${c.kind}</span><span class="w"><div>${c.old ? html`<del>${c.old}</del> ` : ""}${c.neu ? html`<ins>${c.neu}</ins>` : ""}</div><small>${by}</small></span></button>`;
     })}`);
-    return html`${filters}${rows}`;
+    return html`${filters}<div class="rows">${rows}</div>`;
   }
   /** Blame's commits as seen (a skipped one's name and subject kept). */
   seenCommits = /* @__PURE__ */ new Map();
