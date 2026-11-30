@@ -10353,6 +10353,7 @@ var Changes = class {
     e.coming = Promise.resolve(marks(k)).then((m) => {
       if (this.pageMarks.get(k) !== e) return;
       this.pageMarks.set(k, { gen, ms: m, asked: false });
+      if (gen !== this.marksGen) this.marksAhead();
       this.delRetest();
     }, () => void (this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
     return e;

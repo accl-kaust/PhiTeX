@@ -409,11 +409,22 @@ export class Compare<V> {
    * The changes' places on page `k` of the diff's pages: the glyphs of
    * each change's markup there (by their origins in the marked-up text),
    * and those of its deleted part (`\DIFdelbegin` to `\DIFdelend`: a
-   * caret, struck words). Asked once a page, the pointer on it.
+   * caret, struck words). Of the pages built from the marked-up text last
+   * given: asked as it is given (Changes asks every page's as the diff's
+   * changes come), they wait for its build.
    */
   async marks(k: number): Promise<DiffMark[]> {
     const c = this.c;
     if (!c || this.showing !== "diff") return [];
+    // (the text just given (give: a restyle, an edit) is still queued, its
+    // build not even sent: the pages and their glyphs are the last build's,
+    // of another marked-up text. Read then, a new look's marks were the old
+    // look's glyphs placed in the new text (Caret only's carets, none: no
+    // card on them), kept as the new changes' till they came again. The
+    // session's edits sent and built first, its pages laid out, as its
+    // pdf() does)
+    await c.session.flush();
+    if (this.c !== c) return [];
     const d = c.d;
     const gs = await c.session.pageGlyphs(k);
     if (this.c !== c) return [];

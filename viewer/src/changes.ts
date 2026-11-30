@@ -1577,6 +1577,9 @@ export class Changes {
     e.coming = Promise.resolve(marks(k)).then((m) => {
       if (this.pageMarks.get(k) !== e) return;
       this.pageMarks.set(k, { gen, ms: m, asked: false });
+      // (the changes came again while these were made (an edit, a look): asked again at once, as they were
+      // asked ahead, not left to the next press, which found these and fell through)
+      if (gen !== this.marksGen) this.marksAhead();
       this.delRetest();
     }, () => void (this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
     return e;
