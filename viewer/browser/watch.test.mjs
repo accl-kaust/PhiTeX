@@ -1507,7 +1507,7 @@ test("the status says the last build's own time; a build that changed nothing sa
   assert.ok(!/^First/.test(a), `an edit's own status, not the first build's: ${a} ${am}`);
   assert.match(am, /\d+(\.\d+)? m?s/, "with its time");
   // (one keystroke, one time: the build's, said once; its paint after it changed it again ("Built · 54 ms", then "· 82 ms"))
-  await t.js(`(() => { window.__times = []; new MutationObserver(() => window.__times.push($("#stmore").textContent)).observe($("#stmore"), { childList: true, characterData: true, subtree: true }); return 1; })()`);
+  await t.q(`(() => { window.__times = []; new MutationObserver(() => window.__times.push($("#stmore").textContent)).observe($("#stmore"), { childList: true, characterData: true, subtree: true }); return 1; })()`);
   w.write("main.tex", doc(body.replace("A first page.", "A first page, edited again.")));
   await waitBuild(w, 3);
   await sleep(1200);
