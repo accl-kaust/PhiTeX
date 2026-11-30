@@ -9512,12 +9512,15 @@ var Changes = class {
     this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
     this.el.style.left = `${left}px`;
     this.el.style.top = `${top}px`;
-    this.el.style.setProperty("--chg-arrow", `${Math.max(14, Math.min(w - 24, left + w - (r.left + r.width / 2) - 5))}px`);
     const at = this.el.getBoundingClientRect();
     if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
       this.el.style.left = `${2 * left - at.left}px`;
       this.el.style.top = `${2 * top - at.top}px`;
     }
+    const cs = getComputedStyle(this.el), ps = getComputedStyle(this.el, "::before");
+    const half = (parseFloat(ps.width) + parseFloat(ps.borderLeftWidth) + parseFloat(ps.borderRightWidth)) / 2 || 5;
+    const inner = left + (at.width || w) - parseFloat(cs.borderRightWidth || "0");
+    this.el.style.setProperty("--chg-arrow", `${Math.max(14, Math.min((at.width || w) - 24, inner - (r.left + r.width / 2) - half))}px`);
   }
   key(e) {
     if (!this.open || e.defaultPrevented) return;
