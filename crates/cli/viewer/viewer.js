@@ -9473,7 +9473,12 @@ var Changes = class {
     const diff2 = this.mode === "diff" && !!this.ran;
     const blame2 = this.mode === "blame" && this.blameAsked;
     const pages2 = diff2 && this.pages === "diff";
-    if (pages2 !== this.diffShown) this.diffShown = pages2, this.host.diff?.show(pages2);
+    if (pages2 !== this.diffShown) {
+      this.diffShown = pages2;
+      this.host.diff?.show(pages2);
+      this.marksGen++;
+      this.marksAhead();
+    }
     this.blame?.toggle(blame2);
   }
   /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
@@ -9638,6 +9643,7 @@ var Changes = class {
     this.cur = Math.min(this.cur, this.shown().length - 1);
     if (this.delAt && this.items[this.delAt.n - 1]?.was !== shown) this.marksStale();
     this.delRetest();
+    this.marksAhead();
     this.render();
     const p = this.ran;
     if (p && this.host.attribute && this.items.length) {
@@ -10290,7 +10296,7 @@ var Changes = class {
     void this.graph.reload();
   }
   // ---- the diff's marks on its pages: deleted text's card, the right-click menu ----
-  /** Each page's marks, asked once a diff and again when its changes come again (`gen`: the changes they answer; `asked`: an answer coming). */
+  /** Each page's marks, asked once a diff and again when its changes come again (`gen`: the changes they answer, -1 none yet; `asked`: an answer coming, `coming` it). */
   pageMarks = /* @__PURE__ */ new Map();
   marksGen = 0;
   delCard = null;
@@ -10304,8 +10310,40 @@ var Changes = class {
   get delHidden() {
     return this.comparing && (this.look.del === "caret" || this.hide);
   }
+  /**
+   * The marks of every page on the stage asked while the diff is on them:
+   * when its changes come, when its pages are shown, when a page comes. A
+   * right-click must be answered at once (the change's menu, else the
+   * browser's), so they are known before a press can land on a page, never
+   * asked first by the press itself (with the default look, which offers no
+   * card on a move, a page's first right-click found none and fell through).
+   */
+  marksAhead() {
+    if (!this.comparing || !this.diffShown || !this.p.stage) return;
+    for (const s of this.p.stage.querySelectorAll(".slot")) this.pageMarksOf(Number(s.dataset.k));
+  }
+  /** Page `k`'s marks entry, asked of the diff if it does not answer its changes yet (none known meanwhile: the last ones, else none). */
+  pageMarksOf(k) {
+    const marks = this.host.diff?.marks;
+    if (!marks || !Number.isInteger(k) || k < 0) return null;
+    const got = this.pageMarks.get(k);
+    if (got && (got.gen === this.marksGen || got.asked)) return got;
+    const gen = this.marksGen;
+    const e = { gen: got?.gen ?? -1, ms: got?.ms ?? [], asked: true };
+    this.pageMarks.set(k, e);
+    e.coming = Promise.resolve(marks(k)).then((m) => {
+      if (this.pageMarks.get(k) !== e) return;
+      this.pageMarks.set(k, { gen, ms: m, asked: false });
+      this.delRetest();
+    }, () => void (this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
+    return e;
+  }
   /** The pages' events for the diff's marks: a move hit-tests the marks known (once a frame, its page's box read in it: the pages refit, zoom and scroll), a right-click opens the menu. */
   pagesWired(stage) {
+    if (typeof MutationObserver === "function")
+      new MutationObserver((recs) => {
+        if (recs.some((r) => [...r.addedNodes].some((n) => n instanceof Element && n.classList.contains("slot")))) this.marksAhead();
+      }).observe(stage, { childList: true, subtree: true });
     stage.addEventListener("pointermove", (e) => {
       if (!this.delHidden || this.delPinned) return;
       this.delMove = { t: e.target, x: e.clientX, y: e.clientY };
@@ -10346,14 +10384,24 @@ var Changes = class {
     }, { capture: true });
     stage.addEventListener("contextmenu", (e) => {
       if (!this.comparing) return;
+      const menu = (at2) => {
+        const it = this.items[at2.n - 1];
+        const items = [{ label: "Show in the list", act: () => this.showItem(at2.n) }];
+        if (this.host.diff?.source && it) items.push({ label: "Go to source", act: () => this.host.diff?.source?.(at2.n) });
+        this.delOver(null);
+        contextMenu(this.p.win, e.clientX, e.clientY, items, `Change ${at2.n}`);
+      };
       const at = this.markAt(e.target, e.clientX, e.clientY, false);
-      if (!at) return;
-      const it = this.items[at.n - 1];
-      const items = [{ label: "Show in the list", act: () => this.showItem(at.n) }];
-      if (this.host.diff?.source && it) items.push({ label: "Go to source", act: () => this.host.diff?.source?.(at.n) });
+      if (at) return e.preventDefault(), menu(at);
+      const slot = e.target?.closest?.(".slot");
+      const got = slot ? this.pageMarks.get(Number(slot.dataset.k)) : void 0;
+      if (!got?.asked || got.gen >= 0 || !got.coming) return;
       e.preventDefault();
-      this.delOver(null);
-      contextMenu(this.p.win, e.clientX, e.clientY, items, `Change ${at.n}`);
+      const t = e.target, x = e.clientX, y = e.clientY;
+      void got.coming.then(() => {
+        const at2 = this.comparing ? this.markAt(t, x, y, false) : null;
+        if (at2) menu(at2);
+      });
     });
   }
   /** The change under a point of the pages: its deleted part (`del`; with Hide deletions, the change's box), else its box. Its page's marks asked the first time (none yet: null). */
@@ -10362,18 +10410,8 @@ var Changes = class {
     const slot = target?.closest?.(".slot");
     const stage = this.p.stage, size2 = this.p.pageSize?.();
     if (!slot || !stage || !size2 || !this.host.diff?.marks) return null;
-    const k = Number(slot.dataset.k);
-    let got = this.pageMarks.get(k);
-    if (!got || got.gen !== this.marksGen && !got.asked) {
-      const gen = this.marksGen;
-      const e = got = { gen: got?.gen ?? -1, ms: got?.ms ?? [], asked: true };
-      this.pageMarks.set(k, e);
-      void Promise.resolve(this.host.diff.marks(k)).then((m) => {
-        if (this.pageMarks.get(k) !== e) return;
-        this.pageMarks.set(k, { gen, ms: m, asked: false });
-        this.delRetest();
-      }, () => this.pageMarks.get(k) === e && this.pageMarks.delete(k));
-    }
+    const got = this.pageMarksOf(Number(slot.dataset.k));
+    if (!got) return null;
     const ms = got.ms;
     const r = slot.getBoundingClientRect();
     const x = (cx - r.left) / r.width * size2.w, y = (cy - r.top) / r.height * size2.h;
