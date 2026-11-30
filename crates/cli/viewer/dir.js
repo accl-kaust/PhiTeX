@@ -1535,12 +1535,15 @@ header:active { cursor: grabbing; }
 /* before any page: the first page's sheet, the opening playing on it, the step under it */
 .opening { position: absolute; z-index: 3; pointer-events: none; left: 0; top: 0; width: 0; height: 0;
   transition: left .3s ease, top .3s ease, width .3s ease, height .3s ease; }
-.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: inline-size; }
+.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: size;
+  /* (the page-shaped box: the largest of the page's shape (--phx-tall, its height over its width) the sheet in view holds, centred;
+     in CSS, so it follows the sheet as it moves (its dive into the page) with nothing fitted again: .art, and an opening's frame, kit.ts) */
+  --phx-tall: 1.4142; --phx-fw: min(100cqw, calc(100cqh / var(--phx-tall))); --phx-fh: min(100cqh, calc(100cqw * var(--phx-tall))); }
 .opening.in .sheet { background: none; box-shadow: none; }
 .win.dark-pdf .opening .sheet, .win.docked.pdf-dark .opening .sheet { background: ${DARK_PAGE}; }
 .win.dark-pdf .opening.in .sheet, .win.docked.pdf-dark .opening.in .sheet { background: none; }
 .opening .phx-open { position: absolute; inset: 0; width: 100%; height: 100%; }
-.opening .sheet > .art { position: absolute; left: 0; top: 0; width: 100%; height: 100%; container-type: inline-size; }
+.opening .sheet > .art { position: absolute; inset: 0; margin: auto; width: var(--phx-fw); height: var(--phx-fh); container-type: inline-size; }
 .steps { position: absolute; left: 10%; right: 10%; bottom: 13%; text-align: center; color: #5d6778; font: 400 13px/1.4 var(--ph-font);
   font-variant-numeric: tabular-nums; transition: opacity .3s; }
 .steps .what { color: #1b222c; }

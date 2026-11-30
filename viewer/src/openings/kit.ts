@@ -6,10 +6,10 @@
 // zoom. Each layer carries its styles (the panel may be in a shadow root,
 // where the document's are not seen). The layer (its paper, its sweeps, its
 // reveal) is the whole sheet in view; what it draws is laid out in its frame,
-// .phx-f, the page-shaped box in it (the sheet's .art, --phx-ox/--phx-oy from
-// the sheet's edges): with a short band of the page in view (161%) the frame
-// is a narrow column, and a layer of the frame's size alone left the page
-// showing beside it, its sweep cut off at the frame's edges.
+// .phx-f, the page-shaped box in it, where the sheet's .art is (print.ts's
+// --phx-fw/--phx-fh, of the sheet's size): with a short band of the page in
+// view (161%) that box is a narrow column, and a layer of its size alone left
+// the page showing beside it, its sweep cut off at the column's edges.
 
 import type { Opening } from "../opening.ts";
 import { html } from "../html.ts";
@@ -38,8 +38,8 @@ function register() {
 
 /** The layer's own styles, and the reveals' (hole, wipe). */
 const SHARED = `
-.phx-o { position: absolute; inset: calc(-1 * var(--phx-oy, 0px)) calc(-1 * var(--phx-ox, 0px)); overflow: hidden; }
-.phx-f { position: absolute; inset: var(--phx-oy, 0px) var(--phx-ox, 0px); }
+.phx-o { position: absolute; inset: 0; overflow: hidden; container-type: size; }
+.phx-f { position: absolute; inset: 0; margin: auto; width: var(--phx-fw, 100%); height: var(--phx-fh, 100%); container-type: inline-size; }
 .phx-o.hole { --phx-o-x: 50%; --phx-o-y: 50%;
   -webkit-mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%));
           mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%)); }
@@ -63,7 +63,8 @@ export function layer(box: HTMLElement, cls: string, css: string, markup: Docume
   const style = document.createElement("style");
   style.textContent = SHARED + css;
   root.replaceChildren(style, html`<div class="phx-o ${cls}"><div class="phx-f">${markup}</div></div>`);
-  box.append(host);
+  // (on the sheet, not in its page-shaped box (.art, what the opening measures): the layer is the whole sheet, the frame inside it the box)
+  (box.classList.contains("art") ? box.parentElement! : box).append(host);
   return root.lastElementChild as HTMLElement;
 }
 

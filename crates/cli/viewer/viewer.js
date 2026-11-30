@@ -3084,12 +3084,15 @@ header:active { cursor: grabbing; }
 /* before any page: the first page's sheet, the opening playing on it, the step under it */
 .opening { position: absolute; z-index: 3; pointer-events: none; left: 0; top: 0; width: 0; height: 0;
   transition: left .3s ease, top .3s ease, width .3s ease, height .3s ease; }
-.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: inline-size; }
+.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: size;
+  /* (the page-shaped box: the largest of the page's shape (--phx-tall, its height over its width) the sheet in view holds, centred;
+     in CSS, so it follows the sheet as it moves (its dive into the page) with nothing fitted again: .art, and an opening's frame, kit.ts) */
+  --phx-tall: 1.4142; --phx-fw: min(100cqw, calc(100cqh / var(--phx-tall))); --phx-fh: min(100cqh, calc(100cqw * var(--phx-tall))); }
 .opening.in .sheet { background: none; box-shadow: none; }
 .win.dark-pdf .opening .sheet, .win.docked.pdf-dark .opening .sheet { background: ${DARK_PAGE}; }
 .win.dark-pdf .opening.in .sheet, .win.docked.pdf-dark .opening.in .sheet { background: none; }
 .opening .phx-open { position: absolute; inset: 0; width: 100%; height: 100%; }
-.opening .sheet > .art { position: absolute; left: 0; top: 0; width: 100%; height: 100%; container-type: inline-size; }
+.opening .sheet > .art { position: absolute; inset: 0; margin: auto; width: var(--phx-fw); height: var(--phx-fh); container-type: inline-size; }
 .steps { position: absolute; left: 10%; right: 10%; bottom: 13%; text-align: center; color: #5d6778; font: 400 13px/1.4 var(--ph-font);
   font-variant-numeric: tabular-nums; transition: opacity .3s; }
 .steps .what { color: #1b222c; }
@@ -4395,8 +4398,8 @@ function register() {
   }
 }
 var SHARED = `
-.phx-o { position: absolute; inset: calc(-1 * var(--phx-oy, 0px)) calc(-1 * var(--phx-ox, 0px)); overflow: hidden; }
-.phx-f { position: absolute; inset: var(--phx-oy, 0px) var(--phx-ox, 0px); }
+.phx-o { position: absolute; inset: 0; overflow: hidden; container-type: size; }
+.phx-f { position: absolute; inset: 0; margin: auto; width: var(--phx-fw, 100%); height: var(--phx-fh, 100%); container-type: inline-size; }
 .phx-o.hole { --phx-o-x: 50%; --phx-o-y: 50%;
   -webkit-mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%));
           mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%)); }
@@ -4413,7 +4416,7 @@ function layer(box, cls, css, markup) {
   const style = document.createElement("style");
   style.textContent = SHARED + css;
   root.replaceChildren(style, html`<div class="phx-o ${cls}"><div class="phx-f">${markup}</div></div>`);
-  box.append(host2);
+  (box.classList.contains("art") ? box.parentElement : box).append(host2);
   return root.lastElementChild;
 }
 var gone = (el) => (el.getRootNode().host ?? el).remove();
@@ -12001,13 +12004,7 @@ var Panel = class {
       const x0 = Math.max(x, view.x), y0 = Math.max(y, view.y), x1 = Math.min(x + w2, view.x + view.w), y1 = Math.min(y + h2, view.y + view.h);
       const sw = Math.max(1, x1 - x0), sh = Math.max(1, y1 - y0);
       Object.assign(el.style, { left: `${x0}px`, top: `${y0}px`, width: `${sw}px`, height: `${sh}px` });
-      const art3 = el.querySelector(".sheet > .art");
-      if (art3) {
-        const tall = h2 / Math.max(1, w2), aw = Math.min(sw, sh / tall), ah = aw * tall;
-        Object.assign(art3.style, { left: `${(sw - aw) / 2}px`, top: `${(sh - ah) / 2}px`, width: `${aw}px`, height: `${ah}px` });
-        art3.style.setProperty("--phx-ox", `${(sw - aw) / 2}px`);
-        art3.style.setProperty("--phx-oy", `${(sh - ah) / 2}px`);
-      }
+      el.querySelector(".sheet")?.style.setProperty("--phx-tall", String(h2 / Math.max(1, w2)));
     };
     const slot = this.$("#viewer").querySelector(".slot");
     if (slot && slot.offsetWidth > 40) {

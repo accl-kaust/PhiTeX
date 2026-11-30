@@ -2089,14 +2089,8 @@ export class Panel {
       Object.assign(el.style, { left: `${x0}px`, top: `${y0}px`, width: `${sw}px`, height: `${sh}px` });
       // (the openings drawn for a page's shape: in the largest page-shaped box the part in view holds,
       // centred; a page wider than its part in view (Page width, a tall page) cut them off at the bottom)
-      const art = el.querySelector<HTMLElement>(".sheet > .art");
-      if (art) {
-        const tall = h / Math.max(1, w), aw = Math.min(sw, sh / tall), ah = aw * tall;
-        Object.assign(art.style, { left: `${(sw - aw) / 2}px`, top: `${(sh - ah) / 2}px`, width: `${aw}px`, height: `${ah}px` });
-        // (the opening's layer the whole sheet in view, its drawing in this box: kit.ts's frame)
-        art.style.setProperty("--phx-ox", `${(sw - aw) / 2}px`);
-        art.style.setProperty("--phx-oy", `${(sh - ah) / 2}px`);
-      }
+      // (the box itself is CSS's (print.ts, --phx-fw/--phx-fh), of the sheet's size: it follows the sheet as it moves)
+      el.querySelector<HTMLElement>(".sheet")?.style.setProperty("--phx-tall", String(h / Math.max(1, w)));
     };
     // (page 1 laid out already (its size told before its drawing): its own box, where enough of it is in view;
     // a Rebuild's over pages read further down has it out of view: then where it would be at the top)
