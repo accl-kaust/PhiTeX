@@ -54,3 +54,58 @@ test("a problem in the markup's own definitions has no line of the user's; anoth
   const other = { ...at(2, 1), file: "refs.bib" };
   assert.deepEqual(diffDiagnostics([other], d, "main.tex", texts), [other]);
 });
+
+// (a compare stopped, or another asked, while its version is still being fetched)
+import { Compare, type CompareHost } from "../src/compare.ts";
+import type { PreviewSession } from "../src/session.ts";
+
+/** A compare whose versions come when the test says, counting its sessions made (connect). */
+function racing() {
+  const waiting: ((f: Record<string, string>) => void)[] = [];
+  const made = { connects: 0, diffs: 0 };
+  const editor = { main: "main.tex", texts: () => ({ "main.tex": user }), resync: async () => {} } as unknown as PreviewSession;
+  const h: CompareHost<number> = {
+    session: () => editor,
+    core: { request: async () => (made.diffs++, { ok: true, json: { ...d, changes: [] } }) } as unknown as CompareHost<number>["core"],
+    onChanges: () => {},
+    files: () => new Promise((ok) => waiting.push(ok)),
+    connect: async () => (made.connects++, { request: async () => ({ ok: false }), close: () => {} }) as never,
+    sink: () => ({}) as never,
+    goto: () => {},
+    save: () => {},
+    msg: () => {},
+    options: {},
+  };
+  return { c: new Compare<number>(h), waiting, made, editor };
+}
+const settle = () => new Promise((ok) => setTimeout(ok, 0));
+
+test("a compare stopped while its version is fetched makes nothing when it comes: the editor's pages stay shown", async () => {
+  const { c, waiting, made, editor } = racing();
+  c.show(true);
+  const got = c.start(1, null, { colors: "blue", ins: "wavy", del: "strike", fig: "side" }, false, () => {}, () => {});
+  await settle();
+  c.stop();
+  waiting[0]({ "main.tex": user });
+  assert.deepEqual(await got, []);
+  assert.equal(made.diffs, 0);
+  assert.equal(made.connects, 0);
+  assert.equal(c.showing, "current");
+  assert.equal(c.shown(), editor);
+  // (no diff wanted after a stop: the editor's pages gated on)
+  assert.equal(c.editorShown(), true);
+});
+
+test("a compare another start took over makes no session of its own when its version comes", async () => {
+  const { c, waiting, made } = racing();
+  c.show(true);
+  const look = { colors: "blue", ins: "wavy", del: "strike", fig: "side" } as const;
+  const first = c.start(1, null, look, false, () => {}, () => {});
+  await settle();
+  void c.start(2, null, look, false, () => {}, () => {});
+  await settle();
+  waiting[0]({ "main.tex": user });
+  assert.deepEqual(await first, []);
+  assert.equal(made.diffs, 0);
+  assert.equal(made.connects, 0);
+});

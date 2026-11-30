@@ -149,6 +149,16 @@ export class Compare<V> {
   /** Whether the diff's pages are wanted in view (Changes' Diff on): a diff typeset meanwhile shows only if so. */
   private want = false;
   private unopened: (() => void) | null = null;
+  /**
+   * The start that counts: each start takes the next, a stop too. A start
+   * whose turn has gone (stopped, or another asked) ends at its next step,
+   * nothing of it kept: before, a compare stopped while its version was
+   * still being fetched made its session all the same when the fetch came,
+   * the diff's pages shown again (the diff still wanted) with nothing
+   * compared, and the editor's pages, gated, never came back, its edits
+   * typeset but not shown.
+   */
+  private turn = 0;
   /** The compare's session, its transport, the versions, the diff, and the name the marked-up text has there (the editor's main file's). */
   private c: { session: PreviewSession; transport: CoreTransport & { close(): void }; base: Record<string, string>; neu: Record<string, string> | null; d: DiffOut; file: string } | undefined;
   private h: CompareHost<V>;
@@ -210,13 +220,18 @@ export class Compare<V> {
 
   /** Version `from` diffed against `to` (null: the editor's text), in `look`: its changes; `count` as edits change them. */
   async start(from: V, to: V | null, look: ChangesDiffLook, hide: boolean, say: (busy: string, done?: number, total?: number) => void, count: (c: DiffChange[]) => void): Promise<DiffChange[]> {
+    const turn = ++this.turn;
+    const gone = () => turn !== this.turn;
     this.counted = count;
     this.look = look;
     this.hide = hide;
     const old = await this.h.files(from, say);
+    if (gone()) return [];
     const neu = to === null ? null : await this.h.files(to, say);
+    if (gone()) return [];
     say("Comparing…");
     const d = await this.diffOf(old, neu);
+    if (gone()) return [];
     // (the session kept from the last compare, its marked-up text synced: no new transport, no new start)
     if (this.c) {
       this.c.base = old;
@@ -228,6 +243,7 @@ export class Compare<V> {
       return d.changes;
     }
     const t = await this.h.connect();
+    if (gone()) return (t.close(), []);
     // (a jump to source from the diff's pages, a double-click or a
     // selection, is at the marked-up text: taken to the user's file
     // through the diff's map, before the host's gate drops it)
@@ -260,12 +276,15 @@ export class Compare<V> {
     if (this.want) mapped.opening?.();
     say("Typesetting the diff…");
     await s.start();
-    // (remote mode joins, as the editor's does: its files then given, its main set, which opens it)
+    // (stopped meanwhile: its transport closed, nothing more asked of it (a main set would open the document again))
+    if (this.c?.session !== s) return [];
+    // (remote mode joins, as the editor's does: its files then given, its main set, which opens it;
+    // the text the last diff made, a later start's or an edit's synced meanwhile)
     if (remote) {
-      s.refresh({ ...editor, [file]: d.tex });
+      s.refresh({ ...editor, [file]: this.c.d.tex });
       await s.setMain(file);
     }
-    return d.changes;
+    return gone() ? [] : d.changes;
   }
 
   /** [from, to) of the marked-up text (UTF-16): the editor at its source in the user's file. */
@@ -395,6 +414,9 @@ export class Compare<V> {
   }
 
   stop(): void {
+    // (a start on its way ends where it is; the diff's pages no longer wanted, till a start shows them again)
+    this.turn++;
+    this.want = false;
     this.c?.transport.close();
     this.c = undefined;
     this.unopened = null;
