@@ -13868,6 +13868,7 @@ var Panel = class {
   times = { edits: [] };
   /** A build's time: the first (cold) one's, or an edit's: drawn as bars beside each other in the timing popover. */
   buildTime(ms, first, changed) {
+    ms = Number(ms.toFixed(2));
     if (first) this.times = { first: ms, edits: [] };
     else this.times.edits.push(ms);
     const now = performance.now();

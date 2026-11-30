@@ -4220,6 +4220,9 @@ export class Panel {
 
   /** A build's time: the first (cold) one's, or an edit's: drawn as bars beside each other in the timing popover. */
   buildTime(ms: number, first: boolean, changed?: number): void {
+    // (to the hundredth, as the timings' Build row has it (the session's latency text): rounded from there, the
+    // status and that row say the same number (52.499968 ms: the status 52, the row's "52.50" 53))
+    ms = Number(ms.toFixed(2));
     if (first) this.times = { first: ms, edits: [] };
     else this.times.edits.push(ms);
     const now = performance.now();
