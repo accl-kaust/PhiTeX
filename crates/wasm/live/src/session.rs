@@ -292,11 +292,16 @@ pub(crate) fn open(req: &[u8]) -> i32 {
     };
     let shell = req["shell"].as_bool().unwrap_or(false);
     // (the persisted graph: the host keeps it, `ph_graph_give` before the
-    // open, `ph_graph` once told it is saved; off unless the host says)
-    let graph = req["graph"].as_bool().unwrap_or(false);
+    // open, `ph_graph` once told it is saved; off unless the host says.
+    // "load": the graph given loaded, none saved: a document built from
+    // another's graph, whose own graph the host does not keep (Compare's
+    // marked-up document, on the editor's worker: each save, tens of MB
+    // made and dropped, took that worker from the editor's edits)
+    let graph = req["graph"].as_bool().unwrap_or(false) || req["graph"] == "load";
+    let saves = graph && req["graph"] != "load";
     tell_panics();
     close();
-    let generation = new_open(graph);
+    let generation = new_open(graph, saves);
     spawn_workers();
     // (the main file is the project's too: what the editor's edits apply
     // to before it has a buffer, and a double-click's source)
@@ -673,16 +678,20 @@ impl Idle {
 
 /// The opens so far; the graph saved for the last one, until the host
 /// takes it (`ph_graph`), with the open it is of.
-static GRAPHS: Mutex<(u64, Option<Vec<u8>>, bool)> = Mutex::new((0, None, false));
+/// Whether the open's graph is loaded (and what became of it told), and
+/// whether its builds' graphs are saved.
+static GRAPHS: Mutex<(u64, Option<Vec<u8>>, bool, bool)> = Mutex::new((0, None, false, false));
 
-/// A document opens (`graph`: its graph kept): its number. Whatever an
-/// earlier one saved and the host did not take is dropped, and graphs
-/// are given to the host from now on only if `graph`.
-fn new_open(graph: bool) -> u64 {
+/// A document opens (`graph`: a graph given is loaded; `saves`: its
+/// builds' graphs saved): its number. Whatever an earlier one saved and
+/// the host did not take is dropped, and graphs are given to the host
+/// from now on only if `saves`.
+fn new_open(graph: bool, saves: bool) -> u64 {
     let mut g = lock(&GRAPHS);
     g.0 += 1;
     g.1 = None;
     g.2 = graph;
+    g.3 = saves;
     if !graph {
         kept().give_graph(None);
     }
@@ -790,7 +799,7 @@ fn save_slice(
     idle.last_bytes = bytes.len();
     let n = bytes.len();
     let mut g = lock(&GRAPHS);
-    if g.0 != idle.generation || !g.2 {
+    if g.0 != idle.generation || !g.3 {
         return false;
     }
     g.1 = Some(bytes);
@@ -842,8 +851,13 @@ fn step(doc: &mut Document, output: &Output, idle: &mut Idle) {
     }
     // (the graph's news first, then the build's: a host that has what it
     // waits for at the build's event knows by then whether it was loaded)
-    if built && lock(&GRAPHS).2 {
-        idle.due = true;
+    let (loads, saves) = {
+        let g = lock(&GRAPHS);
+        (g.2, g.3)
+    };
+    if built && loads {
+        // (a save due only where the host keeps this document's graphs)
+        idle.due = saves;
         let notes = doc.session().graph_notes();
         let dropped = kept().graph_dropped();
         if !notes.is_empty() || dropped {
