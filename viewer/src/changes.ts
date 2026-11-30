@@ -643,8 +643,13 @@ export class Changes {
     this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
     this.el.style.left = `${left}px`;
     this.el.style.top = `${top}px`;
-    // (a fixed box is placed in its containing block, which a host's transform makes its pane: moved by where it landed)
-    const at = this.el.getBoundingClientRect();
+    // (a fixed box is placed in its containing block, which a host's transform makes its pane: moved by where it landed.
+    // Where it landed as laid out, not as drawn: opening, it grows from scale(.97) (from its transform-origin), and
+    // its drawn box, 3% small, read as moved (nudged a few px each time it opened) and gave the pointer a box 12 px
+    // narrow. Its size is offsetWidth's; its place, the drawn one less the scale's shift about the origin)
+    const r0 = this.el.getBoundingClientRect(), W = this.el.offsetWidth, H = this.el.offsetHeight;
+    const sc = W ? r0.width / W : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
+    const at = { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W };
     if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
       this.el.style.left = `${2 * left - at.left}px`;
       this.el.style.top = `${2 * top - at.top}px`;

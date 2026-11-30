@@ -9512,7 +9512,9 @@ var Changes = class {
     this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
     this.el.style.left = `${left}px`;
     this.el.style.top = `${top}px`;
-    const at = this.el.getBoundingClientRect();
+    const r0 = this.el.getBoundingClientRect(), W2 = this.el.offsetWidth, H2 = this.el.offsetHeight;
+    const sc = W2 ? r0.width / W2 : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
+    const at = { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W2 };
     if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
       this.el.style.left = `${2 * left - at.left}px`;
       this.el.style.top = `${2 * top - at.top}px`;
