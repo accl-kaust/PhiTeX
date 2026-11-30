@@ -13894,7 +13894,9 @@ var Panel = class {
       if (b.changed === 0) return { label: "Up to date", ms: b.ms, first: false, still: true };
       return { label: "Built", ms: b.ms, first: false };
     }
-    if (s) return { label: s.first ? "First page" : b?.rebuilt ? "Rebuilt" : "Built", ms: s.ms, first: !!s.first };
+    if (s?.first) return { label: "First page", ms: s.ms, first: true };
+    if (b && !b.joined) return { label: b.rebuilt ? "Rebuilt" : "Built", ms: b.ms, first: false };
+    if (s) return { label: "Built", ms: s.ms, first: false };
     return void 0;
   }
   /**

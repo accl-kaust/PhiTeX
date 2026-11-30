@@ -4247,14 +4247,18 @@ export class Panel {
     const s = this.speed, b = this.built;
     if (b && (!s || b.at > s.at)) {
       if (b.first || b.joined) return { label: b.first ? "First build" : "Last build", ms: b.ms, first: b.first };
-      // (said only when the core counted no page changed; one that changed pages is said by its paint, on its way)
       if (b.rebuilt) return { label: "Rebuilt", ms: b.ms, first: false };
       if (b.changed === 0) return { label: "Up to date", ms: b.ms, first: false, still: true };
       // (a build newer than the last paint is the one said, its own time: the paint before it
       // was another's ("First page · 38 s" after a 231 ms edit whose page was not repainted))
       return { label: "Built", ms: b.ms, first: false };
     }
-    if (s) return { label: s.first ? "First page" : b?.rebuilt ? "Rebuilt" : "Built", ms: s.ms, first: !!s.first };
+    // (painted since: the first paint says the wait to the first page; any other, its build's own time, said
+    // when the build came: one keystroke, one time (its paint said keystroke to page after it, a second number
+    // a moment later). Keystroke to page is the timings' headline)
+    if (s?.first) return { label: "First page", ms: s.ms, first: true };
+    if (b && !b.joined) return { label: b.rebuilt ? "Rebuilt" : "Built", ms: b.ms, first: false };
+    if (s) return { label: "Built", ms: s.ms, first: false };
     return undefined;
   }
 
