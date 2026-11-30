@@ -15537,13 +15537,21 @@ var PreviewSession = class {
   onFetching(e) {
     this.tr("package: core fetches", e);
     this.pkg.source = this.source.label;
-    const prev = this.inBuild.at(-1);
-    if (prev) this.pkg.loading = this.pkg.loading.filter((n) => n !== prev);
-    if (prev) this.pkg.done = [...this.pkg.done ?? [], prev];
-    this.inBuild.push(e.pack);
-    this.pkg.loading = [...this.pkg.loading, e.pack];
+    const done = e.done ?? 0, total = e.total ?? 0;
+    const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
+    this.fetchSeen = { done, total };
+    if (arrived) {
+      this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
+      this.inBuild = this.inBuild.filter((n) => n !== e.pack);
+      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...this.pkg.done ?? [], e.pack];
+    } else if (!this.pkg.loading.includes(e.pack)) {
+      this.inBuild.push(e.pack);
+      this.pkg.loading = [...this.pkg.loading, e.pack];
+    }
     this.tellPackages();
   }
+  /** The last fetch record's packs done and asked in its build (a new build counts from none). */
+  fetchSeen = { done: 0, total: 0 };
   /**
    * A pack the host fetches for the core (a core that fetches its own: the
    * panel had said "0 package files" all through a cold build's downloads):
@@ -16719,7 +16727,7 @@ var PreviewSession = class {
         this.chain = this.chain.then(() => this.layout());
         return;
       case "progress":
-        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack });
+        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack, done: e.done, total: e.total });
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
           this.pkg.done = [...this.pkg.done ?? [], ...this.pkg.loading];
           this.pkg.loading = [];

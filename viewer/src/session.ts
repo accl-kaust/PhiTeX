@@ -404,17 +404,30 @@ export class PreviewSession {
    * progress says (`phase: "fetching"`): the view says which. (A pack it
    * could not get is the build's trouble, said by the host, not here.)
    */
-  private onFetching(e: { pack: string; name: string }): void {
+  private onFetching(e: { pack: string; name: string; done?: number; total?: number }): void {
     this.tr("package: core fetches", e);
     this.pkg.source = this.source.label;
-    // (one at a time, in order: the one before it has arrived)
-    const prev = this.inBuild.at(-1);
-    if (prev) this.pkg.loading = this.pkg.loading.filter((n) => n !== prev);
-    if (prev) this.pkg.done = [...(this.pkg.done ?? []), prev];
-    this.inBuild.push(e.pack);
-    this.pkg.loading = [...this.pkg.loading, e.pack];
+    // (the core tells each pack twice, its ask and its arrival (crates/editor/live/src/progress.rs,
+    // Meter::fetch; one it could not get arrives too), with the build's packs done and asked so
+    // far: an ask counts one more asked, an arrival one more done. Each record had been taken
+    // for an ask, the one before it for arrived: a build's last pack, its arrival read as one more
+    // ask, stayed loading after the build was in, "Fetching packages… · 1 fetched" for ever (a
+    // \ref undefined, its bold ?? the first use of cmbx10.pfb))
+    const done = e.done ?? 0, total = e.total ?? 0;
+    const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
+    this.fetchSeen = { done, total };
+    if (arrived) {
+      this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
+      this.inBuild = this.inBuild.filter((n) => n !== e.pack);
+      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...(this.pkg.done ?? []), e.pack];
+    } else if (!this.pkg.loading.includes(e.pack)) {
+      this.inBuild.push(e.pack);
+      this.pkg.loading = [...this.pkg.loading, e.pack];
+    }
     this.tellPackages();
   }
+  /** The last fetch record's packs done and asked in its build (a new build counts from none). */
+  private fetchSeen = { done: 0, total: 0 };
 
   /**
    * A pack the host fetches for the core (a core that fetches its own: the
@@ -1806,7 +1819,7 @@ export class PreviewSession {
         // The loading card lists the file asked for ("amsmath.sty", as $/progress's
         // "Fetching amsmath.sty (12 of 40)" says it), so it goes as `pack`, the card's item;
         // the pack's id goes as `name`, which a failure's text names: swapped on purpose)
-        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack });
+        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack, done: e.done, total: e.total });
         // (typesetting before a page is in: what was fetched is in, the loading card at its last step)
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
           this.pkg.done = [...(this.pkg.done ?? []), ...this.pkg.loading];

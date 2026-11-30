@@ -387,6 +387,51 @@ test("the watch's busy is its building events', not a late progress record's", a
   assert.equal(now(), false);
 });
 
+// The core tells each pack it fetches twice, asked and arrived, with the
+// build's packs done and asked so far (progress.rs, Meter::fetch). The
+// arrival was read as one more ask: a build's last pack stayed loading after
+// the build was in, the status "Fetching packages… · 1 fetched" for ever (a
+// \ref undefined, its bold ?? the first use of cmbx10.pfb).
+test("the watch's fetches: each pack's ask, then its arrival, none left loading", async () => {
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: () => undefined, onChanges: () => undefined };
+  let emit!: (e: unknown) => void;
+  const core = {
+    request: async (r: { op: string }) => (r.op === "pages" ? { ok: true, json: { pages: ["p0"], inexact: [] } } : { ok: false }),
+    onEvent: (cb: (e: unknown) => void) => (emit = cb),
+  };
+  const told: { loading: string[]; done?: string[] }[] = [];
+  const sink = new Proxy({ packages: (p: { loading: string[]; done?: string[] }) => told.push(p) }, { get: (t, p) => (t as Record<string | symbol, unknown>)[p] ?? (() => undefined) });
+  const s = new PreviewSession(host, core as never, sink as never, { schedule: () => undefined, remote: { source: () => undefined } });
+  const w = s as unknown as { opened: boolean; hashes: string[]; chain: Promise<unknown> };
+  w.opened = true;
+  w.hashes = ["p0"];
+  const fetch = (name: string, pack: string, done: number, total: number) => emit({ event: "progress", phase: "fetching", pass: 1, pages: 0, name, pack, done, total });
+  // (build 5 of the watch test, as the watch sent it)
+  emit({ event: "building", on: true });
+  fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 0, 1);
+  assert.deepEqual(told.at(-1)!.loading, ["cmbx10.pfb"]);
+  fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 1, 1);
+  assert.deepEqual(told.at(-1)!.loading, []);
+  assert.deepEqual(told.at(-1)!.done, ["cmbx10.pfb"]);
+  emit({ event: "settled", since_ms: null, ms: 10 });
+  emit({ event: "building", on: false });
+  // (the next build counts from none; two asked at once, arriving out of order)
+  fetch("a.sty", "a-1", 0, 1);
+  fetch("b.sty", "b-1", 0, 2);
+  assert.deepEqual(told.at(-1)!.loading, ["a.sty", "b.sty"]);
+  fetch("b.sty", "b-1", 1, 2);
+  assert.deepEqual(told.at(-1)!.loading, ["a.sty"]);
+  fetch("a.sty", "a-1", 2, 2);
+  assert.deepEqual(told.at(-1)!.loading, []);
+  assert.deepEqual(told.at(-1)!.done, ["cmbx10.pfb", "b.sty", "a.sty"]);
+  // (a build after one of a single pack: its ask, done back to none, is an ask)
+  fetch("c.sty", "c-1", 0, 1);
+  assert.deepEqual(told.at(-1)!.loading, ["c.sty"]);
+  fetch("c.sty", "c-1", 1, 1);
+  assert.deepEqual(told.at(-1)!.loading, []);
+  await w.chain;
+});
+
 test("a clean rebuild opens the project's files as they are: one removed or renamed is not opened again", async () => {
   const project: Record<string, string> = { "main.tex": "\\input part\n\\bye\n", "part.tex": "part\n", "old.tex": "old\n" };
   const host: EditorHost = { loadProject: async () => ({ ...project }), onOpen: () => {}, onChanges: () => {} };
