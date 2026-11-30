@@ -195,7 +195,7 @@ export function badapple(box: HTMLElement, dark: boolean): Opening {
   const stop = loop(() => {
     const now = performance.now();
     // (the canvas the sheet's size, in device pixels: set when the sheet's size changes, never while it moves)
-    const bw = Math.round(el.clientWidth * dpr), bh = Math.round(el.clientHeight * dpr);
+    const bw = Math.round(cv.clientWidth * dpr), bh = Math.round(cv.clientHeight * dpr);
     if (!morph && (cv.width !== bw || cv.height !== bh)) (cv.width = bw), (cv.height = bh), (drawn = -1);
     if (!paths) return;
     if (!morph) {

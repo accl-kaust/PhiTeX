@@ -2093,6 +2093,9 @@ export class Panel {
       if (art) {
         const tall = h / Math.max(1, w), aw = Math.min(sw, sh / tall), ah = aw * tall;
         Object.assign(art.style, { left: `${(sw - aw) / 2}px`, top: `${(sh - ah) / 2}px`, width: `${aw}px`, height: `${ah}px` });
+        // (the opening's layer the whole sheet in view, its drawing in this box: kit.ts's frame)
+        art.style.setProperty("--phx-ox", `${(sw - aw) / 2}px`);
+        art.style.setProperty("--phx-oy", `${(sh - ah) / 2}px`);
       }
     };
     // (page 1 laid out already (its size told before its drawing): its own box, where enough of it is in view;

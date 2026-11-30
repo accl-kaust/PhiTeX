@@ -4,7 +4,12 @@
 // so an exit reveals it: the layer goes, the page is there. Sizes are in the
 // sheet's width (cqw: the sheet is a container), so it looks the same at any
 // zoom. Each layer carries its styles (the panel may be in a shadow root,
-// where the document's are not seen).
+// where the document's are not seen). The layer (its paper, its sweeps, its
+// reveal) is the whole sheet in view; what it draws is laid out in its frame,
+// .phx-f, the page-shaped box in it (the sheet's .art, --phx-ox/--phx-oy from
+// the sheet's edges): with a short band of the page in view (161%) the frame
+// is a narrow column, and a layer of the frame's size alone left the page
+// showing beside it, its sweep cut off at the frame's edges.
 
 import type { Opening } from "../opening.ts";
 import { html } from "../html.ts";
@@ -33,7 +38,8 @@ function register() {
 
 /** The layer's own styles, and the reveals' (hole, wipe). */
 const SHARED = `
-.phx-o { position: absolute; inset: 0; overflow: hidden; }
+.phx-o { position: absolute; inset: calc(-1 * var(--phx-oy, 0px)) calc(-1 * var(--phx-ox, 0px)); overflow: hidden; }
+.phx-f { position: absolute; inset: var(--phx-oy, 0px) var(--phx-ox, 0px); }
 .phx-o.hole { --phx-o-x: 50%; --phx-o-y: 50%;
   -webkit-mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%));
           mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%)); }
@@ -56,7 +62,7 @@ export function layer(box: HTMLElement, cls: string, css: string, markup: Docume
   const root = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = SHARED + css;
-  root.replaceChildren(style, html`<div class="phx-o ${cls}">${markup}</div>`);
+  root.replaceChildren(style, html`<div class="phx-o ${cls}"><div class="phx-f">${markup}</div></div>`);
   box.append(host);
   return root.lastElementChild as HTMLElement;
 }
@@ -64,10 +70,11 @@ export function layer(box: HTMLElement, cls: string, css: string, markup: Docume
 /** The layer and its shadow root's host gone from the sheet. */
 export const gone = (el: HTMLElement) => ((el.getRootNode() as ShadowRoot).host ?? el).remove();
 
-/** A hole opening in the layer from (x, y) (percent of the sheet) over `ms`: the page shows through it. */
+/** A hole opening in the layer from (x, y) (percent of its frame, the page-shaped box) over `ms`: the page shows through it. */
 export function hole(el: HTMLElement, x = 50, y = 50, ms = 600) {
-  el.style.setProperty("--phx-o-x", `${x}%`);
-  el.style.setProperty("--phx-o-y", `${y}%`);
+  const o = el.getBoundingClientRect(), f = el.querySelector(":scope > .phx-f")!.getBoundingClientRect();
+  el.style.setProperty("--phx-o-x", `${f.left - o.left + (x / 100) * f.width}px`);
+  el.style.setProperty("--phx-o-y", `${f.top - o.top + (y / 100) * f.height}px`);
   el.style.setProperty("--phx-o-t", `${ms}ms`);
   el.classList.add("hole");
   void el.offsetWidth;

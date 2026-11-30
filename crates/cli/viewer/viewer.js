@@ -4395,7 +4395,8 @@ function register() {
   }
 }
 var SHARED = `
-.phx-o { position: absolute; inset: 0; overflow: hidden; }
+.phx-o { position: absolute; inset: calc(-1 * var(--phx-oy, 0px)) calc(-1 * var(--phx-ox, 0px)); overflow: hidden; }
+.phx-f { position: absolute; inset: var(--phx-oy, 0px) var(--phx-ox, 0px); }
 .phx-o.hole { --phx-o-x: 50%; --phx-o-y: 50%;
   -webkit-mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%));
           mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%)); }
@@ -4411,14 +4412,15 @@ function layer(box, cls, css, markup) {
   const root = host2.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = SHARED + css;
-  root.replaceChildren(style, html`<div class="phx-o ${cls}">${markup}</div>`);
+  root.replaceChildren(style, html`<div class="phx-o ${cls}"><div class="phx-f">${markup}</div></div>`);
   box.append(host2);
   return root.lastElementChild;
 }
 var gone = (el) => (el.getRootNode().host ?? el).remove();
 function hole(el, x = 50, y = 50, ms = 600) {
-  el.style.setProperty("--phx-o-x", `${x}%`);
-  el.style.setProperty("--phx-o-y", `${y}%`);
+  const o = el.getBoundingClientRect(), f = el.querySelector(":scope > .phx-f").getBoundingClientRect();
+  el.style.setProperty("--phx-o-x", `${f.left - o.left + x / 100 * f.width}px`);
+  el.style.setProperty("--phx-o-y", `${f.top - o.top + y / 100 * f.height}px`);
   el.style.setProperty("--phx-o-t", `${ms}ms`);
   el.classList.add("hole");
   void el.offsetWidth;
@@ -5736,7 +5738,7 @@ function badapple(box, dark) {
   };
   const stop = loop(() => {
     const now = performance.now();
-    const bw = Math.round(el.clientWidth * dpr), bh = Math.round(el.clientHeight * dpr);
+    const bw = Math.round(cv.clientWidth * dpr), bh = Math.round(cv.clientHeight * dpr);
     if (!morph && (cv.width !== bw || cv.height !== bh)) cv.width = bw, cv.height = bh, drawn = -1;
     if (!paths) return;
     if (!morph) {
@@ -11999,6 +12001,8 @@ var Panel = class {
       if (art3) {
         const tall = h2 / Math.max(1, w2), aw = Math.min(sw, sh / tall), ah = aw * tall;
         Object.assign(art3.style, { left: `${(sw - aw) / 2}px`, top: `${(sh - ah) / 2}px`, width: `${aw}px`, height: `${ah}px` });
+        art3.style.setProperty("--phx-ox", `${(sw - aw) / 2}px`);
+        art3.style.setProperty("--phx-oy", `${(sh - ah) / 2}px`);
       }
     };
     const slot = this.$("#viewer").querySelector(".slot");
