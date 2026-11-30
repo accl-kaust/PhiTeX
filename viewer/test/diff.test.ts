@@ -2,7 +2,7 @@
 // back to the user's files, and the editor's cursor onto the diff.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { diffPlace, diffSource, type DiffOut } from "../src/diff.ts";
+import { diffFlatAt, diffPlace, diffSource, diffSplitAt, diffTexts, type DiffOut } from "../src/diff.ts";
 
 // (new main.tex "Hello brave world.\n" and ch.tex "Chapter text.\n"; the
 // diff's text "<head>Hello \DIFadd{brave }world.\n" then ch.tex's text)
@@ -45,4 +45,37 @@ test("the editor's cursor is placed on the diff", () => {
   // (in the added word: its change's markup)
   assert.equal(diffPlace(d, "main.tex", 8), at("\\DIFadd"));
   assert.equal(diffPlace(d, "other.tex", 0), null);
+});
+
+// (the same diff split back into its files, as a build of it reads them:
+// main.tex "<head>Hello \DIFadd{brave }world.\n\input{ch}\n", ch.tex
+// "Chapter text.\n"; each file's runs that are the flat text's)
+const mainSplit = head + "Hello \\DIFadd{brave }world.\n\\input{ch}\n";
+const split: DiffOut = {
+  ...d,
+  split: {
+    texts: [mainSplit, "Chapter text.\n"],
+    runs: [[[0, at("Chapter"), 0]], [[0, 14, at("Chapter")]]],
+  },
+};
+
+test("the texts a build of the diff reads: each file's marked-up text, else the flat text as the main file", () => {
+  assert.deepEqual(diffTexts(split, "main.tex"), { "main.tex": mainSplit, "ch.tex": "Chapter text.\n" });
+  assert.deepEqual(diffTexts(d, "main.tex"), { "main.tex": tex });
+});
+
+test("a place of a file the build read is its place in the flat text, and back", () => {
+  // (in the main file, before its \input; in ch.tex, at its own offsets)
+  assert.equal(diffFlatAt(split, "main.tex", "main.tex", head.length + 2), head.length + 2);
+  assert.equal(diffFlatAt(split, "main.tex", "ch.tex", 8), at("text"));
+  assert.equal(diffFlatAt(split, "main.tex", "./ch.tex", 8), at("text"));
+  // (the \input command: no place in the flat text)
+  assert.equal(diffFlatAt(split, "main.tex", "main.tex", mainSplit.indexOf("\\input") + 1), null);
+  // (a file the diff did not read)
+  assert.equal(diffFlatAt(split, "main.tex", "refs.bib", 0), null);
+  assert.deepEqual(diffSplitAt(split, "main.tex", at("text")), { file: "ch.tex", at: 8 });
+  assert.deepEqual(diffSplitAt(split, "main.tex", at("world")), { file: "main.tex", at: at("world") });
+  // (not split: the main file is the flat text)
+  assert.equal(diffFlatAt(d, "main.tex", "main.tex", 5), 5);
+  assert.deepEqual(diffSplitAt(d, "main.tex", 5), { file: "main.tex", at: 5 });
 });

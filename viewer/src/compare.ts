@@ -5,15 +5,17 @@
 // warm, on the transport the host gives (Overleaf's: another document of the
 // editor's own core, its format and packs there already); one panel shows
 // either (gated sinks). The marked-up document is opened as the editor's
-// main file, the same job: a core that keeps the editor's persisted graph
-// starts the diff's build from the editor's build, an edit of it, as
+// main file, the same job, each file the diff read given its own marked-up
+// text (diff.ts's diffTexts, latexdiff's output split back into the files):
+// a core that keeps the editor's persisted graph starts the diff's build
+// from the editor's build, an edit of the paragraphs the markup changed, as
 // `phitex watch`'s Compare forks the document's session.
 // Against the editor's text, each edit is diffed again, 400 ms after the
 // last, and goes in as an edit of the marked-up document. Where versions
 // come from (Overleaf's history, history.ts; a git revision) and how a file
 // is saved are the host's (CompareHost); the popover is changes.ts's.
 
-import { diffPlace, diffSource, type DiffChange, type DiffMarkup, type DiffOut, type DiffSubtype } from "./diff.ts";
+import { diffFlatAt, diffPlace, diffSource, diffSplitAt, diffTexts, type DiffChange, type DiffMarkup, type DiffOut, type DiffSubtype } from "./diff.ts";
 import { DIFF_COLORS, type ChangesDiffLook, type ChangesRunner, type DiffMark } from "./changes.ts";
 import { byteOffset, charOffset } from "./edits.ts";
 import { PreviewSession, type CoreTransport, type EditorHost, type Options, type PreviewSink, type Status } from "./session.ts";
@@ -39,19 +41,20 @@ export function gate(sink: PreviewSink, on: () => boolean, drop: string[] = []):
 
 /**
  * The marked-up document's problems at the user's own lines: each one at
- * a place of `file` (the marked-up text `d.tex`, by its bytes where the
- * build gave them, else its line and column) taken through the diff's map
- * (diffSource) to the user's file and line, its excerpt that line's text;
- * one in the markup's own definitions (no run of the user's text before
- * it) has no place. `texts`: the user's files (the version diffed to).
- * Before, the Diff listed "main.tex:161", a line of diff.tex the user's
- * main.tex did not have.
+ * a place of a file the build read (`given`: the marked-up texts it was
+ * given, by name, diffTexts'; by its bytes where the build gave them, else
+ * its line and column), in the flat marked-up text `d.tex` (diffFlatAt;
+ * `file`, the main file's name), taken through the diff's map (diffSource)
+ * to the user's file and line, its excerpt that line's text; one in the
+ * markup's own definitions (no run of the user's text before it) has no
+ * place. `texts`: the user's files (the version diffed to). Before, the
+ * Diff listed "main.tex:161", a line of diff.tex the user's main.tex did
+ * not have.
  */
-export function diffDiagnostics(ds: readonly Diagnostic[], d: DiffOut, file: string, texts: (f: string) => string | undefined): Diagnostic[] {
+export function diffDiagnostics(ds: readonly Diagnostic[], d: DiffOut, file: string, texts: (f: string) => string | undefined, given: Record<string, string> = { [file]: d.tex }): Diagnostic[] {
   const enc = new TextEncoder(), dec = new TextDecoder();
-  const tex = enc.encode(d.tex);
-  // (byte offset of line `n` (1-based), column `c` (1-based, characters), in the marked-up text)
-  const at = (n: number, c: number): number => {
+  // (byte offset of line `n` (1-based), column `c` (1-based, characters), in the marked-up text `tex` of a file)
+  const at = (tex: Uint8Array, n: number, c: number): number => {
     let i = 0;
     for (let k = 1; k < n && i < tex.length; k++) {
       const j = tex.indexOf(10, i);
@@ -62,12 +65,17 @@ export function diffDiagnostics(ds: readonly Diagnostic[], d: DiffOut, file: str
     const line = dec.decode(tex.subarray(i, e < 0 ? tex.length : e));
     return i + enc.encode([...line].slice(0, Math.max(0, c - 1)).join("")).length;
   };
+  const bytes = new Map<string, Uint8Array>();
   return ds.map((x) => {
     const p = x.problem;
-    if (x.file !== file || !x.line) return x;
-    // (its bytes where the build gave a range of them; an empty one, [0, 0], is none)
-    const from = p?.range && p.range[1] > p.range[0] ? p.range[0] : at(x.line, p?.col ?? 1);
-    const a = diffSource(d, from);
+    const g = x.file !== undefined ? given[x.file] : undefined;
+    if (g === undefined || !x.file || !x.line) return x;
+    let tex = bytes.get(x.file);
+    if (!tex) bytes.set(x.file, (tex = enc.encode(g)));
+    // (its bytes where the build gave a range of them; an empty one, [0, 0], is none; in the flat text)
+    const flat = (b: number | null) => (b === null ? null : diffFlatAt(d, file, x.file!, b));
+    const from = flat(p?.range && p.range[1] > p.range[0] ? p.range[0] : at(tex, x.line, p?.col ?? 1));
+    const a = from === null ? null : diffSource(d, from);
     const text = a ? texts(a.file) : undefined;
     if (!a || text === undefined) {
       // (in latexdiff's own markup: no line of the user's)
@@ -80,7 +88,8 @@ export function diffDiagnostics(ds: readonly Diagnostic[], d: DiffOut, file: str
     let line = 1;
     for (let i = 0; i < s0; i++) if (src[i] === 10) line++;
     const col = dec.decode(src.subarray(s0, a.at)).length;
-    const b = p?.range && p.range[1] > p.range[0] ? diffSource(d, p.range[1] - 1) : null;
+    const last = p?.range && p.range[1] > p.range[0] ? flat(p.range[1] - 1) : null;
+    const b = last === null ? null : diffSource(d, last);
     const end = b && b.file === a.file && b.at >= a.at && b.at < s0 + lineText.length + 1 ? b.at + 1 : a.at + (p?.excerpt?.len ?? 0);
     const len = Math.max(0, Math.min(dec.decode(src.subarray(a.at, Math.min(end, src.length))).length, lineText.length - col));
     return {
@@ -159,8 +168,13 @@ export class Compare<V> {
    * typeset but not shown.
    */
   private turn = 0;
-  /** The compare's session, its transport, the versions, the diff, and the name the marked-up text has there (the editor's main file's). */
-  private c: { session: PreviewSession; transport: CoreTransport & { close(): void }; base: Record<string, string>; neu: Record<string, string> | null; d: DiffOut; file: string } | undefined;
+  /**
+   * The compare's session, its transport, the versions, the diff, the name
+   * the marked-up main file has there (the editor's main file's), and the
+   * marked-up texts given to it by name (diffTexts: each file of the new
+   * version the diff read, its own marked-up text).
+   */
+  private c: { session: PreviewSession; transport: CoreTransport & { close(): void }; base: Record<string, string>; neu: Record<string, string> | null; d: DiffOut; file: string; given: Record<string, string> } | undefined;
   private h: CompareHost<V>;
   private counted: ((c: DiffChange[]) => void) | undefined;
   private look: ChangesDiffLook = { colors: "blue", ins: "wavy", del: "strike", fig: "side" };
@@ -182,9 +196,23 @@ export class Compare<V> {
     const c = this.c;
     const d = c && (await this.diffOf(c.base, c.neu).catch(() => null));
     if (!d || this.c !== c) return;
-    c.d = d;
-    c.session.sync(c.file, d.tex);
+    this.give(c, d);
     this.counted?.(d.changes);
+  }
+
+  /**
+   * Diff `d` given to the compare's session: each file's marked-up text
+   * (diffTexts) as an edit of the one it has, so that its build runs what
+   * the markup changed there; a file given before and not now (the diff no
+   * longer split) its own text again.
+   */
+  private give(c: NonNullable<Compare<V>["c"]>, d: DiffOut): void {
+    const given = diffTexts(d, c.file);
+    const own = c.neu ?? this.h.session().texts();
+    for (const f of Object.keys(c.given)) if (!(f in given) && own[f] !== undefined) c.session.sync(f, own[f]);
+    for (const [f, t] of Object.entries(given)) c.session.sync(f, t);
+    c.d = d;
+    c.given = given;
   }
 
   /** The marked-up text last made (dev: a scenario reads it). */
@@ -236,8 +264,7 @@ export class Compare<V> {
     if (this.c) {
       this.c.base = old;
       this.c.neu = neu;
-      this.c.d = d;
-      this.c.session.sync(this.c.file, d.tex);
+      this.give(this.c, d);
       this.showing = this.want ? "diff" : "current";
       if (this.want) void this.c.session.resync();
       return d.changes;
@@ -252,20 +279,30 @@ export class Compare<V> {
     const mapped = new Proxy(sink, {
       get: (o, k, r) =>
         k === "goto"
-          ? (_f: string, from: number, to: number) => this.toSource(from, to)
+          ? (f: string, from: number, to: number) => this.toSource(f, from, to)
           : k === "status"
-            ? (st: Status) => o.status(this.c ? { ...st, diagnostics: st.diagnostics && diffDiagnostics(st.diagnostics, this.c.d, this.c.file, (f) => (this.c?.neu ?? this.h.session().texts())[f]) } : st)
+            ? (st: Status) => o.status(this.c ? { ...st, diagnostics: st.diagnostics && diffDiagnostics(st.diagnostics, this.c.d, this.c.file, (f) => (this.c?.neu ?? this.h.session().texts())[f], this.c.given) } : st)
             : Reflect.get(o, k, r),
     });
-    // (the marked-up text as the editor's main file, the project's other files beside it: the
-    // editor's job, so its persisted graph holds for it; a double-click on its pages, in the
-    // session's remote mode (the host's), taken to the user's file through the diff's map)
+    // (the marked-up document as the editor's: its main file the editor's, the project's
+    // other files beside it, the editor's job, so that a core that keeps the editor's
+    // persisted graph starts from the editor's build; each file the diff read given its
+    // own marked-up text (diffTexts, as `phitex watch`'s Compare gives them), so that
+    // the build is an edit of the files the markup changed: the definitions after
+    // \begin{document}, the marked paragraphs. The flat text as the main file (each
+    // \input file inlined) was another main file from its body on, built again whole:
+    // a 9-page paper in 5 files, 3 paragraphs changed, ran 412 nodes against its clean
+    // build's 349, and 97 now. (The definitions built first on their own, as the watch
+    // primes its fork, cost a build more here and ran no fewer nodes.) A double-click on
+    // its pages, in the session's remote mode (the host's), taken to the user's file
+    // through the diff's map)
     const file = this.h.session().main ?? "main.tex";
-    const editor = this.h.session().texts();
+    const given = diffTexts(d, file);
+    const first = { ...this.h.session().texts(), ...(neu ?? {}), ...given };
     const o = this.h.options;
-    const remote = o.remote && { source: (_f: string, a: number, b: number) => this.toSourceBytes(a, b) };
-    const s = new PreviewSession(new DiffHost({ ...editor, [file]: d.tex }, file), t, mapped, remote ? { ...o, remote } : o);
-    this.c = { session: s, transport: t, base: old, neu, d, file };
+    const remote = o.remote && { source: (f: string, a: number, b: number) => this.fromBuilt(f, a, b) };
+    const s = new PreviewSession(new DiffHost(first, file), t, mapped, remote ? { ...o, remote } : o);
+    this.c = { session: s, transport: t, base: old, neu, d, file, given };
     // (in remote mode a build's end is told, not answered: its status asked then, as the
     // editor's host does for the editor's, so the last pack fetched is not left loading)
     if (remote) t.onEvent?.((e) => void (e.event === "settled" && this.c?.session === s && (s as unknown as { core: CoreTransport }).core.request({ op: "status" })));
@@ -281,17 +318,34 @@ export class Compare<V> {
     // (remote mode joins, as the editor's does: its files then given, its main set, which opens it;
     // the text the last diff made, a later start's or an edit's synced meanwhile)
     if (remote) {
-      s.refresh({ ...editor, [file]: this.c.d.tex });
+      s.refresh({ ...first, ...this.c.given });
       await s.setMain(file);
     }
     return gone() ? [] : d.changes;
   }
 
-  /** [from, to) of the marked-up text (UTF-16): the editor at its source in the user's file. */
-  private toSource(from: number, to: number): void {
-    const d = this.c?.d;
-    if (!d) return;
-    this.toSourceBytes(byteOffset(d.tex, from), byteOffset(d.tex, Math.max(from, to - 1)) + (to > from ? 1 : 0));
+  /** [from, to) of file `f` of the marked-up document's build (UTF-16): the editor at its source in the user's file. */
+  private toSource(f: string, from: number, to: number): void {
+    const t = this.c?.given[f.replace(/^\.\//, "")];
+    if (t === undefined) return;
+    this.fromBuilt(f, byteOffset(t, from), byteOffset(t, Math.max(from, to - 1)) + (to > from ? 1 : 0));
+  }
+
+  /** [a, b) of file `f` of the marked-up document's build (bytes): the editor at its source in the user's file, through the flat marked-up text. */
+  private fromBuilt(f: string, a: number, b: number): void {
+    const c = this.c;
+    const x = c && diffFlatAt(c.d, c.file, f, a);
+    if (x === null || x === undefined) return;
+    const y = b > a ? diffFlatAt(c!.d, c!.file, f, b - 1) : null;
+    this.toSourceBytes(x, y === null ? x : y + 1);
+  }
+
+  /** Byte `out` of the flat marked-up text as a place of the marked-up document's build: its file, and UTF-16 there. */
+  private built(out: number): { file: string; pos: number } | null {
+    const c = this.c;
+    const p = c ? diffSplitAt(c.d, c.file, out) : null;
+    const t = p ? c!.given[p.file] : undefined;
+    return p && t !== undefined ? { file: p.file, pos: charOffset(t, p.at) } : null;
   }
 
   /** [from, to) of the marked-up text (bytes): the editor at its source in the user's file. */
@@ -316,7 +370,8 @@ export class Compare<V> {
     if (this.showing !== "diff" || !c) return session.follow(file, pos);
     const t = session.text(file);
     const out = t === undefined ? null : diffPlace(c.d, file, byteOffset(t, pos));
-    if (out !== null) c.session.follow(c.file, charOffset(c.d.tex, out));
+    const at = out === null ? null : this.built(out);
+    if (at) c.session.follow(at.file, at.pos);
   }
 
   show(diff: boolean): void {
@@ -339,7 +394,8 @@ export class Compare<V> {
       this.h.goto(c.new.file, from, to);
       if (this.showing === "current") void session.toPage(c.new.file, from);
     }
-    if (this.showing === "diff") void this.c.session.toPage(this.c.file, charOffset(this.c.d.tex, c.out[0]));
+    const at = this.showing === "diff" ? this.built(c.out[0]) : null;
+    if (at) void this.c.session.toPage(at.file, at.pos);
   }
 
   /** The editor at change `n` (from 1) in its file, against the editor's text (a past version's is nowhere to go). */
@@ -379,27 +435,29 @@ export class Compare<V> {
     // (a deletion's caret is made by the markup's macros, no text of its
     // own: its glyph is placed at the next call, the added part's
     // \DIFadd; a made glyph there is the deleted part's)
-    const caret = (g: Glyph) => {
+    const caret = (g: Glyph, at: number) => {
       if (!g.synth) return false;
-      const t = dec.decode(bytes.subarray(g.start, g.end));
+      const t = dec.decode(bytes.subarray(at, at + (g.end - g.start)));
       return t === "\\DIFadd" || t === "\\DIFaddFL";
     };
     const out = new Map<number, DiffMark>();
     const grow = (b: [number, number, number, number] | undefined, x: number, y: number): [number, number, number, number] => (b ? [Math.min(b[0], x), Math.min(b[1], y - 8), Math.max(b[2], x + 5), Math.max(b[3], y + 3)] : [x, y - 8, x + 5, y + 3]);
     for (const g of gs) {
-      if (g.file !== c.file) continue;
+      // (its place in the flat marked-up text: the build's files are its split)
+      const at = g.file === null ? null : diffFlatAt(d, c.file, g.file, g.start);
+      if (at === null) continue;
       // (the changes are in the text's order: the first whose markup ends past the glyph)
       let lo = 0, hi = d.changes.length;
       while (lo < hi) {
         const m = (lo + hi) >> 1;
-        if (d.changes[m].out[1] <= g.start) lo = m + 1;
+        if (d.changes[m].out[1] <= at) lo = m + 1;
         else hi = m;
       }
       const x = d.changes[lo];
-      if (!x || x.out[0] > g.start) continue;
+      if (!x || x.out[0] > at) continue;
       const m = out.get(lo) ?? { n: lo + 1, k, box: grow(undefined, g.x, g.y) };
       m.box = grow(m.box, g.x, g.y);
-      if (dels[lo].some(([a, b]) => g.start >= a && g.start < b) || (dels[lo].length > 0 && caret(g))) m.del = grow(m.del, g.x, g.y);
+      if (dels[lo].some(([a, b]) => at >= a && at < b) || (dels[lo].length > 0 && caret(g, at))) m.del = grow(m.del, g.x, g.y);
       out.set(lo, m);
     }
     return [...out.values()];

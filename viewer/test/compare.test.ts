@@ -109,3 +109,32 @@ test("a compare another start took over makes no session of its own when its ver
   assert.equal(made.diffs, 0);
   assert.equal(made.connects, 0);
 });
+
+test("a problem in a file the diff split out is at its user's line, through the flat text", () => {
+  // (the user's main.tex and ch.tex; the flat marked-up text, main.tex's then ch.tex's; the build read
+  // the marked-up main.tex (its \input kept) and ch.tex, the latter as the user's)
+  const ch = "Intro.\nA \\bar there.\n";
+  const user2 = "\\documentclass{article}\n\\begin{document}\n\\input{ch}\n\\end{document}\n";
+  const flat = head + ch + "\\end{document}\n";
+  const marked = head + "\\input{ch}\n\\end{document}\n";
+  const f = (s: string) => new TextEncoder().encode(flat.slice(0, flat.indexOf(s))).length;
+  const dd: DiffOut = {
+    tex: flat,
+    files: ["main.tex", "ch.tex"],
+    map: [
+      [0, b("%DIF PREAMBLE"), 0, 0],
+      [f("Intro"), ch.length, 1, 0],
+    ],
+    changes: [],
+    split: { texts: [marked, ch], runs: [[[0, head.length, 0], [head.length + "\\input{ch}\n".length, "\\end{document}\n".length, f("\\end{document}")]], [[0, ch.length, f("Intro")]]] },
+  };
+  const texts2 = (x: string) => (x === "main.tex" ? user2 : x === "ch.tex" ? ch : undefined);
+  const [x] = diffDiagnostics([{ ...at(2, 3, [9, 13]), file: "ch.tex" }], dd, "main.tex", texts2, { "main.tex": marked, "ch.tex": ch });
+  assert.equal(x.file, "ch.tex");
+  assert.equal(x.line, 2);
+  assert.deepEqual(x.problem?.excerpt, { text: "A \\bar there.", start: 2, len: 4 });
+  // (by its line and column)
+  const [y] = diffDiagnostics([{ ...at(2, 3), file: "ch.tex" }], dd, "main.tex", texts2, { "main.tex": marked, "ch.tex": ch });
+  assert.equal(y.line, 2);
+  assert.equal(y.problem?.col, 3);
+});
