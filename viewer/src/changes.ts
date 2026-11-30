@@ -1348,8 +1348,10 @@ export class Changes {
   /**
    * Stop comparing: the diff ended, the pages back to the current version,
    * its marks and count cleared, and the popover back at "Pick a version".
+   * Also the host's, where another view of the same pages takes the diff
+   * over (Overleaf's detached PDF tab opened: its own Changes starts it).
    */
-  private stopComparing(): void {
+  stopComparing(): void {
     // (a diff still being made: its answers, when they come, are no one's)
     this.turn++;
     this.attrAbort?.abort();
