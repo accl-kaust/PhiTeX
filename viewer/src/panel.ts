@@ -741,8 +741,8 @@ export class Panel {
       this.$(b).addEventListener("click", (e) => {
         e.stopPropagation();
         if (m === "#logs") return this.diagnostics();
-        // (the status says the build's errors: a click shows them, not the timings (one click away under the list))
-        if (m === "#m-time" && this.hasProblems() && this.$("#m-time").hidden) return this.diagnostics();
+        // (the status names the build's errors: a click shows them, not the timings (one click away under the list))
+        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden) return this.diagnostics();
         this.menu(m);
       });
     this.root.addEventListener("click", (e) => {
@@ -1730,7 +1730,7 @@ export class Panel {
       }
       list.append(more);
     }
-    // (the timings, one click away: the status opens this list when there are problems)
+    // (the timings, one click away: the status opens this list when it names errors)
     const tl = document.createElement("button");
     tl.type = "button";
     tl.className = "reportbtn timingsln";
@@ -2771,8 +2771,13 @@ export class Panel {
   }
 
   /** The last build has errors or warnings (what the status names; notes alone are not). */
-  private hasProblems(): boolean {
-    return (this.lastStatus?.diagnostics ?? []).some((d) => d.severity === "error" || d.severity === "warning");
+  /**
+   * Whether the status names the build's errors ("2 errors · Undefined control sequence, main.tex:13",
+   * "Stopped with 1 error"): its click then shows them. Warnings alone it does not name
+   * ("First page · 22 s"): its click shows the timings it says, as with none (renderStatus's errs).
+   */
+  private statusNamesErrors(): boolean {
+    return (this.lastStatus?.diagnostics ?? []).some((d) => d.severity === "error");
   }
 
   /** The timings, from the problems' foot or the ⋯ menu: under the status. */
@@ -3142,8 +3147,8 @@ export class Panel {
    * window, at the control's left, just under it. Again: closed.
    */
   timingAt(anchor: Element, timings = false): void {
-    // (its status naming errors or warnings: the problems, the timings under them)
-    if (!timings && this.hasProblems()) return this.diagnostics();
+    // (its status naming errors: the problems, the timings under them; warnings alone: the timings it says)
+    if (!timings && this.statusNamesErrors()) return this.diagnostics();
     const el = this.$("#m-time");
     if (!el.hidden) return this.menu(null);
     if (el.parentElement !== this.win) this.win.append(el);

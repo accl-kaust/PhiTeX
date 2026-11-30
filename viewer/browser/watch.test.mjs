@@ -659,6 +659,16 @@ test("the tab's title says the state; Settings writes the user's file; What's ne
   await t.click("#st");
   await t.until(`!$("#m-time").hidden && $("#logs").hidden`, "a click on a clean build's status: the timings", 5000);
   await t.key("Escape", "Escape", 27);
+  // (warnings alone: the status names no problem ("Built · 40 ms"), so its click shows the timings it says, never the warnings)
+  w.write("main.tex", doc("Hello, see \\ref{nosuchlabel}."));
+  await waitBuild(w, 5);
+  await t.until(`!$("#b-probs").hidden && $("#b-probs").classList.contains("warning")`, "the bar counts the warning", 10000);
+  await t.until(`!/error/.test($("#sttext").textContent) && /^(Built|Up to date|Rebuilt)/.test($("#sttext").textContent)`, "a status naming no problem", 10000);
+  await t.click("#st");
+  await t.until(`!$("#m-time").hidden && $("#logs").hidden`, "a click on a status that names no problem, warnings or not: the timings", 5000);
+  await t.key("Escape", "Escape", 27);
+  w.write("main.tex", good);
+  await waitBuild(w, 6);
   // (What's new: this version's entry, from the binary)
   await t.click("#b-more");
   await t.click("#x-tips");

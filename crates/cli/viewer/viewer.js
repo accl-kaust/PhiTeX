@@ -10812,7 +10812,7 @@ var Panel = class {
       this.$(b).addEventListener("click", (e) => {
         e.stopPropagation();
         if (m === "#logs") return this.diagnostics();
-        if (m === "#m-time" && this.hasProblems() && this.$("#m-time").hidden) return this.diagnostics();
+        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden) return this.diagnostics();
         this.menu(m);
       });
     this.root.addEventListener("click", (e) => {
@@ -12541,8 +12541,13 @@ var Panel = class {
     this.$("#keyhelp").hidden = false;
   }
   /** The last build has errors or warnings (what the status names; notes alone are not). */
-  hasProblems() {
-    return (this.lastStatus?.diagnostics ?? []).some((d) => d.severity === "error" || d.severity === "warning");
+  /**
+   * Whether the status names the build's errors ("2 errors · Undefined control sequence, main.tex:13",
+   * "Stopped with 1 error"): its click then shows them. Warnings alone it does not name
+   * ("First page · 22 s"): its click shows the timings it says, as with none (renderStatus's errs).
+   */
+  statusNamesErrors() {
+    return (this.lastStatus?.diagnostics ?? []).some((d) => d.severity === "error");
   }
   /** The timings, from the problems' foot or the ⋯ menu: under the status. */
   timingsOpen() {
@@ -12851,7 +12856,7 @@ var Panel = class {
    * window, at the control's left, just under it. Again: closed.
    */
   timingAt(anchor, timings = false) {
-    if (!timings && this.hasProblems()) return this.diagnostics();
+    if (!timings && this.statusNamesErrors()) return this.diagnostics();
     const el = this.$("#m-time");
     if (!el.hidden) return this.menu(null);
     if (el.parentElement !== this.win) this.win.append(el);
