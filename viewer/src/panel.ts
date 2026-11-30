@@ -4268,22 +4268,22 @@ export class Panel {
    */
   private latest(): { label: string; ms: number; first: boolean; still?: boolean } | undefined {
     const s = this.speed, b = this.built;
-    if (b && (!s || b.at > s.at)) {
+    // (the first page on screen, no build after the first since: the wait to it, opening to page. A first page
+    // painted late, after an edit's build came (a slow first build), said "First page · 14 s" over the edit)
+    if (s?.first && (!b || ((b.first || b.joined) && s.at > b.at))) return { label: "First page", ms: s.ms, first: true };
+    // (else the latest build, said as it came, whatever paint comes after it: one keystroke, one time (its paint
+    // said keystroke to page a moment later, a second number), and its own word (a paint after a build that
+    // changed no page said it "Built"). Keystroke to page is the timings' headline)
+    if (b) {
       if (b.first || b.joined) return { label: b.first ? "First build" : "Last build", ms: b.ms, first: b.first };
       if (b.rebuilt) return { label: "Rebuilt", ms: b.ms, first: false };
       if (b.changed === 0) return { label: "Up to date", ms: b.ms, first: false, still: true };
-      // (a build newer than the last paint is the one said, its own time: the paint before it
-      // was another's ("First page · 38 s" after a 231 ms edit whose page was not repainted))
       return { label: "Built", ms: b.ms, first: false };
     }
-    // (painted since: the first paint says the wait to the first page; any other, its build's own time, said
-    // when the build came: one keystroke, one time (its paint said keystroke to page after it, a second number
-    // a moment later). Keystroke to page is the timings' headline)
-    if (s?.first) return { label: "First page", ms: s.ms, first: true };
-    if (b && !b.joined) return { label: b.rebuilt ? "Rebuilt" : "Built", ms: b.ms, first: false };
     if (s) return { label: "Built", ms: s.ms, first: false };
     return undefined;
   }
+
 
   /**
    * This tab joined `builds` builds in: `first` the first build's time for

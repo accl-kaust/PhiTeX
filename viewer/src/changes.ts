@@ -547,6 +547,9 @@ export class Changes {
     this.anchors = [...this.anchors.filter((a) => a.isConnected), btn];
     this.badges = [...this.badges.filter((b) => b.isConnected), ...(badge ? [badge] : [])];
     btn.setAttribute("aria-haspopup", "dialog");
+    // (placed again as its button changes size: the count of changes coming beside its label once a diff is in
+    // grew it, in a bar laid out from the right its middle moved 13 px, and the pointer was left where it had been)
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(btn);
     if (was) {
       this.anchor = btn;
       if (this.open) this.place();

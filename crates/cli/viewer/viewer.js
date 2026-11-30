@@ -9434,6 +9434,7 @@ var Changes = class {
     this.anchors = [...this.anchors.filter((a) => a.isConnected), btn];
     this.badges = [...this.badges.filter((b) => b.isConnected), ...badge3 ? [badge3] : []];
     btn.setAttribute("aria-haspopup", "dialog");
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(btn);
     if (was) {
       this.anchor = btn;
       if (this.open) this.place();
@@ -13912,14 +13913,13 @@ var Panel = class {
    */
   latest() {
     const s = this.speed, b = this.built;
-    if (b && (!s || b.at > s.at)) {
+    if (s?.first && (!b || (b.first || b.joined) && s.at > b.at)) return { label: "First page", ms: s.ms, first: true };
+    if (b) {
       if (b.first || b.joined) return { label: b.first ? "First build" : "Last build", ms: b.ms, first: b.first };
       if (b.rebuilt) return { label: "Rebuilt", ms: b.ms, first: false };
       if (b.changed === 0) return { label: "Up to date", ms: b.ms, first: false, still: true };
       return { label: "Built", ms: b.ms, first: false };
     }
-    if (s?.first) return { label: "First page", ms: s.ms, first: true };
-    if (b && !b.joined) return { label: b.rebuilt ? "Rebuilt" : "Built", ms: b.ms, first: false };
     if (s) return { label: "Built", ms: s.ms, first: false };
     return void 0;
   }
