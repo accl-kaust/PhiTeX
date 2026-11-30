@@ -645,12 +645,17 @@ test("the tab's title says the state; Settings writes the user's file; What's ne
   // (the status names the first error; a click on it shows the problems, the error first, the timings under them)
   await t.until(`$("#diags") && $("#logs").hidden`, "the problems closed", 5000);
   assert.match(await t.q(`$("#sttext").textContent`), /^1 error · Undefined command \\nosuch, main\.tex:\d+$/, "the status names the error");
-  await t.click("#st");
+  await t.click("#sttext");
   await t.until(`!$("#logs").hidden && $("#m-time").hidden`, "a click on an error's status: the problems", 5000);
   assert.match(await t.q(`$("#diags .phx-card, #diags .diag").textContent`), /Undefined command \\nosuch/, "the error first");
   if (process.env.PHITEX_SHOTS) await t.shot(join(process.env.PHITEX_SHOTS, "watch-status-errors.png"));
   await t.click("#diags .timingsln");
   await t.until(`!$("#m-time").hidden`, "Build timings from the list's foot", 5000);
+  await t.key("Escape", "Escape", 27);
+  // (its time, "· 1.1 s", is a target of its own: the timings, not the problems)
+  await t.until(`$("#logs").hidden && $("#m-time").hidden && /\\d/.test($("#stmore").textContent)`, "closed, the time beside the error", 5000);
+  await t.click("#stmore");
+  await t.until(`!$("#m-time").hidden && $("#logs").hidden`, "a click on an error's status's time: the timings", 5000);
   await t.key("Escape", "Escape", 27);
   w.write("main.tex", good);
   await waitBuild(w, 4);

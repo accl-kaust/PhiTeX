@@ -2688,7 +2688,11 @@ header:active { cursor: grabbing; }
 /* (a fixed slot: its words change as builds come, the buttons after it never move; a narrow bar squeezes it, as wide as the bar, not its words) */
 .bar > .status { flex: 0 1 auto; width: calc(26ch + 12px); min-width: calc(4.5ch + 12px); }
 .status.err b { color: var(--ph-danger); }
-.status.err:hover b { text-decoration: underline; }
+/* (errors named, two targets: the words open the problems, the time the timings, each its own hover) */
+.status.err:hover { background: none; }
+.status.err b:hover, .status.err #stmore:hover { background: var(--ph-hover); border-radius: 4px; }
+.status.err b:hover { text-decoration: underline; }
+.status.err #stmore:hover { color: var(--ph-fg); }
 /* (the problem e / F8 is at) */
 .diags .phx-card.at { outline: 2px solid var(--ph-accent); outline-offset: -2px; }
 .pageno { display: inline-flex; align-items: center; gap: 4px; color: var(--ph-fg2); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -10852,7 +10856,7 @@ var Panel = class {
       this.$(b).addEventListener("click", (e) => {
         e.stopPropagation();
         if (m === "#logs") return this.diagnostics();
-        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden) return this.diagnostics();
+        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden && !e.target.closest?.("#stmore")) return this.diagnostics();
         this.menu(m);
       });
     this.root.addEventListener("click", (e) => {
@@ -11342,7 +11346,8 @@ var Panel = class {
     this.$("#stmore").textContent = m ? `\xB7 ${m}` : "";
     const st = this.$("#st");
     st.classList.toggle("err", err);
-    st.title = `${m ? `${t} \xB7 ${m}` : t}. The last build's times`;
+    st.title = err && m ? `${t}: click for the problems` : `${m ? `${t} \xB7 ${m}` : t}. The last build's times`;
+    this.$("#stmore").title = m ? "The last build's times" : "";
   });
   /** The status as last said (ViewState.status: a host's toolbar shows it). */
   statusNow = { text: "", more: "", err: false, busy: false };

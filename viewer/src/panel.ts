@@ -742,7 +742,8 @@ export class Panel {
         e.stopPropagation();
         if (m === "#logs") return this.diagnostics();
         // (the status names the build's errors: a click shows them, not the timings (one click away under the list))
-        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden) return this.diagnostics();
+        // (its time, "· 1.1 s", is a target of its own: the timings, errors or not)
+        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden && !(e.target as Element).closest?.("#stmore")) return this.diagnostics();
         this.menu(m);
       });
     this.root.addEventListener("click", (e) => {
@@ -1333,7 +1334,9 @@ export class Panel {
     this.$("#stmore").textContent = m ? `· ${m}` : "";
     const st = this.$("#st");
     st.classList.toggle("err", err);
-    st.title = `${m ? `${t} · ${m}` : t}. The last build's times`;
+    // (two targets when the status names errors: its words the problems, its time the timings)
+    st.title = err && m ? `${t}: click for the problems` : `${m ? `${t} · ${m}` : t}. The last build's times`;
+    this.$("#stmore").title = m ? "The last build's times" : "";
   });
 
     /** The status as last said (ViewState.status: a host's toolbar shows it). */

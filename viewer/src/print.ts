@@ -112,7 +112,11 @@ header:active { cursor: grabbing; }
 /* (a fixed slot: its words change as builds come, the buttons after it never move; a narrow bar squeezes it, as wide as the bar, not its words) */
 .bar > .status { flex: 0 1 auto; width: calc(26ch + 12px); min-width: calc(4.5ch + 12px); }
 .status.err b { color: var(--ph-danger); }
-.status.err:hover b { text-decoration: underline; }
+/* (errors named, two targets: the words open the problems, the time the timings, each its own hover) */
+.status.err:hover { background: none; }
+.status.err b:hover, .status.err #stmore:hover { background: var(--ph-hover); border-radius: 4px; }
+.status.err b:hover { text-decoration: underline; }
+.status.err #stmore:hover { color: var(--ph-fg); }
 /* (the problem e / F8 is at) */
 .diags .phx-card.at { outline: 2px solid var(--ph-accent); outline-offset: -2px; }
 .pageno { display: inline-flex; align-items: center; gap: 4px; color: var(--ph-fg2); font-variant-numeric: tabular-nums; white-space: nowrap; }
