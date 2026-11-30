@@ -13285,7 +13285,7 @@ var Panel = class {
       box.querySelectorAll("i").forEach((band, k) => {
         const n = all ? k : k - 1, col = Math.floor(n / 2) % 2 ? b : a;
         const [i, k2] = stopsAt(n % 2 ? 1 : 0, l.length).map((x) => `${(x * 100).toFixed(1)}%`);
-        band.style.background = l.on && n >= 0 ? `linear-gradient(to right, ${n % 2 ? `${col} ${k2}, ${ink2} ${i}` : `${ink2} ${i}, ${col} ${k2}`})` : "none";
+        band.style.background = n >= 0 ? `linear-gradient(to right, ${n % 2 ? `${col} ${k2}, ${ink2} ${i}` : `${ink2} ${i}, ${col} ${k2}`})` : "none";
       });
     }
     this.$("#settings").querySelectorAll('.srow[data-id="wasp-colours"] .sw').forEach((t) => this.waspSwatch(t, t.dataset.v));
