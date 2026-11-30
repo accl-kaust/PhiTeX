@@ -11073,6 +11073,11 @@ var Panel = class {
     }
     this.darkPdf("off");
     window.addEventListener("resize", () => this.place());
+    document.addEventListener("visibilitychange", () => {
+      const now = performance.now();
+      if (document.hidden) this.hiddenSince ??= now;
+      else if (this.hiddenSince !== null) this.hiddenMs += now - this.hiddenSince, this.hiddenSince = null;
+    });
     const stage = this.$("#stage");
     new ResizeObserver(() => (this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }, this.drawScrollMarks(), this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
     new ResizeObserver(() => {
@@ -13807,9 +13812,21 @@ var Panel = class {
    * first build's time as the writer waited for it, not the engine's part.
    */
   walk = null;
+  /** The tab's hidden time so far, and since when it is hidden now (null: shown). */
+  hiddenMs = 0;
+  hiddenSince = typeof document !== "undefined" && document.hidden ? performance.now() : null;
+  /**
+   * A clock that stops while the tab is hidden: the wait to the first page is the writer's, and a tab
+   * not on screen (a browser's restored tabs, one behind another) paints nothing till it is looked at:
+   * "First page · 423 s", "Reading the project 423 s", for a page drawn in 101 ms once the tab was shown.
+   */
+  shownNow() {
+    const now = performance.now();
+    return now - this.hiddenMs - (this.hiddenSince !== null ? now - this.hiddenSince : 0);
+  }
   /** The opening's step is now `what` (a step of the sheet's). */
   walkTo(what) {
-    const now = performance.now();
+    const now = this.shownNow();
     const w = this.walk ??= { since: now, parts: [], at: now };
     if (w.ms !== void 0) return;
     const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? this.making ? "Making the format" : what : this.words.steps[0];
@@ -13829,7 +13846,7 @@ var Panel = class {
   walkEnd() {
     const w = this.walk;
     if (!w || w.ms !== void 0) return;
-    const now = performance.now();
+    const now = this.shownNow();
     this.walkAdd(now);
     w.now = void 0;
     w.ms = now - w.since;

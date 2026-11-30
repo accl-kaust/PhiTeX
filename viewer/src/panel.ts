@@ -976,6 +976,12 @@ export class Panel {
     this.darkPdf("off");
     // (keep it on screen when the window shrinks)
     window.addEventListener("resize", () => this.place());
+    // (the time the tab was hidden, kept out of the wait to the first page: see shownNow)
+    document.addEventListener("visibilitychange", () => {
+      const now = performance.now();
+      if (document.hidden) this.hiddenSince ??= now;
+      else if (this.hiddenSince !== null) (this.hiddenMs += now - this.hiddenSince), (this.hiddenSince = null);
+    });
     // (the stage's size as last laid out, for scale(): read when it changes,
     // not on every call, where after a page's writes it laid the view out
     // again; observed before the window's, whose redraw reads it)
@@ -4145,9 +4151,23 @@ export class Panel {
    */
   private walk: { since: number; parts: [string, number][]; now?: string; at: number; ms?: number } | null = null;
 
+  /** The tab's hidden time so far, and since when it is hidden now (null: shown). */
+  private hiddenMs = 0;
+  private hiddenSince: number | null = typeof document !== "undefined" && document.hidden ? performance.now() : null;
+
+  /**
+   * A clock that stops while the tab is hidden: the wait to the first page is the writer's, and a tab
+   * not on screen (a browser's restored tabs, one behind another) paints nothing till it is looked at:
+   * "First page · 423 s", "Reading the project 423 s", for a page drawn in 101 ms once the tab was shown.
+   */
+  private shownNow(): number {
+    const now = performance.now();
+    return now - this.hiddenMs - (this.hiddenSince !== null ? now - this.hiddenSince : 0);
+  }
+
   /** The opening's step is now `what` (a step of the sheet's). */
   private walkTo(what: string): void {
-    const now = performance.now();
+    const now = this.shownNow();
     const w = (this.walk ??= { since: now, parts: [], at: now });
     if (w.ms !== undefined) return;
     const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? (this.making ? "Making the format" : what) : this.words.steps[0];
@@ -4169,7 +4189,7 @@ export class Panel {
   private walkEnd(): void {
     const w = this.walk;
     if (!w || w.ms !== undefined) return;
-    const now = performance.now();
+    const now = this.shownNow();
     this.walkAdd(now);
     w.now = undefined;
     w.ms = now - w.since;
