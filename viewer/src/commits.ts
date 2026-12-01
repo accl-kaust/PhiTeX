@@ -233,6 +233,47 @@ export interface CommitsHost {
   words?: { commit?: string; hashes?: boolean };
 }
 
+/**
+ * A view's redraws held while a press begun in it is down, the last one
+ * made once it is let go and its click given (a task later): a redraw that
+ * takes the pressed element, or one it is in, out of the document between
+ * the press and its release makes the browser drop the click, and a
+ * double-click's second click with its dblclick (Chromium and Firefox
+ * alike). The picker's rows were drawn again when a diff asked by the
+ * first click of a double-click answered, mid-press of the second: one
+ * click's diff then, not the double-click's (CI's runner).
+ */
+export class PressHold {
+  private down = false;
+  private owed: (() => void) | null = null;
+
+  constructor(el: HTMLElement) {
+    el.addEventListener("pointerdown", (e) => void (e.button === 0 && (this.down = true)), { capture: true });
+    const up = () => {
+      if (!this.down) return;
+      this.down = false;
+      setTimeout(() => {
+        const f = this.owed;
+        this.owed = null;
+        f?.();
+      }, 0);
+    };
+    // (let go anywhere, the window left, or a move with the button up: a release this page never heard)
+    const win = globalThis as unknown as Partial<Window>;
+    win.addEventListener?.("pointerup", up, { capture: true });
+    win.addEventListener?.("pointercancel", up, { capture: true });
+    win.addEventListener?.("pointermove", (e) => void ((e.buttons & 1) === 0 && up()), { capture: true });
+    win.addEventListener?.("blur", up);
+  }
+
+  /** Whether a press holds redraws now: `redraw` is then made once it is let go (the last one asked). */
+  held(redraw: () => void): boolean {
+    if (!this.down) return false;
+    this.owed = redraw;
+    return true;
+  }
+}
+
 /** A commit graph in `root`. */
 export class Commits {
   private el: HTMLElement;
@@ -246,6 +287,9 @@ export class Commits {
   private to: string | null = null;
   /** A range's first end, clicked (a row; -1 the working tree), the second not yet: the rows to the pointer marked as it moves. */
   private anchor: number | null = null;
+  /** The row the pointer is on while a first end is clicked (its aim kept across a redraw), else null. */
+  private aimOver: number | null = null;
+  private hold: PressHold;
   private page = 200;
   /** Rows drawn before (the new ones slide in). */
   private seen = new Set<string>();
@@ -256,6 +300,7 @@ export class Commits {
     this.el = document.createElement("div");
     this.el.className = "phx-commits";
     root.append(this.el);
+    this.hold = new PressHold(this.el);
     this.el.addEventListener("click", (e) => this.click(e as MouseEvent));
     // (a drag from one row to another: the range between them, the older end From, the newer To)
     this.el.addEventListener("pointerdown", (e) => this.dragFrom(e));
@@ -263,14 +308,14 @@ export class Commits {
     this.el.addEventListener("pointermove", (e) => {
       if (this.anchor === null || this.drag) return;
       const over = this.rowAt(e.clientX, e.clientY);
-      if (over !== null) this.paintDrag({ from: this.anchor, over, moved: true }, "aim");
+      if (over !== null) (this.aimOver = over), this.paintDrag({ from: this.anchor, over, moved: true }, "aim");
     });
-    this.el.addEventListener("pointerleave", () => this.anchor !== null && !this.drag && this.paintDrag(null, "aim"));
+    this.el.addEventListener("pointerleave", () => this.anchor !== null && !this.drag && ((this.aimOver = null), this.paintDrag(null, "aim")));
     this.el.addEventListener("dblclick", (e) => {
       const c = this.at(e.target as HTMLElement);
       // (a commit against its first parent (a merge's: what it brought); the picker stays)
       if (!c || !c.parents.length) return;
-      this.anchor = null;
+      this.anchor = this.aimOver = null;
       this.paintDrag();
       this.choose(c.parents[0], c.id, false);
     });
@@ -300,6 +345,7 @@ export class Commits {
    */
   open(which: "from" | "to"): void {
     const fi = this.find(this.from);
+    this.aimOver = null;
     this.anchor = which === "to" && fi >= 0 ? fi : null;
     this.paintDrag(null, "aim");
     this.render();
@@ -317,7 +363,7 @@ export class Commits {
 
   /** The first end let go (Esc). */
   cancel(): void {
-    this.anchor = null;
+    this.anchor = this.aimOver = null;
     this.paintDrag(null, "aim");
     this.render();
   }
@@ -432,7 +478,7 @@ export class Commits {
       // (the click a drag ends with, if any, is not a click: dropped, now or never)
       this.dragged = true;
       setTimeout(() => (this.dragged = false), 0);
-      this.anchor = null;
+      this.anchor = this.aimOver = null;
       this.range(d.from, d.over);
     };
     this.el.addEventListener("pointermove", move);
@@ -463,7 +509,7 @@ export class Commits {
     const c = this.at(t), i = c ? this.commits.indexOf(c) : -1;
     if (e.shiftKey) {
       // (To: this commit or the working tree; From stays if it is older, else To's first parent)
-      this.anchor = null;
+      this.anchor = this.aimOver = null;
       if (!c) return this.choose(this.from ?? this.commits[0]?.id ?? null, null, true);
       const fi = this.find(this.from);
       return this.choose(fi > i ? this.commits[fi].id : (c.parents[0] ?? c.id), c.id, true);
@@ -471,6 +517,7 @@ export class Commits {
     // (the first click one end (From, to the working tree till the second); the same again cancels)
     if (this.anchor === null || this.anchor === i) {
       this.anchor = this.anchor === i ? null : i;
+      this.aimOver = null;
       // (one click compares that version with now, at once: the list's From and To are what is compared;
       // a second click makes a range of the two)
       if (this.anchor !== null && c) {
@@ -484,7 +531,7 @@ export class Commits {
       return;
     }
     const a = this.anchor;
-    this.anchor = null;
+    this.anchor = this.aimOver = null;
     this.paintDrag(null, "aim");
     this.range(a, i);
   }
@@ -492,9 +539,14 @@ export class Commits {
   private seenMore: IntersectionObserver | null = null;
 
   render(): void {
+    if (this.hold.held(() => this.render())) return;
     const scroll = this.el.scrollTop;
     this.el.replaceChildren(this.html());
     this.el.scrollTop = scroll;
+    // (a drag's rows, or a first end's aim to the pointer, marked again on the rows drawn: a diff's answer
+    // drew them again under a resting pointer, its aim gone till it moved)
+    if (this.drag) this.paintDrag();
+    else if (this.anchor !== null && this.aimOver !== null) this.paintDrag({ from: this.anchor, over: this.aimOver, moved: true }, "aim");
     // (the older ones read as the list's end comes into view: the list fills as it is scrolled, never a page to ask for)
     this.seenMore?.disconnect();
     const more = this.el.querySelector("[data-more]");

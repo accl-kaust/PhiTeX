@@ -27,7 +27,7 @@
 // with Try again. Each host gives its history and its diff (ChangesHost);
 // the view is the same everywhere.
 
-import { Commits, COMMITS_CSS, initials, mergedVia, type Commit } from "./commits.ts";
+import { Commits, COMMITS_CSS, initials, mergedVia, PressHold, type Commit } from "./commits.ts";
 import { AGE_RAMPS, AUTHOR_COLORS, BLAME_LOOK, OVERLEAF_COLORS, UNCOMMITTED, agoWords, type Blame, type BlameCommit, type BlameLook } from "./blame.ts";
 import type { DiffChange } from "./diff.ts";
 import { html } from "./html.ts";
@@ -451,6 +451,8 @@ export class Changes {
   private heldRight: number | null = null;
   /** The look's options shown (⚙), else folded away. */
   private lookOpen = false;
+  /** Redraws held while a press in it is down (its click kept). */
+  private hold!: PressHold;
   private blameSig = "";
 
   constructor(p: ChangesPanel, host: ChangesHost, blame: Blame | null) {
@@ -475,6 +477,7 @@ export class Changes {
     this.el.setAttribute("aria-label", "Changes");
     shadow.append(style, this.el);
     p.win.append(box);
+    this.hold = new PressHold(this.el);
     // (Blame's state: its progress line at once; the lists drawn again only when what they show changed,
     // in place: the head, the look and the scroll left as they are)
     blame?.onState(() => {
@@ -986,6 +989,7 @@ export class Changes {
 
   render(): void {
     if (!this.open) return this.badge();
+    if (this.hold.held(() => this.render())) return;
     const keep = this.el.querySelector(".body")?.scrollTop ?? 0;
     const focus = this.focusKey();
     const was = this.el.dataset.view;
@@ -1020,6 +1024,7 @@ export class Changes {
   /** Just the head's fields (a first end clicked). */
   private renderHead(): void {
     if (!this.open) return;
+    if (this.hold.held(() => this.render())) return;
     const ph = this.el.querySelector(".ph");
     if (!ph) return this.render();
     const focus = this.focusKey();
@@ -1081,6 +1086,7 @@ export class Changes {
   private renderBody(): void {
     const body = this.el.querySelector<HTMLElement>(".body");
     if (!body) return;
+    if (this.hold.held(() => this.render())) return;
     // (where it was scrolled to, kept: the rows under the pointer stay)
     const keep = body.scrollTop;
     if (this.mode === "blame") body.replaceChildren(this.blameBody());

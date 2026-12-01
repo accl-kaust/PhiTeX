@@ -8808,6 +8808,33 @@ var COMMITS_CSS = `
 `;
 var KINDS2 = /* @__PURE__ */ new Set(["head", "branch", "remote", "tag"]);
 var initials = (n) => (n.trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2) || "?").toUpperCase();
+var PressHold = class {
+  down = false;
+  owed = null;
+  constructor(el) {
+    el.addEventListener("pointerdown", (e) => void (e.button === 0 && (this.down = true)), { capture: true });
+    const up2 = () => {
+      if (!this.down) return;
+      this.down = false;
+      setTimeout(() => {
+        const f = this.owed;
+        this.owed = null;
+        f?.();
+      }, 0);
+    };
+    const win = globalThis;
+    win.addEventListener?.("pointerup", up2, { capture: true });
+    win.addEventListener?.("pointercancel", up2, { capture: true });
+    win.addEventListener?.("pointermove", (e) => void ((e.buttons & 1) === 0 && up2()), { capture: true });
+    win.addEventListener?.("blur", up2);
+  }
+  /** Whether a press holds redraws now: `redraw` is then made once it is let go (the last one asked). */
+  held(redraw) {
+    if (!this.down) return false;
+    this.owed = redraw;
+    return true;
+  }
+};
 var Commits = class _Commits {
   el;
   host;
@@ -8820,6 +8847,9 @@ var Commits = class _Commits {
   to = null;
   /** A range's first end, clicked (a row; -1 the working tree), the second not yet: the rows to the pointer marked as it moves. */
   anchor = null;
+  /** The row the pointer is on while a first end is clicked (its aim kept across a redraw), else null. */
+  aimOver = null;
+  hold;
   page = 200;
   /** Rows drawn before (the new ones slide in). */
   seen = /* @__PURE__ */ new Set();
@@ -8829,18 +8859,19 @@ var Commits = class _Commits {
     this.el = document.createElement("div");
     this.el.className = "phx-commits";
     root.append(this.el);
+    this.hold = new PressHold(this.el);
     this.el.addEventListener("click", (e) => this.click(e));
     this.el.addEventListener("pointerdown", (e) => this.dragFrom(e));
     this.el.addEventListener("pointermove", (e) => {
       if (this.anchor === null || this.drag) return;
       const over = this.rowAt(e.clientX, e.clientY);
-      if (over !== null) this.paintDrag({ from: this.anchor, over, moved: true }, "aim");
+      if (over !== null) this.aimOver = over, this.paintDrag({ from: this.anchor, over, moved: true }, "aim");
     });
-    this.el.addEventListener("pointerleave", () => this.anchor !== null && !this.drag && this.paintDrag(null, "aim"));
+    this.el.addEventListener("pointerleave", () => this.anchor !== null && !this.drag && (this.aimOver = null, this.paintDrag(null, "aim")));
     this.el.addEventListener("dblclick", (e) => {
       const c = this.at(e.target);
       if (!c || !c.parents.length) return;
-      this.anchor = null;
+      this.anchor = this.aimOver = null;
       this.paintDrag();
       this.choose(c.parents[0], c.id, false);
     });
@@ -8866,6 +8897,7 @@ var Commits = class _Commits {
    */
   open(which) {
     const fi = this.find(this.from);
+    this.aimOver = null;
     this.anchor = which === "to" && fi >= 0 ? fi : null;
     this.paintDrag(null, "aim");
     this.render();
@@ -8880,7 +8912,7 @@ var Commits = class _Commits {
   }
   /** The first end let go (Esc). */
   cancel() {
-    this.anchor = null;
+    this.anchor = this.aimOver = null;
     this.paintDrag(null, "aim");
     this.render();
   }
@@ -8978,7 +9010,7 @@ var Commits = class _Commits {
       if (!d?.moved) return;
       this.dragged = true;
       setTimeout(() => this.dragged = false, 0);
-      this.anchor = null;
+      this.anchor = this.aimOver = null;
       this.range(d.from, d.over);
     };
     this.el.addEventListener("pointermove", move);
@@ -9006,13 +9038,14 @@ var Commits = class _Commits {
     if (!row || e.detail > 1) return;
     const c = this.at(t), i = c ? this.commits.indexOf(c) : -1;
     if (e.shiftKey) {
-      this.anchor = null;
+      this.anchor = this.aimOver = null;
       if (!c) return this.choose(this.from ?? this.commits[0]?.id ?? null, null, true);
       const fi = this.find(this.from);
       return this.choose(fi > i ? this.commits[fi].id : c.parents[0] ?? c.id, c.id, true);
     }
     if (this.anchor === null || this.anchor === i) {
       this.anchor = this.anchor === i ? null : i;
+      this.aimOver = null;
       if (this.anchor !== null && c) {
         this.from = c.id;
         this.to = null;
@@ -9024,15 +9057,18 @@ var Commits = class _Commits {
       return;
     }
     const a = this.anchor;
-    this.anchor = null;
+    this.anchor = this.aimOver = null;
     this.paintDrag(null, "aim");
     this.range(a, i);
   }
   seenMore = null;
   render() {
+    if (this.hold.held(() => this.render())) return;
     const scroll = this.el.scrollTop;
     this.el.replaceChildren(this.html());
     this.el.scrollTop = scroll;
+    if (this.drag) this.paintDrag();
+    else if (this.anchor !== null && this.aimOver !== null) this.paintDrag({ from: this.anchor, over: this.aimOver, moved: true }, "aim");
     this.seenMore?.disconnect();
     const more = this.el.querySelector("[data-more]");
     if (more && typeof IntersectionObserver === "function") {
@@ -9347,6 +9383,8 @@ var Changes = class {
   heldRight = null;
   /** The look's options shown (⚙), else folded away. */
   lookOpen = false;
+  /** Redraws held while a press in it is down (its click kept). */
+  hold;
   blameSig = "";
   constructor(p, host2, blame2) {
     this.p = p;
@@ -9368,6 +9406,7 @@ var Changes = class {
     this.el.setAttribute("aria-label", "Changes");
     shadow.append(style, this.el);
     p.win.append(box);
+    this.hold = new PressHold(this.el);
     blame2?.onState(() => {
       if (this.mode === "blame") this.badge();
       if (this.mode !== "blame" || !this.open) return;
@@ -9802,6 +9841,7 @@ var Changes = class {
   }
   render() {
     if (!this.open) return this.badge();
+    if (this.hold.held(() => this.render())) return;
     const keep = this.el.querySelector(".body")?.scrollTop ?? 0;
     const focus = this.focusKey();
     const was = this.el.dataset.view;
@@ -9833,6 +9873,7 @@ var Changes = class {
   /** Just the head's fields (a first end clicked). */
   renderHead() {
     if (!this.open) return;
+    if (this.hold.held(() => this.render())) return;
     const ph = this.el.querySelector(".ph");
     if (!ph) return this.render();
     const focus = this.focusKey();
@@ -9888,6 +9929,7 @@ var Changes = class {
   renderBody() {
     const body = this.el.querySelector(".body");
     if (!body) return;
+    if (this.hold.held(() => this.render())) return;
     const keep = body.scrollTop;
     if (this.mode === "blame") body.replaceChildren(this.blameBody());
     else if (this.pick) {
