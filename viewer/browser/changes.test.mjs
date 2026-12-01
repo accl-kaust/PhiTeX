@@ -305,7 +305,7 @@ test("Changes, Blame: asked by its half; every line coloured (a highlight, by de
   assert.deepEqual(await t.q(`[$$(".slot svg.bl-paint.s-highlight").length > 0, getComputedStyle($(".slot svg.bl-paint")).mixBlendMode, $$(".slot div.bl").length, $('#chg-look [data-look="style"][data-v="highlight"]').getAttribute("aria-pressed")]`), [true, "multiply", 0, "true"], "Highlight on by default, blended behind the words");
   const people = () => t.q(`$$(".chg-pop .prow .nm > span:first-child").map((e) => e.textContent).sort()`);
   assert.deepEqual(await people(), ["Alice", "Bob", "Carol", "Lina", "Mary", "Not committed"]);
-  assert.deepEqual(await t.q(`[$("#chg-n").textContent, /The number: 5 people wrote this version/.test($("#b-changes").title)]`), ["5", true], "Blame's badge: the people who wrote this version, as the title says");
+  assert.deepEqual(await t.q(`[$("#chg-n").textContent, /\\(5 people wrote this version\\)/.test($("#b-changes").title)]`), ["5", true], "Blame's badge: the people who wrote this version, as the title says");
   assert.match(await t.q(`$(".chg-pop .sec h3 span").textContent`), /· [\d,]+ words$/, "counted in the sources' words");
   assert.ok(await t.q(`$$('.slot svg.bl-paint rect[fill^="url(#blh-"]').length >= 1`), "the sentence not committed hatched");
   assert.ok(await t.q(`${paint}.some((r) => r.getBoundingClientRect().height > 30)`), "the figure's picture: a highlight of its own (its image's last commit)");
