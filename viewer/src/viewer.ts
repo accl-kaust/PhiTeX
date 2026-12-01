@@ -1882,7 +1882,9 @@ export class Viewer {
     // (the boxes already there move to the new place: the highlight glides
     // from word to word, as the cursor goes)
     const { w, h } = this.size;
-    const have = [...s.el.querySelectorAll<HTMLElement>(".mark:not(.sel)")];
+    // (the cursor's own: a double-click's text selected (seltext) or a find's match kept
+    // as they are, not taken over as the cursor's word)
+    const have = [...s.el.querySelectorAll<HTMLElement>(".mark:not(.sel):not(.seltext):not(.fnd)")];
     boxes.forEach(([x, y, bw, bh], i) => {
       let m = have[i];
       if (!m) {

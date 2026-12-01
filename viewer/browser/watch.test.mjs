@@ -260,6 +260,56 @@ test("Compare started while the document is typeset, Next pressed while the diff
   await w.stop();
 });
 
+test("the pages a first build streamed sync while it runs: a double-click on page 1 goes to its source, the editor's cursor is marked on it, before the build ends", async () => {
+  // (a long document whose first build is held after paragraph 40 by a
+  // command that waits for this test's word: its first pages streamed and
+  // shown, the build open by construction while they are used)
+  const gate = mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-hold-"));
+  const hold = `\\immediate\\write18{touch '${gate}/held'; until [ -e '${gate}/go' ]; do sleep 0.05; done}\n\n`;
+  const para = (i) => `Paragraph ${i} ${i === 2 ? "Quokka" : i === 3 ? "Wombat" : "same"} ` + "lorem ipsum dolor sit amet ".repeat(30) + "\n\n" + (i === 40 ? hold : "");
+  const text = doc(Array.from({ length: 120 }, (_, i) => para(i)).join(""));
+  const dir = realpathSync(project({ "main.tex": text }));
+  const w = new Watch(dir, { home: mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-home-")), args: ["--shell-escape", "--lsp"] });
+  const lsp = (m) => {
+    const b = JSON.stringify({ jsonrpc: "2.0", ...m });
+    w.proc.stdin.write(`Content-Length: ${Buffer.byteLength(b)}\r\n\r\n${b}`);
+  };
+  const uri = `file://${dir}/main.tex`;
+  lsp({ id: 1, method: "initialize", params: { processId: null, rootUri: `file://${dir}`, initializationOptions: { phitexCursor: true }, capabilities: {} } });
+  lsp({ method: "initialized", params: {} });
+  lsp({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "latex", version: 1, text } } });
+  const t = await browser.tab(await w.url());
+  await t.until(`+$("#pgn")?.textContent > 1`, "the first pages", 240000);
+  for (const end = Date.now() + 240000; !existsSync(join(gate, "held")); await sleep(50)) if (Date.now() > end) throw new Error(`the first build never came to its hold: ${w.out}`);
+  const shown = Date.now();
+  assert.equal(builds(w), 0, "the first build still runs");
+  // (a double-click on page 1's word: the source line said, while held)
+  // (its place from page 1's text layer: find reads the build's text, none yet)
+  const word = `(() => { const l = $$(".slot")[0]?.querySelector(".phx-text"); if (!l || l.hasAttribute("data-pending")) return null; const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) { const i = n.data.indexOf("Quokka"); if (i < 0) continue; n.parentElement.scrollIntoView({ block: "center" }); const r = document.createRange(); r.setStart(n, i + 1); r.setEnd(n, i + 5); const b = r.getBoundingClientRect(); return b.width ? { x: b.left + b.width / 2, y: b.top + b.height / 2 } : null; } return null; })()`;
+  await t.until(word, "the word on page 1");
+  await sleep(800);
+  const at = await t.until(word, "the word on page 1, in view");
+  const from = w.out.length;
+  await t.mouse(at.x, at.y, 1);
+  await t.mouse(at.x, at.y, 2);
+  for (const end = Date.now() + 15000; !/source: main\.tex:\d+/.test(w.out.slice(from)); await sleep(50)) if (Date.now() > end) throw new Error(`no source while the build runs: ${w.out.slice(from)}`);
+  const synced = Date.now();
+  const lines = text.split("\n");
+  assert.equal(+/source: main\.tex:(\d+)/.exec(w.out.slice(from))[1], lines.findIndex((l) => l.includes("Quokka")) + 1, "the word's own line");
+  // (the editor's cursor in paragraph 3's word: marked on its page, while held)
+  const L = lines.findIndex((l) => l.includes("Wombat"));
+  const position = { line: L, character: lines[L].indexOf("Wombat") + 2 };
+  lsp({ method: "phitex/cursor", params: { textDocument: { uri }, position, range: { start: position, end: position } } });
+  await t.until(`$$(".mark:not(.sel):not(.fnd):not(.seltext)").length === 1`, "the cursor's word marked", 15000);
+  const followed = Date.now();
+  assert.equal(builds(w), 0, "synced while the first build runs");
+  console.log(`# streamed sync: double-click ${synced - shown} ms, cursor ${followed - synced} ms after`);
+  writeFileSync(join(gate, "go"), "");
+  await waitBuild(w, 1, 240000);
+  assert.deepEqual(t.errors, []);
+  w.proc.kill();
+});
+
 test("a double-click finds its source after comment lines were added above it (item 18)", async () => {
   const text = (pre) => doc(`${pre}Zebra words here.\n\nSecond paragraph Quokka.`);
   const { w, t } = await open({ "main.tex": text("") });

@@ -3500,6 +3500,26 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         {
             cold_absorb.send(&tex::chars(&b), at);
         }
+        // (the editor's cursor shown at once, the pages streamed so far
+        // following it; the rest of the asks held, in their order)
+        if let Event::Asked = e {
+            for a in take_asks() {
+                match a {
+                    Ask::Cursor {
+                        file,
+                        at,
+                        word,
+                        line,
+                        select,
+                    } => {
+                        if let Some(v) = view.as_deref() {
+                            v.cursor(&file, at, word, line, select);
+                        }
+                    }
+                    other => held_asks.push(other),
+                }
+            }
+        }
         held.push_back((at, e));
         false
     };

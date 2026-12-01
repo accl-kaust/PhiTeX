@@ -2051,7 +2051,7 @@ var Viewer = class _Viewer {
     for (const m of this.root.querySelectorAll(".mark:not(.sel)")) if (m.parentElement !== s.el) m.remove();
     if (s.drawn !== s.hash) this.ask(k);
     const { w, h } = this.size;
-    const have = [...s.el.querySelectorAll(".mark:not(.sel)")];
+    const have = [...s.el.querySelectorAll(".mark:not(.sel):not(.seltext):not(.fnd)")];
     boxes2.forEach(([x, y, bw, bh], i) => {
       let m = have[i];
       if (!m) {
