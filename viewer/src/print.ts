@@ -449,25 +449,26 @@ header:active { cursor: grabbing; }
 /* (the pages' scrollbars, drawn: scrollbars.ts. The browser's own hidden, the stage still the scroller; ours over its edges,
    as VS Code's editor's: a track, the marks in it at their places in the whole scroll (the problems', the diff's changes,
    the review's notes), and a translucent thumb over them, so a mark under the thumb is a place in view. 10 px, 14 hovered
-   or dragged; the horizontal one (pages wider than the stage) the same along the bottom, the corner neither's) */
+   or dragged; the horizontal one (pages wider than the stage) the same along the bottom, the corner neither's. A neutral
+   grey, half seen through: the stage under it is a host's (Overleaf's PDF pane is dark in its light theme too), not the ink's) */
 .stage { scrollbar-width: none; }
 .stage::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .sbar { --sb: 10px; position: absolute; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none;
-  background: var(--ph-sb-track, color-mix(in srgb, var(--ph-fg) 5%, transparent)); transition: width .12s ease-out, height .12s ease-out, background .12s; }
-.sbar.v { top: 0; right: 0; bottom: 0; width: var(--sb); box-shadow: inset 1px 0 0 var(--ph-sb-edge, color-mix(in srgb, var(--ph-fg) 8%, transparent)); }
-.sbar.h { left: 0; right: 0; bottom: 0; height: var(--sb); box-shadow: inset 0 1px 0 var(--ph-sb-edge, color-mix(in srgb, var(--ph-fg) 8%, transparent)); }
+  background: var(--ph-sb-track, rgb(128 128 128 / 8%)); transition: width .12s ease-out, height .12s ease-out, background .12s; }
+.sbar.v { top: 0; right: 0; bottom: 0; width: var(--sb); box-shadow: inset 1px 0 0 var(--ph-sb-edge, rgb(128 128 128 / 16%)); }
+.sbar.h { left: 0; right: 0; bottom: 0; height: var(--sb); box-shadow: inset 0 1px 0 var(--ph-sb-edge, rgb(128 128 128 / 16%)); }
 .sb-both .sbar.v { bottom: 10px; }
 .sb-both .sbar.h { right: 14px; }
-.sbar:hover, .sbar.drag { --sb: 14px; background: var(--ph-sb-track-hover, color-mix(in srgb, var(--ph-fg) 9%, transparent)); }
+.sbar:hover, .sbar.drag { --sb: 14px; background: var(--ph-sb-track-hover, rgb(128 128 128 / 14%)); }
 .sbar.still:not(:hover) { background: transparent; box-shadow: none; }
 .sbar[hidden] { display: none; }
 .sthumb { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; border-radius: min(var(--ph-radius), 4px);
-  background: var(--ph-sb-thumb, color-mix(in srgb, var(--ph-fg) 30%, transparent)); transition: background .12s; }
+  background: var(--ph-sb-thumb, rgb(128 128 128 / 55%)); transition: background .12s; }
 .sbar.v .sthumb { right: 0; }
 .sbar.h .sthumb { bottom: 0; }
 .sbar.still .sthumb { display: none; }
-.sbar:hover .sthumb { background: var(--ph-sb-hover, color-mix(in srgb, var(--ph-fg) 42%, transparent)); }
-.sbar.drag .sthumb { background: var(--ph-sb-active, color-mix(in srgb, var(--ph-fg) 52%, transparent)); }
+.sbar:hover .sthumb { background: var(--ph-sb-hover, rgb(128 128 128 / 70%)); }
+.sbar.drag .sthumb { background: var(--ph-sb-active, rgb(128 128 128 / 85%)); }
 .win.sheet-up .sbar { display: none; }
 /* (the marks: the track's width, a few px high, under the thumb) */
 .smarks { position: absolute; inset: 0; }

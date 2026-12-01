@@ -19,7 +19,7 @@ token has a fallback (a variable a host renames leaves a look, not a hole).
 | `--ph-accent` | PhiTeX's blue: `#2c5aa0` dark, the logo's navy `#1d3e72` light | `--vscode-button-background` | the logo's navy `#1d3e72` |
 | `--ph-progress` | the logo's orange `#f58f2d` | `--vscode-progressBar-background` | the logo's orange `#f58f2d` |
 | `--ph-danger`, `--ph-warning`, `--ph-info`, `--ph-link` | its content colours | VS Code's | |
-| `--ph-sb-thumb`, `--ph-sb-hover`, `--ph-sb-active` | the panel's ink, 30 / 42 / 52 % | `--vscode-scrollbarSlider-*` | the panel's ink |
+| `--ph-sb-thumb`, `--ph-sb-hover`, `--ph-sb-active` | a neutral grey, 55 / 70 / 85 % | `--vscode-scrollbarSlider-*` | a neutral grey, 55 / 70 / 85 % |
 | `--ph-font`, `--ph-radius`, `--ph-pill` | Noto Sans, its radii | `--vscode-font-family`, 2 px | Noto Sans, 6 px, round |
 
 Overleaf's light theme is `.win.light` (dock() reads `body[data-theme]`);
