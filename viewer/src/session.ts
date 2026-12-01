@@ -1736,6 +1736,21 @@ export class PreviewSession {
     return this.chain;
   }
 
+  /**
+   * Every edit given so far sent, built and its pages laid out. flush()
+   * alone is not that: called while a send loop runs, it is that loop's
+   * end, and an edit given while the loop laid its pages out (after its
+   * last look at the batches) is sent only by the flush its end schedules,
+   * after: what was read then (Compare's marks of the diff's pages) was
+   * the build before it's, taken as the edit's.
+   */
+  async built(): Promise<void> {
+    for (;;) {
+      await this.flush();
+      if (!this.opened || this.paused || ![...this.batches.values()].some((b) => b.size)) return;
+    }
+  }
+
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**

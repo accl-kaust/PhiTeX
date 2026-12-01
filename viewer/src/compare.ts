@@ -421,9 +421,10 @@ export class Compare<V> {
     // of another marked-up text. Read then, a new look's marks were the old
     // look's glyphs placed in the new text (Caret only's carets, none: no
     // card on them), kept as the new changes' till they came again. The
-    // session's edits sent and built first, its pages laid out, as its
-    // pdf() does)
-    await c.session.flush();
+    // session's edits sent and built first, its pages laid out: all of
+    // them (built(), not flush(): a text given while the last build's pages
+    // were laid out is not that build's, whose glyphs were read as its)
+    await c.session.built();
     if (this.c !== c) return [];
     const d = c.d;
     const gs = await c.session.pageGlyphs(k);

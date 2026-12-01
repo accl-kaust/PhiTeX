@@ -154,6 +154,15 @@ export interface DiffMark {
   del?: [number, number, number, number];
 }
 
+/** A page's marks as Changes knows them: `gen` the changes they answer (-1: none yet), `asked` an answer coming (`coming` it, `failed` if the asking failed); `ms` the last known meanwhile. */
+interface PageMarks {
+  gen: number;
+  ms: DiffMark[];
+  asked: boolean;
+  coming?: Promise<void>;
+  failed?: boolean;
+}
+
 /** What the popover drives: a diff typeset on a session of its own, shown or not. */
 export interface ChangesRunner {
   /** Diff `p`: its changes (the runner's own count as edits change them: `count`). */
@@ -812,7 +821,7 @@ export class Changes {
   private setItems(changes: DiffChange[]): void {
     // (the card up kept while its change is the same one: the diff's states come again as it is typeset)
     const shown = this.delAt ? this.items[this.delAt.n - 1]?.was : undefined;
-    // (the pages' marks asked again, the ones known hit-tested till they come: a press between them still lands)
+    // (the pages' marks asked again: a hover hit-tests the ones known till they come, a right-click waits for them)
     this.marksGen++;
     const old = new Map(this.items.map((i) => [`${i.file}:${i.old}:${i.neu}`, i]));
     this.items = changes.map((c, i) => {
@@ -1543,8 +1552,8 @@ export class Changes {
 
   // ---- the diff's marks on its pages: deleted text's card, the right-click menu ----
 
-  /** Each page's marks, asked once a diff and again when its changes come again (`gen`: the changes they answer, -1 none yet; `asked`: an answer coming, `coming` it). */
-  private pageMarks = new Map<number, { gen: number; ms: DiffMark[]; asked: boolean; coming?: Promise<void> }>();
+  /** Each page's marks, asked once a diff and again when its changes come again. */
+  private pageMarks = new Map<number, PageMarks>();
   private marksGen = 0;
   private delCard: HTMLElement | null = null;
   /** The mark whose card is up (`pinned`: by a click, till Esc or a press outside). */
@@ -1573,13 +1582,13 @@ export class Changes {
   }
 
   /** Page `k`'s marks entry, asked of the diff if it does not answer its changes yet (none known meanwhile: the last ones, else none). */
-  private pageMarksOf(k: number): { gen: number; ms: DiffMark[]; asked: boolean; coming?: Promise<void> } | null {
+  private pageMarksOf(k: number): PageMarks | null {
     const marks = this.host.diff?.marks;
     if (!marks || !Number.isInteger(k) || k < 0) return null;
     const got = this.pageMarks.get(k);
     if (got && (got.gen === this.marksGen || got.asked)) return got;
     const gen = this.marksGen;
-    const e: { gen: number; ms: DiffMark[]; asked: boolean; coming?: Promise<void> } = { gen: got?.gen ?? -1, ms: got?.ms ?? [], asked: true };
+    const e: PageMarks = { gen: got?.gen ?? -1, ms: got?.ms ?? [], asked: true };
     this.pageMarks.set(k, e);
     // (come: the pointer's last place hit-tested again, as if it had moved: it may rest on a caret already)
     e.coming = Promise.resolve(marks(k)).then((m) => {
@@ -1589,12 +1598,32 @@ export class Changes {
       // asked ahead, not left to the next press, which found these and fell through)
       if (gen !== this.marksGen) this.marksAhead();
       this.delRetest();
-    }, () => void (this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
+    }, () => void ((e.failed = true), this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
     return e;
+  }
+
+  /**
+   * Page `k`'s marks as they answer the changes now: asked if they do not,
+   * and waited for, again while the changes come again meanwhile (the
+   * answer landing for the changes before, asked once more); null: none to
+   * ask (no diff), or the asking failed.
+   */
+  private async marksNow(k: number): Promise<DiffMark[] | null> {
+    for (;;) {
+      const e = this.pageMarksOf(k);
+      if (!e || !this.comparing) return null;
+      if (!e.asked && e.gen === this.marksGen) return e.ms;
+      await e.coming;
+      if (e.failed) return null;
+    }
   }
 
   /** The pages' events for the diff's marks: a move hit-tests the marks known (once a frame, its page's box read in it: the pages refit, zoom and scroll), a right-click opens the menu. */
   private pagesWired(stage: HTMLElement): void {
+    // (a press held for its page's marks (the contextmenu below) let go by what comes after it: another press, a key)
+    let held: object | null = null;
+    document.addEventListener("pointerdown", () => void (held = null), { capture: true });
+    document.addEventListener("keydown", () => void (held = null), { capture: true });
     // (a page come on the stage (a build streaming its pages): its marks asked at once, as the others' were)
     if (typeof MutationObserver === "function")
       new MutationObserver((recs) => {
@@ -1650,17 +1679,26 @@ export class Changes {
         this.delOver(null);
         contextMenu(this.p.win, e.clientX, e.clientY, items, `Change ${at.n}`);
       };
-      const at = this.markAt(e.target, e.clientX, e.clientY, false);
-      if (at) return e.preventDefault(), menu(at);
-      // (the page's marks not in yet, none known before them (asked ahead, its answer still coming): the menu
-      // decided once they are, the browser's held back meanwhile)
+      held = null;
       const slot = (e.target as HTMLElement | null)?.closest?.<HTMLElement>(".slot");
-      const got = slot ? this.pageMarks.get(Number(slot.dataset.k)) : undefined;
-      if (!got?.asked || got.gen >= 0 || !got.coming) return;
+      const k = Number(slot?.dataset.k);
+      const got = slot ? this.pageMarksOf(k) : null;
+      const at = got && !got.asked && got.gen === this.marksGen ? this.markAt(e.target, e.clientX, e.clientY, false) : null;
+      if (at) return e.preventDefault(), menu(at);
+      // (the page's marks not yet the changes' now (asked ahead, their answer still coming): the menu decided once
+      // they are, the browser's held back meanwhile. Not the marks known till then: those of the changes before,
+      // another layout (Hide deletions, a look, an edit typeset again) and other numbers, a press on the pages
+      // drawn since found another change's box there, or none, the browser's menu then, and a press on a page
+      // with none known yet waited only for an answer that could be the changes' before too)
+      if (!got || (!got.asked && got.gen === this.marksGen)) return;
       e.preventDefault();
       const t = e.target, x = e.clientX, y = e.clientY;
-      void got.coming.then(() => {
-        const at = this.comparing ? this.markAt(t, x, y, false) : null;
+      const press = (held = {});
+      void this.marksNow(k).then((ms) => {
+        // (another press, a key, since: this one let go)
+        if (!ms || held !== press) return;
+        held = null;
+        const at = this.markAt(t, x, y, false);
         if (at) menu(at);
       });
     });

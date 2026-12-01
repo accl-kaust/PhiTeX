@@ -10318,7 +10318,7 @@ var Changes = class {
     void this.graph.reload();
   }
   // ---- the diff's marks on its pages: deleted text's card, the right-click menu ----
-  /** Each page's marks, asked once a diff and again when its changes come again (`gen`: the changes they answer, -1 none yet; `asked`: an answer coming, `coming` it). */
+  /** Each page's marks, asked once a diff and again when its changes come again. */
   pageMarks = /* @__PURE__ */ new Map();
   marksGen = 0;
   delCard = null;
@@ -10358,11 +10358,29 @@ var Changes = class {
       this.pageMarks.set(k, { gen, ms: m, asked: false });
       if (gen !== this.marksGen) this.marksAhead();
       this.delRetest();
-    }, () => void (this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
+    }, () => void (e.failed = true, this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
     return e;
+  }
+  /**
+   * Page `k`'s marks as they answer the changes now: asked if they do not,
+   * and waited for, again while the changes come again meanwhile (the
+   * answer landing for the changes before, asked once more); null: none to
+   * ask (no diff), or the asking failed.
+   */
+  async marksNow(k) {
+    for (; ; ) {
+      const e = this.pageMarksOf(k);
+      if (!e || !this.comparing) return null;
+      if (!e.asked && e.gen === this.marksGen) return e.ms;
+      await e.coming;
+      if (e.failed) return null;
+    }
   }
   /** The pages' events for the diff's marks: a move hit-tests the marks known (once a frame, its page's box read in it: the pages refit, zoom and scroll), a right-click opens the menu. */
   pagesWired(stage) {
+    let held = null;
+    document.addEventListener("pointerdown", () => void (held = null), { capture: true });
+    document.addEventListener("keydown", () => void (held = null), { capture: true });
     if (typeof MutationObserver === "function")
       new MutationObserver((recs) => {
         if (recs.some((r) => [...r.addedNodes].some((n) => n instanceof Element && n.classList.contains("slot")))) this.marksAhead();
@@ -10414,15 +10432,20 @@ var Changes = class {
         this.delOver(null);
         contextMenu(this.p.win, e.clientX, e.clientY, items, `Change ${at2.n}`);
       };
-      const at = this.markAt(e.target, e.clientX, e.clientY, false);
-      if (at) return e.preventDefault(), menu(at);
+      held = null;
       const slot = e.target?.closest?.(".slot");
-      const got = slot ? this.pageMarks.get(Number(slot.dataset.k)) : void 0;
-      if (!got?.asked || got.gen >= 0 || !got.coming) return;
+      const k = Number(slot?.dataset.k);
+      const got = slot ? this.pageMarksOf(k) : null;
+      const at = got && !got.asked && got.gen === this.marksGen ? this.markAt(e.target, e.clientX, e.clientY, false) : null;
+      if (at) return e.preventDefault(), menu(at);
+      if (!got || !got.asked && got.gen === this.marksGen) return;
       e.preventDefault();
       const t = e.target, x = e.clientX, y = e.clientY;
-      void got.coming.then(() => {
-        const at2 = this.comparing ? this.markAt(t, x, y, false) : null;
+      const press2 = held = {};
+      void this.marksNow(k).then((ms) => {
+        if (!ms || held !== press2) return;
+        held = null;
+        const at2 = this.markAt(t, x, y, false);
         if (at2) menu(at2);
       });
     });
@@ -16744,6 +16767,20 @@ var PreviewSession = class {
       }
     });
     return this.chain;
+  }
+  /**
+   * Every edit given so far sent, built and its pages laid out. flush()
+   * alone is not that: called while a send loop runs, it is that loop's
+   * end, and an edit given while the loop laid its pages out (after its
+   * last look at the batches) is sent only by the flush its end schedules,
+   * after: what was read then (Compare's marks of the diff's pages) was
+   * the build before it's, taken as the edit's.
+   */
+  async built() {
+    for (; ; ) {
+      await this.flush();
+      if (!this.opened || this.paused || ![...this.batches.values()].some((b) => b.size)) return;
+    }
   }
   statusTimer = null;
   /**

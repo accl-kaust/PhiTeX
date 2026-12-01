@@ -499,3 +499,50 @@ test("a transaction of 96 ranges reaches the core as one edit, built once", asyn
   assert.equal(s.text("main.tex"), editor);
   assert.equal(w.queued, null, "its build's settled timed it");
 });
+
+// An edit given while the send loop lays its pages out (after its last look
+// at the batches) is not that loop's: flush() then is the loop's end, before
+// the edit is even sent; built() is every edit given built. Compare's marks
+// of the diff's pages waited on flush(): a look given as the last one's pages
+// were laid out (Hide deletions turned on and off again at once) had its
+// marks read from the build before it, kept as its own, and a right-click on
+// the pages found no change, or another (changes.json, CI's runner).
+test("built() waits for an edit given while the send loop lays its pages out; flush() does not", async () => {
+  let open!: (f: string, t: string) => void;
+  let change!: (f: string, es: Edit[], len?: number) => void;
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: (cb) => (open = cb), onChanges: (cb) => (change = cb) };
+  let core = "one two three\n";
+  let emit!: (e: unknown) => void;
+  const edits: string[] = [];
+  let laying!: () => void, laid!: () => void;
+  const layingOut = new Promise<void>((r) => (laying = r));
+  const gate = new Promise<void>((r) => (laid = r));
+  let pagesAsked = 0;
+  const request = async (r: { op: string; start: number; end: number; text: string }) => {
+    if (r.op === "pages") {
+      // (the loop's own last layout, after its build's (send's): let through only once the test lets it)
+      if (pagesAsked++ === 1) (laying(), await gate);
+      return { ok: true, json: {} };
+    }
+    if (r.op !== "edit") return { ok: true, json: {} };
+    edits.push(r.text);
+    core = core.slice(0, r.start) + r.text + core.slice(r.end);
+    setTimeout(() => emit({ event: "settled", ms: 20, ran: 1, kept: 0, passes: 1 }), 1);
+    return { ok: true, json: { queued: true, pages: 1 } };
+  };
+  const sink = new Proxy({}, { get: () => () => undefined });
+  const s = new PreviewSession(host, { request, onEvent: (cb: (e: unknown) => void) => (emit = cb) } as never, sink as never, { schedule: () => undefined });
+  (s as unknown as { opened: boolean }).opened = true;
+  open("main.tex", "one two three\n");
+  change("main.tex", [{ from: 4, to: 7, text: "TWO" }], 14);
+  void s.flush();
+  await layingOut;
+  // (given now: the loop past its last look, laying the first build's pages out)
+  change("main.tex", [{ from: 8, to: 13, text: "THREE" }], 14);
+  const viaFlush = s.flush().then(() => edits.length);
+  const viaBuilt = s.built().then(() => edits.length);
+  laid();
+  assert.equal(await viaFlush, 1, "flush(): the loop's end, the second edit not sent");
+  assert.equal(await viaBuilt, 2, "built(): the second edit sent and built too");
+  assert.equal(core, "one TWO THREE\n");
+});
