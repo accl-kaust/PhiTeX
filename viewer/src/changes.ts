@@ -479,6 +479,9 @@ export class Changes {
   private lookMarked = -Infinity;
   /** Redraws held while a press in it is down (its click kept). */
   private hold!: PressHold;
+  /** The pointer on it: not moved under the pointer (placed once it leaves; `placeOwed`). */
+  private over = false;
+  private placeOwed = false;
   private blameSig = "";
 
   constructor(p: ChangesPanel, host: ChangesHost, blame: Blame | null) {
@@ -504,6 +507,11 @@ export class Changes {
     shadow.append(style, this.el);
     p.win.append(box);
     this.hold = new PressHold(this.el);
+    this.el.addEventListener("pointerenter", () => void (this.over = true));
+    this.el.addEventListener("pointerleave", () => {
+      this.over = false;
+      if (this.placeOwed) this.follow();
+    });
     // (Blame's state: its progress line at once; the lists drawn again only when what they show changed,
     // in place: the head, the look and the scroll left as they are)
     blame?.onState(() => {
@@ -541,10 +549,10 @@ export class Changes {
       this.setOpen(false, undefined, false);
     }, { capture: true });
     // (the pane resized: placed again, within it)
-    addEventListener("resize", () => this.open && this.place());
+    addEventListener("resize", () => this.follow());
     // (the browser tab shown again: what was "not saved yet" may be saved now)
     document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && this.historyMoved());
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(p.win);
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.follow()).observe(p.win);
     if (p.stage) this.pagesWired(p.stage);
     this.applyColors();
     this.kept(p.prefs());
@@ -607,10 +615,10 @@ export class Changes {
     this.applyColors();
     // (placed again as its button changes size: the count of changes coming beside its label once a diff is in
     // grew it, in a bar laid out from the right its middle moved 13 px, and the pointer was left where it had been)
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(btn);
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.follow()).observe(btn);
     if (was) {
       this.anchor = btn;
-      if (this.open) this.place();
+      this.follow();
     }
     this.badge();
     btn.addEventListener("click", (e) => {
@@ -631,6 +639,7 @@ export class Changes {
     this.open = v;
     this.el.hidden = !v;
     this.heldRight = null;
+    this.over = this.placeOwed = false;
     this.anchorState();
     if (v) {
       this.render();
@@ -695,34 +704,61 @@ export class Changes {
     if (this.open) this.render();
   }
 
+  /**
+   * Placed again as its button, the pane or the window changes, but never
+   * moved under the pointer: while the pointer is on it, it stays where it
+   * is (its pointer turned to the button) and is placed once the pointer
+   * leaves. A double-click's first click in the
+   * picker starts a diff, whose count changes the button's size; placed at
+   * once, the popover moved under the pointer before the second click: by
+   * 153 px on CI's runner, where the toolbar laid out again had moved the
+   * button with no change of its size (so nothing placed the popover then),
+   * and the second click landed on the pages beside it, which closed it.
+   */
+  private follow(): void {
+    if (!this.open) return;
+    this.placeOwed = this.over;
+    this.place(this.over);
+  }
+
   /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
-  private place(): void {
+  private place(still = false): void {
     const a = this.anchor ?? this.anchors.find((x) => x.isConnected) ?? this.anchors[0];
     if (!a) return;
     const r = a.getBoundingClientRect();
-    const pane = this.p.win.getBoundingClientRect();
-    const lo = Math.max(0, pane.left), hi = Math.min(innerWidth, pane.right > lo ? pane.right : innerWidth);
-    // (narrow: about a third of the pages at most, the rest of them readable beside it; under its button, centred
-    // on it as the pane allows, so its pointer is at the button: docked to the pane's right side, it pointed at
-    // whatever the toolbar had there (Overleaf's ± Changes is left of the middle, the pointer at the contrast button))
-    const w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
-    this.el.style.setProperty("--chg-w", `${w}px`);
-    const left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
-    const top = r.bottom + 8;
-    const bottom = Math.min(innerHeight, pane.bottom > top ? pane.bottom : innerHeight);
-    this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
-    this.el.style.left = `${left}px`;
-    this.el.style.top = `${top}px`;
     // (a fixed box is placed in its containing block, which a host's transform makes its pane: moved by where it landed.
     // Where it landed as laid out, not as drawn: opening, it grows from scale(.97) (from its transform-origin), and
     // its drawn box, 3% small, read as moved (nudged a few px each time it opened) and gave the pointer a box 12 px
     // narrow. Its size is offsetWidth's; its place, the drawn one less the scale's shift about the origin)
-    const r0 = this.el.getBoundingClientRect(), W = this.el.offsetWidth, H = this.el.offsetHeight;
-    const sc = W ? r0.width / W : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
-    const at = { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W };
-    if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
-      this.el.style.left = `${2 * left - at.left}px`;
-      this.el.style.top = `${2 * top - at.top}px`;
+    const laid = () => {
+      const r0 = this.el.getBoundingClientRect(), W = this.el.offsetWidth;
+      const sc = W ? r0.width / W : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
+      return { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W };
+    };
+    let left: number, w: number, at: { left: number; top: number; width: number };
+    if (still) {
+      // (the pointer on it: kept where it is, only its pointer turned to the button (follow))
+      at = laid();
+      (left = at.left), (w = at.width);
+    } else {
+      const pane = this.p.win.getBoundingClientRect();
+      const lo = Math.max(0, pane.left), hi = Math.min(innerWidth, pane.right > lo ? pane.right : innerWidth);
+      // (narrow: about a third of the pages at most, the rest of them readable beside it; under its button, centred
+      // on it as the pane allows, so its pointer is at the button: docked to the pane's right side, it pointed at
+      // whatever the toolbar had there (Overleaf's ± Changes is left of the middle, the pointer at the contrast button))
+      w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
+      this.el.style.setProperty("--chg-w", `${w}px`);
+      left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
+      const top = r.bottom + 8;
+      const bottom = Math.min(innerHeight, pane.bottom > top ? pane.bottom : innerHeight);
+      this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
+      this.el.style.left = `${left}px`;
+      this.el.style.top = `${top}px`;
+      at = laid();
+      if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
+        this.el.style.left = `${2 * left - at.left}px`;
+        this.el.style.top = `${2 * top - at.top}px`;
+      }
     }
     // (the pointer's middle at the button's: from the box as laid out, its borders in (w is its content's width:
     // the pointer sat 3.5 px off, the box's two borders and the pointer's own), its right inside the right border)

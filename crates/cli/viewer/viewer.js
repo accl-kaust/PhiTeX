@@ -9436,6 +9436,9 @@ var Changes = class {
   lookMarked = -Infinity;
   /** Redraws held while a press in it is down (its click kept). */
   hold;
+  /** The pointer on it: not moved under the pointer (placed once it leaves; `placeOwed`). */
+  over = false;
+  placeOwed = false;
   blameSig = "";
   constructor(p, host2, blame2) {
     this.p = p;
@@ -9458,6 +9461,11 @@ var Changes = class {
     shadow.append(style, this.el);
     p.win.append(box);
     this.hold = new PressHold(this.el);
+    this.el.addEventListener("pointerenter", () => void (this.over = true));
+    this.el.addEventListener("pointerleave", () => {
+      this.over = false;
+      if (this.placeOwed) this.follow();
+    });
     blame2?.onState(() => {
       if (this.mode === "blame") this.badge();
       if (this.mode !== "blame" || !this.open) return;
@@ -9487,9 +9495,9 @@ var Changes = class {
       if (this.mode === "blame" && this.blameAsked && this.blame?.takesPress(path)) return;
       this.setOpen(false, void 0, false);
     }, { capture: true });
-    addEventListener("resize", () => this.open && this.place());
+    addEventListener("resize", () => this.follow());
     document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && this.historyMoved());
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(p.win);
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.follow()).observe(p.win);
     if (p.stage) this.pagesWired(p.stage);
     this.applyColors();
     this.kept(p.prefs());
@@ -9543,10 +9551,10 @@ var Changes = class {
     btn.after(chip2);
     this.chips = [...this.chips.filter((c) => c.isConnected), chip2];
     this.applyColors();
-    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(btn);
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.follow()).observe(btn);
     if (was) {
       this.anchor = btn;
-      if (this.open) this.place();
+      this.follow();
     }
     this.badge();
     btn.addEventListener("click", (e) => {
@@ -9566,6 +9574,7 @@ var Changes = class {
     this.open = v;
     this.el.hidden = !v;
     this.heldRight = null;
+    this.over = this.placeOwed = false;
     this.anchorState();
     if (v) {
       this.render();
@@ -9614,27 +9623,52 @@ var Changes = class {
     this.marks();
     if (this.open) this.render();
   }
+  /**
+   * Placed again as its button, the pane or the window changes, but never
+   * moved under the pointer: while the pointer is on it, it stays where it
+   * is (its pointer turned to the button) and is placed once the pointer
+   * leaves. A double-click's first click in the
+   * picker starts a diff, whose count changes the button's size; placed at
+   * once, the popover moved under the pointer before the second click: by
+   * 153 px on CI's runner, where the toolbar laid out again had moved the
+   * button with no change of its size (so nothing placed the popover then),
+   * and the second click landed on the pages beside it, which closed it.
+   */
+  follow() {
+    if (!this.open) return;
+    this.placeOwed = this.over;
+    this.place(this.over);
+  }
   /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
-  place() {
+  place(still2 = false) {
     const a = this.anchor ?? this.anchors.find((x) => x.isConnected) ?? this.anchors[0];
     if (!a) return;
     const r = a.getBoundingClientRect();
-    const pane2 = this.p.win.getBoundingClientRect();
-    const lo = Math.max(0, pane2.left), hi = Math.min(innerWidth, pane2.right > lo ? pane2.right : innerWidth);
-    const w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
-    this.el.style.setProperty("--chg-w", `${w}px`);
-    const left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
-    const top = r.bottom + 8;
-    const bottom = Math.min(innerHeight, pane2.bottom > top ? pane2.bottom : innerHeight);
-    this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
-    this.el.style.left = `${left}px`;
-    this.el.style.top = `${top}px`;
-    const r0 = this.el.getBoundingClientRect(), W2 = this.el.offsetWidth, H2 = this.el.offsetHeight;
-    const sc = W2 ? r0.width / W2 : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
-    const at = { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W2 };
-    if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
-      this.el.style.left = `${2 * left - at.left}px`;
-      this.el.style.top = `${2 * top - at.top}px`;
+    const laid = () => {
+      const r0 = this.el.getBoundingClientRect(), W2 = this.el.offsetWidth;
+      const sc = W2 ? r0.width / W2 : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
+      return { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W2 };
+    };
+    let left, w, at;
+    if (still2) {
+      at = laid();
+      left = at.left, w = at.width;
+    } else {
+      const pane2 = this.p.win.getBoundingClientRect();
+      const lo = Math.max(0, pane2.left), hi = Math.min(innerWidth, pane2.right > lo ? pane2.right : innerWidth);
+      w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
+      this.el.style.setProperty("--chg-w", `${w}px`);
+      left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
+      const top = r.bottom + 8;
+      const bottom = Math.min(innerHeight, pane2.bottom > top ? pane2.bottom : innerHeight);
+      this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
+      this.el.style.left = `${left}px`;
+      this.el.style.top = `${top}px`;
+      at = laid();
+      if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
+        this.el.style.left = `${2 * left - at.left}px`;
+        this.el.style.top = `${2 * top - at.top}px`;
+      }
     }
     const cs = getComputedStyle(this.el), ps = getComputedStyle(this.el, "::before");
     const half = (parseFloat(ps.width) + parseFloat(ps.borderLeftWidth) + parseFloat(ps.borderRightWidth)) / 2 || 5;
