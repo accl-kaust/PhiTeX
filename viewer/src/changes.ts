@@ -308,8 +308,12 @@ ${COMMITS_CSS}
 .chg-pop .pickhead { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 10px 12px 6px; }
 .chg-pop .pickhead b { font-size: 13px; }
 .chg-pop .look.folded { display: none; }
-.chg-pop .boff .qb { flex: none; white-space: nowrap; }
-.chg-pop .boff { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); font-size: 12px; color: var(--phc-muted); }
+.chg-pop .boff { display: flex; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); }
+/* (Stop Blame as Stop comparing: filled, the row's width) */
+.chg-pop .boff .stop { width: 100%; border: 0; background: var(--chg-del, #bb1b1b); color: #fff; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: filter .12s; }
+.chg-pop .boff .stop:hover { filter: brightness(1.12); }
+.chg-pop .boff .stop:active { filter: brightness(.92); }
+.chg-pop .boff .stop:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 2px; }
 .chg-pop .done { border: 1px solid var(--phc-line); background: var(--phc-chip); border-radius: 7px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
 .chg-pop .quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 12px 10px; border-bottom: 1px solid var(--phc-line); }
 .chg-pop .qb { font-size: 12px; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
@@ -594,7 +598,8 @@ export class Changes {
     };
     chip.querySelector<HTMLElement>(".chg-chip-x")!.onclick = (e) => {
       e.stopPropagation();
-      this.stopComparing();
+      if (chip.dataset.kind === "blame") this.stopBlame();
+      else this.stopComparing();
       btn.focus({ preventScroll: true });
     };
     btn.after(chip);
@@ -679,6 +684,15 @@ export class Changes {
       this.marksAhead();
     }
     this.blame?.toggle(blame);
+    // (the chip with it: Blame's colours on the pages show it as a diff does)
+    this.anchorState();
+  }
+
+  /** Blame's colours off the pages (the popover's Stop Blame, the chip's ✕): the pages as they are, Blame's lists kept. */
+  stopBlame(): void {
+    this.blameAsked = false;
+    this.marks();
+    if (this.open) this.render();
   }
 
   /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
@@ -1027,17 +1041,26 @@ export class Changes {
       a.classList.toggle("active", on);
       a.classList.toggle("chg-comparing", this.comparing);
     }
-    // (the chip: while a diff is on the pages and the popover is closed, from whatever path it opened or stopped)
-    const show = this.comparing && !this.open;
-    const what = show ? this.shortRange() : "";
+    // (the chip: while a diff, or Blame's colours, are on the pages and the popover is closed, from whatever path
+    // they came or went; Blame's when Blame is the mode on the pages)
+    const blame = this.mode === "blame" && this.blameAsked;
+    const show = (blame || this.comparing) && !this.open;
+    const kind = blame ? "blame" : "diff";
+    const what = show && !blame ? this.shortRange() : "";
     for (const c of this.chips) {
       c.hidden = !show;
       if (!show) continue;
+      c.dataset.kind = kind;
+      c.setAttribute("aria-label", blame ? "Blame" : "Comparing");
+      const x = c.querySelector<HTMLElement>(".chg-chip-x")!;
+      x.setAttribute("aria-label", blame ? "Stop Blame" : "Stop comparing");
+      x.title = blame ? "Stop Blame and remove its colours from the pages" : "Stop comparing and show the current version";
       const o = c.querySelector<HTMLElement>(".chg-chip-open")!;
-      if (o.dataset.what !== what) {
-        o.dataset.what = what;
-        o.replaceChildren(html`Comparing <b>${what}</b>`);
-        o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`;
+      const key = `${kind}:${what}`;
+      if (o.dataset.what !== key) {
+        o.dataset.what = key;
+        if (blame) (o.replaceChildren(html`<b>Blame</b>`), (o.title = "Blame is on: click to open Changes"));
+        else (o.replaceChildren(html`Comparing <b>${what}</b>`), (o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`));
       }
     }
   }
@@ -1298,7 +1321,7 @@ export class Changes {
     rows.sort((a, b2) => b2.time - a.time);
     // (the count only once every file is in; till then the lists are said to be partial)
     const count = s.waiting ? `so far · ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files` : `${s.lines.toLocaleString()} ${s.unit}`;
-    return html`${look}<div class="boff"><span>Blame stays on the pages until you turn it off.</span><button type="button" class="qb boffb" id="chg-blame-off" title="The pages without Blame's colours">Turn off Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Words as a reader counts them: runs of letters, no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
+    return html`${look}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Words as a reader counts them: runs of letters, no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
   }
 
   /** A commit by its id, from the history read (a skipped one, kept from before, named). */
@@ -1538,11 +1561,7 @@ export class Changes {
     if (start) start.onclick = () => this.openPicker("from");
     const boff = $("#chg-blame-off");
     if (boff)
-      boff.onclick = () => {
-        this.blameAsked = false;
-        this.marks();
-        this.render();
-      };
+      boff.onclick = () => this.stopBlame();
     const go = $("#chg-blame-go");
     if (go)
       go.onclick = () => {

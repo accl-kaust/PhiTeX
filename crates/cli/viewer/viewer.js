@@ -9275,8 +9275,12 @@ ${COMMITS_CSS}
 .chg-pop .pickhead { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 10px 12px 6px; }
 .chg-pop .pickhead b { font-size: 13px; }
 .chg-pop .look.folded { display: none; }
-.chg-pop .boff .qb { flex: none; white-space: nowrap; }
-.chg-pop .boff { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); font-size: 12px; color: var(--phc-muted); }
+.chg-pop .boff { display: flex; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); }
+/* (Stop Blame as Stop comparing: filled, the row's width) */
+.chg-pop .boff .stop { width: 100%; border: 0; background: var(--chg-del, #bb1b1b); color: #fff; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: filter .12s; }
+.chg-pop .boff .stop:hover { filter: brightness(1.12); }
+.chg-pop .boff .stop:active { filter: brightness(.92); }
+.chg-pop .boff .stop:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 2px; }
 .chg-pop .done { border: 1px solid var(--phc-line); background: var(--phc-chip); border-radius: 7px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
 .chg-pop .quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 12px 10px; border-bottom: 1px solid var(--phc-line); }
 .chg-pop .qb { font-size: 12px; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
@@ -9533,7 +9537,8 @@ var Changes = class {
     };
     chip2.querySelector(".chg-chip-x").onclick = (e) => {
       e.stopPropagation();
-      this.stopComparing();
+      if (chip2.dataset.kind === "blame") this.stopBlame();
+      else this.stopComparing();
       btn.focus({ preventScroll: true });
     };
     btn.after(chip2);
@@ -9602,6 +9607,13 @@ var Changes = class {
       this.marksAhead();
     }
     this.blame?.toggle(blame2);
+    this.anchorState();
+  }
+  /** Blame's colours off the pages (the popover's Stop Blame, the chip's ✕): the pages as they are, Blame's lists kept. */
+  stopBlame() {
+    this.blameAsked = false;
+    this.marks();
+    if (this.open) this.render();
   }
   /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
   place() {
@@ -9905,16 +9917,24 @@ var Changes = class {
       a.classList.toggle("active", on);
       a.classList.toggle("chg-comparing", this.comparing);
     }
-    const show = this.comparing && !this.open;
-    const what = show ? this.shortRange() : "";
+    const blame2 = this.mode === "blame" && this.blameAsked;
+    const show = (blame2 || this.comparing) && !this.open;
+    const kind = blame2 ? "blame" : "diff";
+    const what = show && !blame2 ? this.shortRange() : "";
     for (const c of this.chips) {
       c.hidden = !show;
       if (!show) continue;
+      c.dataset.kind = kind;
+      c.setAttribute("aria-label", blame2 ? "Blame" : "Comparing");
+      const x = c.querySelector(".chg-chip-x");
+      x.setAttribute("aria-label", blame2 ? "Stop Blame" : "Stop comparing");
+      x.title = blame2 ? "Stop Blame and remove its colours from the pages" : "Stop comparing and show the current version";
       const o = c.querySelector(".chg-chip-open");
-      if (o.dataset.what !== what) {
-        o.dataset.what = what;
-        o.replaceChildren(html`Comparing <b>${what}</b>`);
-        o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`;
+      const key = `${kind}:${what}`;
+      if (o.dataset.what !== key) {
+        o.dataset.what = key;
+        if (blame2) o.replaceChildren(html`<b>Blame</b>`), o.title = "Blame is on: click to open Changes";
+        else o.replaceChildren(html`Comparing <b>${what}</b>`), o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`;
       }
     }
   }
@@ -10147,7 +10167,7 @@ var Changes = class {
     }
     rows.sort((a, b2) => b2.time - a.time);
     const count = s.waiting ? `so far \xB7 ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files` : `${s.lines.toLocaleString()} ${s.unit}`;
-    return html`${look2}<div class="boff"><span>Blame stays on the pages until you turn it off.</span><button type="button" class="qb boffb" id="chg-blame-off" title="The pages without Blame's colours">Turn off Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Words as a reader counts them: runs of letters, no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
+    return html`${look2}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Words as a reader counts them: runs of letters, no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
   }
   /** A commit by its id, from the history read (a skipped one, kept from before, named). */
   commitOf(id) {
@@ -10367,11 +10387,7 @@ var Changes = class {
     if (start) start.onclick = () => this.openPicker("from");
     const boff = $("#chg-blame-off");
     if (boff)
-      boff.onclick = () => {
-        this.blameAsked = false;
-        this.marks();
-        this.render();
-      };
+      boff.onclick = () => this.stopBlame();
     const go = $("#chg-blame-go");
     if (go)
       go.onclick = () => {
