@@ -282,7 +282,8 @@ test("the pages a first build streamed sync while it runs: a double-click on pag
   await t.until(`+$("#pgn")?.textContent > 1`, "the first pages", 240000);
   for (const end = Date.now() + 240000; !existsSync(join(gate, "held")); await sleep(50)) if (Date.now() > end) throw new Error(`the first build never came to its hold: ${w.out}`);
   const shown = Date.now();
-  assert.equal(builds(w), 0, "the first build still runs");
+  const building = async () => /Building/.test(await t.q(`document.title`)) && !w.out.includes(`"state":"ready"`);
+  assert.ok(await building(), "the first build still runs");
   // (a double-click on page 1's word: the source line said, while held)
   // (its place from page 1's text layer: find reads the build's text, none yet)
   const word = `(() => { const l = $$(".slot")[0]?.querySelector(".phx-text"); if (!l || l.hasAttribute("data-pending")) return null; const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) { const i = n.data.indexOf("Quokka"); if (i < 0) continue; n.parentElement.scrollIntoView({ block: "center" }); const r = document.createRange(); r.setStart(n, i + 1); r.setEnd(n, i + 5); const b = r.getBoundingClientRect(); return b.width ? { x: b.left + b.width / 2, y: b.top + b.height / 2 } : null; } return null; })()`;
@@ -302,10 +303,10 @@ test("the pages a first build streamed sync while it runs: a double-click on pag
   lsp({ method: "phitex/cursor", params: { textDocument: { uri }, position, range: { start: position, end: position } } });
   await t.until(`$$(".mark:not(.sel):not(.fnd):not(.seltext)").length === 1`, "the cursor's word marked", 15000);
   const followed = Date.now();
-  assert.equal(builds(w), 0, "synced while the first build runs");
+  assert.ok(await building(), "synced while the first build runs");
   console.log(`# streamed sync: double-click ${synced - shown} ms, cursor ${followed - synced} ms after`);
   writeFileSync(join(gate, "go"), "");
-  await waitBuild(w, 1, 240000);
+  for (const end = Date.now() + 240000; !w.out.includes(`"state":"ready"`); await sleep(50)) if (Date.now() > end) throw new Error(`the build never ended: ${w.out.slice(-2000)}`);
   assert.deepEqual(t.errors, []);
   w.proc.kill();
 });
