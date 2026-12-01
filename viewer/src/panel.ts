@@ -569,7 +569,7 @@ const lines = (...w: number[]) => w.map((x) => html`<i style="width:${x}%"></i>`
 const TIPS: { id: string; at: string; title: string; text: string; demo: () => DocumentFragment; fresh?: boolean }[] = [
   {
     id: "live", at: "#st", title: "Typeset as you type",
-    text: "No need to compile. The pages update as you type, and only what you changed is typeset again, in milliseconds.",
+    text: "No need to compile. The pages update as you type, and only what you changed is built again, in milliseconds. Click the status to see how long the last build and your last keystroke took.",
     // (a heading typed in the editor, the page's heading following it letter by letter, the time it took)
     demo: () => html`<div class="demo live" aria-hidden="true"><div class="ed"><span class="k">\\section{</span><span class="ty">Results</span><span class="car"></span><span class="k">}</span><i style="width:80%"></i><i style="width:60%"></i></div><div class="pg"><b>1&nbsp;&nbsp;<span class="ty">Results</span></b>${lines(95, 90, 70)}</div><span class="ms">${icon("bolt", 11)}12 ms</span></div>`,
   },
@@ -578,11 +578,6 @@ const TIPS: { id: string; at: string; title: string; text: string; demo: () => D
     text: "Click ± Changes to see what changed since an earlier version, marked on the pages. Switch to Blame to see who wrote each line. Click the button again to close it.",
     // (a sentence changes, then the change marked, then the navigator; Overleaf's compare tip had it first)
     demo: () => html`<div class="demo cmp" aria-hidden="true">The results are <span class="del">good</span><span class="add">&nbsp;excellent</span>.<span class="ver"><i class="v0">Submitted v1</i><i class="v1">Now vs Submitted v1</i></span><span class="tag">‹ 1 / 1 ›</span></div>`,
-  },
-  {
-    id: "timing", at: "#st", title: "How long it took",
-    text: "Click the status to see how long the last build took and how long a keystroke takes to reach the page.",
-    demo: () => html`<div class="demo tim" aria-hidden="true"><div class="mbar"><span class="mst">Built · 42 ms</span></div><div class="mpop"><b>Keystroke to page</b><p><span>edit</span><i style="--w:30%"></i><em>11 ms</em></p><p><span>typeset</span><i style="--w:55%"></i><em>25 ms</em></p><p><span>paint</span><i style="--w:18%"></i><em>6 ms</em></p></div></div>`,
   },
   {
     id: "rebuild", at: "#b-rec", title: "Clean rebuild",
@@ -3899,6 +3894,11 @@ export class Panel {
    * features' (What's new: `fresh`), or every one (the tour); `asked`: the
    * host's tour().
    */
+  /** A tip's id seen, or one merged into it since ("timing", the status's own tip, is "live" now: one tip per control). */
+  private seenTip(id: string): boolean {
+    return this.seenIds.has(id) || (id === "live" && this.seenIds.has("timing"));
+  }
+
   /** The tips seen: this browser's, and the host's (tipsSeen). */
   private seenIds = (() => {
     try {
@@ -3912,7 +3912,7 @@ export class Panel {
   tipsSeen(ids: string[]): void {
     for (const id of ids) this.seenIds.add(id);
     // (one offered meanwhile and seen now: gone)
-    if (!this.$("#tip").hidden && this.tipList.every((t) => this.seenIds.has(t.id))) this.tip(-1);
+    if (!this.$("#tip").hidden && this.tipList.every((t) => this.seenTip(t.id))) this.tip(-1);
   }
 
   /** Every tip unseen again (Settings' Show again): offered from the start at the next page. */
@@ -3929,10 +3929,9 @@ export class Panel {
   /** The tips `which` offers here: every one, the new ones, or the ones not seen; none where no tip is offered (another host's bar, the panel folded, the unseen ones not by themselves). */
   private offered(which: "unseen" | "fresh" | "all", asked = false): typeof TIPS {
     if (!this.ownBar || this.prefs.collapsed || (which === "unseen" && !asked && !this.autoTips)) return [];
-    const seen = [...this.seenIds];
     // (Overleaf's welcome callout says "as you type" already: not twice)
     const offered = TIPS.filter((t) => !(t.id === "changes" && (!this.changes || this.ownChanges)) && !(t.id === "contents" && !this.contents) && !(t.id === "live" && this.kind === "overleaf"));
-    return which === "all" ? offered : which === "fresh" ? offered.filter((t) => t.fresh) : offered.filter((t) => !seen.includes(t.id));
+    return which === "all" ? offered : which === "fresh" ? offered.filter((t) => t.fresh) : offered.filter((t) => !this.seenTip(t.id));
   }
 
   private tips(which: "unseen" | "fresh" | "all", asked = false): void {
