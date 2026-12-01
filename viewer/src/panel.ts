@@ -36,6 +36,7 @@ import { REVIEW_CSS, Review, type ReviewHost } from "./review.ts";
 import { BLAME_CSS, Blame, type BlameHost } from "./blame.ts";
 import { CHANGES_BUTTON_CSS, Changes, DELETED_CSS, type ChangesHost, type ChangesPrefs } from "./changes.ts";
 import { MENU_CSS, menuOpen } from "./ctxmenu.ts";
+import { ScrollBars } from "./scrollbars.ts";
 import type { PageSel } from "./sync.ts";
 import { machineLine } from "./machine.ts";
 
@@ -695,7 +696,7 @@ export class Panel {
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="Diff"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="Contents"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages, undimmed (Esc, or a click on them)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="smarks" id="smarks" aria-hidden="true"></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages, undimmed (Esc, or a click on them)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="Diff style"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="Problems" hidden><header><span id="logshead">Problems</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="Close (Esc)" aria-label="Close"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -990,7 +991,10 @@ export class Panel {
     // window's when the contents' column comes or goes (opened, its first outline) and when
     // the tips' room is made or given back; fitted with the window's only, the sheet stayed
     // where the pages were, under the column or past the stage's edge)
-    new ResizeObserver(() => ((this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }), this.drawScrollMarks(), this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
+    new ResizeObserver(() => ((this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }), this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
+    // (the pages' scrollbars, ours (scrollbars.ts): measured again as the stage or its pages change size (a zoom,
+    // a resize, pages streamed in), the marks placed again with them, each at its place's share of the scroll)
+    this.bars = new ScrollBars(stage, this.$(".stagebox"), this.$("#viewer"), () => this.drawScrollMarks(), [this.win]);
     new ResizeObserver(() => {
       this.fitSheet();
       if (this.docked) return this.prefs.zoom === "fit" || this.zoomNow ? this.redraw() : undefined;
@@ -1524,23 +1528,23 @@ export class Panel {
   }
 
   /**
-   * The marks along the pages' scrollbar, each where its place is in the
-   * whole scroll: hovered, what it is (a problem: the underline's tip, its
+   * The marks in the pages' scrollbar's track (scrollbars.ts), each at its
+   * place's share of the whole scroll, the thumb over them: hovered, what it is (a problem: the underline's tip, its
    * line and file:line; a change: its title) beside it; clicked, the pages
    * there, a problem's place flashed.
    */
   private drawScrollMarks(): void {
     const el = this.$("#smarks");
     const marks = [...this.problemMarks, ...this.changeMarks, ...this.noteMarks];
+    const fr = marks.length ? this.viewer.fractions(marks) : [];
     el.replaceChildren();
-    el.hidden = !marks.length;
-    if (!marks.length) return;
-    const fr = this.viewer.fractions(marks);
     marks.forEach((m, i) => {
       if (fr[i] < 0) return;
       const t = document.createElement("i");
       t.className = m.cls;
       t.setAttribute("aria-label", m.title);
+      // (its place's share of the scroll, the same share of the track: the thumb's own measure)
+      t.dataset.f = String(fr[i]);
       t.style.top = `${(fr[i] * 100).toFixed(3)}%`;
       t.onmouseenter = () => this.markTip(t, m);
       t.onmouseleave = () => (this.$("#ctip").hidden = true);
@@ -1552,7 +1556,10 @@ export class Panel {
       };
       el.append(t);
     });
+    this.bars?.marks(el.childElementCount > 0);
   }
+  /** The pages' scrollbars (scrollbars.ts). */
+  private bars?: ScrollBars;
 
   /** A scrollbar mark's tip, left of the mark, at its height. */
   private markTip(t: HTMLElement, m: ScrollMark): void {

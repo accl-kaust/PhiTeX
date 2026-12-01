@@ -35,6 +35,8 @@ const VSCODE = `
   --ph-danger: var(--vscode-errorForeground, #f85149); --ph-warning: var(--vscode-editorWarning-foreground, #cca700);
   --ph-info: var(--vscode-editorInfo-foreground, #3794ff); --ph-link: var(--vscode-textLink-foreground, #4daafc);
   --ph-progress: var(--vscode-progressBar-background, #0078d4);
+  --ph-sb-thumb: var(--vscode-scrollbarSlider-background, rgb(121 121 121 / 40%)); --ph-sb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgb(100 100 100 / 70%));
+  --ph-sb-active: var(--vscode-scrollbarSlider-activeBackground, rgb(191 191 191 / 40%));
   --ph-radius: 2px; --ph-pill: 2px; --ph-font: var(--vscode-font-family, system-ui, sans-serif); --ph-size: var(--vscode-font-size, 13px); --ph-bar-h: 35px;
 `;
 /** The watch: its own look, from the logo's colours. */
@@ -149,12 +151,14 @@ header:active { cursor: grabbing; }
 @container (max-width: 820px) { #zl { display: none; } #zs { display: inline; } }
 @container (max-width: 760px) {
   /* (find open: Compare and Download step aside, to the ⋯ menu, which has them) */
-  .bar:has(.find:not([hidden])) :is(#b-changes, #pdf) { display: none; }
+  .bar:has(.find:not([hidden])) :is(#b-changes, #pdf, .chg-chip) { display: none; }
   .bar:has(.find:not([hidden])) #x-compare.narrow:not([hidden]) { display: flex !important; }
 }
 @container (max-width: 700px) { .find input { width: 110px; } #findn { min-width: 0; } }
 @container (max-width: 560px) {
   .wide { display: none !important; }
+  /* (Comparing's chip: ✕ Stop alone, ± Changes beside it says the rest) */
+  .bar .chg-chip-open { display: none; }
 }
 @container (max-width: 460px) {
   .bar:has(.find:not([hidden])) .pageno { display: none; }
@@ -442,17 +446,40 @@ header:active { cursor: grabbing; }
 .slot .mark.fnd { background: rgb(255 214 0 / 40%); box-shadow: none; transition: none; }
 .slot .mark.fnd.cur { background: rgb(255 170 0 / 55%); box-shadow: 0 0 0 1px rgb(150 100 0 / 90%); }
 .slot .culprit { position: absolute; pointer-events: none; }
-/* (the marks along the pages' scrollbar: the problems' places and the diff's changes) */
-.smarks { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; z-index: 4; pointer-events: none; }
-.smarks[hidden] { display: none; }
-.smarks i { position: absolute; right: 1px; width: 6px; height: 3px; margin-top: -1px; border-radius: 1px; pointer-events: auto; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
-/* (a target larger than the tick: it is 3 px tall) */
-.smarks i::before { content: ""; position: absolute; inset: -4px -3px; }
-.smarks i:hover { transform: scale(1.5, 2); }
+/* (the pages' scrollbars, drawn: scrollbars.ts. The browser's own hidden, the stage still the scroller; ours over its edges,
+   as VS Code's editor's: a track, the marks in it at their places in the whole scroll (the problems', the diff's changes,
+   the review's notes), and a translucent thumb over them, so a mark under the thumb is a place in view. 10 px, 14 hovered
+   or dragged; the horizontal one (pages wider than the stage) the same along the bottom, the corner neither's) */
+.stage { scrollbar-width: none; }
+.stage::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.sbar { --sb: 10px; position: absolute; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: var(--ph-sb-track, color-mix(in srgb, var(--ph-fg) 5%, transparent)); transition: width .12s ease-out, height .12s ease-out, background .12s; }
+.sbar.v { top: 0; right: 0; bottom: 0; width: var(--sb); box-shadow: inset 1px 0 0 var(--ph-sb-edge, color-mix(in srgb, var(--ph-fg) 8%, transparent)); }
+.sbar.h { left: 0; right: 0; bottom: 0; height: var(--sb); box-shadow: inset 0 1px 0 var(--ph-sb-edge, color-mix(in srgb, var(--ph-fg) 8%, transparent)); }
+.sb-both .sbar.v { bottom: 10px; }
+.sb-both .sbar.h { right: 14px; }
+.sbar:hover, .sbar.drag { --sb: 14px; background: var(--ph-sb-track-hover, color-mix(in srgb, var(--ph-fg) 9%, transparent)); }
+.sbar.still:not(:hover) { background: transparent; box-shadow: none; }
+.sbar[hidden] { display: none; }
+.sthumb { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; border-radius: min(var(--ph-radius), 4px);
+  background: var(--ph-sb-thumb, color-mix(in srgb, var(--ph-fg) 30%, transparent)); transition: background .12s; }
+.sbar.v .sthumb { right: 0; }
+.sbar.h .sthumb { bottom: 0; }
+.sbar.still .sthumb { display: none; }
+.sbar:hover .sthumb { background: var(--ph-sb-hover, color-mix(in srgb, var(--ph-fg) 42%, transparent)); }
+.sbar.drag .sthumb { background: var(--ph-sb-active, color-mix(in srgb, var(--ph-fg) 52%, transparent)); }
+.win.sheet-up .sbar { display: none; }
+/* (the marks: the track's width, a few px high, under the thumb) */
+.smarks { position: absolute; inset: 0; }
+.smarks i { position: absolute; left: 0; right: 0; height: 4px; transform: translateY(-50%); border-radius: 1px; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
+/* (a target taller than the tick) */
+.smarks i::before { content: ""; position: absolute; inset: -3px 0; }
+.smarks i:hover { transform: translateY(-50%) scaleY(1.75); }
 .smarks i.error { background: var(--ph-danger, #d93025); }
 .smarks i.change { background: var(--ph-accent, #1d3e72); }
 .smarks i.rv-highlight { background: #c9a800; } .smarks i.rv-note { background: #2f6fd1; } .smarks i.rv-comment { background: #e08a1e; }
 .smarks i.rv-change { background: #1a7f37; } .smarks i.rv-dim { opacity: .4; }
+@media (prefers-reduced-motion: reduce) { .sbar, .sthumb, .smarks i { transition: none; } }
 .phx-card[data-key] { cursor: pointer; }
 /* (an overfull box's bar at its line's end, where pdflatex's draft rule goes, drawn by the viewer only, in the warning's
    amber, as its tooltip and the underfull's outline: draft black read as a broken block, and vanished on a dark page; an underfull's hollow) */

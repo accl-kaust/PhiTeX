@@ -639,3 +639,138 @@ test("Blame on a 16-page paper: words as a reader counts them, said as partial t
   assert.deepEqual(t.errors, []);
   await w.stop();
 });
+
+test("the pages' scrollbar is drawn, the browser's hidden: the marks in its track at their share of the scroll, the thumb over them by the same measure; the thumb dragged, the track pressed, the wheel over it, a mark clicked; the horizontal one zoomed in, the two apart at the corner. Comparing's chip beside ± Changes while the popover is closed, its ✕ stopping the diff (the user: the errors sat on top of the scrollbar; Stop comparing not obvious enough)", async () => {
+  const P = (who, n) => para(who, n).repeat(3);
+  const body = Array.from({ length: 30 }, (_, i) => P("Carol", i + 1)).join("");
+  const dir = project({ "main.tex": doc(`\\section{Scroll}\n${body}`) });
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "add", "-A");
+  git(dir, "-c", "user.name=Carol", "-c", "user.email=carol@example.com", "commit", "-qm", "First draft");
+  git(dir, "-c", "tag.gpgSign=false", "tag", "v8");
+  // (the working tree: three paragraphs rewritten, an error near the end, an overfull box near the start)
+  let now = readFileSync(join(dir, "main.tex"), "utf8").replace(P("Carol", 4), P("Alice", 4)).replace(P("Carol", 15), P("Bob", 15)).replace(P("Carol", 27), P("Lina", 27) + "Then \\nosuchcommandhere here.\n\n");
+  now = now.replace("\\section{Scroll}\n", "\\section{Scroll}\n{\\hsize=2cm \\noindent Incomprehensibilities characteristically.\\par}\n\n");
+  writeFileSync(join(dir, "main.tex"), now);
+  const w = new Watch(dir, { home });
+  const t = await browser.tab(await w.url());
+  await t.until(`+$("#pgn")?.textContent >= 5`, "the pages", 240000);
+  await t.until(`document.title.endsWith("· Built") || / · /.test(document.title)`, "the build", 240000);
+  const skip = async () => (await t.q(`!!$(".tip [data-t=skip]") && !$(".tip").hidden`)) && (await t.click(".tip [data-t=skip]"));
+  await skip();
+  await t.until(`$$("#smarks i.error").length >= 1 && $$("#smarks i.warning").length >= 1`, "the problems' marks in the track", 60000);
+  const frame = () => t.js(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))`);
+  // (the browser's own vertical bar hidden: the stage's whole width is its content's; ours shown, aria-hidden)
+  assert.deepEqual(await t.q(`(() => { const s = $("#stage"); return [s.offsetWidth - s.clientWidth, getComputedStyle(s).scrollbarWidth, $("#vbar").hidden, $("#vbar").getAttribute("aria-hidden"), s.scrollHeight > s.clientHeight]; })()`), [0, "none", false, "true", true], "the native bar hidden, ours shown");
+  /** The geometry: the track, the thumb, the stage's scroll, each mark's centre and share. */
+  const geo = `(() => { const s = $("#stage"), b = $("#vbar").getBoundingClientRect(), th = $("#vbar .sthumb").getBoundingClientRect(); return { top: b.top, h: b.height, left: b.left, right: b.right, bottom: b.bottom, tt: th.top, th: th.height, tw: th.width, st: s.scrollTop, sh: s.scrollHeight, ch: s.clientHeight, marks: $$("#smarks i").map((i) => { const r = i.getBoundingClientRect(); return { c: r.top + r.height / 2, f: +i.dataset.f, w: r.width, cls: i.className }; }) }; })()`;
+  const thumbOk = (g) => {
+    const len = Math.max(24, (g.h * g.ch) / g.sh);
+    assert.ok(Math.abs(g.th - len) <= 1, `the thumb's length is the view's share of the track: ${g.th} vs ${len}`);
+    const at = g.top + ((g.h - g.th) * g.st) / (g.sh - g.ch);
+    assert.ok(Math.abs(g.tt - at) <= 1, `the thumb at the scroll's share of the track: ${g.tt} vs ${at} (scrollTop ${g.st})`);
+  };
+  let g = await t.q(geo);
+  thumbOk(g);
+  assert.ok(g.marks.length >= 2, `marks: ${g.marks.length}`);
+  for (const m of g.marks) {
+    assert.ok(Math.abs(m.c - (g.top + m.f * g.h)) <= 1, `a mark at ${m.f} of the scroll sits at ${m.f} of the track: ${m.c} vs ${g.top + m.f * g.h}`);
+    assert.ok(Math.abs(m.w - (g.right - g.left)) <= 0.5, `a mark the track's width: ${m.w}`);
+  }
+  // (a mark's share is its place's: the error's page is past the overfull's)
+  const err = g.marks.find((m) => /error/.test(m.cls)), warn = g.marks.find((m) => /warning/.test(m.cls));
+  assert.ok(err.f > 0.6 && warn.f < 0.2, `the error near the end, the overfull near the start: ${err.f}, ${warn.f}`);
+  // (scrolled: the thumb follows, by transform)
+  await t.q(`($("#stage").scrollTop = 900, 1)`);
+  await frame();
+  g = await t.q(geo);
+  thumbOk(g);
+  assert.match(await t.q(`$("#vbar .sthumb").style.transform`), /^translateY\(/);
+  // (the thumb dragged 60 px: the scroll moves by 60 px' share)
+  const st0 = g.st, x = (g.left + g.right) / 2, y = g.tt + g.th / 2;
+  await t.drag(x, y, x, y + 60, 6);
+  await frame();
+  g = await t.q(geo);
+  const want = st0 + (60 * (g.sh - g.ch)) / (g.h - g.th);
+  assert.ok(Math.abs(g.st - want) <= 3, `dragged 60 px: scrollTop ${g.st}, want ${want}`);
+  thumbOk(g);
+  // (the track pressed below the thumb, away from any mark: a page down, as the browser's own)
+  await t.q(`($("#stage").scrollTop = 0, 1)`);
+  await frame();
+  g = await t.q(geo);
+  let py = g.bottom - 30;
+  while (g.marks.some((m) => Math.abs(m.c - py) < 8)) py -= 9;
+  await t.mouse(x, py);
+  const page = Math.max(g.ch * 0.875, g.ch - 40);
+  await t.until(`Math.abs($("#stage").scrollTop - ${page}) <= 2`, `a press on the track: a page down (${page} px)`, 5000);
+  // (the wheel over the bar scrolls the pages)
+  const before = await t.q(`$("#stage").scrollTop`);
+  await t.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y: g.top + 40, deltaX: 0, deltaY: 200 });
+  await t.until(`$("#stage").scrollTop > ${before + 100}`, "the wheel over the bar", 5000);
+  // (a mark clicked: the pages at its place)
+  await t.q(`($("#stage").scrollTop = 0, 1)`);
+  await frame();
+  g = await t.q(geo);
+  const e = g.marks.find((m) => /error/.test(m.cls));
+  await t.mouse(x, e.c);
+  await t.until(`$("#stage").scrollTop > 0.4 * ($("#stage").scrollHeight - $("#stage").clientHeight)`, "the error's mark clicked: the pages there", 5000);
+  // (Changes: v8 against now, the diff's marks in the track with the problems')
+  await t.click("#b-changes");
+  await t.until(`!$(".chg-pop").hidden`, "Changes open", 5000);
+  await skip();
+  await t.click("#chg-start");
+  await t.until(`$$(".phx-commits .row[data-i]").length >= 1`, "the commits");
+  await t.click(`.phx-commits .row[data-i="0"]`);
+  await t.until(`/^\\d+ changes?$/.test($(".chg-pop .foot .count")?.textContent ?? "") && $$("#smarks i.change").length >= 3`, "the diff and its marks", 120000);
+  await t.click("#chg-done").catch(() => {});
+  // (the popover's Stop comparing: filled, in the diff's deletion colour, the row's width; the downloads under it)
+  const stop = await t.q(`(() => { const s = $("#chg-stop"), a = $(".chg-pop .cmpacts"), d = $(".chg-pop .cmpacts .dls"); const c = getComputedStyle(s); return { bg: c.backgroundColor, fg: c.color, del: getComputedStyle($(".chg-pop")).getPropertyValue("--chg-del").trim(), w: s.getBoundingClientRect().width, aw: a.clientWidth, below: d ? d.getBoundingClientRect().top >= s.getBoundingClientRect().bottom : null, text: s.textContent }; })()`);
+  assert.equal(stop.text, "✕ Stop comparing");
+  assert.equal(stop.fg, "rgb(255, 255, 255)");
+  assert.notEqual(stop.bg, "rgba(0, 0, 0, 0)", "filled");
+  assert.equal(stop.bg, await t.js(`(() => { const e = document.createElement("i"); e.style.color = ${JSON.stringify(stop.del)}; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; })()`), "the deletion colour");
+  assert.ok(Math.abs(stop.w - stop.aw) <= 1, `the row's whole width: ${stop.w} of ${stop.aw}`);
+  assert.equal(stop.below, true, "the downloads under it");
+  assert.equal(await t.q(`$(".chg-chip").hidden`), true, "no chip while the popover is open");
+  const shots = process.env.PHITEX_SHOTS;
+  if (shots) {
+    await t.shot(join(shots, "watch-stop-filled-light.png"));
+    await dark(t, true);
+    await sleep(300);
+    await t.shot(join(shots, "watch-stop-filled-dark.png"));
+    await dark(t, false);
+  }
+  // (closed: the diff stays, the chip beside ± Changes says so; its name the From version's (the tag))
+  await t.click("#chg-x");
+  await t.until(`$(".chg-pop").hidden && !$(".chg-chip").hidden`, "closed: the chip", 5000);
+  assert.deepEqual(await t.q(`[$(".chg-chip").previousElementSibling?.id, $(".chg-chip-open").textContent, $(".chg-chip-x").textContent, $(".chg-chip").offsetWidth > 0, getComputedStyle($(".chg-chip-x")).backgroundColor === ${JSON.stringify(stop.bg)}]`), ["b-changes", "Comparing v8", "✕ Stop", true, true], "the chip: Comparing v8 · ✕ Stop, beside ± Changes");
+  g = await t.q(geo);
+  for (const m of g.marks) assert.ok(Math.abs(m.c - (g.top + m.f * g.h)) <= 1, `a change's mark at its share: ${m.c} vs ${g.top + m.f * g.h}`);
+  if (shots) {
+    await t.q(`($("#stage").scrollTop = 0.3 * $("#stage").scrollHeight, 1)`);
+    await frame();
+    await t.shot(join(shots, "watch-scrollbar-light.png"));
+    await dark(t, true);
+    await sleep(300);
+    await t.shot(join(shots, "watch-scrollbar-dark.png"));
+    await dark(t, false);
+  }
+  // (the chip's name opens the popover; closed again, its ✕ stops comparing: no chip, no marks of the diff, no count)
+  await t.click(".chg-chip-open");
+  await t.until(`!$(".chg-pop").hidden && $(".chg-chip").hidden`, "the chip opens Changes", 5000);
+  await t.click("#chg-x");
+  await t.until(`$(".chg-pop").hidden && !$(".chg-chip").hidden`, "closed again: the chip", 5000);
+  await t.click(".chg-chip-x");
+  await t.until(`$(".chg-chip").hidden && !$$("#smarks i.change").length && !$("#chg-n").textContent && !$("#b-changes").classList.contains("chg-comparing")`, "the chip's ✕: comparing stopped, the chip gone", 10000);
+  assert.ok((await t.q(`$$("#smarks i.error").length`)) >= 1, "the problems' marks stay");
+  // (zoomed in past the stage's width: the horizontal bar, ours too, the two apart at the corner)
+  await t.click("#b-zoom");
+  await t.click(`#m-zoom [data-zoom="3"]`);
+  await t.until(`!$("#hbar").hidden`, "the horizontal bar", 10000);
+  const c = await t.q(`(() => { const s = $("#stage"), v = $("#vbar").getBoundingClientRect(), h = $("#hbar").getBoundingClientRect(), th = $("#hbar .sthumb").getBoundingClientRect(); return { nh: s.offsetHeight - s.clientHeight, vb: v.bottom, ht: h.top, hr: h.right, vl: v.left, tw: th.width, hw: h.width, cw: s.clientWidth, sw: s.scrollWidth }; })()`);
+  assert.equal(c.nh, 0, "the browser's horizontal bar hidden too");
+  assert.ok(c.vb <= c.ht + 0.5 && c.hr <= c.vl + 0.5, `apart at the corner: ${JSON.stringify(c)}`);
+  assert.ok(Math.abs(c.tw - Math.max(24, (c.hw * c.cw) / c.sw)) <= 1, `the horizontal thumb, the view's share: ${JSON.stringify(c)}`);
+  assert.deepEqual(t.errors, []);
+  await w.stop();
+});

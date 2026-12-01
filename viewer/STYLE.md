@@ -19,6 +19,7 @@ token has a fallback (a variable a host renames leaves a look, not a hole).
 | `--ph-accent` | PhiTeX's blue: `#2c5aa0` dark, the logo's navy `#1d3e72` light | `--vscode-button-background` | the logo's navy `#1d3e72` |
 | `--ph-progress` | the logo's orange `#f58f2d` | `--vscode-progressBar-background` | the logo's orange `#f58f2d` |
 | `--ph-danger`, `--ph-warning`, `--ph-info`, `--ph-link` | its content colours | VS Code's | |
+| `--ph-sb-thumb`, `--ph-sb-hover`, `--ph-sb-active` | the panel's ink, 30 / 42 / 52 % | `--vscode-scrollbarSlider-*` | the panel's ink |
 | `--ph-font`, `--ph-radius`, `--ph-pill` | Noto Sans, its radii | `--vscode-font-family`, 2 px | Noto Sans, 6 px, round |
 
 Overleaf's light theme is `.win.light` (dock() reads `body[data-theme]`);
@@ -36,6 +37,20 @@ about). Narrow (560 px): Rebuild, the page and the menu.
 
 Builds run by themselves as the writer types; the words never suggest
 otherwise ("Rebuild", not "Recompile").
+
+## Scrollbars
+
+The pages' scrollbars are drawn (scrollbars.ts), as VS Code's editor's:
+the browser's own are hidden and the stage is still what scrolls (the
+wheel, touch, the keys, a screen reader). Along the right edge, a track
+10 px wide (14 hovered or dragged) with the marks in it, the track's
+width and 4 px high, each at its place's share of the whole scroll (the
+problems', the diff's changes, the review's notes), and a translucent
+thumb over them by the same measure, so a mark under the thumb is a place
+in view. A press on the track pages toward it, held it pages on; the
+thumb drags; Shift jumps. Pages wider than the stage: the same bar along
+the bottom, no marks; the corner is neither's. Nothing to scroll: no bar,
+unless there are marks (the track then, without a thumb).
 
 ## Loading
 

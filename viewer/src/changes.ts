@@ -287,11 +287,14 @@ ${COMMITS_CSS}
 .chg-pop .crw.skipped .crow .s { text-decoration: line-through; }
 .chg-pop .crw .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--phc-muted); border: 1px solid var(--phc-line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .chg-pop .dls { display: flex; gap: 10px; }
-/* (under From → To while a diff is chosen: Stop comparing, said in words, and the diff's downloads once it is made) */
-.chg-pop .cmpacts { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12.5px; min-height: 22px; }
-.chg-pop .cmpacts .stop { border: 1px solid var(--phc-line); background: transparent; color: inherit; border-radius: 6px; padding: 2px 8px; cursor: pointer; font: inherit; white-space: nowrap; }
-.chg-pop .cmpacts .stop:hover { background: var(--phc-hover, rgb(0 0 0 / 6%)); }
-.chg-pop .cmpacts .dls { align-items: center; gap: 8px; color: var(--phc-muted); white-space: nowrap; }
+/* (under From → To while a diff is chosen: Stop comparing, a filled button in the diff's deletion colour, the row's
+   whole width; the diff's downloads in a row under it once it is made) */
+.chg-pop .cmpacts { display: grid; gap: 6px; margin-top: 2px; font-size: 12.5px; }
+.chg-pop .cmpacts .stop { width: 100%; border: 0; background: var(--chg-del, #bb1b1b); color: #fff; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; font-weight: 600; white-space: nowrap; transition: filter .12s; }
+.chg-pop .cmpacts .stop:hover { filter: brightness(1.12); }
+.chg-pop .cmpacts .stop:active { filter: brightness(.92); }
+.chg-pop .cmpacts .stop:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 2px; }
+.chg-pop .cmpacts .dls { justify-content: center; align-items: center; gap: 8px; color: var(--phc-muted); white-space: nowrap; }
 .chg-pop .lnk { border: 0; background: transparent; color: var(--phc-focus); padding: 0; cursor: pointer; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; }
 .chg-pop .lnk:disabled { color: var(--phc-muted); text-decoration: none; cursor: default; }
 .chg-pop .filters .hd { margin-left: auto; font-size: 12px; color: var(--phc-muted); white-space: nowrap; flex: none; }
@@ -399,6 +402,18 @@ export const DELETED_CSS = `
 export const CHANGES_BUTTON_CSS = `
 .chg-badge { font: 600 11px ui-monospace, monospace; background: var(--ph-link, var(--ph-accent)); color: #fff; border-radius: 999px; padding: 0 6px; line-height: 16px; display: inline-block; min-width: 8px; text-align: center; }
 .chg-badge:empty { display: none; }
+/* (a diff on the pages, the popover closed: a chip beside the button, "Comparing v8" (a click opens the popover) and
+   ✕ Stop, filled in the diff's deletion colour as the popover's Stop comparing; narrow, ✕ Stop alone) */
+.chg-chip { display: inline-flex; align-items: stretch; flex: none; height: 24px; margin-left: 4px; vertical-align: middle; border-radius: 7px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--chg-chip-line, color-mix(in srgb, currentColor 28%, transparent)); font-size: 12px; line-height: 1; white-space: nowrap; }
+.chg-chip[hidden] { display: none !important; }
+.chg-chip button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
+.chg-chip .chg-chip-open { color: inherit; max-width: 16em; }
+.chg-chip .chg-chip-open b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 10em; }
+.chg-chip .chg-chip-open:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.chg-chip .chg-chip-x { background: var(--chg-del, #bb1b1b); color: #fff; font-weight: 600; }
+.chg-chip .chg-chip-x:hover { filter: brightness(1.12); }
+.chg-chip button:focus-visible { outline: 2px solid var(--ph-link, var(--ph-accent, #1f6feb)); outline-offset: -2px; }
 /* (a diff left on the pages, the popover closed: the button says so, in the accent, till Stop comparing) */
 .chg-comparing { background: color-mix(in srgb, var(--ph-link, var(--ph-accent, #1f6feb)) 14%, transparent) !important; box-shadow: inset 0 0 0 1.5px var(--ph-link, var(--ph-accent, #1f6feb)) !important; border-radius: 6px; }
 .chg-badge.tick { animation: chg-tick .2s ease-out; }
@@ -445,6 +460,8 @@ export class Changes {
   private anchors: HTMLElement[] = [];
   private anchor: HTMLElement | null = null;
   private badges: HTMLElement[] = [];
+  /** The chips beside the buttons while a diff is on the pages, the popover closed: "Comparing v8", ✕ Stop. */
+  private chips: HTMLElement[] = [];
   private attrAbort: AbortController | undefined;
   private histProgress: { text: string; done?: number; total?: number } | null = null;
   private seenItems = new Set<string>();
@@ -564,6 +581,25 @@ export class Changes {
     this.anchors = [...this.anchors.filter((a) => a.isConnected), btn];
     this.badges = [...this.badges.filter((b) => b.isConnected), ...(badge ? [badge] : [])];
     btn.setAttribute("aria-haspopup", "dialog");
+    // (its chip, after it: a diff on the pages, the popover closed)
+    const chip = document.createElement("span");
+    chip.className = "chg-chip";
+    chip.hidden = true;
+    chip.setAttribute("role", "group");
+    chip.setAttribute("aria-label", "Comparing");
+    chip.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing: the pages back to the current version, the marks and the count cleared">✕ Stop</button>`);
+    chip.querySelector<HTMLElement>(".chg-chip-open")!.onclick = (e) => {
+      e.stopPropagation();
+      this.setOpen(true, btn);
+    };
+    chip.querySelector<HTMLElement>(".chg-chip-x")!.onclick = (e) => {
+      e.stopPropagation();
+      this.stopComparing();
+      btn.focus({ preventScroll: true });
+    };
+    btn.after(chip);
+    this.chips = [...this.chips.filter((c) => c.isConnected), chip];
+    this.applyColors();
     // (placed again as its button changes size: the count of changes coming beside its label once a diff is in
     // grew it, in a bar laid out from the right its middle moved 13 px, and the pointer was left where it had been)
     if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(btn);
@@ -914,6 +950,7 @@ export class Changes {
     const [a, d] = DIFF_COLORS[this.look.colors] ?? DIFF_COLORS.blue;
     this.el.style.setProperty("--chg-add", a);
     this.el.style.setProperty("--chg-del", d);
+    for (const c of this.chips) c.style.setProperty("--chg-del", d);
   }
 
   /** The words of a version: its subject (a tag's name) and its short hash. */
@@ -990,6 +1027,33 @@ export class Changes {
       a.classList.toggle("active", on);
       a.classList.toggle("chg-comparing", this.comparing);
     }
+    // (the chip: while a diff is on the pages and the popover is closed, from whatever path it opened or stopped)
+    const show = this.comparing && !this.open;
+    const what = show ? this.shortRange() : "";
+    for (const c of this.chips) {
+      c.hidden = !show;
+      if (!show) continue;
+      const o = c.querySelector<HTMLElement>(".chg-chip-open")!;
+      if (o.dataset.what !== what) {
+        o.dataset.what = what;
+        o.replaceChildren(html`Comparing <b>${what}</b>`);
+        o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`;
+      }
+    }
+  }
+
+  /** The diff's ends in a few letters, for the chip: the From version's short name (a tag, Overleaf's v8, git's short hash); a range "v5–v8". */
+  private shortRange(): string {
+    const p = this.ran;
+    if (!p) return "";
+    const short = (id: string) => {
+      const g = this.graph;
+      const i = g ? g.find(id) : -1;
+      const c = i >= 0 ? g!.commits[i] : null;
+      if (!c) return this.labels.get(id) ?? id.slice(0, 7);
+      return c.refs.find((r) => r.kind === "tag")?.name ?? c.short;
+    };
+    return p.to === null ? short(p.from) : `${short(p.from)}–${short(p.to)}`;
   }
 
   render(): void {

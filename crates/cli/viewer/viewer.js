@@ -2617,6 +2617,8 @@ var VSCODE = `
   --ph-danger: var(--vscode-errorForeground, #f85149); --ph-warning: var(--vscode-editorWarning-foreground, #cca700);
   --ph-info: var(--vscode-editorInfo-foreground, #3794ff); --ph-link: var(--vscode-textLink-foreground, #4daafc);
   --ph-progress: var(--vscode-progressBar-background, #0078d4);
+  --ph-sb-thumb: var(--vscode-scrollbarSlider-background, rgb(121 121 121 / 40%)); --ph-sb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgb(100 100 100 / 70%));
+  --ph-sb-active: var(--vscode-scrollbarSlider-activeBackground, rgb(191 191 191 / 40%));
   --ph-radius: 2px; --ph-pill: 2px; --ph-font: var(--vscode-font-family, system-ui, sans-serif); --ph-size: var(--vscode-font-size, 13px); --ph-bar-h: 35px;
 `;
 var WATCH = `
@@ -2725,12 +2727,14 @@ header:active { cursor: grabbing; }
 @container (max-width: 820px) { #zl { display: none; } #zs { display: inline; } }
 @container (max-width: 760px) {
   /* (find open: Compare and Download step aside, to the \u22EF menu, which has them) */
-  .bar:has(.find:not([hidden])) :is(#b-changes, #pdf) { display: none; }
+  .bar:has(.find:not([hidden])) :is(#b-changes, #pdf, .chg-chip) { display: none; }
   .bar:has(.find:not([hidden])) #x-compare.narrow:not([hidden]) { display: flex !important; }
 }
 @container (max-width: 700px) { .find input { width: 110px; } #findn { min-width: 0; } }
 @container (max-width: 560px) {
   .wide { display: none !important; }
+  /* (Comparing's chip: \u2715 Stop alone, \xB1 Changes beside it says the rest) */
+  .bar .chg-chip-open { display: none; }
 }
 @container (max-width: 460px) {
   .bar:has(.find:not([hidden])) .pageno { display: none; }
@@ -3018,17 +3022,40 @@ header:active { cursor: grabbing; }
 .slot .mark.fnd { background: rgb(255 214 0 / 40%); box-shadow: none; transition: none; }
 .slot .mark.fnd.cur { background: rgb(255 170 0 / 55%); box-shadow: 0 0 0 1px rgb(150 100 0 / 90%); }
 .slot .culprit { position: absolute; pointer-events: none; }
-/* (the marks along the pages' scrollbar: the problems' places and the diff's changes) */
-.smarks { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; z-index: 4; pointer-events: none; }
-.smarks[hidden] { display: none; }
-.smarks i { position: absolute; right: 1px; width: 6px; height: 3px; margin-top: -1px; border-radius: 1px; pointer-events: auto; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
-/* (a target larger than the tick: it is 3 px tall) */
-.smarks i::before { content: ""; position: absolute; inset: -4px -3px; }
-.smarks i:hover { transform: scale(1.5, 2); }
+/* (the pages' scrollbars, drawn: scrollbars.ts. The browser's own hidden, the stage still the scroller; ours over its edges,
+   as VS Code's editor's: a track, the marks in it at their places in the whole scroll (the problems', the diff's changes,
+   the review's notes), and a translucent thumb over them, so a mark under the thumb is a place in view. 10 px, 14 hovered
+   or dragged; the horizontal one (pages wider than the stage) the same along the bottom, the corner neither's) */
+.stage { scrollbar-width: none; }
+.stage::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.sbar { --sb: 10px; position: absolute; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: var(--ph-sb-track, color-mix(in srgb, var(--ph-fg) 5%, transparent)); transition: width .12s ease-out, height .12s ease-out, background .12s; }
+.sbar.v { top: 0; right: 0; bottom: 0; width: var(--sb); box-shadow: inset 1px 0 0 var(--ph-sb-edge, color-mix(in srgb, var(--ph-fg) 8%, transparent)); }
+.sbar.h { left: 0; right: 0; bottom: 0; height: var(--sb); box-shadow: inset 0 1px 0 var(--ph-sb-edge, color-mix(in srgb, var(--ph-fg) 8%, transparent)); }
+.sb-both .sbar.v { bottom: 10px; }
+.sb-both .sbar.h { right: 14px; }
+.sbar:hover, .sbar.drag { --sb: 14px; background: var(--ph-sb-track-hover, color-mix(in srgb, var(--ph-fg) 9%, transparent)); }
+.sbar.still:not(:hover) { background: transparent; box-shadow: none; }
+.sbar[hidden] { display: none; }
+.sthumb { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; border-radius: min(var(--ph-radius), 4px);
+  background: var(--ph-sb-thumb, color-mix(in srgb, var(--ph-fg) 30%, transparent)); transition: background .12s; }
+.sbar.v .sthumb { right: 0; }
+.sbar.h .sthumb { bottom: 0; }
+.sbar.still .sthumb { display: none; }
+.sbar:hover .sthumb { background: var(--ph-sb-hover, color-mix(in srgb, var(--ph-fg) 42%, transparent)); }
+.sbar.drag .sthumb { background: var(--ph-sb-active, color-mix(in srgb, var(--ph-fg) 52%, transparent)); }
+.win.sheet-up .sbar { display: none; }
+/* (the marks: the track's width, a few px high, under the thumb) */
+.smarks { position: absolute; inset: 0; }
+.smarks i { position: absolute; left: 0; right: 0; height: 4px; transform: translateY(-50%); border-radius: 1px; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
+/* (a target taller than the tick) */
+.smarks i::before { content: ""; position: absolute; inset: -3px 0; }
+.smarks i:hover { transform: translateY(-50%) scaleY(1.75); }
 .smarks i.error { background: var(--ph-danger, #d93025); }
 .smarks i.change { background: var(--ph-accent, #1d3e72); }
 .smarks i.rv-highlight { background: #c9a800; } .smarks i.rv-note { background: #2f6fd1; } .smarks i.rv-comment { background: #e08a1e; }
 .smarks i.rv-change { background: #1a7f37; } .smarks i.rv-dim { opacity: .4; }
+@media (prefers-reduced-motion: reduce) { .sbar, .sthumb, .smarks i { transition: none; } }
 .phx-card[data-key] { cursor: pointer; }
 /* (an overfull box's bar at its line's end, where pdflatex's draft rule goes, drawn by the viewer only, in the warning's
    amber, as its tooltip and the underfull's outline: draft black read as a broken block, and vanished on a dark page; an underfull's hollow) */
@@ -9226,11 +9253,14 @@ ${COMMITS_CSS}
 .chg-pop .crw.skipped .crow .s { text-decoration: line-through; }
 .chg-pop .crw .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--phc-muted); border: 1px solid var(--phc-line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .chg-pop .dls { display: flex; gap: 10px; }
-/* (under From \u2192 To while a diff is chosen: Stop comparing, said in words, and the diff's downloads once it is made) */
-.chg-pop .cmpacts { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12.5px; min-height: 22px; }
-.chg-pop .cmpacts .stop { border: 1px solid var(--phc-line); background: transparent; color: inherit; border-radius: 6px; padding: 2px 8px; cursor: pointer; font: inherit; white-space: nowrap; }
-.chg-pop .cmpacts .stop:hover { background: var(--phc-hover, rgb(0 0 0 / 6%)); }
-.chg-pop .cmpacts .dls { align-items: center; gap: 8px; color: var(--phc-muted); white-space: nowrap; }
+/* (under From \u2192 To while a diff is chosen: Stop comparing, a filled button in the diff's deletion colour, the row's
+   whole width; the diff's downloads in a row under it once it is made) */
+.chg-pop .cmpacts { display: grid; gap: 6px; margin-top: 2px; font-size: 12.5px; }
+.chg-pop .cmpacts .stop { width: 100%; border: 0; background: var(--chg-del, #bb1b1b); color: #fff; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; font-weight: 600; white-space: nowrap; transition: filter .12s; }
+.chg-pop .cmpacts .stop:hover { filter: brightness(1.12); }
+.chg-pop .cmpacts .stop:active { filter: brightness(.92); }
+.chg-pop .cmpacts .stop:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 2px; }
+.chg-pop .cmpacts .dls { justify-content: center; align-items: center; gap: 8px; color: var(--phc-muted); white-space: nowrap; }
 .chg-pop .lnk { border: 0; background: transparent; color: var(--phc-focus); padding: 0; cursor: pointer; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; }
 .chg-pop .lnk:disabled { color: var(--phc-muted); text-decoration: none; cursor: default; }
 .chg-pop .filters .hd { margin-left: auto; font-size: 12px; color: var(--phc-muted); white-space: nowrap; flex: none; }
@@ -9334,6 +9364,18 @@ var DELETED_CSS = `
 var CHANGES_BUTTON_CSS = `
 .chg-badge { font: 600 11px ui-monospace, monospace; background: var(--ph-link, var(--ph-accent)); color: #fff; border-radius: 999px; padding: 0 6px; line-height: 16px; display: inline-block; min-width: 8px; text-align: center; }
 .chg-badge:empty { display: none; }
+/* (a diff on the pages, the popover closed: a chip beside the button, "Comparing v8" (a click opens the popover) and
+   \u2715 Stop, filled in the diff's deletion colour as the popover's Stop comparing; narrow, \u2715 Stop alone) */
+.chg-chip { display: inline-flex; align-items: stretch; flex: none; height: 24px; margin-left: 4px; vertical-align: middle; border-radius: 7px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--chg-chip-line, color-mix(in srgb, currentColor 28%, transparent)); font-size: 12px; line-height: 1; white-space: nowrap; }
+.chg-chip[hidden] { display: none !important; }
+.chg-chip button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
+.chg-chip .chg-chip-open { color: inherit; max-width: 16em; }
+.chg-chip .chg-chip-open b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 10em; }
+.chg-chip .chg-chip-open:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.chg-chip .chg-chip-x { background: var(--chg-del, #bb1b1b); color: #fff; font-weight: 600; }
+.chg-chip .chg-chip-x:hover { filter: brightness(1.12); }
+.chg-chip button:focus-visible { outline: 2px solid var(--ph-link, var(--ph-accent, #1f6feb)); outline-offset: -2px; }
 /* (a diff left on the pages, the popover closed: the button says so, in the accent, till Stop comparing) */
 .chg-comparing { background: color-mix(in srgb, var(--ph-link, var(--ph-accent, #1f6feb)) 14%, transparent) !important; box-shadow: inset 0 0 0 1.5px var(--ph-link, var(--ph-accent, #1f6feb)) !important; border-radius: 6px; }
 .chg-badge.tick { animation: chg-tick .2s ease-out; }
@@ -9375,6 +9417,8 @@ var Changes = class {
   anchors = [];
   anchor = null;
   badges = [];
+  /** The chips beside the buttons while a diff is on the pages, the popover closed: "Comparing v8", ✕ Stop. */
+  chips = [];
   attrAbort;
   histProgress = null;
   seenItems = /* @__PURE__ */ new Set();
@@ -9476,6 +9520,24 @@ var Changes = class {
     this.anchors = [...this.anchors.filter((a) => a.isConnected), btn];
     this.badges = [...this.badges.filter((b) => b.isConnected), ...badge3 ? [badge3] : []];
     btn.setAttribute("aria-haspopup", "dialog");
+    const chip2 = document.createElement("span");
+    chip2.className = "chg-chip";
+    chip2.hidden = true;
+    chip2.setAttribute("role", "group");
+    chip2.setAttribute("aria-label", "Comparing");
+    chip2.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing: the pages back to the current version, the marks and the count cleared">✕ Stop</button>`);
+    chip2.querySelector(".chg-chip-open").onclick = (e) => {
+      e.stopPropagation();
+      this.setOpen(true, btn);
+    };
+    chip2.querySelector(".chg-chip-x").onclick = (e) => {
+      e.stopPropagation();
+      this.stopComparing();
+      btn.focus({ preventScroll: true });
+    };
+    btn.after(chip2);
+    this.chips = [...this.chips.filter((c) => c.isConnected), chip2];
+    this.applyColors();
     if (typeof ResizeObserver === "function") new ResizeObserver(() => this.open && this.place()).observe(btn);
     if (was) {
       this.anchor = btn;
@@ -9771,6 +9833,7 @@ var Changes = class {
     const [a, d] = DIFF_COLORS[this.look.colors] ?? DIFF_COLORS.blue;
     this.el.style.setProperty("--chg-add", a);
     this.el.style.setProperty("--chg-del", d);
+    for (const c of this.chips) c.style.setProperty("--chg-del", d);
   }
   /** The words of a version: its subject (a tag's name) and its short hash. */
   name(id) {
@@ -9841,6 +9904,31 @@ var Changes = class {
       a.classList.toggle("active", on);
       a.classList.toggle("chg-comparing", this.comparing);
     }
+    const show = this.comparing && !this.open;
+    const what = show ? this.shortRange() : "";
+    for (const c of this.chips) {
+      c.hidden = !show;
+      if (!show) continue;
+      const o = c.querySelector(".chg-chip-open");
+      if (o.dataset.what !== what) {
+        o.dataset.what = what;
+        o.replaceChildren(html`Comparing <b>${what}</b>`);
+        o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`;
+      }
+    }
+  }
+  /** The diff's ends in a few letters, for the chip: the From version's short name (a tag, Overleaf's v8, git's short hash); a range "v5–v8". */
+  shortRange() {
+    const p = this.ran;
+    if (!p) return "";
+    const short = (id) => {
+      const g = this.graph;
+      const i = g ? g.find(id) : -1;
+      const c = i >= 0 ? g.commits[i] : null;
+      if (!c) return this.labels.get(id) ?? id.slice(0, 7);
+      return c.refs.find((r) => r.kind === "tag")?.name ?? c.short;
+    };
+    return p.to === null ? short(p.from) : `${short(p.from)}\u2013${short(p.to)}`;
   }
   render() {
     if (!this.open) return this.badge();
@@ -10590,6 +10678,186 @@ var Changes = class {
   }
 };
 
+// viewer/src/scrollbars.ts
+var MIN = 24;
+var reduced4 = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+var ScrollBars = class {
+  stage;
+  box;
+  y;
+  x;
+  /** Whether the vertical bar stays for its marks with nothing to scroll (marks: shown even then, without a thumb). */
+  marked = false;
+  frame = 0;
+  /** A click the browser sends after a press it already answered (a mark under the thumb, tapped): not answered twice. */
+  swallow = 0;
+  /**
+   * `stage` the scroller; `box` the element the bars are placed in (the
+   * stage's own box: .stagebox), holding `.sbar.v` and `.sbar.h`;
+   * `content` what the stage scrolls (its size changing moves the
+   * thumbs); `moved` told after each measure (the marks' places depend on
+   * the content's height); `held` elements whose classes can hold an axis
+   * still (overflow hidden: the window's sheet up) with no change of size.
+   */
+  constructor(stage, box, content, moved, held = []) {
+    this.stage = stage;
+    this.box = box;
+    const axis = (sel) => {
+      const bar2 = box.querySelector(sel);
+      return { bar: bar2, thumb: bar2.querySelector(".sthumb"), can: false, shown: false, total: 0, view: 0, track: 0, len: 0, at: 0 };
+    };
+    this.y = axis(".sbar.v");
+    this.x = axis(".sbar.h");
+    stage.addEventListener("scroll", () => this.soon(), { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => (this.measure(), moved?.()));
+      ro.observe(stage);
+      ro.observe(content);
+    }
+    if (typeof MutationObserver === "function") {
+      const mo = new MutationObserver(() => this.measureSoon());
+      for (const el of [stage, ...held]) mo.observe(el, { attributes: true, attributeFilter: ["class"] });
+    }
+    for (const a of [this.y, this.x]) this.wire(a, a === this.y);
+    this.measure();
+  }
+  /** Whether the vertical track stays shown for marks when nothing scrolls. */
+  marks(any) {
+    if (any === this.marked) return;
+    this.marked = any;
+    this.measure();
+  }
+  /** The bars' sizes measured again: whether each axis scrolls, the track's and the thumb's lengths. */
+  measure() {
+    const s = this.stage;
+    const cs = getComputedStyle(s);
+    const y = this.y, x = this.x;
+    y.total = s.scrollHeight;
+    y.view = s.clientHeight;
+    x.total = s.scrollWidth;
+    x.view = s.clientWidth;
+    y.can = y.total > y.view + 1 && cs.overflowY !== "hidden";
+    x.can = x.total > x.view + 1 && cs.overflowX !== "hidden";
+    y.shown = y.can || this.marked;
+    x.shown = x.can;
+    y.bar.hidden = !y.shown;
+    x.bar.hidden = !x.shown;
+    y.bar.classList.toggle("still", !y.can);
+    this.box.classList.toggle("sb-both", y.shown && x.shown);
+    for (const a of [y, x]) {
+      if (!a.shown) continue;
+      a.track = a === y ? a.bar.clientHeight : a.bar.clientWidth;
+      a.len = a.can ? Math.min(a.track, Math.max(MIN, a.track * a.view / a.total)) : 0;
+      a.thumb.style[a === y ? "height" : "width"] = `${a.len}px`;
+    }
+    this.draw();
+  }
+  measuring = 0;
+  measureSoon() {
+    if (this.measuring) return;
+    this.measuring = requestAnimationFrame(() => (this.measuring = 0, this.measure()));
+  }
+  /** The thumbs moved to the scroll, at the next frame. */
+  soon() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => (this.frame = 0, this.draw()));
+  }
+  /** Where the thumb is along its track for a scroll of `pos`. */
+  thumbAt(a, pos) {
+    const room = a.total - a.view;
+    return room > 0 ? (a.track - a.len) * Math.max(0, Math.min(room, pos)) / room : 0;
+  }
+  /** The scroll that puts the thumb at `at`. */
+  scrollFor(a, at) {
+    const free = a.track - a.len;
+    return free > 0 ? at * (a.total - a.view) / free : 0;
+  }
+  draw() {
+    for (const a of [this.y, this.x]) {
+      if (!a.shown || !a.can) continue;
+      const v = a === this.y;
+      a.at = this.thumbAt(a, v ? this.stage.scrollTop : this.stage.scrollLeft);
+      a.thumb.style.transform = v ? `translateY(${a.at}px)` : `translateX(${a.at}px)`;
+    }
+  }
+  scrollTo(a, pos, smooth = false) {
+    const v = a === this.y;
+    this.stage.scrollTo({ [v ? "top" : "left"]: pos, behavior: smooth && !reduced4() ? "smooth" : "auto" });
+  }
+  /** A bar's pointer and wheel. */
+  wire(a, v) {
+    const bar2 = a.bar;
+    const along = (e) => {
+      const r = bar2.getBoundingClientRect();
+      return v ? e.clientY - r.top : e.clientX - r.left;
+    };
+    bar2.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.ctrlKey) return;
+        e.preventDefault();
+        const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? a.view : 1;
+        this.stage.scrollBy({ left: e.deltaX * k, top: e.deltaY * k });
+      },
+      { passive: false }
+    );
+    bar2.addEventListener("click", (e) => e.isTrusted && performance.now() < this.swallow && (e.stopPropagation(), e.preventDefault()), true);
+    bar2.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !a.can) return;
+      const at = along(e);
+      const mark = e.target.closest?.(".smarks i");
+      const onThumb = at >= a.at && at <= a.at + a.len;
+      if (mark && !onThumb) return;
+      e.preventDefault();
+      bar2.setPointerCapture(e.pointerId);
+      const done = () => {
+        bar2.classList.remove("drag");
+        bar2.onpointermove = bar2.onpointerup = bar2.onpointercancel = bar2.onlostpointercapture = null;
+        clearTimeout(hold);
+      };
+      let hold;
+      if (onThumb || e.shiftKey) {
+        if (!onThumb) {
+          this.scrollTo(a, this.scrollFor(a, at - a.len / 2));
+          a.at = Math.max(0, Math.min(a.track - a.len, at - a.len / 2));
+        }
+        const from2 = at, start = a.at;
+        let moved = false;
+        bar2.classList.add("drag");
+        bar2.onpointermove = (m) => {
+          const d = along(m) - from2;
+          if (Math.abs(d) > 2) moved = true;
+          this.scrollTo(a, this.scrollFor(a, start + d));
+        };
+        bar2.onpointerup = () => {
+          done();
+          if (!moved && mark) {
+            this.swallow = performance.now() + 400;
+            mark.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+          }
+        };
+        bar2.onpointercancel = bar2.onlostpointercapture = done;
+        return;
+      }
+      let to = v ? this.stage.scrollTop : this.stage.scrollLeft;
+      let point = at;
+      const dir = at < a.at ? -1 : 1;
+      const page = () => {
+        const tAt = this.thumbAt(a, to);
+        if (dir < 0 ? point >= tAt : point <= tAt + a.len) return false;
+        to = Math.max(0, Math.min(a.total - a.view, to + dir * Math.max(a.view * 0.875, a.view - 40)));
+        this.scrollTo(a, to, true);
+        return true;
+      };
+      page();
+      const beat = () => hold = setTimeout(() => page() && beat(), 60);
+      hold = setTimeout(() => page() && beat(), 350);
+      bar2.onpointermove = (m) => point = along(m);
+      bar2.onpointerup = bar2.onpointercancel = bar2.onlostpointercapture = done;
+    });
+  }
+};
+
 // viewer/src/machine.ts
 var HINTS2 = ["platformVersion", "architecture", "bitness", "model", "fullVersionList"];
 function systemOf(platform, version) {
@@ -10905,7 +11173,7 @@ var Panel = class {
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="Diff"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="Contents"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages, undimmed (Esc, or a click on them)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="smarks" id="smarks" aria-hidden="true"></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages, undimmed (Esc, or a click on them)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="Diff style"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="Problems" hidden><header><span id="logshead">Problems</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="Close (Esc)" aria-label="Close"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -11155,7 +11423,8 @@ var Panel = class {
       else if (this.hiddenSince !== null) this.hiddenMs += now - this.hiddenSince, this.hiddenSince = null;
     });
     const stage = this.$("#stage");
-    new ResizeObserver(() => (this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }, this.drawScrollMarks(), this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
+    new ResizeObserver(() => (this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }, this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
+    this.bars = new ScrollBars(stage, this.$(".stagebox"), this.$("#viewer"), () => this.drawScrollMarks(), [this.win]);
     new ResizeObserver(() => {
       this.fitSheet();
       if (this.docked) return this.prefs.zoom === "fit" || this.zoomNow ? this.redraw() : void 0;
@@ -11596,23 +11865,22 @@ var Panel = class {
     this.drawScrollMarks();
   }
   /**
-   * The marks along the pages' scrollbar, each where its place is in the
-   * whole scroll: hovered, what it is (a problem: the underline's tip, its
+   * The marks in the pages' scrollbar's track (scrollbars.ts), each at its
+   * place's share of the whole scroll, the thumb over them: hovered, what it is (a problem: the underline's tip, its
    * line and file:line; a change: its title) beside it; clicked, the pages
    * there, a problem's place flashed.
    */
   drawScrollMarks() {
     const el = this.$("#smarks");
     const marks = [...this.problemMarks, ...this.changeMarks, ...this.noteMarks];
+    const fr = marks.length ? this.viewer.fractions(marks) : [];
     el.replaceChildren();
-    el.hidden = !marks.length;
-    if (!marks.length) return;
-    const fr = this.viewer.fractions(marks);
     marks.forEach((m, i) => {
       if (fr[i] < 0) return;
       const t = document.createElement("i");
       t.className = m.cls;
       t.setAttribute("aria-label", m.title);
+      t.dataset.f = String(fr[i]);
       t.style.top = `${(fr[i] * 100).toFixed(3)}%`;
       t.onmouseenter = () => this.markTip(t, m);
       t.onmouseleave = () => this.$("#ctip").hidden = true;
@@ -11624,7 +11892,10 @@ var Panel = class {
       };
       el.append(t);
     });
+    this.bars?.marks(el.childElementCount > 0);
   }
+  /** The pages' scrollbars (scrollbars.ts). */
+  bars;
   /** A scrollbar mark's tip, left of the mark, at its height. */
   markTip(t, m) {
     const tip = this.$("#ctip");
@@ -12464,12 +12735,12 @@ var Panel = class {
     g.setAttribute("aria-label", `Resize ${col.getAttribute("aria-label") ?? "the column"}`);
     const body = this.$(".body");
     body.append(g);
-    const MIN = 160;
-    const max = () => Math.max(MIN, Math.floor(this.win.clientWidth / 2));
+    const MIN2 = 160;
+    const max = () => Math.max(MIN2, Math.floor(this.win.clientWidth / 2));
     const refit = () => this.fitPages();
     const set = (w, keep = true) => {
       if (w === null) col.style.removeProperty("width");
-      else col.style.width = `${Math.round(Math.min(max(), Math.max(MIN, w)))}px`;
+      else col.style.width = `${Math.round(Math.min(max(), Math.max(MIN2, w)))}px`;
       g.setAttribute("aria-valuenow", String(col.offsetWidth));
       if (keep)
         try {
@@ -12489,14 +12760,14 @@ var Panel = class {
       g.style.left = `${c.right - b.left}px`;
       g.style.top = `${c.top - b.top}px`;
       g.style.height = `${c.height}px`;
-      g.setAttribute("aria-valuemin", String(MIN));
+      g.setAttribute("aria-valuemin", String(MIN2));
       g.setAttribute("aria-valuemax", String(max()));
     };
     new ResizeObserver(place4).observe(col);
     new ResizeObserver(place4).observe(body);
     try {
       const kept = Number(localStorage.getItem(key));
-      if (kept > 0) col.style.width = `${Math.max(MIN, kept)}px`;
+      if (kept > 0) col.style.width = `${Math.max(MIN2, kept)}px`;
     } catch {
     }
     g.onpointerdown = (e) => {
