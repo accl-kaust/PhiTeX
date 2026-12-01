@@ -480,7 +480,7 @@ export class Compare<V> {
     if (w === "tex") return this.h.save(this.c.d.tex, "application/x-tex", `${this.base()}-diff.tex`);
     const pdf = await this.c.session.pdf();
     if (pdf?.length) this.h.save(pdf as BlobPart, "application/pdf", `${this.base()}-diff.pdf`);
-    else this.h.msg("No diff PDF yet: the marked-up document's build stopped (see ⓘ diagnostics).", false, true);
+    else this.h.msg("No diff PDF yet. The marked-up document's build stopped. See ⓘ diagnostics for details.", false, true);
   }
 
   stop(): void {

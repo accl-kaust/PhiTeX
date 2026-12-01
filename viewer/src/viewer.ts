@@ -480,7 +480,7 @@ export class Viewer {
     if (typeof to === "string") {
       el.querySelector(".pu")!.textContent = to;
       const web = /^(https?:|mailto:)/i.test(to), go = el.querySelector<HTMLElement>(".go")!;
-      el.querySelector(".where")!.textContent = web ? "Opens in your browser" : "Not followed (not a web address)";
+      el.querySelector(".where")!.textContent = web ? "Opens in your browser" : "Can't open this link because it isn't a web address";
       [go.hidden, go.textContent] = [!web, "Open"];
     } else {
       const [x0, y0, x1, y1] = at.link;
@@ -1541,10 +1541,10 @@ export class Viewer {
     const more = b.querySelector<HTMLElement>(".more")!;
     more.hidden = this.past.length < 2;
     more.textContent = `+${this.past.length - 1} ▾`;
-    more.title = "Every place before, to go straight back to one";
+    more.title = "Go back to an earlier place";
     b.querySelector(".t")!.textContent = t ? `Back to page ${t.k + 1}` : "Back";
-    b.querySelector<HTMLElement>(".go")!.title = this.host.backWith ? "Back (the mouse's back button, Alt+←)" : "Back";
-    b.querySelector<HTMLElement>(".fw")!.title = this.host.backWith ? "Forward (the mouse's forward button, Alt+→)" : "Forward";
+    b.querySelector<HTMLElement>(".go")!.title = this.host.backWith ? "Back (mouse back button or Alt+←)" : "Back";
+    b.querySelector<HTMLElement>(".fw")!.title = this.host.backWith ? "Forward (mouse forward button or Alt+→)" : "Forward";
   }
 
   goToPlace(k: number, top: number | null): void {

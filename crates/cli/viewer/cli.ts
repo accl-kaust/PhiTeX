@@ -162,13 +162,13 @@ function timing(s: Settled, drawn?: number): [string, string] {
   const total = since === null ? null : since + (drawn ?? 0);
   const parts: [string, string | null][] = [
     [
-      drawn === undefined ? "save to built" : "keystroke→page",
+      drawn === undefined ? "save to build" : "keystroke→page",
       total === null ? null : `${total.toFixed(1)} ms = ${sum([["queued", wait], ["build", ms], ["files and viewer", after], ...(drawn === undefined ? [] : [["paint", drawn] as [string, number]])])}`,
     ],
     ["before the build", wait >= 1 ? `${wait.toFixed(1)} ms = ${sum(waited)}` : null],
-    [s.cold ? "first build" : "build", `${dur(ms)}${s.cold ? " (the format, the packages, the whole document)" : ""}`],
+    [s.cold ? "first build" : "build", `${dur(ms)}${s.cold ? " (includes the format, the packages and the whole document)" : ""}`],
     ["LaTeX runs", s.passes === undefined ? null : String(s.passes)],
-    ["steps", s.ran === undefined ? null : `${s.ran} run, ${s.kept ?? 0} kept from the last build`],
+    ["steps", s.ran === undefined ? null : `${s.ran} rerun, ${s.kept ?? 0} reused from the last build`],
     ["packages fetched", s.fetched ? String(s.fetched) : null],
     ["threads", s.threads === undefined ? null : String(s.threads)],
   ];
@@ -348,9 +348,9 @@ async function clearCache(): Promise<void> {
   const now = await sock.request({ op: "cache" });
   if (!now.ok) return void panel.msg(`Couldn't clear the cache: ${now.error ?? "not available"}`, true, true);
   const bytes = Number(now.json?.bytes ?? 0);
-  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats are fetched again when a build needs them.`)) return;
+  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats will be downloaded again when a build needs them.`)) return;
   const r = await sock.request({ op: "cache", clear: true });
-  panel.msg(r.ok ? `Cache cleared: ${mb(Number(r.json?.freed ?? 0))} freed` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
+  panel.msg(r.ok ? `Cache cleared. Freed ${mb(Number(r.json?.freed ?? 0))}.` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
 }
 
 const source = (file: string, line: number, col = 1) => void sock.request({ op: "source", file, line, col });
@@ -375,7 +375,7 @@ const review: ReviewHost = {
   goto: (file, line) => source(file, line),
   showChanges(on, git, proposal) {
     if (!on) return panel.changes?.off();
-    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your files as they are", to: `Proposal ${proposal}` });
+    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your current files", to: `Proposal ${proposal}` });
     panel.changes?.show({ from: git ? "staged" : "baseline", to: null }, { from: git ? "What git has staged" : "The accepted text" });
   },
 };
@@ -389,7 +389,7 @@ const review: ReviewHost = {
 const blame: BlameHost = {
   async blame(files, o) {
     const r = await sock.request({ op: "blame", files, ...(o ? { detail: o.detail, ws: o.ws, moved: o.moved, skip: o.skip } : {}) });
-    return r.ok ? (r.json as unknown as BlameData) : (r.error ?? "no history here");
+    return r.ok ? (r.json as unknown as BlameData) : (r.error ?? "No history here");
   },
   glyphs: (k) => session.pageGlyphs(k),
   // (a build done: a file blamed again only once its text on disk changed, every file once HEAD moved)
@@ -419,7 +419,7 @@ let diffSaid = "";
 let counted: ((c: DiffChange[]) => void) | undefined;
 const ask = async (op: object) => {
   const r = await sock.request(op);
-  if (!r.ok) throw new Error(r.error ?? "the watch refused");
+  if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
 };
 /** A file the watch serves (the diff's PDF or .tex), saved by the browser. */
 const save = (name: string) => {
@@ -450,7 +450,7 @@ const gotoChange = async (k: number) => {
   // (the diff still being typeset: its changes known, their places not yet; gone to when they are)
   if (typeof c.page !== "number" && diffState.built === false) {
     wanted = k;
-    return void panel.msg(`Change ${k}: the diff is being typeset, its page shown once it is`, false, true);
+    return void panel.msg(`Change ${k}: the diff is still being typeset. Its page will show once it's ready.`, false, true);
   }
   const q = words(c.new_text || "") || words(c.old_text || "");
   const hits = q ? await pages.find(q) : [];
@@ -645,17 +645,17 @@ const panel = new Panel(
     footer: false,
     words: {
       badge: "watch",
-      badgeTitle: "phitex watch: built from the files on disk, again at each save",
+      badgeTitle: "phitex watch builds the document from the files on disk each time you save",
       byline: "phitex watch",
-      about: html`<b>phitex watch</b>: the document built from the files on disk, again at each save, its pages here as
-        they are shipped. Nothing leaves this machine.
+      about: html`<b>phitex watch</b> builds the document from the files on disk each time you save and shows the pages here as
+        they are ready. Nothing leaves this machine.
         <div class="about-foot">Free software (AGPL-3.0-only), provided as is, without any warranty.</div>`,
       openFailed: "Restart phitex watch, then reload this page.",
       reading: "Reading the document from phitex watch.",
       keptIn: "this machine",
       preparing: "",
-      stopped: "The build stopped: its problems are listed above (e).",
-      notReady: "This engine does not run here yet.",
+      stopped: "The build stopped. Press e to go to the problems listed above.",
+      notReady: "",
       steps: ["Connecting to phitex watch", "Preparing the format", "Typesetting"],
       realPdf: "",
     },
@@ -753,7 +753,7 @@ sock.onEvent((e: any) => {
   // (a change gone to while the diff was typeset: there now, placed)
   if (diffState.built && wanted !== undefined) void gotoChange(wanted);
   // (the marked-up document stopped on an error: said, once a build, not left as a page that never comes)
-  const stopped = diffState.built && diffState.errors ? `The diff's document stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
+  const stopped = diffState.built && diffState.errors ? `The diff document's build stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
   if (stopped && stopped !== diffSaid) panel.msg(stopped, true, true);
   diffSaid = stopped;
 });
@@ -779,7 +779,7 @@ const printPdf = async () => {
       f.contentWindow!.print();
     } catch {
       window.open(url, "_blank");
-      panel.msg("The PDF opened in a new tab: print it from there", false, true);
+      panel.msg("The PDF opened in a new tab. Print it from there.", false, true);
     }
   };
   f.src = url;
@@ -825,9 +825,9 @@ let folderDoc: string | undefined;
   // (the watch's own keys in the keys' help, `?`: a folder's document has its Files and quick open)
   panel.addKeys([
     ...(m
-      ? ([["b", "the Files column: switch documents"], ["Ctrl+P", "find a document by name (print: the … menu's Print PDF)"], ["x (terminal)", "stop the highlighted document (or Stop in the folder's Running list)"]] as [string, string][])
-      : ([["Ctrl+P", "print the PDF"]] as [string, string][])),
-    ["`", "the terminal"],
+      ? ([["b", "Show or hide the Files column"], ["Ctrl+P", "Find a document by name. To print, use Print PDF in the … menu."], ["x (terminal)", "Stop the highlighted document (also: Stop in the folder's Running list)"]] as [string, string][])
+      : ([["Ctrl+P", "Print the PDF"]] as [string, string][])),
+    ["`", "Show the terminal"],
   ]);
 }
 function folderMode(id: string): void {
@@ -854,8 +854,8 @@ function folderMode(id: string): void {
   const close = document.createElement("button");
   close.type = "button";
   close.className = "fm-ib";
-  close.title = "Hide the files (b)";
-  close.setAttribute("aria-label", "Hide the files");
+  close.title = "Hide files (b)";
+  close.setAttribute("aria-label", "Hide files");
   close.append(fileIcon("close", 16));
   head.append(title, Object.assign(document.createElement("span"), { className: "fm-grow" }), close);
   col.append(head);
@@ -889,7 +889,7 @@ function folderMode(id: string): void {
   button.onclick = () => show(!on);
   close.onclick = () => show(false);
   const root = col.getRootNode() as ShadowRoot;
-  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host, link, "print: the … menu");
+  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host, link, "To print, use the … menu");
   let files: FileList | undefined;
   link.onHello = (h) => {
     if (!h.doc) return;
@@ -918,7 +918,7 @@ function folderMode(id: string): void {
 
 let started = false;
 sock.onOpen = () => {
-  panel.msg("connected to phitex watch");
+  panel.msg("Connected to phitex watch");
   panel.connection(true);
   if (started) return void session.resync();
   started = true;
@@ -941,19 +941,19 @@ sock.onOpen = () => {
 // (never connected: the card says why, not "Reading" forever)
 const unreached = async () => {
   if (started) return;
-  if (!(await sock.there())) return panel.error("phitex watch isn't answering here: is it still running? (trying again)");
+  if (!(await sock.there())) return panel.error("phitex watch isn't responding. Is it still running? Trying again…");
   if (sock.ws?.readyState === WebSocket.CONNECTING)
     return panel.error(
-      "phitex watch answers, but the browser hasn't opened the WebSocket to it yet. Firefox opens one at a time to this machine and waits longer after failures: another tab connecting to 127.0.0.1 (an old phitex viewer?) holds it back. Closing such tabs lets it through.",
+      "phitex watch is running, but the browser hasn't opened a connection to it yet. Firefox opens only one connection at a time to this machine and waits longer after failures, so another tab connecting to 127.0.0.1, such as an old PhiTeX viewer, can hold it up. Close those tabs to let it through.",
     );
-  panel.error("phitex watch answers, but the browser refused the WebSocket to it (trying again): a browser add-on blocking connections to 127.0.0.1? Try a private window, or allow 127.0.0.1 in the add-on.");
+  panel.error("phitex watch is running, but the browser refused to connect to it. A browser add-on may be blocking connections to 127.0.0.1. Try a private window, or allow 127.0.0.1 in the add-on. Trying again…");
 };
 sock.onClose = () => {
   if (!started) return void unreached();
-  panel.msg("not connected to phitex watch (retrying)", true);
-  panel.connection(false, "phitex watch stopped, or the connection dropped. Reconnecting…");
+  panel.msg("Not connected to phitex watch. Retrying…", true);
+  panel.connection(false, "phitex watch stopped or the connection dropped. Reconnecting…");
   // (the watch's last status line, its viewer count with it, no longer holds)
-  status = { kind: "status", text: "not connected to phitex watch" };
+  status = { kind: "status", text: "Not connected to phitex watch" };
   busy = "";
   showBar();
 };
@@ -1009,12 +1009,12 @@ document.head.append(Object.assign(document.createElement("style"), {
 pane.style.bottom = "24px";
 const bar = document.createElement("div");
 bar.id = "phx-bar";
-bar.title = "phitex watch's status: click (or `) for everything it printed";
+bar.title = "phitex watch status. Click (or press `) to see everything it printed.";
 bar.innerHTML = `<span class="dot"></span><span class="text">phitex watch</span><span class="new" hidden></span><span class="hint">Terminal (\`)</span>`;
 const con = document.createElement("div");
 con.id = "phx-con";
 con.hidden = true;
-con.innerHTML = `<header><b>Terminal</b><small>what phitex watch printed</small><button type="button" data-a="rebuild" title="Build again (r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
+con.innerHTML = `<header><b>Terminal</b><small>Output from phitex watch</small><button type="button" data-a="rebuild" title="Build again (or press r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
 document.body.append(con, bar);
 const log = con.querySelector<HTMLElement>(".log")!;
 const dot = bar.querySelector<HTMLElement>(".dot")!;
@@ -1086,7 +1086,7 @@ const said = (s: Said, live: boolean) => {
     const parts = busy.split(" · ");
     if (parts.length >= 3) {
       const [phase, time] = [parts[1], parts[2]];
-      if (phase.startsWith("making")) panel.loadStep(1, `Making the format, once per PhiTeX update · ${time}`);
+      if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) · ${time}`);
       else if (phase === "format") panel.loadStep(1, `Loading the format · ${time}`);
       else panel.loadStep(2, `Preparing the live preview · ${time}`);
     }
@@ -1147,16 +1147,16 @@ let follow = "cursor";
 /** A setting of the user's phitex.toml set (`prefs`): the watch's error, if any. */
 const setPref = async (k: string, v: unknown): Promise<string | undefined> => {
   const r = await sock.request({ op: "prefs", set: { [k]: v } });
-  return r.ok ? undefined : (r.error ?? "not saved");
+  return r.ok ? undefined : (r.error ?? "Not saved");
 };
 
 /** The watch's rows of the Settings dialog: the user's file's (set here) and the project's (shown: its phitex.toml's, or the command line's). */
 async function watchSettings(): Promise<SettingsGroup[]> {
   const [r, info, cache, rv] = await Promise.all([sock.request({ op: "prefs" }), sock.request({ op: "info", what: "settings" }), sock.request({ op: "cache" }), sock.request({ op: "review_state" })]);
-  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read them: ${r.error ?? "not available"}` }] }];
+  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read your settings: ${r.error ?? "not available"}` }] }];
   const p = r.json ?? {}, at = info.ok ? (info.json ?? {}) : {};
   const file = String(p.file ?? "phitex.toml");
-  const project = "In the project's phitex.toml (or the command line): the page never changes a project's files";
+  const project = "Set in the project's phitex.toml or on the command line. This page never changes project files.";
   const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
   const toggle = (id: string, label: string, help: string): SettingRow => ({ id, label, help, kind: "toggle", value: !!p[id], set: (v) => setPref(id, v) });
   const cores = Number(p.cores ?? 1);
@@ -1167,7 +1167,7 @@ async function watchSettings(): Promise<SettingsGroup[]> {
         {
           id: "follow",
           label: "Highlight follows",
-          help: "Where your editor is, on the page: as the cursor moves, what you select, or a double-click alone",
+          help: "When the page highlights your editor's position: as the cursor moves, when you select text, or only when you double-click",
           kind: "choice",
           options: [["cursor", "Cursor"], ["selection", "Selection"], ["dblclick", "Double-click"]],
           value: String(p.follow ?? "cursor"),
@@ -1179,35 +1179,35 @@ async function watchSettings(): Promise<SettingsGroup[]> {
       title: "Project",
       rows: [
         { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
-        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml (or a `% !TEX program` line)", kind: "info", value: String(at.engine ?? "") },
+        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml or add a `% !TEX program` line", kind: "info", value: String(at.engine ?? "") },
       ],
     },
     {
       title: "Builds",
       rows: [
-        toggle("watch-write", "Write the PDF into the folder", "After each build, the PDF with its .synctex.gz, as phitex build does. From the next phitex watch on."),
-        toggle("watch-ask-write", "Ask at quit whether to write the PDF", "When nothing was written while watching, quitting asks whether to write the PDF here. Off: it writes nothing and asks nothing."),
-        toggle("synctex", "SyncTeX file with a written PDF", "JOB.synctex.gz beside the PDF, for a PDF viewer's jumps to the source."),
+        toggle("watch-write", "Write the PDF to the folder", "After each build, write the PDF and its .synctex.gz to the folder, like phitex build does. Takes effect the next time you start phitex watch."),
+        toggle("watch-ask-write", "Ask to write the PDF when quitting", "If no PDF was written while watching, ask whether to write one when you quit. When off, nothing is written and nothing is asked."),
+        toggle("synctex", "Write a SyncTeX file with the PDF", "Writes JOB.synctex.gz next to the PDF so PDF viewers can jump to the source."),
         {
           id: "threads",
           label: "Threads",
-          help: at.jobs ? `This watch runs with -j ${at.jobs}, over this. After a restart of phitex watch.` : "After a restart of phitex watch. The output is the same at any count.",
+          help: at.jobs ? `This watch was started with -j ${at.jobs}, which overrides this setting. Takes effect after you restart phitex watch.` : "Takes effect after you restart phitex watch. The output is the same with any number of threads.",
           kind: "select",
           options: [["0", `One per core (${cores})`], ...Array.from({ length: cores }, (_, i): [string, string] => [String(i + 1), String(i + 1)])],
           value: String(p.threads ?? 0),
           set: (v) => setPref("threads", Number(v)),
         },
-        { id: "w-files", label: "TeX's files", help: "From TeX Live or from Shelf: `files` in your phitex.toml or the project's, or --shelf", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" },
+        { id: "w-files", label: "TeX files", help: "Where TeX files come from: TeX Live or Shelf. Set `files` in your phitex.toml or the project's, or use --shelf.", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" },
       ],
     },
     {
       title: "Packages",
       rows: [
-        { id: "cache", label: "The cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} in ${cache.json?.dir ?? "its folder"}: packages and formats, fetched again when a build needs them` : "Its size: not available", kind: "action", button: "Clear", set: () => void clearCache() },
+        { id: "cache", label: "Cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} of packages and formats in ${cache.json?.dir ?? "the cache folder"}. They are downloaded again when a build needs them.` : "Size not available", kind: "action", button: "Clear", set: () => void clearCache() },
         {
           id: "cache-limit",
-          label: "Keep at most",
-          help: "Past it, the least recently used go first",
+          label: "Cache size limit",
+          help: "When the cache grows past this, the least recently used files are removed first",
           kind: "choice",
           options: [["500MB", "500 MB"], ["1GB", "1 GB"], ["4GB", "4 GB"], ["16GB", "16 GB"]],
           value: { 5e8: "500MB", 1e9: "1GB", 4e9: "4GB", 16e9: "16GB" }[Number(p["cache-limit"] ?? 4e9)] ?? "",
@@ -1221,32 +1221,32 @@ async function watchSettings(): Promise<SettingsGroup[]> {
         {
           id: "experimental-review",
           label: "Review your agent's edits",
-          help: "Its edits to your files shown here change by change, to accept, reject or comment on (the Changes tab beside the pages). Off: nothing of it is shown or kept. For this watch now, and from the next on.",
+          help: "Show your agent's edits change by change so you can accept, reject or comment on them in the Changes tab next to the pages. When off, nothing is shown or kept. Applies now and to future watches.",
           kind: "toggle",
           value: !!p["experimental-review"],
           set: async (v) => {
             const r = await sock.request({ op: "review_changes", on: !!v });
-            if (!r.ok) return r.error ?? "not changed";
+            if (!r.ok) return r.error ?? "Not changed";
             return (await setPref("experimental-review", !!v)) ?? undefined;
           },
         },
         {
           id: "review-mode",
           label: "Your agent's changes",
-          help: "Edits: it edits the files, its changes show on the pages and wait for you. Proposes: they are kept apart until you accept them (the agent writes in .phitex/work/). For this watch now, and your default from the next.",
+          help: "Edits: your agent edits the files directly, and its changes show on the pages and wait for your review. Proposes: your agent writes to .phitex/work/ and its changes are kept separate until you accept them. Applies now and becomes your default for future watches.",
           kind: "choice",
           options: [["direct", "Edits"], ["propose", "Proposes"]],
           value: String(rv.json?.mode ?? p["review-mode"] ?? "direct"),
           set: async (v) => {
             const r = await sock.request({ op: "review_mode", mode: v });
-            if (!r.ok) return r.error ?? "not changed";
+            if (!r.ok) return r.error ?? "Not changed";
             return (await setPref("review-mode", v)) ?? undefined;
           },
         },
       ],
     },
-    { title: "Updates and tips", rows: [toggle("update-check", "Say when a newer PhiTeX is out", "Asked once a day, in the terminal.")] },
-    { title: "Where", rows: [{ id: "w-file", label: "Your settings", help: "Every document and port: `phitex config` lists them all", kind: "info", value: file }] },
+    { title: "Updates and tips", rows: [toggle("update-check", "Tell me when a new PhiTeX version is out", "Checks once a day and tells you in the terminal.")] },
+    { title: "Settings file", rows: [{ id: "w-file", label: "Your settings", help: "Used for every document and port. Run `phitex config` to list them all.", kind: "info", value: file }] },
   ];
 }
 

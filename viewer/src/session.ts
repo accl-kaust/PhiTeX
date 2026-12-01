@@ -443,7 +443,7 @@ export class PreviewSession {
       if (!p.done?.includes(e.id)) p.loading = [...p.loading, e.id];
     } else if (e.state === "done") {
       if (!p.done?.includes(e.id)) ((p.done = [...(p.done ?? []), e.id]), (p.bytes = (p.bytes ?? 0) + (e.bytes ?? 0)));
-    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "could not be fetched" }];
+    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "Download failed" }];
     this.tellPackages();
   }
 
@@ -702,7 +702,7 @@ export class PreviewSession {
 
   /** A fresh core session from the texts with every queued edit in. */
   async reopen(): Promise<void> {
-    if (!this.main) return this.sink.error("no main .tex file found");
+    if (!this.main) return this.sink.error("No main .tex file found");
     for (const [f, b] of this.batches) this.files[f] = b.text;
     this.batches.clear();
     const t = this.now();
@@ -747,7 +747,7 @@ export class PreviewSession {
       const d = await new Promise<Extract<StreamEvent, { event: "done" }>>((res) => (this.streamEnd = res));
       this.sink.busy?.(false);
       this.sink.streaming?.(null);
-      if (!d.ok || !d.json) return this.sink.error(d.error ?? "the build stopped");
+      if (!d.ok || !d.json) return this.sink.error(d.error ?? "The build stopped");
       r.json = d.json;
     }
     this.opened = true;

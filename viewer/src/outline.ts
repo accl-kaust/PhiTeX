@@ -65,7 +65,7 @@ export class Outline {
     this.flat = [];
     this.marked = null;
     if (!items.length) {
-      this.el.innerHTML = `<p class="phx-none">No contents: the document has no sections.</p>`;
+      this.el.innerHTML = `<p class="phx-none">No contents. The document has no sections.</p>`;
       return;
     }
     const list = (es: Entry[], path: string, depth: number): DocumentFragment =>

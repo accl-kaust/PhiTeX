@@ -61,7 +61,7 @@ export const DIFF_LOOK: ChangesDiffLook = { colors: "blue", ins: "wavy", del: "s
 
 /** What the popover keeps between visits (the viewer's settings). */
 /** What ± Changes does, its button's title (the badge's meaning added when it shows a number). */
-export const CHANGES_TITLE = "Changes: what changed between two versions, and who wrote what";
+export const CHANGES_TITLE = "Changes: see what changed between two versions and who wrote what";
 
 export interface ChangesPrefs {
   mode: "diff" | "blame";
@@ -591,7 +591,7 @@ export class Changes {
     chip.hidden = true;
     chip.setAttribute("role", "group");
     chip.setAttribute("aria-label", "Comparing");
-    chip.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing: the pages back to the current version, the marks and the count cleared">✕ Stop</button>`);
+    chip.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing and show the current version">✕ Stop</button>`);
     chip.querySelector<HTMLElement>(".chg-chip-open")!.onclick = (e) => {
       e.stopPropagation();
       this.setOpen(true, btn);
@@ -969,7 +969,7 @@ export class Changes {
 
   /** The words of a version: its subject (a tag's name) and its short hash. */
   private name(id: string | null): { b: string; k: string } {
-    if (id === null) return { b: this.host.tree?.title ?? "Working tree", k: "as it is now" };
+    if (id === null) return { b: this.host.tree?.title ?? "Working tree", k: "now" };
     const g = this.graph;
     const i = g ? g.find(id) : -1;
     const c = i >= 0 ? g!.commits[i] : null;
@@ -1001,7 +1001,7 @@ export class Changes {
     let n = 0, says = "";
     if (this.mode === "diff") {
       n = this.ran && !this.busy ? this.shown().length : 0;
-      says = `${n} change${n === 1 ? "" : "s"} in the diff shown`;
+      says = `${n} change${n === 1 ? "" : "s"} in this diff`;
     } else if (this.blameAsked && this.blame) {
       const s = this.blame.summary();
       n = s.waiting || s.busy ? 0 : s.people.filter((p) => p.key).length;
@@ -1016,8 +1016,8 @@ export class Changes {
         b.classList.add("tick");
       }
     }
-    const cmp = this.comparing && this.ran ? `Comparing ${this.name(this.ran.from).b} → ${this.name(this.ran.to).b}, on the pages till Stop comparing. ` : "";
-    for (const a of this.anchors) a.title = `${cmp}${CHANGES_TITLE}${n > 0 ? `. The number: ${says}` : ""}`;
+    const cmp = this.comparing && this.ran ? `Comparing ${this.name(this.ran.from).b} → ${this.name(this.ran.to).b}. The pages show the diff until you stop comparing. ` : "";
+    for (const a of this.anchors) a.title = `${cmp}${CHANGES_TITLE}${n > 0 ? ` (${says})` : ""}`;
     this.lastCount = n;
     this.anchorState();
   }
@@ -1059,8 +1059,8 @@ export class Changes {
       const key = `${kind}:${what}`;
       if (o.dataset.what !== key) {
         o.dataset.what = key;
-        if (blame) (o.replaceChildren(html`<b>Blame</b>`), (o.title = "Blame is on: click to open Changes"));
-        else (o.replaceChildren(html`Comparing <b>${what}</b>`), (o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`));
+        if (blame) (o.replaceChildren(html`<b>Blame</b>`), (o.title = "Blame is on. Click to open Changes."));
+        else (o.replaceChildren(html`Comparing <b>${what}</b>`), (o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}. Click to open Changes.`));
       }
     }
   }
@@ -1087,7 +1087,7 @@ export class Changes {
     const was = this.el.dataset.view;
     const view = `${this.mode}${this.pick ? "-pick" : ""}`;
     this.el.dataset.view = view;
-    this.el.replaceChildren(html`<div class="grip" title="Drag to make it wider or narrower"></div>${this.head()}<div class="prog" hidden></div><div class="${`body${this.hide ? " hidedel" : ""}`}"></div>${this.foot()}`);
+    this.el.replaceChildren(html`<div class="grip" title="Drag to resize"></div>${this.head()}<div class="prog" hidden></div><div class="${`body${this.hide ? " hidedel" : ""}`}"></div>${this.foot()}`);
     this.renderProg();
     this.renderBody();
     const body = this.el.querySelector<HTMLElement>(".body")!;
@@ -1126,22 +1126,22 @@ export class Changes {
   }
 
   private head(): DocumentFragment {
-    const seg = html`<div class="seg" role="group" aria-label="Mode"><button type="button" data-m="diff" aria-pressed="${String(this.mode === "diff")}" disabled="${!this.host.diff}" title="Diff: what changed between two versions, marked on the pages">Diff</button><button type="button" data-m="blame" aria-pressed="${String(this.mode === "blame")}" disabled="${!this.blame}" title="Blame: who wrote each line of the paper as it is now">Blame</button></div>`;
-    const ttl = html`<div class="ttl"><h2>Changes</h2><span class="acts"><button type="button" class="ib2" id="chg-gear" aria-controls="chg-look" aria-expanded="${String(this.lookOpen)}" aria-label="${this.mode === "blame" ? "Blame's look" : "Diff's look"}" title="${this.mode === "blame" ? "Blame's look: colour by, style, not committed (at the top of the list)" : "Diff's look: colours and marks (at the top of the list)"}">⚙</button><button type="button" class="ib2" id="chg-x" aria-label="Close Changes" title="Close (Esc)">✕</button></span></div>`;
+    const seg = html`<div class="seg" role="group" aria-label="Mode"><button type="button" data-m="diff" aria-pressed="${String(this.mode === "diff")}" disabled="${!this.host.diff}" title="Diff: see what changed between two versions, marked on the pages">Diff</button><button type="button" data-m="blame" aria-pressed="${String(this.mode === "blame")}" disabled="${!this.blame}" title="Blame: see who last changed each line">Blame</button></div>`;
+    const ttl = html`<div class="ttl"><h2>Changes</h2><span class="acts"><button type="button" class="ib2" id="chg-gear" aria-controls="chg-look" aria-expanded="${String(this.lookOpen)}" aria-label="${this.mode === "blame" ? "Blame style" : "Diff style"}" title="${this.mode === "blame" ? "Blame style: colours, highlighting and uncommitted lines" : "Diff style: colours and marks"}">⚙</button><button type="button" class="ib2" id="chg-x" aria-label="Close Changes" title="Close (Esc)">✕</button></span></div>`;
     let below: DocumentFragment;
-    if (this.mode === "blame") below = html`<p class="sub">Who last changed each line of the paper as it is now</p>`;
+    if (this.mode === "blame") below = html`<p class="sub">Who last changed each line</p>`;
     else {
       const p = this.pair;
       const f = p ? this.name(p.from) : null, t = this.name(p ? p.to : null);
       const field = (which: "from" | "to", n: { b: string; k: string } | null, clear: boolean) =>
-        html`<div class="end"><span class="lab">${which === "from" ? "From" : "To"}</span><div class="${`field${this.pick === which ? " picking" : ""}`}" id="${`chg-${which}`}" tabindex="0" role="button" aria-expanded="${String(this.pick === which)}" aria-label="${`${which === "from" ? "From" : "To"}: ${n ? n.b : "choose a version"}`}" title="${which === "from" ? "The older version: click to choose it from the history" : "The newer version: click to choose it from the history"}"><span class="tx">${n ? html`<b>${n.b}</b><code>${n.k || " "}</code>` : html`<b class="ph2">Choose…</b><code>a version from the history</code>`}</span>${clear ? html`<button type="button" class="clr" data-clr="${which}" aria-label="${which === "from" ? "Stop comparing" : "To the working tree"}" title="${which === "from" ? "Stop comparing: the pages back to the current version" : `Back to ${this.host.tree?.title ?? "the working tree"}`}">×</button>` : html`<span class="chev" aria-hidden="true">▾</span>`}</div></div>`;
+        html`<div class="end"><span class="lab">${which === "from" ? "From" : "To"}</span><div class="${`field${this.pick === which ? " picking" : ""}`}" id="${`chg-${which}`}" tabindex="0" role="button" aria-expanded="${String(this.pick === which)}" aria-label="${`${which === "from" ? "From" : "To"}: ${n ? n.b : "choose a version"}`}" title="${which === "from" ? "The older version. Click to choose it from the history." : "The newer version. Click to choose it from the history."}"><span class="tx">${n ? html`<b>${n.b}</b><code>${n.k || " "}</code>` : html`<b class="ph2">Choose…</b><code>a version from the history</code>`}</span>${clear ? html`<button type="button" class="clr" data-clr="${which}" aria-label="${which === "from" ? "Stop comparing" : "Compare with the working tree"}" title="${which === "from" ? "Stop comparing and show the current version" : `Compare with ${this.host.tree?.title ?? "the working tree"} instead`}">×</button>` : html`<span class="chev" aria-hidden="true">▾</span>`}</div></div>`;
       // (a diff chosen: how to stop it, in words, and its files to take away once it is made; never inside the look)
       // (their row there from the pair's choice on, the links disabled till the diff is made: the row coming and going
       // with the diff's run moved the list under it, a double-click's second click landing on the row below)
       const can = !!this.host.diff?.download && !!this.ran && !this.busy && !this.error;
-      const off = !can, why = off ? " (once the diff is made)" : "";
+      const off = !can, why = off ? " (available once the diff is ready)" : "";
       const dl = this.host.diff?.download ? html`<span class="dls"><span aria-hidden="true">⤓</span><button type="button" class="lnk" data-dl="pdf" disabled="${off}" title="${`Download the diff's PDF${why}`}">PDF</button><button type="button" class="lnk" data-dl="tex" disabled="${off}" title="${`Download the marked-up source, diff.tex${why}`}">diff.tex</button></span>` : html``;
-      const acts = p ? html`<div class="cmpacts"><button type="button" class="stop" id="chg-stop" title="Stop comparing: the pages back to the current version, the marks and the count cleared">✕ Stop comparing</button>${dl}</div>` : html``;
+      const acts = p ? html`<div class="cmpacts"><button type="button" class="stop" id="chg-stop" title="Stop comparing and show the current version">✕ Stop comparing</button>${dl}</div>` : html``;
       below = html`<div class="ends">${field("from", f, !!p)}<span class="arrow" aria-hidden="true">→</span>${field("to", t, !!p?.to)}</div>${acts}`;
     }
     return html`<div class="ph">${ttl}${seg}${below}</div>`;
@@ -1208,7 +1208,7 @@ export class Changes {
     const has = !!this.ran && !this.busy;
     const say = !this.ran ? "No diff yet" : this.busy && !this.items.length ? "…" : this.cur < 0 ? `${n} change${n === 1 ? "" : "s"}` : `${this.cur + 1} of ${n}`;
     const pg = (w: "diff" | "current", l: string, t: string) => html`<button type="button" data-pg="${w}" aria-pressed="${String(this.pages === w)}" disabled="${!has}" title="${t}">${l}</button>`;
-    return html`<div class="foot"><div class="seg tiny" role="group" aria-label="Pages shown (D)">${pg("diff", "Diff", "Show the diff's pages, the changes marked (D)")}${pg("current", "Current", "Show the current version's pages, the diff kept (D)")}</div><span class="count" aria-live="polite">${say}</span><span class="r nav"><button type="button" id="chg-prev" aria-label="Previous change" title="Previous change ([ or Shift+N)" disabled="${!n}">‹</button><button type="button" id="chg-next" aria-label="Next change" title="Next change (] or N)" disabled="${!n}">›</button></span></div>`;
+    return html`<div class="foot"><div class="seg tiny" role="group" aria-label="Pages shown (D)">${pg("diff", "Diff", "Show the pages with the changes marked (D)")}${pg("current", "Current", "Show the current version and keep the diff for later (D)")}</div><span class="count" aria-live="polite">${say}</span><span class="r nav"><button type="button" id="chg-prev" aria-label="Previous change" title="Previous change ([ or Shift+N)" disabled="${!n}">‹</button><button type="button" id="chg-next" aria-label="Next change" title="Next change (] or N)" disabled="${!n}">›</button></span></div>`;
   }
 
   private pickerHead(): DocumentFragment {
@@ -1219,25 +1219,25 @@ export class Changes {
     const q: [string | null, string, string][] = [];
     if (w === "from") {
       const visit = this.host.lastVisit?.();
-      if (visit && g.find(visit) >= 0) q.push([cs[g.find(visit)].id, "Your last visit", "The version as it was when you last opened Changes here"]);
+      if (visit && g.find(visit) >= 0) q.push([cs[g.find(visit)].id, "Your last visit", "The version from when you last opened Changes here"]);
       const tag = cs.find((c) => c.refs.some((r) => r.kind === "tag"));
       const far = this.farKnown;
       if (!tag && !far) void this.farTag();
       const tagWord = word === "version" ? "label" : "tag";
-      if (tag) q.push([tag.id, `The last ${tagWord} · ${tag.refs.find((r) => r.kind === "tag")!.name}`, `From the newest ${tagWord}`]);
-      else if (far) q.push([far.id, `The last ${tagWord} · ${far.name}`, `From the newest ${tagWord}`]);
+      if (tag) q.push([tag.id, `The last ${tagWord} · ${tag.refs.find((r) => r.kind === "tag")!.name}`, `Compare from the newest ${tagWord}`]);
+      else if (far) q.push([far.id, `The last ${tagWord} · ${far.name}`, `Compare from the newest ${tagWord}`]);
       const merge = cs.find((c) => c.parents.length > 1);
-      if (merge) q.push([merge.parents[0], "Before the merge", "From just before the newest merge"]);
-      if (cs[0] && !q.length) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit · HEAD", `From the newest ${word}`]);
+      if (merge) q.push([merge.parents[0], "Before the merge", "Compare from just before the newest merge"]);
+      if (cs[0] && !q.length) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit · HEAD", `Compare from the newest ${word}`]);
     } else {
-      q.push([null, this.host.tree?.title ?? "Working tree", "Up to the text as it is now"]);
-      if (cs[0]) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit · HEAD", `Up to the newest ${word}`]);
+      q.push([null, this.host.tree?.title ?? "Working tree", "Compare up to the current text"]);
+      if (cs[0]) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit · HEAD", `Compare up to the newest ${word}`]);
     }
     const hint = g.aiming
-      ? html`Compared with now. <b>Click another</b> for a range; Done when it's right.`
-      : html`Click a ${word} to compare it with now.`;
-    const more = `A second click: a range between the two. Drag for a range. Shift-click: To. Double-click: one ${word}'s own changes.`;
-    return html`<div class="pickhead"><b>${w === "from" ? "Compare from…" : "…up to"}</b><button type="button" class="done" id="chg-done" title="Compare what the list shows (Esc: nothing changed)">Done</button></div><div class="quick">${q.map(([h, l, t]) => html`<button type="button" class="qb" data-q="${h ?? ""}" title="${t}">${l}</button>`)}</div><div class="hint" id="chg-hint" title="${more}">${hint}</div>`;
+      ? html`Compared with now. <b>Click another</b> to pick a range, then click Done.`
+      : html`Click a ${word} to compare it with the current version.`;
+    const more = `Click a second ${word} or drag to pick a range. Shift-click sets To. Double-click shows only that ${word}'s changes.`;
+    return html`<div class="pickhead"><b>${w === "from" ? "Compare from…" : "…up to"}</b><button type="button" class="done" id="chg-done" title="Compare the selected versions (Esc cancels)">Done</button></div><div class="quick">${q.map(([h, l, t]) => html`<button type="button" class="qb" data-q="${h ?? ""}" title="${t}">${l}</button>`)}</div><div class="hint" id="chg-hint" title="${more}">${hint}</div>`;
   }
 
   /** A list's skeleton: rows shaped like the changes'. */
@@ -1251,21 +1251,21 @@ export class Changes {
     const word = this.host.words?.commit ?? "commit";
     const chips = KINDS.map((k) => {
       const m = all.filter((c) => c.kind === k).length;
-      return m ? html`<button type="button" class="fchip" data-k="${k}" aria-pressed="${String(this.kinds.has(k))}" title="${this.kinds.has(k) ? `Hide the ${k.toLowerCase()} changes from the list` : `Show the ${k.toLowerCase()} changes`}">${k} <small>${m}</small></button>` : "";
+      return m ? html`<button type="button" class="fchip" data-k="${k}" aria-pressed="${String(this.kinds.has(k))}" title="${this.kinds.has(k) ? `Hide ${k.toLowerCase()} changes` : `Show ${k.toLowerCase()} changes`}">${k} <small>${m}</small></button>` : "";
     });
-    const filters = all.length ? html`<div class="filters" role="group" aria-label="Kinds of change">${chips}<label class="toggle hd" title="Leave deleted text out of the list and the pages"><input type="checkbox" id="chg-hide" checked="${this.hide}"> Hide deletions</label></div>` : html``;
+    const filters = all.length ? html`<div class="filters" role="group" aria-label="Kinds of change">${chips}<label class="toggle hd" title="Hide deleted text in the list and on the pages"><input type="checkbox" id="chg-hide" checked="${this.hide}"> Hide deletions</label></div>` : html``;
     if (!this.ran) {
       // (the history read at once, so a folder with none says so up front, not after "Choose a version…")
       const g = this.ensureGraph();
       if (!g.commits.length && g.hasMore && !g.busy) void g.load();
-      if (g.failed && !g.commits.length) return html`<div class="empty"><b>${word === "version" ? "No history here" : "No git repository here"}</b>${word === "version" ? g.failed : "Changes compares versions from git's history: run git init and commit once, and what changes after shows here."}</div>`;
-      if (!g.commits.length && !g.hasMore) return html`<div class="empty"><b>No history yet</b>${word === "version" ? "The project's versions show here once Overleaf has saved them." : "Commit once, and what changes after shows here."}</div>`;
-      return html`<div class="empty"><b>Pick a version to compare with</b>Choose From: a ${word}, a ${word === "version" ? "label" : "tag"} or your last visit. What changed since then is listed here and marked on the pages.<button type="button" class="primary" id="chg-start" title="Open the history to choose From">Choose a version…</button></div>`;
+      if (g.failed && !g.commits.length) return html`<div class="empty"><b>${word === "version" ? "No history here" : "No git repository here"}</b>${word === "version" ? g.failed : "Changes compares versions from git history. Run git init and make a first commit, and later changes will show up here."}</div>`;
+      if (!g.commits.length && !g.hasMore) return html`<div class="empty"><b>No history yet</b>${word === "version" ? "The project's versions will show up here once Overleaf has saved them." : "Make a first commit, and later changes will show up here."}</div>`;
+      return html`<div class="empty"><b>Pick a version to compare with</b>Choose a ${word}, a ${word === "version" ? "label" : "tag"} or your last visit as the starting point. Everything that changed since then is listed here and marked on the pages.<button type="button" class="primary" id="chg-start" title="Open the history to choose a starting version">Choose a version…</button></div>`;
     }
     if (!all.length && this.busy) return this.skeleton();
     if (!all.length && this.error) return html``;
-    if (!all.length) return html`<div class="empty"><b>Nothing between these two points</b>The two versions have the same text. Choose another From.</div>`;
-    if (!n) return html`${filters}<div class="empty"><b>No changes match these filters</b>Turn a kind back on above.</div>`;
+    if (!all.length) return html`<div class="empty"><b>No differences</b>The two versions have the same text. Choose a different starting version.</div>`;
+    if (!n) return html`${filters}<div class="empty"><b>No changes match these filters</b>Turn one of the filters above back on.</div>`;
     const groups = new Map<string, [ChangeItem, number][]>();
     this.shown().forEach((c, i) => (groups.get(c.sec) ?? groups.set(c.sec, []).get(c.sec)!).push([c, i]));
     const seen = this.seenItems;
@@ -1277,7 +1277,7 @@ export class Changes {
       const who = c.who;
       const col = who?.color ?? (who ? hashColor(who.name) : UNCOMMITTED);
       const mine = word === "version" ? "not saved yet" : "not committed";
-      const by = who ? html`<span class="av sm" style="${`background:${col}`}">${initials(who.name)}</span>${who.name}${who.time ? ` · ${agoWords(who.time, Date.now() / 1000)}` : ""}${who.short ? html` · <code>${who.short}</code>` : ""}${who.via ? html` · <span class="refp">via merge</span>` : ""}${c.wip ? ` · and yours, ${mine}` : ""}` : c.wip ? html`<span class="av sm" style="${`background:${UNCOMMITTED}`}">Y</span>You · ${mine}` : html`<span>${c.file}</span>`;
+      const by = who ? html`<span class="av sm" style="${`background:${col}`}">${initials(who.name)}</span>${who.name}${who.time ? ` · ${agoWords(who.time, Date.now() / 1000)}` : ""}${who.short ? html` · <code>${who.short}</code>` : ""}${who.via ? html` · <span class="refp">via merge</span>` : ""}${c.wip ? ` · plus your edits, ${mine}` : ""}` : c.wip ? html`<span class="av sm" style="${`background:${UNCOMMITTED}`}">Y</span>You · ${mine}` : html`<span>${c.file}</span>`;
       return html`<button type="button" class="${`citem${i === this.cur ? " cur" : ""}${isNew ? " new" : ""}`}" data-i="${i}" title="Show this change on the pages"><span class="k">${c.kind}</span><span class="w"><div>${c.old ? html`<del>${c.old}</del> ` : ""}${c.neu ? html`<ins>${c.neu}</ins>` : ""}</div><small>${by}</small></span></button>`;
     })}`);
     return html`${filters}<div class="rows">${rows}</div>`;
@@ -1293,12 +1293,12 @@ export class Changes {
     const word = b.words.commit;
     const look = this.blameLook();
     if (!this.blameAsked)
-      return html`${look}<div class="empty"><b>See who wrote each line</b>Every line of the pages coloured by ${L.color === "age" ? "its age" : "who wrote it"}; the people and the ${word}s that wrote this version listed here.<button type="button" class="primary" id="chg-blame-go" title="Read the history and colour who wrote each line">Show who wrote what</button></div>`;
+      return html`${look}<div class="empty"><b>See who wrote each line</b>Each line on the pages is coloured by ${L.color === "age" ? "its age" : "who wrote it"}, and the people and ${word}s behind this version are listed here.<button type="button" class="primary" id="chg-blame-go" title="Read the history and colour each line by who wrote it">Show who wrote what</button></div>`;
     const s = b.summary();
     if (!s.lines && (s.busy || s.waiting)) return html`${look}<div class="sec"><h3>Who wrote this version</h3>${this.skeleton(3)}</div>`;
     if (!s.lines && s.error) return look;
-    if (!s.lines) return html`${look}<div class="empty"><b>Nothing to blame yet</b>The colours come once the pages are built.</div>`;
-    const people = s.people.map((p) => html`<button type="button" class="${`prow${b.focusP === p.key ? " sel" : ""}`}" data-p="${p.key}" aria-pressed="${String(b.focusP === p.key)}" title="${b.focusP === p.key ? "Show everyone's lines again (Esc)" : `Pick out ${p.name}'s lines on the pages`}"><span class="av" style="${`background:${p.color}`}">${p.key ? initials(p.name) : "Y"}</span><span class="nm"><span>${p.name}</span><span class="bar6"><i style="${`width:${Math.round((100 * p.n) / s.lines)}%;background:${p.color}`}"></i></span></span><span class="ct">${p.n}</span></button>`);
+    if (!s.lines) return html`${look}<div class="empty"><b>No pages yet</b>Blame colours appear once the document is built.</div>`;
+    const people = s.people.map((p) => html`<button type="button" class="${`prow${b.focusP === p.key ? " sel" : ""}`}" data-p="${p.key}" aria-pressed="${String(b.focusP === p.key)}" title="${b.focusP === p.key ? "Show everyone's lines again (Esc)" : `Highlight ${p.name}'s lines on the pages`}"><span class="av" style="${`background:${p.color}`}">${p.key ? initials(p.name) : "Y"}</span><span class="nm"><span>${p.name}</span><span class="bar6"><i style="${`width:${Math.round((100 * p.n) / s.lines)}%;background:${p.color}`}"></i></span></span><span class="ct">${p.n}</span></button>`);
     // (the commits that own lines, and the ones skipped (they own none now), newest first: each with its Skip)
     const known = b.commitsKnown();
     for (const c of known) this.seenCommits.set(c.id, c);
@@ -1306,8 +1306,8 @@ export class Changes {
     type Row = { time: number; row: DocumentFragment };
     const rows: Row[] = s.commits.map((c) => {
       const x = c.commit;
-      const main = html`<button type="button" class="${`crow${b.focusC === c.c ? " sel" : ""}`}" data-c="${String(c.c)}" aria-pressed="${String(b.focusC === c.c)}" title="${b.focusC === c.c ? "Show every line again (Esc)" : `Pick out this ${word}'s lines on the pages`}"><span class="${`sw${x ? "" : " hatch"}`}" style="${`background:${c.color}`}"></span><span style="min-width:0"><div class="s">${x ? x.subject || "(no subject)" : word === "version" ? "Not saved to the history yet" : "Not committed"}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1000)}${hashes ? html` · <code>${x.short}</code>` : ""}${c.via ? html` · <span class="refp">${c.via.replace(/^On (\S+),.*/, "$1")}</span>` : ""}` : "You · now"}</small></span><span class="ct">${c.n}</span></button>`;
-      const skip = x ? html`<button type="button" class="skipb" data-skip="${x.id}" aria-pressed="false" title="${`Skip this ${word}: its lines go to whoever wrote them before (a reformat, a spell-check)`}">Skip</button>` : html``;
+      const main = html`<button type="button" class="${`crow${b.focusC === c.c ? " sel" : ""}`}" data-c="${String(c.c)}" aria-pressed="${String(b.focusC === c.c)}" title="${b.focusC === c.c ? "Show all lines again (Esc)" : `Highlight this ${word}'s lines on the pages`}"><span class="${`sw${x ? "" : " hatch"}`}" style="${`background:${c.color}`}"></span><span style="min-width:0"><div class="s">${x ? x.subject || "(no subject)" : word === "version" ? "Not saved to the history yet" : "Not committed"}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1000)}${hashes ? html` · <code>${x.short}</code>` : ""}${c.via ? html` · <span class="refp">${c.via.replace(/^On (\S+),.*/, "$1")}</span>` : ""}` : "You · now"}</small></span><span class="ct">${c.n}</span></button>`;
+      const skip = x ? html`<button type="button" class="skipb" data-skip="${x.id}" aria-pressed="false" title="${`Skip this ${word} (for example, a reformat or spell-check). Its lines are credited to whoever wrote them before.`}">Skip</button>` : html``;
       return { time: x ? x.time : Infinity, row: html`<div class="crw">${main}${skip}</div>` };
     });
     for (const id of L.skip) {
@@ -1315,13 +1315,13 @@ export class Changes {
       const what = x ? x.subject || "(no subject)" : `${word === "version" ? "Version" : "Commit"} ${id.slice(0, 7)}`;
       rows.push({
         time: x ? x.time : -Infinity,
-        row: html`<div class="crw skipped"><button type="button" class="crow" disabled title="${`Skipped: its lines go to whoever wrote them before`}"><span class="sw" style="background:transparent"></span><span style="min-width:0"><div class="s">${what}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1000)}${hashes ? html` · <code>${x.short}</code>` : ""}` : ""}<span class="tag">skipped</span></small></span><span class="ct">–</span></button><button type="button" class="skipb" data-skip="${id}" aria-pressed="true" title="${`Skipped: click to blame this ${word} again`}">Skipped</button></div>`,
+        row: html`<div class="crw skipped"><button type="button" class="crow" disabled title="${`Skipped. Its lines are credited to whoever wrote them before.`}"><span class="sw" style="background:transparent"></span><span style="min-width:0"><div class="s">${what}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1000)}${hashes ? html` · <code>${x.short}</code>` : ""}` : ""}<span class="tag">skipped</span></small></span><span class="ct">–</span></button><button type="button" class="skipb" data-skip="${id}" aria-pressed="true" title="${`Skipped. Click to include this ${word} again.`}">Skipped</button></div>`,
       });
     }
     rows.sort((a, b2) => b2.time - a.time);
     // (the count only once every file is in; till then the lists are said to be partial)
-    const count = s.waiting ? `so far · ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files` : `${s.lines.toLocaleString()} ${s.unit}`;
-    return html`${look}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Words as a reader counts them: runs of letters, no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
+    const count = s.waiting ? `so far · ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files read` : `${s.lines.toLocaleString()} ${s.unit}`;
+    return html`${look}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Counts words as a reader would: no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
   }
 
   /** A commit by its id, from the history read (a skipped one, kept from before, named). */
@@ -1339,11 +1339,11 @@ export class Changes {
     const word = this.blame!.words.commit;
     const ramp = AGE_RAMPS[L.ages] ?? AGE_RAMPS.violet;
     return html`<div class="${`look${this.lookOpen ? "" : " folded"}`}" id="chg-look" role="group" aria-label="Blame's look">
-      <div class="opt2"><span class="lab2">Colour by</span>${this.segOf("color", L.color, [["author", "Author", "A colour per person"], ["age", "Age", "Newer lines stronger"]])}</div>
+      <div class="opt2"><span class="lab2">Colour by</span>${this.segOf("color", L.color, [["author", "Author", "One colour per person"], ["age", "Age", "Newer lines are stronger"]])}</div>
       ${L.color === "age" ? html`<div class="ramp">newer ${ramp.light.map((c) => html`<i style="${`background:${c}`}"></i>`)} older</div>` : ""}
-      <div class="opt2"><span class="lab2">Style</span>${this.segOf("style", L.style ?? "highlight", [["highlight", "Highlight", "A soft highlight behind each line's words"], ["text", "Text", "The words themselves coloured"], ["bar", "Bar", "A bar in the margin of each line"]])}</div>
-      <div class="opt2"><span class="lab2">${word === "version" ? "Not saved yet" : "Not committed"}</span>${this.segOf("wip", L.wip, [["show", "Hatched", "Grey stripes"], ["hide", "Hide", "Not marked"]])}</div>
-      <button type="button" class="lnk all" id="chg-all" title="All of Blame's settings: detail, spacing, moved text, changed since, the bar's side and width, the colours">All settings…</button></div>`;
+      <div class="opt2"><span class="lab2">Style</span>${this.segOf("style", L.style ?? "highlight", [["highlight", "Highlight", "A soft highlight behind the text"], ["text", "Text", "Colour the text itself"], ["bar", "Bar", "A bar in the margin next to each line"]])}</div>
+      <div class="opt2"><span class="lab2">${word === "version" ? "Not saved yet" : "Not committed"}</span>${this.segOf("wip", L.wip, [["show", "Hatched", "Grey stripes"], ["hide", "Hide", "No marking"]])}</div>
+      <button type="button" class="lnk all" id="chg-all" title="All Blame settings, including detail, spacing, moved text, age cutoff, bar position and width, and colours">All settings…</button></div>`;
   }
 
   /** Diff's look, at the top of its list: colours, added and deleted text; the rest in Settings. */
@@ -1351,9 +1351,9 @@ export class Changes {
     const L = this.look;
     return html`<div class="${`look${this.lookOpen ? "" : " folded"}`}" id="chg-look" role="group" aria-label="Diff's look">
       <div class="opt2"><span class="lab2">Colours</span><div class="swatches">${(Object.entries(DIFF_COLORS) as [ChangesDiffLook["colors"], [string, string, string]][]).map(([k, v]) => html`<button type="button" class="swb" data-look="colors" data-v="${k}" aria-pressed="${String(L.colors === k)}" title="${v[2]}" aria-label="${v[2]}"><i style="${`background:${v[0]}`}"></i><i style="${`background:${v[1]}`}"></i></button>`)}</div></div>
-      <div class="opt2"><span class="lab2">Added</span>${this.segOf("ins", L.ins, [["wavy", "Wavy", "A wavy underline"], ["line", "Underline", "A straight underline"], ["mark", "Marker", "A highlight behind it"], ["colour", "Colour", "Its colour only"]])}</div>
-      <div class="opt2"><span class="lab2">Deleted</span>${this.segOf("del", L.del, [["strike", "Struck", "Struck through"], ["mark", "Marker", "Struck, a highlight behind it"], ["caret", "Caret", "A caret where it was, the text left out"]])}</div>
-      <button type="button" class="lnk all" id="chg-all" title="All of Diff's settings: a changed figure, change bars, hide deletions">All settings…</button></div>`;
+      <div class="opt2"><span class="lab2">Added</span>${this.segOf("ins", L.ins, [["wavy", "Wavy", "A wavy underline"], ["line", "Underline", "A straight underline"], ["mark", "Marker", "A highlight behind the text"], ["colour", "Colour", "Colour only"]])}</div>
+      <div class="opt2"><span class="lab2">Deleted</span>${this.segOf("del", L.del, [["strike", "Struck", "Struck through"], ["mark", "Marker", "Struck through and highlighted"], ["caret", "Caret", "Hide the deleted text and show a caret where it was"]])}</div>
+      <button type="button" class="lnk all" id="chg-all" title="All Diff settings, including changed figures, change bars and hiding deletions">All settings…</button></div>`;
   }
 
   private segOf<T extends string | number>(key: string, cur: T, opts: [T, string, string?][]): DocumentFragment {
@@ -1392,13 +1392,13 @@ export class Changes {
     const L = this.look;
     if (this.host.diff) {
       groups.push({ title: "Diff", rows: [
-        { id: "chg-colors", label: "Diff: colours", help: "Added and deleted text", kind: "choice", options: Object.entries(DIFF_COLORS).map(([k, v]) => [k, v[2].replace(/ \(.*\)/, "")]), value: L.colors, set: (v) => this.setDiffLook({ colors: v as ChangesDiffLook["colors"] }) },
+        { id: "chg-colors", label: "Diff: colours", help: "Colours for added and deleted text", kind: "choice", options: Object.entries(DIFF_COLORS).map(([k, v]) => [k, v[2].replace(/ \(.*\)/, "")]), value: L.colors, set: (v) => this.setDiffLook({ colors: v as ChangesDiffLook["colors"] }) },
         { id: "chg-ins", label: "Diff: added text", kind: "choice", options: [["wavy", "Wavy"], ["line", "Underline"], ["mark", "Marker"], ["colour", "Colour"]], value: L.ins, set: (v) => this.setDiffLook({ ins: v as ChangesDiffLook["ins"] }) },
         { id: "chg-del", label: "Diff: deleted text", kind: "choice", options: [["strike", "Struck"], ["mark", "Marker"], ["caret", "Caret only"]], value: L.del, set: (v) => this.setDiffLook({ del: v as ChangesDiffLook["del"] }) },
         { id: "chg-fig", label: "Diff: changed figure", kind: "choice", options: [["side", "Side by side"], ["over", "Overlay"], ["new", "New only"]], value: L.fig, set: (v) => this.setDiffLook({ fig: v as ChangesDiffLook["fig"] }) },
-        { id: "chg-bars", label: "Diff: change bars", help: "A bar beside each changed line (latexdiff's classic marks)", kind: "toggle", value: !!L.bars, set: (v) => this.setDiffLook({ bars: !!v }) },
-        { id: "chg-hide", label: "Diff: hide deletions", help: "Deleted text left out of the list and the pages", kind: "toggle", value: this.hide, set: (v) => this.setHide(!!v) },
-        { id: "chg-reset", label: "Diff: its look as it came", kind: "action", button: "Reset", set: () => this.setDiffLook({ ...DIFF_LOOK }) },
+        { id: "chg-bars", label: "Diff: change bars", help: "Show a bar next to each changed line, like latexdiff", kind: "toggle", value: !!L.bars, set: (v) => this.setDiffLook({ bars: !!v }) },
+        { id: "chg-hide", label: "Diff: hide deletions", help: "Hide deleted text in the list and on the pages", kind: "toggle", value: this.hide, set: (v) => this.setHide(!!v) },
+        { id: "chg-reset", label: "Diff: restore default style", kind: "action", button: "Reset", set: () => this.setDiffLook({ ...DIFF_LOOK }) },
       ] });
     }
     const b = this.blame;
@@ -1409,14 +1409,14 @@ export class Changes {
         { id: "bl-color", label: "Blame: colour lines by", kind: "choice", options: [["author", "Author"], ["age", "Age"]], value: B.color, set: (v) => this.setBlameLook({ color: v as BlameLook["color"] }) },
         { id: "bl-ws", label: "Blame: spacing-only edits", kind: "choice", options: [["ignore", "Ignore"], ["count", "Count"]], value: B.ws, set: (v) => this.setBlameLook({ ws: v as BlameLook["ws"] }) },
         { id: "bl-moved", label: "Blame: moved text", kind: "choice", options: [["keep", "Keep its writer"], ["mover", "Credit the mover"]], value: B.moved, set: (v) => this.setBlameLook({ moved: v as BlameLook["moved"] }) },
-        { id: "bl-style", label: "Blame: style", help: "Every line coloured while Blame is on: a soft highlight behind its words, the words themselves, or a bar in the margin", kind: "choice", options: [["highlight", "Highlight"], ["text", "Text"], ["bar", "Bar"]], value: B.style ?? "highlight", set: (v) => this.setBlameLook({ style: v as BlameLook["style"] }) },
+        { id: "bl-style", label: "Blame: style", help: "How lines are coloured while Blame is on: a soft highlight behind the text, coloured text, or a bar in the margin", kind: "choice", options: [["highlight", "Highlight"], ["text", "Text"], ["bar", "Bar"]], value: B.style ?? "highlight", set: (v) => this.setBlameLook({ style: v as BlameLook["style"] }) },
         { id: "bl-wip", label: b.words.commit === "version" ? "Blame: not saved yet" : "Blame: not committed", kind: "choice", options: [["show", "Hatched"], ["hide", "Hide"]], value: B.wip, set: (v) => this.setBlameLook({ wip: v as BlameLook["wip"] }) },
-        { id: "bl-since", label: "Blame: changed since", help: "Lines older than this set back, uncoloured", kind: "select", options: [["off", "Off"], ...b.summary().since.map((x) => [x.v, x.label] as [string, string]), ...(B.since !== "off" && !b.summary().since.some((x) => x.v === B.since) ? [[B.since, B.since.split(":").slice(1).join(":")] as [string, string]] : [])], value: B.since, set: (v) => this.setBlameLook({ since: String(v) }) },
-        { id: "bl-bars", label: "Blame: bars", help: "With the Bar style", kind: "choice", options: [["left", "Left margin"], ["right", "Right margin"]], value: B.bars, set: (v) => this.setBlameLook({ bars: v as BlameLook["bars"] }) },
-        { id: "bl-width", label: "Blame: bar width", help: "With the Bar style", kind: "choice", options: [["2", "Thin"], ["4", "Medium"], ["7", "Wide"]], value: String(B.width), set: (v) => this.setBlameLook({ width: Number(v) }) },
+        { id: "bl-since", label: "Blame: changed since", help: "Lines older than this are not coloured", kind: "select", options: [["off", "Off"], ...b.summary().since.map((x) => [x.v, x.label] as [string, string]), ...(B.since !== "off" && !b.summary().since.some((x) => x.v === B.since) ? [[B.since, B.since.split(":").slice(1).join(":")] as [string, string]] : [])], value: B.since, set: (v) => this.setBlameLook({ since: String(v) }) },
+        { id: "bl-bars", label: "Blame: bars", help: "Only for the Bar style", kind: "choice", options: [["left", "Left margin"], ["right", "Right margin"]], value: B.bars, set: (v) => this.setBlameLook({ bars: v as BlameLook["bars"] }) },
+        { id: "bl-width", label: "Blame: bar width", help: "Only for the Bar style", kind: "choice", options: [["2", "Thin"], ["4", "Medium"], ["7", "Wide"]], value: String(B.width), set: (v) => this.setBlameLook({ width: Number(v) }) },
         { id: "bl-people", label: "Blame: people's colours", kind: "choice", options: [["okabe", "Okabe–Ito"], ["overleaf", "Overleaf's"]], value: B.people, set: (v) => this.setBlameLook({ people: v as BlameLook["people"] }) },
         { id: "bl-ages", label: "Blame: age colours", kind: "choice", options: (Object.entries(AGE_RAMPS) as [string, { name: string }][]).map(([k, v]) => [k, v.name] as [string, string]), value: B.ages, set: (v) => this.setBlameLook({ ages: v as BlameLook["ages"] }) },
-        { id: "bl-reset", label: "Blame: its look as it came", help: "Skipped commits kept", kind: "action", button: "Reset", set: () => this.setBlameLook({ ...BLAME_LOOK, skip: b.look.skip }) },
+        { id: "bl-reset", label: "Blame: restore default style", help: "Skipped commits stay skipped", kind: "action", button: "Reset", set: () => this.setBlameLook({ ...BLAME_LOOK, skip: b.look.skip }) },
       ] });
     }
     return groups;

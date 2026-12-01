@@ -599,19 +599,19 @@ export class Review {
     const seg = (v: typeof this.filter, label: string, n: number) => html`<button type="button" data-filter="${v}" aria-pressed="${this.filter === v}">${label} ${n ? String(n) : ""}</button>`;
     const tools = html`<div class="rtools"><span class="seg" role="group" aria-label="Show">${seg("open", "Open", all.length - resolved)}${seg("resolved", "Resolved", resolved)}${seg("all", "All", 0)}</span><span class="grow"></span>${resolved ? html`<button type="button" class="btn" data-act="clear" title="Delete every resolved note">Clear resolved</button>` : ""}</div>`;
     if (!all.length)
-      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, note it, or comment for your agent. <b>Alt+click</b> notes a spot with no text, such as a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
+      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, add a note, or leave a comment for your agent. <b>Alt+click</b> to add a note where there is no text, such as on a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
     if (!shown.length)
-      return html`${tools}<div class="empty">${this.filter === "open" ? "Every note is resolved." : "No resolved notes."}</div>`;
+      return html`${tools}<div class="empty">${this.filter === "open" ? "All notes are resolved." : "No resolved notes."}</div>`;
     const order = this.numbers(this.rank);
     const placed = shown.filter((n) => !n.detached).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const detached = shown.filter((n) => n.detached);
-    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text is gone from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
+    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text was removed from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
   }
 
   /** The box editing note `n`'s words (post `i`; its kind with the first). */
   private editBox(n: ReviewNote, i: number): DocumentFragment {
     const kinds = (["highlight", "note", "comment"] as const).map((k) => html`<button type="button" data-kind="${k}" data-id="${n.id}" aria-pressed="${n.kind === k}">${KIND_WORD[k]}</button>`);
-    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit the words" placeholder="${i === 0 && n.kind === "highlight" ? "Words for this highlight (none: a plain highlight)" : "Your words"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
+    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit text" placeholder="${i === 0 && n.kind === "highlight" ? "Add text to this highlight (optional)" : "Your text"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
   }
 
   private noteCard(n: ReviewNote, inHunk = false): DocumentFragment {
@@ -629,10 +629,10 @@ export class Review {
     // (a comment asks the agent; a note and a highlight are kept, asking nothing)
     const waiting = n.status === "open" && n.kind === "comment" && lastBy !== "agent" && !n.draft && !n.verdict;
     const reply = on && !n.draft && !this.editing?.startsWith(n.id)
-      ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note…" : "Reply…"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit its words or kind (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>`
+      ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note…" : "Reply…"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit the text or type (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>`
       : "";
     const answered = (n.hunks ?? []).length;
-    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Its pin on the page says ${num}`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was edited away: shown where it was">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? "" : "s"} answer this note: see Changes</div>` : ""}${reply}</div>`;
+    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Marked ${num} on the page`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was removed. The note is shown where the text used to be.">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? " responds" : "s respond"} to this note. See Changes.</div>` : ""}${reply}</div>`;
   }
 
   private post(p: ReviewPost): DocumentFragment {
@@ -656,28 +656,28 @@ export class Review {
     const last = this.s.reviews.at(-1);
     const rec = last ? html`<div class="reviewrec">Last review: ${VERDICT_WORD[last.verdict]}${last.summary ? `: ${oneLine(last.summary, 80)}` : ""} · ${ago(last.at)}</div>` : "";
     const segb = (m: "direct" | "propose", label: string, title: string) => html`<button type="button" data-mode="${m}" aria-pressed="${mode === m}" title="${title}">${label}</button>`;
-    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent's changes come">${segb("direct", "Edits", "It edits the files; its changes show on the pages, waiting for you")}${segb("propose", "Proposes", "Its changes are kept apart until you accept them; the pages show them only with Show diff")}</span></div>`;
+    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent submits changes">${segb("direct", "Edits", "Your agent edits the files directly. Its changes show on the pages and wait for your review.")}${segb("propose", "Proposes", "Your agent's changes are kept separate until you accept them. Use Show diff to see them on the pages.")}</span></div>`;
     // (the direct batch: the agent's changes waiting, in either mode)
     const batch = this.s.hunks.length ? this.batchCard(props.find((x) => x.mode === "direct" && x.status !== "done")) : "";
     const live = props.filter((x) => x.mode === "propose" && (x.status === "open" || x.status === "changes_requested"));
     const decided = props.filter((x) => x.mode === "propose" && !live.includes(x));
     const empty = !this.s.hunks.length && !live.length
       ? mode === "propose"
-        ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its change in the workspace (<code>.phitex/work/</code>) and sends it with <code>phitex session propose -m "why"</code>. Your files and pages stay as they are until you accept it here.<br><br>Accept all, or change by change; <b>Show diff</b> typesets it against your text.</div>`
-        : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show here, word by word, to accept or reject. ${this.s.git ? "Accepting one stages it in git; rejecting one puts the staged text back." : "Accepted text is kept in .phitex/baseline."}<br><br>Edits you type in an editor attached to this watch are yours and are accepted as you type.</div>`
+        ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its changes in <code>.phitex/work/</code> and sends them with <code>phitex session propose -m "why"</code>. Your files and pages stay unchanged until you accept them here.<br><br>Accept everything at once or change by change. <b>Show diff</b> typesets the proposal against your text.</div>`
+        : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show up here word by word, so you can accept or reject them. ${this.s.git ? "Accepting a change stages it in git. Rejecting it restores the staged text." : "Accepted text is kept in .phitex/baseline."}<br><br>Your own edits in an editor connected to this watch are accepted automatically.</div>`
       : "";
     return html`${bar}${rec}${modes}${empty}${live.map((x) => this.propCard(x))}${batch}${decided.length ? html`<h3>Decided</h3>${decided.slice(0, 6).map((x) => this.propCard(x))}` : ""}${this.earlier(!this.s.hunks.length)}`;
   }
 
   /** The keys of a card's changes, said under its buttons. */
   private keysHint(): DocumentFragment {
-    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next, previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
+    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next / previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
   }
 
   /** A card's buttons and its compose box (`id`: the proposal, "" the direct batch not named). */
   private cardTools(id: string, open: number, showing: boolean, propose: boolean): DocumentFragment {
     const lines = this.lines.has(id);
-    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open}" title="Accept every change waiting${propose ? ": applied to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open}" title="${propose ? "Reject every change waiting: your files stay as they are" : "Reject every change: the files get the accepted text back"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent to change it (it is told at once)">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Typeset it against your text (latexdiff), on the pages"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="The source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines}">Lines</button></span></div>${this.composeBox(id)}`;
+    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open}" title="Accept all pending changes${propose ? " and apply them to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open}" title="${propose ? "Reject all pending changes. Your files stay unchanged." : "Reject all changes and restore the accepted text"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent for changes. It is notified right away.">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Show the changes on the pages, typeset against your text with latexdiff"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="Show source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines}">Lines</button></span></div>${this.composeBox(id)}`;
   }
 
   private composeBox(id: string): DocumentFragment | "" {
@@ -697,7 +697,7 @@ export class Review {
     const hs = this.s.hunks;
     const files = [...new Set(hs.map((h) => h.file))];
     const groups = groupHunks(this.s);
-    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so they show on the pages: <code>phitex session propose</code> makes them a proposal and puts the files back.</div>` : "";
+    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so the changes already show on the pages. Run <code>phitex session propose</code> to turn them into a proposal and restore the files.</div>` : "";
     return html`<div class="card pcard batch" data-p="${id}"><div class="top"><span class="chip st-${x?.status ?? "open"}">${STATUS_WORD[x?.status ?? "open"]}</span><span class="grow"></span><span>${x ? ago(x.updated) : ""}</span></div><div class="ptitle">${x?.title || "The agent's changes"}</div>${x?.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${files.join(", ")} · ${String(hs.length)} change${hs.length === 1 ? "" : "s"}${this.s.git ? " · accepting stages them in git" : ""}</div>${flash}${this.cardTools(id, hs.length, this.showing && this.showingP === "", false)}${(x?.thread ?? []).map((p) => this.post(p))}<div class="phunks">${groups.map((g) => html`${groups.length > 1 || g.note ? html`<h3>${g.title}${g.note ? html` <button type="button" class="place" data-note="${g.note.id}">${g.note.id}</button>` : ""}</h3>` : ""}${g.hunks.map((h) => this.hunkCard(h, this.lines.has(id)))}`)}</div>${this.keysHint()}</div>`;
   }
 
@@ -754,9 +754,9 @@ export class Review {
     const what = h.whole === "added" ? " (new file)" : h.whole === "deleted" ? " (file deleted)" : "";
     const diff = lines ? this.source(h, true) : h.whole ? html`<div class="diff">${h.whole === "added" ? html`<ins data-at="${String(h.now[0])}">${oneLine(h.new, 600)}</ins>` : html`<del>${oneLine(h.old, 600)}</del>`}</div>` : html`<div class="diff" data-hunk="${h.id}"><span class="ctx">${h.before}</span>${parts}<span class="ctx">${h.after}</span></div>`;
     const box = on
-      ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change (select words in it to comment on them)…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Gather it with others and submit them as one review">Add to review</button></div>`
+      ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change, or select words in it to comment on them…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Add this comment to a review and submit them all together">Add to review</button></div>`
       : "";
-    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="Accept: ${this.s.git ? "staged in git" : "kept as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject: the file gets the accepted text back" aria-label="Reject this change">Reject</button></div>${diff}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
+    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="${this.s.git ? "Accept and stage in git" : "Accept and keep as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject and restore the accepted text" aria-label="Reject this change">Reject</button></div>${diff}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
   }
 
   // ---- what the user does in the side ----
@@ -853,7 +853,7 @@ export class Review {
   /** The review mode: this watch's (and said). */
   async setMode(m: "direct" | "propose"): Promise<void> {
     if ((this.s.mode ?? "direct") === m) return;
-    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now come as proposals: your files stay as they are until you accept one" : "Your agent edits the files; its changes wait for you here");
+    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now arrive as proposals. Your files stay unchanged until you accept one." : "Your agent now edits the files directly. Its changes wait for your review here.");
   }
 
   /** Show diff of proposal `id` ("" the direct batch): typeset, or back to the pages. */
@@ -899,14 +899,14 @@ export class Review {
         if (!r) return;
         this.drafts.delete(`p:${id}`);
         this.pcompose = null;
-        this.p.msg(c?.request ? "Changes requested: your agent is told" : "Comment sent to your agent");
+        this.p.msg(c?.request ? "Changes requested. Your agent has been notified." : "Comment sent to your agent");
         return this.render();
       }
       case "accept-all":
       case "reject-all": {
         const n = direct ? this.s.hunks.length : x ? openHunks(x).length : 0;
         const yes = act === "accept-all";
-        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The files get the accepted text back." : " Your files stay as they are."}`)) return;
+        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The accepted text will be restored." : " Your files stay unchanged."}`)) return;
         if (direct && !id) return this.verdict(yes ? "accept" : "reject", "all");
         const r = await this.req(`review_proposal_${yes ? "accept" : "reject"}`, { id, hunks: "all" });
         if (r) this.p.msg(`${yes ? "Accepted" : "Rejected"} ${String(r.done ?? n)} change${Number(r.done ?? n) === 1 ? "" : "s"}${yes && !direct ? ": applied to your files" : ""}`);
@@ -924,7 +924,7 @@ export class Review {
         else {
           const r = await this.req(`review_proposal_${act}`, { id, hunks: [h] });
           if (!r) return;
-          this.p.msg(act === "accept" ? (direct ? "Accepted" : "Accepted: applied to your file") : "Rejected");
+          this.p.msg(act === "accept" ? (direct ? "Accepted" : "Accepted and applied to your file") : "Rejected");
         }
         await this.afterDecision(id);
         // (drawn already: focused now; else when the state comes)
@@ -1018,7 +1018,7 @@ export class Review {
       case "delete": {
         const n = this.s.notes.find((x) => x.id === id);
         // (the thread goes with it: asked once where the agent took part)
-        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note with its thread? Your agent's replies go too.")) return;
+        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note and its thread? Your agent's replies will be deleted too.")) return;
         const g = await r("review_delete", { id });
         if (!g) return;
         this.select(null);
@@ -1032,7 +1032,7 @@ export class Review {
       case "accept-all":
       case "reject-all": {
         const n = this.s.hunks.length;
-        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The files get the accepted text back.`)) return;
+        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The accepted text will be restored.`)) return;
         await this.verdict(act === "accept-all" ? "accept" : "reject", "all");
         return;
       }
@@ -1089,7 +1089,7 @@ export class Review {
     const { id, ...rest } = (params ?? {}) as { id?: unknown };
     const r = await this.host.request(op, id === undefined ? rest : { ...rest, target: id });
     if (!r.ok) {
-      this.p.msg(r.error ?? "The watch did not answer", true);
+      this.p.msg(r.error ?? "phitex watch did not respond", true);
       return null;
     }
     return r.json ?? {};
@@ -1133,7 +1133,7 @@ export class Review {
     if (n && !n.anchor.quote && n.anchor.point && n.anchor.page !== undefined) return void this.p.viewer.scrollToPlace(n.anchor.page, n.anchor.point[1]);
     const at = n ? await this.host.extent(file, a, b, n.anchor.page) : await this.host.boxes(file, a, Math.max(b, a + 1));
     if (at.length) this.p.viewer.scrollToPlace(at[0].k, at[0].boxes[0][1]);
-    else this.p.msg("Not on the pages (none of its text is typeset)");
+    else this.p.msg("Not on the pages. None of its text was typeset.");
   }
 
   /** Bytes [a, b) of `file` shown on the pages a moment (an edit a thread recorded). */
@@ -1221,7 +1221,7 @@ export class Review {
       // character with none, a hyphen a break made, takes the nearest with one on its line)
       const l = place.line, [x0, x1] = char(l, place.off), n0 = l.text.length;
       const at = await this.host.source([{ k: place.k, rects: [], from: [end ? (l.xs?.[0] ?? l.x) : x0, l.y], to: [end ? x1 : (l.rs?.[n0 - 1] ?? l.x + l.w), l.y] }]);
-      if (!at || at.file !== n.anchor.file) return void (this.p.msg("Not in the note's file there", true), this.marks());
+      if (!at || at.file !== n.anchor.file) return void (this.p.msg("That spot is not in the note's file", true), this.marks());
       // (to the word's end or start there: the host snaps it)
       if (await this.req("review_anchor", end ? { id: n.id, end: Math.max(at.end, n.anchor.start + 1), snap: true } : { id: n.id, start: Math.min(at.start, n.anchor.end - 1), snap: true })) this.select(n.id);
       else this.marks();
@@ -1357,7 +1357,7 @@ export class Review {
     if (e.altKey) {
       e.preventDefault();
       const at = await this.host.spot(k, x, y);
-      if (!at) return this.p.msg("No source near that spot (nothing typeset from a file there)", true);
+      if (!at) return this.p.msg("No source near that spot. Nothing there comes from a project file.", true);
       return this.openCompose(e.clientX, e.clientY, { kind: "note", anchor: { file: at.file, start: at.start, end: at.start, page: k, point: [x, y] } }, "A spot on this page");
     }
     // (a mark under the click: the last drawn on top)
@@ -1388,7 +1388,7 @@ export class Review {
     this.closePop();
     const picked = this.picked;
     // (a selection inside one of the agent's changes: comment on it there)
-    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="A note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="A request for your agent (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild as HTMLElement;
+    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="Add a note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="Ask your agent to do something (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild as HTMLElement;
     pop.dataset.sig = sig;
     // (above the selection's first line, as a reading app's: the line under it stays readable)
     const first = rects[0] ?? end;
@@ -1439,7 +1439,7 @@ export class Review {
   /** A note of `kind` on the selection `picked` (its source looked up now). */
   private async make(kind: ReviewNote["kind"], picked: PageSel[], end: DOMRect): Promise<void> {
     const src = await this.host.source(picked);
-    if (!src) return void (this.closePop(), this.p.msg("That text came from no file of the project (a header, a number the class made): Alt+click notes a spot instead", true));
+    if (!src) return void (this.closePop(), this.p.msg("That text doesn't come from a project file. It may be a header or a number added by the document class. Alt+click to add a note to that spot instead.", true));
     const anchor = { file: src.file, start: src.start, end: src.end, page: picked[0].k };
     const sel = (this.p.root as ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? document.getSelection();
     const seen = sel?.toString() ?? "";
@@ -1455,7 +1455,7 @@ export class Review {
   /** The box to write a note in, at (x, y). */
   private openCompose(x: number, y: number, note: { kind: ReviewNote["kind"]; anchor: object }, quote: string): void {
     this.closePop();
-    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note…"}" aria-label="Its text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild as HTMLElement;
+    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note…"}" aria-label="Text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild as HTMLElement;
     const ta = c.querySelector("textarea")!;
     const save = async () => {
       const text = ta.value.trim();
@@ -1495,7 +1495,7 @@ export class Review {
     const on = new Set(drafts.map((n) => n.hunk?.id).filter(Boolean));
     const n = this.s.hunks.filter((h) => on.has(h.id)).length;
     const opt = (v: string, label: string, help: string, checked = false) => html`<label><input type="radio" name="rv-verdict" value="${v}" checked="${checked}"><span>${label}<small>${help}</small></span></label>`;
-    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments; decide later", true)}${opt("request_changes", "Request changes", "Your agent revises them; nothing is applied")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild as HTMLElement;
+    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments and decide later", true)}${opt("request_changes", "Request changes", "Your agent revises the changes. Nothing is applied.")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild as HTMLElement;
     c.querySelector<HTMLElement>("[data-x]")!.onclick = () => this.closePop();
     c.querySelector<HTMLElement>("[data-go]")!.onclick = async () => {
       const verdict = c.querySelector<HTMLInputElement>("input[name=rv-verdict]:checked")?.value ?? "comment";

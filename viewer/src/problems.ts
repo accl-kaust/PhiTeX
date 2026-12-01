@@ -108,7 +108,7 @@ export class Problems {
     // (errors first, then warnings, then notes: each in the order TeX met them)
     const rank = { fatal: 0, error: 0, warning: 1, note: 2 } as const;
     const sorted = [...this.items].sort((a, b) => rank[a.severity] - rank[b.severity]);
-    this.el.replaceChildren(html`<div class="phx-card">${head}<ol>${sorted.map((p) => item(p))}</ol><footer>Click a place to open it in the editor · Esc or a click outside closes this · it opens again when the errors change</footer></div>`);
+    this.el.replaceChildren(html`<div class="phx-card">${head}<ol>${sorted.map((p) => item(p))}</ol><footer>Click a location to open it in the editor. Press Esc or click outside to close. This list opens again when the errors change.</footer></div>`);
   }
 }
 

@@ -42,7 +42,7 @@ import { machineLine } from "./machine.ts";
 
 
 /** What the status says while the engine makes the format (not cached: once per PhiTeX update). */
-const MAKING = "Making the format, once per PhiTeX update";
+const MAKING = "Preparing the format (once per PhiTeX update)";
 /** A burst of packages after the first page ends once none is asked for in this long (ms): the next asked for as the last arrives is the same burst, its note kept up. */
 const PKG_QUIET = 600;
 
@@ -103,7 +103,7 @@ const KIND_HELP: Record<Kind, string> = {
   underfull: "Lines spread too far apart",
   reference: "Undefined references and citations",
   font: "Missing characters and substituted fonts",
-  other: "Every other warning",
+  other: "All other warnings",
 };
 
 /** A row of the Settings dialog: the panel's own, or a host's (PanelEvents.settings). */
@@ -282,6 +282,7 @@ export interface PanelWords {
   /** Where the real PDF is, after a stop, an approximation or an engine not yet run. */
   realPdf: string;
   stopped: string;
+  /** A sentence after "X isn't supported here yet": what to do instead (empty: nothing to add). */
   notReady: string;
   openFailed: string;
   /** The reading card's note, and where packages are kept. */
@@ -293,24 +294,24 @@ export interface PanelWords {
 
 const OVERLEAF_WORDS: PanelWords = {
   badge: "Unofficial · experimental",
-  badgeTitle: "An unofficial extension, not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser; Overleaf's PDF is the real one.",
+  badgeTitle: "An unofficial extension that is not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser. Overleaf's own PDF is the official one.",
   byline: "Unofficial PhiTeX extension · experimental",
   // (made when a panel reads it, not when this module loads: nothing of the DOM before a page)
   get about() {
-    return html`<b>⚡ Instant is not part of Overleaf.</b> It is added by the <b>unofficial PhiTeX</b> browser extension, not made,
-      endorsed or supported by Overleaf: an experimental incremental TeX engine that runs entirely in your browser. Nothing is
-      sent anywhere; Overleaf's own PDF is on the <b>PDF</b> tab.
-      <div class="about-foot">LaTeX, with TeX Live's packages fetched as needed. Free software (AGPL-3.0-only,
+    return html`<b>⚡ Instant is not part of Overleaf.</b> It comes from the <b>unofficial PhiTeX</b> browser extension and is not made,
+      endorsed or supported by Overleaf. PhiTeX is an experimental incremental TeX engine that runs entirely in your browser. Nothing is
+      sent anywhere. Overleaf's own PDF is on the <b>PDF</b> tab.
+      <div class="about-foot">PhiTeX fetches TeX Live packages as needed. It is free software (AGPL-3.0-only,
       <a id="license" target="_blank" rel="noopener">full license</a>), provided as is, without any warranty.
-      To turn it off: <code>chrome://extensions</code>.</div>`;
+      To turn it off, go to <code>chrome://extensions</code>.</div>`;
   },
-  preparing: "Getting ready for instant edits… {s} s (pages still scroll)",
+  preparing: "Getting ready for instant edits… {s} s. You can still scroll the pages.",
   license: "LICENSE.txt",
-  realPdf: "Overleaf's PDF is the real one.",
-  stopped: "Open ⓘ diagnostics for the details. Overleaf's PDF is one click away (PDF).",
-  notReady: "Use Overleaf's PDF for it",
-  openFailed: "Overleaf's PDF is one click away. Reload the tab to try again.",
-  reading: "Your project's files stay in this browser: read from Overleaf, typeset here.",
+  realPdf: "Overleaf's own PDF is the official one.",
+  stopped: "Open ⓘ diagnostics for details. Overleaf's own PDF is still on the PDF tab.",
+  notReady: "Use Overleaf's PDF for this project.",
+  openFailed: "Overleaf's own PDF is still on the PDF tab. Reload the tab to try again.",
+  reading: "Your project's files stay in this browser. PhiTeX reads them from Overleaf and typesets them here.",
   keptIn: "this browser",
   steps: ["Reading the project", "Fetching packages", "Typesetting"],
 };
@@ -449,7 +450,7 @@ const PATHS: Record<string, string> = {
 };
 /** A problem's Copy for an AI assistant button (`i`: its row's place in the list). */
 const copyBtn = (i: number) =>
-  html`<button type="button" class="copyai" data-i="${i}" title="Copy for an AI assistant: this problem with its source around it, the preamble, the other problems and the log, to paste into the assistant you use (nothing is sent anywhere)" aria-label="Copy for an AI assistant">${icon("copy", 16)}</button>`;
+  html`<button type="button" class="copyai" data-i="${i}" title="Copy this problem for an AI assistant, with the source around it, the preamble, the other problems and the log. Nothing is sent anywhere." aria-label="Copy for an AI assistant">${icon("copy", 16)}</button>`;
 
 /** An icon by name (PATHS), as an <svg>. */
 const icon = (name: string, size = 18) =>
@@ -498,7 +499,7 @@ function framePart(json: string | undefined): DocumentFragment | "" {
   if (!json) return "";
   const f = JSON.parse(json) as { page: number; inView: boolean; drawn: number; kept: number; probe: number; draw: number; watch: number; request: number; decode: number };
   const split: [string, number][] = [["finding what changed", f.probe], ["drawing", f.draw], ["waiting for the engine", Math.max(0, f.request - f.watch)], ["decoding", f.decode]];
-  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page drawn, ${f.kept} kept from before</span></div>`;
+  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">Drew ${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page and reused ${f.kept}</span></div>`;
 }
 
 /** The last page drawn (Strips' `data-frame`) in words, for Copy debug info: framePart's numbers as a line. */
@@ -521,8 +522,8 @@ const PART_NAMES: Record<string, string> = {
 
 /** What each of those says, for a writer (the session's own parenthesis is for PhiTeX's developers: the debug report has it). */
 const PART_NOTES: Record<string, string> = {
-  "first paint": "in the engine",
-  "fixed point": "the whole document, references and contents included",
+  "first paint": "Time spent in the engine",
+  "fixed point": "The whole document, including references and the table of contents",
   rebuilt: "",
   batching: "",
 };
@@ -568,34 +569,34 @@ const lines = (...w: number[]) => w.map((x) => html`<i style="width:${x}%"></i>`
 const TIPS: { id: string; at: string; title: string; text: string; demo: () => DocumentFragment; fresh?: boolean }[] = [
   {
     id: "live", at: "#st", title: "Typeset as you type",
-    text: "No need to compile: pages update as you type. Only what you touched is typeset again, in milliseconds.",
+    text: "No need to compile. The pages update as you type, and only what you changed is typeset again, in milliseconds.",
     // (a heading typed in the editor, the page's heading following it letter by letter, the time it took)
     demo: () => html`<div class="demo live" aria-hidden="true"><div class="ed"><span class="k">\\section{</span><span class="ty">Results</span><span class="car"></span><span class="k">}</span><i style="width:80%"></i><i style="width:60%"></i></div><div class="pg"><b>1&nbsp;&nbsp;<span class="ty">Results</span></b>${lines(95, 90, 70)}</div><span class="ms">${icon("bolt", 11)}12 ms</span></div>`,
   },
   {
     id: "changes", at: "#b-changes", title: "Changes", fresh: true,
-    text: "Click ± Changes to see what changed since an earlier version, marked on the pages, or switch to Blame to see who wrote each line. Click it again to close it.",
+    text: "Click ± Changes to see what changed since an earlier version, marked on the pages. Switch to Blame to see who wrote each line. Click the button again to close it.",
     // (a sentence changes, then the change marked, then the navigator; Overleaf's compare tip had it first)
     demo: () => html`<div class="demo cmp" aria-hidden="true">The results are <span class="del">good</span><span class="add">&nbsp;excellent</span>.<span class="ver"><i class="v0">Submitted v1</i><i class="v1">Now vs Submitted v1</i></span><span class="tag">‹ 1 / 1 ›</span></div>`,
   },
   {
     id: "timing", at: "#st", title: "How long it took",
-    text: "Click the status for the last build's times and how long a keystroke takes to reach the page.",
+    text: "Click the status to see how long the last build took and how long a keystroke takes to reach the page.",
     demo: () => html`<div class="demo tim" aria-hidden="true"><div class="mbar"><span class="mst">Built · 42 ms</span></div><div class="mpop"><b>Keystroke to page</b><p><span>edit</span><i style="--w:30%"></i><em>11 ms</em></p><p><span>typeset</span><i style="--w:55%"></i><em>25 ms</em></p><p><span>paint</span><i style="--w:18%"></i><em>6 ms</em></p></div></div>`,
   },
   {
     id: "rebuild", at: "#b-rec", title: "Clean rebuild",
-    text: "Builds run by themselves as you type. Start over from a clean slate here, or clear what PhiTeX keeps.",
+    text: "PhiTeX builds automatically as you type. Use this menu to start a clean build or to clear PhiTeX's cache.",
     demo: () => html`<div class="demo reb" aria-hidden="true"><div class="mbar"><span class="msplit"><span class="go">${icon("refresh", 12)}Rebuild</span><span class="dd">${icon("expand_more", 12)}</span></span></div><div class="mmenu"><span>Rebuild</span><span class="pick">Clean rebuild</span></div><div class="pg">${lines(60, 95, 90, 70, 92, 50)}</div></div>`,
   },
   {
     id: "more", at: "#b-more", title: "Dark PDF and more",
-    text: "The pages in dark mode, the log, the contents and the keys are in this menu.",
+    text: "Dark PDF, the log, the table of contents and keyboard shortcuts are in this menu.",
     demo: () => html`<div class="demo drk" aria-hidden="true"><div class="mbar"><span class="dots">${icon("more_horiz", 14)}</span></div><div class="mmenu"><span class="pick">${icon("dark", 11)}Dark PDF<b>✓</b></span><span>View log</span></div><div class="pg">${lines(55, 95, 88, 92, 60, 85)}</div></div>`,
   },
   {
     id: "contents", at: "#b-side", title: "Contents", fresh: true,
-    text: "The document's sections beside the pages: click one to go there. This button (or t) shows or hides them.",
+    text: "Shows the document's sections next to the pages. Click a section to jump to it. Press this button (or t) to show or hide them.",
     demo: () => html`<div class="demo toc" aria-hidden="true"><div class="col"><span>1 Introduction</span><span>2 Method</span><span>3 Results</span><i class="at"></i></div><div class="pg"><div class="roll">${lines(45, 95, 90, 70)}<s></s>${lines(40, 92, 85, 60)}<s></s>${lines(42, 90, 94, 75)}</div></div></div>`,
   },
 ];
@@ -653,12 +654,12 @@ export class Panel {
   <header><span>PhiTeX</span><span class="grow"></span><button class="ib" id="min" title="Collapse (Alt+Shift+P)" aria-label="Collapse"><span class="icon">close_fullscreen</span></button></header>
   <div class="bar" role="toolbar" aria-label="PhiTeX">
     <button type="button" class="ib" id="b-side" title="Contents (t)" aria-label="Contents" aria-pressed="false"><span class="icon">toc</span></button>
-    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again with the files as they are (builds run by themselves as you type)"><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
-    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="The last build's times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
+    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again now. PhiTeX also builds automatically as you type."><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
+    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="Build times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
     <span class="grow"></span>
     <span class="find" id="find" hidden><input id="findq" type="search" placeholder="Find" spellcheck="false" aria-label="Find in the pages"><span id="findn"></span></span>
     <button type="button" class="ib wide" id="b-find" title="Find in the pages (Ctrl+F)" aria-label="Find"><span class="icon">search</span></button>
-    <button type="button" class="ib chg-btn" id="b-changes" title="Changes: what changed between two versions, and who wrote what" aria-label="Changes" aria-pressed="false" hidden><span class="chg-glyph" aria-hidden="true">±</span><span class="wide">Changes</span><span class="chg-badge" id="chg-n"></span></button>
+    <button type="button" class="ib chg-btn" id="b-changes" title="Changes: see what changed between two versions and who wrote what" aria-label="Changes" aria-pressed="false" hidden><span class="chg-glyph" aria-hidden="true">±</span><span class="wide">Changes</span><span class="chg-badge" id="chg-n"></span></button>
     <button type="button" class="ib wide" id="pdf" title="Download PDF" aria-label="Download PDF"><span class="icon">download</span></button>
     <span class="pageno"><input id="pgin" value="–" aria-label="Page" inputmode="numeric" autocomplete="off"><span>/&nbsp;<span id="pgn">0</span></span></span>
     <button type="button" class="ib zoomb wide" id="b-zoom" aria-haspopup="menu" aria-expanded="false" title="Zoom"><span id="zl">Page width</span><span id="zs">Fit</span><span class="icon">expand_more</span></button>
@@ -667,10 +668,10 @@ export class Panel {
     <button type="button" class="ib" id="b-more" aria-haspopup="menu" aria-expanded="false" title="More" aria-label="More"><span class="icon">more_horiz</span></button>
     <span class="progress" id="prog"></span>
     <div class="menu" id="m-rec" role="menu" hidden style="left:6px;top:calc(100% + 4px)">
-      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the files as they are</span></span></button>
-      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Start over: the project read again, built from the start</span></span></button>
-      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Changes…<span class="desc">What changed since an earlier version, and who wrote what</span></span></button>
-      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">The packages and formats PhiTeX keeps</span></span></button>
+      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the current files</span></span></button>
+      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Read the project again and build from scratch</span></span></button>
+      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Changes…<span class="desc">See what changed since an earlier version and who wrote what</span></span></button>
+      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">Delete the packages and formats PhiTeX has stored</span></span></button>
     </div>
     <div class="menu timing" id="m-time" role="dialog" aria-label="Timing" hidden style="left:6px;top:calc(100% + 4px)"></div>
     <div class="menu" id="m-zoom" role="menu" hidden style="right:60px;top:calc(100% + 4px);min-width:170px">
@@ -696,7 +697,7 @@ export class Panel {
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="Diff"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="Contents"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages, undimmed (Esc, or a click on them)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages without dimming (Esc or click the pages)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="Diff style"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="Problems" hidden><header><span id="logshead">Problems</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="Close (Esc)" aria-label="Close"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -704,10 +705,10 @@ export class Panel {
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <div class="dialog keys" id="keyhelp" role="dialog" aria-label="Keys" hidden></div>
     <div class="dialog small about" id="about" role="dialog" aria-label="About the PhiTeX preview" hidden><header>About PhiTeX<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><div>${typeof w.about === "string" ? rich(w.about) : w.about.cloneNode(true)}</div></div>
-    <div class="dialog" id="logview" role="dialog" aria-label="The build's log" hidden><header>The last build's log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
+    <div class="dialog" id="logview" role="dialog" aria-label="Build log" hidden><header>Build log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
     <div class="dialog" id="report" role="dialog" aria-label="Debug report" hidden>
       <header>Debug report</header>
-      <p>Anonymized: no document text, nothing you typed, no file names (file1.tex, …), no project id. Read it before you send it.</p>
+      <p>This report is anonymized. It contains no document text, nothing you typed, no file names (they appear as file1.tex, …) and no project ID. Please read it before you send it.</p>
       <textarea id="reporttext" readonly spellcheck="false"></textarea>
       <div class="btns"><button type="button" class="btn" id="reportcopy">Copy</button><button type="button" class="btn" id="reportmail">Email</button><button type="button" class="btn" id="reportclose">Close</button></div>
     </div>
@@ -830,7 +831,7 @@ export class Panel {
       if (card?.dataset.key)
         void this.placeOf(card.dataset.key).then((place) => {
           if (place) this.viewer.mark(place.k, [place.box]);
-          else this.msg("Not on the pages (no text of it was typeset)", false, true);
+          else this.msg("Not on the pages. None of its text was typeset.", false, true);
         });
     };
     // (a press outside an open menu, the problems, or a dialog closes it: anywhere, the host's page too (the path
@@ -1345,8 +1346,8 @@ export class Panel {
     const st = this.$("#st");
     st.classList.toggle("err", err);
     // (two targets when the status names errors: its words the problems, its time the timings)
-    st.title = err && m ? `${t}: click for the problems` : `${m ? `${t} · ${m}` : t}. The last build's times`;
-    this.$("#stmore").title = m ? "The last build's times" : "";
+    st.title = err && m ? `${t}. Click to see the problems` : `${m ? `${t} · ${m}` : t}. Click for build times`;
+    this.$("#stmore").title = m ? "Build times" : "";
   });
 
     /** The status as last said (ViewState.status: a host's toolbar shows it). */
@@ -1372,12 +1373,12 @@ export class Panel {
     if (e.code === "engine") {
       card.querySelector("h3")!.textContent = "PhiTeX's engine stopped";
       card.querySelector(".count")!.textContent = e.message;
-      card.querySelector(".note")!.textContent = "Your document is probably fine. Save again to retry.";
+      card.querySelector(".note")!.textContent = "Your document is probably fine. Save again to try again.";
       if (e.detail) card.append(foldedDetail(e.detail, "Engine details"));
       this.reportLink(card);
       return true;
     }
-    card.querySelector("h3")!.textContent = "The build stopped before a page could be shown";
+    card.querySelector("h3")!.textContent = "The build stopped before the first page";
     card.querySelector(".count")!.textContent = e.message + (e.file && e.line ? ` (${e.file}:${e.line})` : "");
     card.querySelector(".note")!.textContent = this.words.stopped;
     // (the wrong main file is a common reason: another one a pick away, the one built selected)
@@ -1421,7 +1422,7 @@ export class Panel {
     const a = this.$("#approx");
     a.classList.toggle("on", this.approx);
     this.placeStrips();
-    a.textContent = `Approximate: needs ${ENGINES[e.engine].label}, shown with pdfLaTeX (fonts substituted, breaks may differ). ${this.words.realPdf}`;
+    a.textContent = `Approximate preview: this project needs ${ENGINES[e.engine].label}, so it is shown with pdfLaTeX. Fonts are substituted and line breaks may differ. ${this.words.realPdf}`;
     if (!e.ready) this.stopped();
     else if (this.$("#empty").querySelector(".engine")) this.$("#empty").hidden = true;
   }
@@ -1439,18 +1440,18 @@ export class Panel {
     card.querySelector("h3")!.textContent = error
       ? `This project needs ${want === "lualatex" ? "LuaLaTeX" : "XeLaTeX or LuaLaTeX"}`
       : `This project runs with ${ENGINES[want].label}`;
-    card.querySelector(".count")!.textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (fontspec, unicode-math, polyglossia, …), or the engine was chosen for it.";
+    card.querySelector(".count")!.textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (such as fontspec, unicode-math or polyglossia), or this engine was chosen for it.";
     card.querySelector(".note")!.textContent = ready
       ? `Run it with ${ENGINES[want].label}?`
-      : `⚡ Instant doesn't run ${ENGINES[want].label} yet: only pdfLaTeX. ${this.words.notReady}, or try pdfLaTeX if the project can do without those packages.`;
+      : `PhiTeX doesn't support ${ENGINES[want].label} here yet, only pdfLaTeX.${this.words.notReady ? ` ${this.words.notReady}` : ""} You can also try pdfLaTeX if the project works without those packages.`;
     const btns = card.querySelector(".btns")!;
     // (a build that stopped: the engines it asks for; running one already: back to pdfLaTeX)
     const offer: Engine[] = this.engineNow?.engine === want ? ["pdflatex"] : want === "xelatex" ? ["xelatex", "lualatex"] : [want];
     for (const e of offer) {
       const b = document.createElement("button");
       b.className = "btn";
-      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming)"}`;
-      b.title = e === "pdflatex" ? "For this project: pdfLaTeX, whatever its preamble loads" : `For this project from now on (Settings → Build → Engine for every project)`;
+      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming soon)"}`;
+      b.title = e === "pdflatex" ? "Use pdfLaTeX for this project, whatever its preamble loads" : `Use it for this project from now on. To change it for every project, go to Settings → Build → Engine.`;
       b.onclick = () => this.ev.onEngine?.(e);
       btns.append(b);
     }
@@ -1566,7 +1567,7 @@ export class Panel {
     const tip = this.$("#ctip");
     tip.dataset.i = "";
     tip.className = `ctip ${m.p?.severity ?? "change"}`;
-    if (m.p) tip.replaceChildren(icon(m.p.severity, 14), culpritTip(m.p, "click to see it on the page"));
+    if (m.p) tip.replaceChildren(icon(m.p.severity, 14), culpritTip(m.p, "click to show it on the page"));
     else tip.replaceChildren(html`<div class="txt"><div>${m.title}</div></div>`);
     tip.hidden = false;
     const body = this.$(".body").getBoundingClientRect(), r = t.getBoundingClientRect();
@@ -1651,7 +1652,7 @@ export class Panel {
       level: worst === "error" ? "error" : partial || worst === "warning" ? "warning" : "ok",
       text: `${s.pages} page${s.pages === 1 ? "" : "s"}${s.pending ? " · partial" : ""}`,
       title:
-        (s.pending ? `${s.pending} parts not read (out of fuel or unsupported). ` : "") +
+        (s.pending ? `${s.pending} parts could not be read (unsupported, or they ran too long). ` : "") +
         (diags.length ? `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}` : "No problems found") +
         (s.file ? ` · editing ${s.file}` : ""),
     };
@@ -1698,7 +1699,7 @@ export class Panel {
         // (a click on the card: its place on the pages; its file:line link: the editor)
         if (prob.file && prob.range) {
           card.dataset.key = `${prob.file}\0${prob.range[0]}`;
-          card.title = "Show it on the page (its file:line opens it in the editor)";
+          card.title = "Click to show it on the page. Click file:line to open it in the editor.";
         }
         list.append(card);
         // (the line scrolled to its culprit, marked: a long line showed its start, the error past its end)
@@ -1734,7 +1735,7 @@ export class Panel {
       more.className = "diag info more";
       const next = document.createElement("button");
       next.type = "button";
-      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show the other ${left}`;
+      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show ${left} more`;
       next.onclick = (e) => (e.stopPropagation(), this.listMore(50));
       more.append(next);
       if (left > 50) {
@@ -1810,14 +1811,14 @@ export class Panel {
     const numbered = (lines: string[], from: number, to: number, at?: number) =>
       lines.slice(from - 1, to).map((t, i) => `${String(from + i).padStart(4)}${from + i === at ? ">" : " "} ${t}`);
     const parts: string[] = [
-      `I'm writing a LaTeX document (typeset by PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
+      `I'm writing a LaTeX document (built with PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
       "",
       `## The ${d.severity}`,
       `${d.message}${file ? ` (${file}${line ? `, line ${line}${p?.col ? `, column ${p.col}` : ""}` : ""})` : ""}${p?.code ? ` [${p.code}]` : ""}`,
     ];
     if (p?.notes.length) parts.push(...p.notes.map((n) => `- ${n}`));
-    if (p?.context.length) parts.push(`TeX was inside: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}‸${m.after})`).join(" ← ")}`);
-    if (p?.included.length) parts.push(`Its file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" ← ")}`);
+    if (p?.context.length) parts.push(`Inside these macros: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}‸${m.after})`).join(" ← ")}`);
+    if (p?.included.length) parts.push(`This file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" ← ")}`);
     if (p?.help.length || p?.suggestions.length) parts.push(`PhiTeX's hint: ${[...(p?.help ?? []), ...(p?.suggestions ?? [])].join(" ")}`);
     // (the source around it: fifteen lines each side, the problem's marked)
     const lines = file ? await source(file) : null;
@@ -1838,13 +1839,13 @@ export class Panel {
     if (log) {
       const key = d.message.replace(/^.*?:\s*/, "").slice(0, 40);
       const at = key ? log.findIndex((l) => l.includes(key)) : -1;
-      if (at >= 0) parts.push("", "## The log where it was met", "```", ...log.slice(Math.max(0, at - 10), at + 15), "```");
+      if (at >= 0) parts.push("", "## The log around it", "```", ...log.slice(Math.max(0, at - 10), at + 15), "```");
       if (d.severity === "error" && (at < 0 || at + 15 < log.length - 40)) parts.push("", "## The end of the log", "```", ...log.slice(-40), "```");
     }
     const text = parts.join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      this.msg("Copied: paste it into your AI assistant", false, true);
+      this.msg("Copied. Paste it into your AI assistant.", false, true);
     } catch {
       this.msg("Couldn't copy to the clipboard", true, true);
     }
@@ -1906,7 +1907,7 @@ export class Panel {
       this.pkgNow = undefined;
       this.toastLine.reset();
       const f = p.failed[0];
-      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. Asked again at the next build.`, pct: null, icon: "warning", err: true });
+      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. PhiTeX will try again at the next build.`, pct: null, icon: "warning", err: true });
       return this.activity();
     }
     if (p.loading.length) {
@@ -2278,7 +2279,7 @@ export class Panel {
     const why = ds.find((d) => d.severity === "error" && d.code !== "no-pages") ?? ds.find((d) => d.severity !== "info" && d.code !== "no-pages");
     const b = this.$("#banner");
     b.classList.toggle("err", why?.severity === "error");
-    b.textContent = why ? `${why.message}${why.line ? ` (${why.file}:${why.line})` : ""}. Showing the last complete render.` : "This build shipped no page: showing the last complete render.";
+    b.textContent = why ? `${why.message}${why.line ? ` (${why.file}:${why.line})` : ""}. Showing the last complete version.` : "This build produced no pages. Showing the last complete version.";
   }
 
   /**
@@ -2300,7 +2301,7 @@ export class Panel {
       stage.classList.remove("offline", "unacked");
       return;
     }
-    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} The pages shown are from the last build.`;
+    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} These pages are from the last build.`;
     this.placeStrips();
     this.$("#gonewhy").textContent = text;
     stage.classList.add("offline");
@@ -2534,7 +2535,7 @@ export class Panel {
     const g = document.createElement("div");
     g.className = "grip";
     g.tabIndex = 0;
-    g.title = "Drag to resize (double-click: the default width)";
+    g.title = "Drag to resize. Double-click to reset the width.";
     g.setAttribute("role", "separator");
     g.setAttribute("aria-orientation", "vertical");
     g.setAttribute("aria-label", `Resize ${col.getAttribute("aria-label") ?? "the column"}`);
@@ -2668,7 +2669,7 @@ export class Panel {
     const keysOn: Window | HTMLElement = opts.keys ? window : this.host;
     if (!opts.keys) this.$("#stage").tabIndex = -1;
     const help = this.$("#keyhelp");
-    const extra: [string, string][] = [["e / F8", "the next error or warning: its source and its place"], ["Shift+E / Shift+F8", "the one before"], ...(opts.outline ? ([["t", "the contents beside the pages"]] as [string, string][]) : [])];
+    const extra: [string, string][] = [["e / F8", "Go to the next error or warning"], ["Shift+E / Shift+F8", "Go to the previous error or warning"], ...(opts.outline ? ([["t", "Show or hide the table of contents"]] as [string, string][]) : [])];
     help.replaceChildren(html`<header>Keyboard shortcuts<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close">${icon("close")}</button></header><table>${[...KEYS, ...extra].map(([k, w]) => html`<tr><td><kbd>${k}</kbd></td><td>${w}</td></tr>`)}</table>`);
     // (the problems' and the contents' keys first: Esc closes the list before anything else)
     keysOn.addEventListener(
@@ -3446,27 +3447,27 @@ export class Panel {
       if (!why) apply(v as ViewPrefs[K]);
       return why;
     };
-    const keep = ev.onPref ? undefined : "This host doesn't keep it";
+    const keep = ev.onPref ? undefined : "Not available here";
     const preview: SettingRow[] = [];
     const opening: SettingRow[] = [];
     const project: SettingRow[] = [];
     if (this.mainFiles.names.length)
-      project.push({ id: "main", label: "Main file", help: "The file PhiTeX typesets", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
+      project.push({ id: "main", label: "Main file", help: "The file PhiTeX builds", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
     preview.push({
       id: "margin",
-      label: "Keep a margin",
-      help: "The highlight that follows your editor stays at least this far from the top and bottom of the view; the page scrolls just enough to keep it there. 0: it scrolls only once the highlight leaves the view",
+      label: "Scroll margin",
+      help: "How far the highlight that follows your editor stays from the top and bottom of the view. At 0, the page scrolls only when the highlight leaves the view.",
       kind: "range",
       max: 45,
       value: String(this.prefs.margin),
       set: (v) => ((this.prefs.margin = Math.max(0, Math.min(45, Number(v) || 0))), this.marginApply(), this.save()),
     });
-    const dark: SettingRow = { id: "dark-pdf", label: "Dark PDF", help: "Darker pages; it inverts figures and photos too", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) };
+    const dark: SettingRow = { id: "dark-pdf", label: "Dark PDF", help: "Shows the pages in dark colours. Figures and photos are inverted too.", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) };
     opening.push(
       {
         id: "opening",
         label: "Loading animation",
-        help: "Played on the first page while it is typeset: one of those picked, a different one each time. None: no animation",
+        help: "Plays while the first page is being built. If you pick several, a different one plays each time. Pick None to turn animations off.",
         kind: "picks",
         options: LOOKS.map((l): [string, string] => [l.id, l.name]),
         value: looksIn(this.look).join(","),
@@ -3484,7 +3485,7 @@ export class Panel {
       },
     );
     const underline: SettingRow[] = [];
-    if (ev.onBoxes) underline.push({ id: "underline", label: "Show them on the PDF", help: "A wavy line under each one, and a mark beside the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
+    if (ev.onBoxes) underline.push({ id: "underline", label: "Underline problems on the pages", help: "Draws a wavy line under each problem and a mark next to the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
     // (the problems' filters, the same as the buttons at the top of the problems list)
     const problems: SettingRow[] = KINDS.map(([k, name]) => ({
       id: `kind-${k}`,
@@ -3496,10 +3497,10 @@ export class Panel {
     }));
     problems.push(...underline);
     const build: SettingRow[] = [];
-    if (ev.onDebug) build.push({ id: "debug", label: "Debug check", help: "Compare with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
-    build.push({ id: "reload", label: "Reload the files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
-    const tips: SettingRow[] = [{ id: "tips", label: "Feature tips", help: "Shown again, from the start", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
-    if (ev.onTour) tips.push({ id: "tour", label: "The tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour!()) });
+    if (ev.onDebug) build.push({ id: "debug", label: "Debug check", help: "Compares with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
+    build.push({ id: "reload", label: "Reload files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
+    const tips: SettingRow[] = [{ id: "tips", label: "Feature tips", help: "Show all feature tips again from the beginning", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
+    if (ev.onTour) tips.push({ id: "tour", label: "Tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour!()) });
     if (ev.onNews) tips.push({ id: "news", label: "What's new", kind: "action", button: "Show", set: () => (this.settings(false), ev.onNews!()) });
     // (by sub-heading: the sections and their order are SECTIONS')
     return [
@@ -3679,7 +3680,7 @@ export class Panel {
       {
         id: "page-colours",
         label: "Page colours",
-        help: "The pages' background and text in other colours, figures too; downloads keep the PDF's own. While Dark PDF is on, its colours are used instead",
+        help: "Changes the colours of the page background, text and figures. Downloaded PDFs keep their original colours. Dark PDF overrides this setting while it is on.",
         kind: "swatches",
         options: opts,
         value: l.id,
@@ -3689,8 +3690,8 @@ export class Panel {
         under: {
           custom: {
             id: "page-custom",
-            label: "Custom: page and text",
-            help: "Custom's page colour, then its text colour",
+            label: "Custom page and text colours",
+            help: "The page colour and the text colour",
             kind: "colors",
             options: [["page", "Page"], ["text", "Text"]],
             value: (l.id === "custom" ? [l.page, l.text] : DEFAULTS.pageCustom).join(","),
@@ -3707,11 +3708,11 @@ export class Panel {
       {
         id: "mark-colour",
         label: "Marker",
-        help: "The highlight where your editor's cursor is, and where a jump lands",
+        help: "The highlight that shows your editor's cursor position and where a link jumps to",
         kind: "color",
         value: l.mark || MARK,
         set: (v) => kept(() => (this.prefs.markColour = String(v))),
-        reset: { to: MARK, help: "Back to the marker's own amber", set: () => kept(() => (this.prefs.markColour = "")) },
+        reset: { to: MARK, help: "Reset to the default amber", set: () => kept(() => (this.prefs.markColour = "")) },
       },
     ];
   }
@@ -3736,28 +3737,28 @@ export class Panel {
     const colours: [string, string][] = [...WASP_PRESETS.map((x): [string, string] => [x.id, x.name]), ["custom", "Custom"]];
     const sample = () => {
       // (a paragraph's lines, as a page sets them: the text's ink, a band over each)
-      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of the text fades into a colour at its end,<i></i></span><span>and the next line starts with that same colour, so the<i></i></span><span>eye, going back across the page, lands on the right<i></i></span><span>line. The colour changes every two lines.<i></i></span></div>`.firstElementChild as HTMLElement;
+      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of text fades into a colour at its end,<i></i></span><span>and the next line starts with the same colour. This<i></i></span><span>helps your eyes find the start of the next line as<i></i></span><span>you read. The colour changes every two lines.<i></i></span></div>`.firstElementChild as HTMLElement;
       this.waspSample = box;
       // (its bands drawn in waspApply)
       queueMicrotask(() => this.waspApply());
       return box;
     };
     return [
-      { id: "wasp", label: "Colour lines", help: "A reading aid: each line of text shades into a colour, the next one starts with it, so the eye finds the next line", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
+      { id: "wasp", label: "Colour lines", help: "A reading aid. Each line fades into a colour and the next line starts with the same colour, which makes it easier to find the next line.", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
       {
         id: "wasp-colours",
         label: "Colours",
-        help: "Each pair of lines fades into one colour, the next pair into the other",
+        help: "Lines alternate between the two colours, two lines at a time",
         kind: "swatches",
         options: colours,
         value: l.colours,
         set: (v) => kept("waspColours", String(v) as WaspColours),
         // (Custom's two pickers under its tile, while it is picked)
-        under: { custom: { id: "wasp-custom", label: "Custom colours", help: "Custom's two colours; on Dark PDF, each lightened", kind: "colors", options: [["1", "First"], ["2", "Second"]], value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) } },
+        under: { custom: { id: "wasp-custom", label: "Custom colours", help: "Your two colours. With Dark PDF on, they are lightened.", kind: "colors", options: [["1", "First"], ["2", "Second"]], value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) } },
       },
-      { id: "wasp-strength", label: "Strength", help: "Left, a hint of the colour; the middle, as it comes; right, vivid blue and red (each preset's brightest)", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
-      { id: "wasp-length", label: "Fade length", help: "Left, the colour only near a line's ends; the middle, the whole line one fade; right, the colour held across most of the line", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
-      { id: "wasp-text", label: "Which text", help: "All text: headings, captions and footnotes too; never display maths", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
+      { id: "wasp-strength", label: "Strength", help: "How strong the colour is, from a faint tint on the left to the brightest version of each preset on the right", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
+      { id: "wasp-length", label: "Fade length", help: "How far along each line the colour reaches, from only the line ends on the left to most of the line on the right", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
+      { id: "wasp-text", label: "Which text", help: "All text includes headings, captions and footnotes. Display maths is never coloured.", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
       { id: "wasp-sample", label: "Sample", kind: "custom", make: sample },
     ];
   }
@@ -3780,11 +3781,11 @@ export class Panel {
       this.save();
     };
     const rows: SettingRow[] = [
-      { id: "peeks", label: "Preview links on hover", help: "A window over a link shows where it goes: the page, a citation's works, an address. Its pin keeps it open, moved and resized as you like", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
-      { id: "backs", label: "Back and Forward after a jump", help: "A Back button in the corner once you follow a link, with the places before it; the mouse's back and forward buttons", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
-      { id: "flashes", label: "Light up where a jump lands", help: "What a link pointed at lit for a moment", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") },
+      { id: "peeks", label: "Preview links on hover", help: "Hover over a link to see where it goes: a page, a cited work or a web address. Pin the preview to keep it open, then move and resize it as you like.", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
+      { id: "backs", label: "Back and Forward after a jump", help: "After you follow a link, a Back button appears in the corner and lists the places you came from. Your mouse's back and forward buttons work too.", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
+      { id: "flashes", label: "Highlight link targets", help: "Briefly highlights the place a link takes you to", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") },
     ];
-    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "A link Ctrl+clicked (⌘ on a Mac) or middle-clicked opens this preview in a new tab at its target", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
+    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "Ctrl+click (⌘+click on a Mac) or middle-click a link to open its target in a new tab", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
     return rows;
   }
 
@@ -4048,7 +4049,7 @@ export class Panel {
     const stuck = !!d.busy || !d.changes;
     // (which pages are shown, said by a switch of two, the one shown pressed;
     // the diff's style a click away on its own half: D switches)
-    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "The diff is shown: its style (colors, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "The current version is shown" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colors, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
+    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "Showing the diff. Click for its style (colours, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "Showing the current version" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colours, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
     el.className = "diffbar on";
     el.onclick = (e) => {
       const a = (e.target as HTMLElement).closest<HTMLElement>("button[data-a]")?.dataset.a as keyof DiffBarActions | undefined;
@@ -4093,7 +4094,7 @@ export class Panel {
       const line = add && /^(underline|culinechbar)$/.test(look.markup) ? `text-decoration: underline wavy ${c}; text-underline-offset: 3px;` : "";
       return `color:${c};${strike ? `text-decoration: line-through ${c};` : ""}${line}${look.markup === "bold" && add ? "font-weight:700;" : ""}`;
     };
-    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars}" aria-pressed="${bars}" disabled="${!canBars}" title="${canBars ? null : "Not with this style"}">${bars ? "On" : "Off"}</button></div><h4>Colors</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look.add_color === a && look.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars ? `box-shadow: inset 3px 0 0 ${look.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>As latexdiff's --type, --subtype</small><button data-reset="1">Reset</button></div>`);
+    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars}" aria-pressed="${bars}" disabled="${!canBars}" title="${canBars ? null : "Not available with this style"}">${bars ? "On" : "Off"}</button></div><h4>Colours</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look.add_color === a && look.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars ? `box-shadow: inset 3px 0 0 ${look.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>Same as latexdiff's --type and --subtype options</small><button data-reset="1">Reset</button></div>`);
     el.className = "menu diffset on";
     const set = (l: Partial<DiffLook>) => {
       const next = { ...look, ...l };
@@ -4136,7 +4137,7 @@ export class Panel {
       this.renderStatus();
       if (this.ownBar || !this.warm) return;
       const s = Math.round((Date.now() - this.warm.since) / 1000);
-      this.toast("warm", { title: "Preparing instant typing…", detail: `${s} s${w.slow ? " · edits are slower until it is ready" : ""}`, pct: null });
+      this.toast("warm", { title: "Preparing instant typing…", detail: `${s} s${w.slow ? " · Edits are slower until this finishes" : ""}`, pct: null });
     };
     tick();
     this.warmTimer = setInterval(tick, 1000);
@@ -4177,7 +4178,7 @@ export class Panel {
     const now = this.shownNow();
     const w = (this.walk ??= { since: now, parts: [], at: now });
     if (w.ms !== undefined) return;
-    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? (this.making ? "Making the format" : what) : this.words.steps[0];
+    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? (this.making ? "Preparing the format" : what) : this.words.steps[0];
     if (step === w.now) return;
     this.walkAdd(now);
     (w.now = step), (w.at = now);
@@ -4227,7 +4228,7 @@ export class Panel {
     const parts = p.parts.filter(([, ms]) => ms >= 1);
     if (!parts.length) return "";
     const beside = p.beside.filter(([, ms]) => ms >= 1).map(([n, ms]) => `${n} ${dur(ms)}`).join(", ");
-    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">Alongside: ${beside}</span>` : ""}</div>`;
+    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">At the same time: ${beside}</span>` : ""}</div>`;
   }
 
   /** The packages fetched since the project opened: how many, their bytes, and the time any was on its way (`since`: one is now). */
@@ -4239,7 +4240,7 @@ export class Panel {
     if (!d.n && d.since === undefined) return "";
     const ms = d.ms + (d.since === undefined ? 0 : performance.now() - d.since);
     const size = d.bytes ? ` · ${d.bytes < 1e6 ? `${Math.max(1, Math.round(d.bytes / 1e3))} kB` : `${(d.bytes / 1e6).toFixed(1)} MB`}` : "";
-    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size}${d.since === undefined ? "" : ", more on the way"}</span></div>`;
+    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size}${d.since === undefined ? "" : ", more downloading"}</span></div>`;
   }
 
   /** The first build's time and the edits' since (the watch's), for the popover's bars. */
@@ -4316,7 +4317,7 @@ export class Panel {
     const rows: [string, number, string][] = [
       ["First build", t.first, "first"],
       ["This edit", t.edits[t.edits.length - 1], "edit"],
-      ...(t.edits.length > 2 ? [["Edits, median", sorted[sorted.length >> 1], "median"] as [string, number, string]] : []),
+      ...(t.edits.length > 2 ? [["Median edit", sorted[sorted.length >> 1], "median"] as [string, number, string]] : []),
     ];
     const max = Math.max(...rows.map((r) => r[1]), 1e-3);
     const x = t.first / Math.max(t.edits[t.edits.length - 1], 1e-3);
@@ -4441,7 +4442,7 @@ export class Panel {
     if (this.ev.onReport) {
       const el = this.$("#toast");
       el.style.cursor = "pointer";
-      el.title = "Click for a debug report to send";
+      el.title = "Click to create a debug report";
       el.onclick = () => ((el.onclick = null), (el.style.cursor = ""), (el.title = ""), void this.report());
     }
   }
@@ -4452,7 +4453,7 @@ export class Panel {
   }
 
   files(names: string[], _skipped: string[], took: string): void {
-    this.msg(`${names.length} file${names.length === 1 ? "" : "s"} read ${took} · they stay in this browser`);
+    this.msg(`Read ${names.length} file${names.length === 1 ? "" : "s"} ${took}. Your files stay in this browser.`);
   }
 
   /**
@@ -4501,7 +4502,7 @@ export class Panel {
     keep.className = "keep";
     keep.textContent = "Yes, build it";
     keep.onclick = () => this.mainAnswered(this.mainFiles.main!);
-    el.replaceChildren(html`<span class="q">Main file</span>`, this.mainSelect(), keep, html`<span class="why">PhiTeX picked this one. Change it here, or later in ⚙ Settings.</span>`);
+    el.replaceChildren(html`<span class="q">Main file</span>`, this.mainSelect(), keep, html`<span class="why">PhiTeX chose this file. You can change it here or later in ⚙ Settings.</span>`);
   }
   private mainFiles: { names: string[]; main: string | null } = { names: [], main: null };
 
@@ -4526,7 +4527,7 @@ export class Panel {
       b = document.createElement("button");
       b.id = "newstips";
       b.className = "btn";
-      b.textContent = "Show the new features";
+      b.textContent = "Show me the new features";
       b.onclick = () => ((box.hidden = true), this.tips("fresh"));
       box.append(b);
     }
@@ -4539,14 +4540,14 @@ export class Panel {
   private async showLog(): Promise<void> {
     const box = this.$("#logview"), pre = this.$("#logtext");
     pre.textContent = "Reading the log…";
-    box.querySelector("header")!.firstChild!.textContent = "The last build's log";
+    box.querySelector("header")!.firstChild!.textContent = "Build log";
     const nb = box.querySelector<HTMLElement>("#newstips");
     if (nb) nb.hidden = true;
     box.hidden = false;
     // (the focus in the dialog: Esc reaches the panel's keys and closes it, the menu that opened it being gone)
     box.querySelector<HTMLElement>("[data-close]")?.focus();
     const text = await this.ev.onLog?.().catch((e: unknown) => `Couldn't read the log: ${e instanceof Error ? e.message : String(e)}`);
-    pre.textContent = text ?? "No log yet: the first build hasn't finished.";
+    pre.textContent = text ?? "No log yet. The first build hasn't finished.";
   }
 
   private redraw(): void {
@@ -4637,7 +4638,7 @@ export class Panel {
     // (a mailto body is short in most mail apps: the report goes by the clipboard, pasted)
     mail.onclick = () =>
       void copy().then(() => {
-        const body = "Please paste the debug report here (it is on your clipboard), and say what you were doing:\n\n";
+        const body = "Please paste the debug report here (it is on your clipboard) and tell us what you were doing:\n\n";
         window.open(`mailto:${REPORT_TO}?subject=${encodeURIComponent("PhiTeX Instant debug report")}&body=${encodeURIComponent(body)}`);
       });
     this.$("#reportclose").onclick = () => (box.hidden = true);
@@ -4653,7 +4654,7 @@ export class Panel {
       // (nothing new to show: the pages shown stay as they are; see stale())
       if (!this.last && !this.anim) {
         const empty = this.$("#empty");
-        empty.textContent = n ? "This page is empty." : "No page shipped yet.";
+        empty.textContent = n ? "This page is empty." : "No pages yet.";
         empty.hidden = false;
       }
       if (this.lastStatus) this.stale({ ...this.lastStatus, pages: n });

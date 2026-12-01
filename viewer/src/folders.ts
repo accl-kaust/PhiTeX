@@ -105,10 +105,10 @@ export function untilWords(at: number, now = Date.now()): string {
 /** A document's state as the list says it: its words, its tone, and a longer line for its title. */
 export function stateOf(d: DocState | undefined, now = Date.now()): { text: string; tone: Tone; title: string } | null {
   if (!d) return null;
-  const where = d.tabs > 1 ? `open in ${d.tabs} tabs` : d.tabs === 1 ? "open in a tab" : d.live ? "no tab open: kept ready, it builds when shown again" : "stopped: opening it builds it again";
+  const where = d.tabs > 1 ? `Open in ${d.tabs} tabs` : d.tabs === 1 ? "Open in a tab" : d.live ? "Not open in any tab. It stays ready and builds again when you open it." : "Stopped. Opening it starts a new build.";
   const s = (text: string, tone: Tone, more = "") => ({ text, tone, title: [more, where].filter(Boolean).join(" · ") });
   if (!d.live) return s("Stopped", "none", d.message ?? "");
-  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`No viewer · stops in ${untilWords(d.stops_at, now)}`, "idle", "No tab shows it: it stops by itself, freeing its memory, unless one opens it first");
+  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`Not open · stops in ${untilWords(d.stops_at, now)}`, "idle", "It stops on its own to free memory unless you open it first");
   switch (d.build) {
     case "building":
       return s("Building…", "busy");

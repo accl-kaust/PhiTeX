@@ -1441,7 +1441,7 @@ export class Blame {
       }
       const more = m.wanted();
       if (more.length) {
-        say("Reading the figures' and the bibliography's history…");
+        say("Reading the history of figures and the bibliography…");
         const d2 = await this.host.blame(more, opts);
         if (turn !== this.turn) return;
         if (typeof d2 !== "string" && !(await take(d2))) return;
@@ -1900,7 +1900,7 @@ export class Blame {
       const color = c ? this.colorOf(c) : UNCOMMITTED;
       const via = c ? (this.host.via?.(c) ?? null) : null;
       this.card.replaceChildren(
-        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : "You"}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : `now · not ${word === "version" ? "saved to the history" : "committed"}`}</div><div class="sub">${c ? c.subject || "(no subject)" : word === "version" ? "Typed since the last version" : "Typed since the last commit"}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${`Diff of this ${word} against the one before it`}">${`What this ${word} changed`}</button>` : ""}<button type="button" data-a="src" title="The editor at this line">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy" title="Copy the full hash">Copy hash</button>` : ""}</div>`,
+        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : "You"}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : `now · ${word === "version" ? "not saved to the history yet" : "not committed"}`}</div><div class="sub">${c ? c.subject || "(no subject)" : word === "version" ? "Typed since the last version" : "Typed since the last commit"}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${`Compare this ${word} with the one before it`}">${`What this ${word} changed`}</button>` : ""}<button type="button" data-a="src" title="Open this line in the editor">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy" title="Copy the full hash">Copy hash</button>` : ""}</div>`,
       );
       this.card.hidden = false;
       this.cardSize = [this.card.offsetWidth || 300, this.card.offsetHeight || 120];

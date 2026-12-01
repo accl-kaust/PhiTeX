@@ -130,27 +130,27 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       out.push({
         severity: "warning",
         code: "unclosed-brace",
-        message: `{ never closed${s.openBraces.length > 1 ? ` (${s.openBraces.length} open)` : ""}: the group runs to the end of the file`,
+        message: `${s.openBraces.length > 1 ? `${s.openBraces.length} { are` : "A { is"} never closed, so the group runs to the end of the file`,
         file,
         line: lineAt(text, at),
       });
     }
     for (const at of s.strayBraces.slice(0, 3))
-      out.push({ severity: "warning", code: "stray-brace", message: "} with no { to close", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "stray-brace", message: "Extra } with no matching {", file, line: lineAt(text, at) });
     for (const at of s.openDollars.slice(0, 3))
-      out.push({ severity: "warning", code: "unclosed-math", message: "$ never closed in this paragraph", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "unclosed-math", message: "A $ is not closed in this paragraph", file, line: lineAt(text, at) });
     // (\def\x with no { on its line: the body is whatever comes next)
     for (const m of text.matchAll(/(^|[^\\])\\[gex]?def\s*\\([A-Za-z@]+)([^{\n%]*)$/gm))
-      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined with no { body } on its line`, file, line: lineAt(text, m.index! + m[1].length) });
+      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined without a { body } on the same line`, file, line: lineAt(text, m.index! + m[1].length) });
     const ifs = [...text.matchAll(/\\if[a-z]*\b/g)];
     const fis = (text.match(/\\fi\b/g) ?? []).length;
     // (only where no macro could be closing them: files without \def)
     if (ifs.length > fis && !/\\[gex]?def/.test(text))
-      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if… without \\fi`, file, line: lineAt(text, ifs.at(-1)!.index!) });
+      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if… without a matching \\fi`, file, line: lineAt(text, ifs.at(-1)!.index!) });
     for (const m of text.matchAll(/\\input\s*\{?([^\s}\\%]+)/g)) {
       const n = m[1];
       if (!(n in files) && !(`${n}.tex` in files) && !/\.(aux|bbl|ind|toc)$/.test(n) && !n.startsWith("\\"))
-        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: no such file in the project`, file, line: lineAt(text, m.index!) });
+        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: file not found in the project`, file, line: lineAt(text, m.index!) });
     }
     const latex = build?.latex ? [] : [...new Set(text.match(LATEX) ?? [])];
     if (latex.length) {
@@ -158,7 +158,7 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       out.push({
         severity: "error",
         code: "latex",
-        message: `LaTeX is not supported yet (dropped): ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " …" : ""}`,
+        message: `LaTeX commands are not supported here yet and were skipped: ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " …" : ""}`,
         file,
         line: lineAt(text, first),
       });
@@ -171,12 +171,12 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
         if (firstNon < 0) firstNon = i;
       }
     if (nonAscii && !build?.latex)
-      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters: PhiTeX's fonts may not typeset them`, file, line: lineAt(text, firstNon) });
+      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters that PhiTeX's fonts may not support`, file, line: lineAt(text, firstNon) });
   }
   if (main && files[main] !== undefined && !/\\(bye|end|enddocument)\b/.test(files[main]))
-    out.push({ severity: "info", code: "no-end", message: "no \\bye: the last page ships at the end of the file anyway", file: main });
+    out.push({ severity: "info", code: "no-end", message: "No \\bye at the end of the file. The last page is output anyway.", file: main });
   for (const f of build?.packageErrors ?? [])
-    out.push({ severity: "error", code: "package-download", message: `couldn't download ${f.name}: ${f.error}` });
+    out.push({ severity: "error", code: "package-download", message: `Couldn't download ${f.name}: ${f.error}` });
   if (build?.texError) {
     const e = build.texError;
     const stuck = e.missing && build.unavailable?.includes(e.missing);
@@ -185,7 +185,7 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       severity: "error",
       code: e.missing ? "tex-missing-file" : "tex-error",
       message: e.missing
-        ? `${e.missing} not found${stuck ? ` in the project or ${build.packageSource ?? "the package source"}` : failed ? " (its download failed, above)" : " (still downloading?)"}: the build stopped here`
+        ? `${e.missing} was not found${stuck ? ` in the project or in ${build.packageSource ?? "the package source"}` : failed ? " because its download failed (see above)" : " (it may still be downloading)"}, so the build stopped here`
         : e.message,
       file: e.file ?? undefined,
       line: e.line ?? undefined,
@@ -194,8 +194,8 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
   }
   if (build) {
     if (build.pending)
-      out.push({ severity: "warning", code: "pending", message: `${build.pending} part${build.pending === 1 ? "" : "s"} not read: out of fuel (a loop?) or unsupported` });
-    if (build.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `undefined: ${build.undefinedNames.join(" ")}` });
+      out.push({ severity: "warning", code: "pending", message: `${build.pending} part${build.pending === 1 ? "" : "s"} could not be read. ${build.pending === 1 ? "It may be" : "They may be"} unsupported or stuck in a loop.` });
+    if (build.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `Undefined: ${build.undefinedNames.join(" ")}` });
     // (most are optional files LaTeX only looks for: .cfg, hooks; the one a
     // build stopped at is the error above)
     // (`x.tex` is TeX's first try at `x`: one name, as the source says it)
@@ -206,11 +206,11 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
         severity: "info",
         code: "package-unavailable",
         message: build.packageSource
-          ? `looked for and not found in ${build.packageSource} (usually optional): ${names}`
-          : `packages are not downloaded yet: ${names}`,
+          ? `Not found in ${build.packageSource} (these are usually optional): ${names}`
+          : `Packages not downloaded yet: ${names}`,
       });
     }
-    if (build.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "no page shipped yet" });
+    if (build.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "No pages yet" });
   }
   const rank = { error: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
@@ -256,9 +256,9 @@ export function plainDiagnostics<D extends Diagnostic>(ds: readonly D[]): D[] {
 const STOP = /^\*\*\* \(job aborted|^Emergency stop|^==> Fatal error|Fatal error occurred|^\*\*\* \(cannot \\read/;
 
 function stopWords(m: string): string {
-  if (/no legal \\end found/.test(m)) return "the file ended with no \\end{document}";
-  if (/^Emergency stop/.test(m)) return "it could not go on";
-  return "it could not go on";
+  if (/no legal \\end found/.test(m)) return "the file ended without \\end{document}";
+  if (/^Emergency stop/.test(m)) return "it could not continue";
+  return "it could not continue";
 }
 
 /** LaTeX's internal macros (\@sect, \@xdblarg) said as what they are. */
@@ -278,7 +278,7 @@ function plainError<D extends Diagnostic>(d: D): D {
     hint = "Check its spelling, or load the package that defines it.";
   } else if (/^File ended while scanning use of|^Runaway argument|^Paragraph ended before .* was complete/.test(message)) {
     const open = ex ? openBrace(ex.text) : null;
-    message = open ? `Missing } after ${open.text}` : "Missing }: a brace opened and never closed";
+    message = open ? `Missing } after ${open.text}` : "Missing }: a brace was opened but never closed";
     if (open) mark = [open.at, [...open.text].length];
     hint = "Close the brace where the argument ends.";
   } else message = internal(message);

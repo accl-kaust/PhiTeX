@@ -572,7 +572,7 @@ export class Commits {
     const tree = this.from !== null && !this.to;
     const color = (c: Commit) => this.host.color?.(c) ?? "#8a96a3";
     const hashes = this.host.words?.hashes !== false;
-    const t = this.host.tree === undefined ? { title: "Working tree", detail: "The files as they are, not committed" } : this.host.tree;
+    const t = this.host.tree === undefined ? { title: "Working tree", detail: "Your files, including uncommitted changes" } : this.host.tree;
     // (the working tree, above all: the range from To down to From marked)
     const top = t
       ? html`<div class="${`row${tree ? " to" : ""}`}" title="${t.detail}"><svg width="${W}" height="${ROW}"><circle cx="${x(0)}" cy="${ROW / 2}" r="5" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 2"/><line x1="${x(0)}" y1="${ROW / 2 + 5}" x2="${x(0)}" y2="${ROW * 1.5}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 3" stroke-width="1.6"/></svg><span class="t"><span class="s">${tree ? html`<span class="endtag">TO</span>` : ""}<i>${t.title}</i></span><span class="m">${t.detail}</span></span></div>`
@@ -588,7 +588,7 @@ export class Commits {
       const cls = i === fi ? " from" : i === ti ? " to" : fi >= 0 && i > lo && i < fi ? " inrange" : "";
       const end = i === fi ? html`<span class="endtag">FROM</span>` : i === ti ? html`<span class="endtag">TO</span>` : "";
       const isNew = fresh && !this.seen.has(c.id);
-      const title = `${c.subject}\n${c.author}, ${new Date(c.time * 1000).toLocaleString()}\nclick: one end · shift-click: To · double-click: against its first parent`;
+      const title = `${c.subject}\n${c.author}, ${new Date(c.time * 1000).toLocaleString()}\nClick to set one end · Shift-click to set To · Double-click to compare with its parent`;
       return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>merge:</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
     });
     for (const c of this.commits) this.seen.add(c.id);

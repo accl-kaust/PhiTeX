@@ -13,14 +13,14 @@ export interface Hint {
 
 export const HINTS: Hint[] = [
   { text: "Double-click a word on the page to go to its source." },
-  { text: "Builds run by themselves as you type: Rebuild is for a change made outside the editor." },
+  { text: "PhiTeX builds automatically as you type. Use Rebuild after changing files outside the editor." },
   { text: "Press {`} to see everything phitex watch printed in the terminal.", hosts: ["watch"] },
   { text: "Press {?} over the pages for the keyboard shortcuts.", hosts: ["watch"] },
-  { text: "± Changes shows what changed since an earlier version, marked on the pages as latexdiff marks it.", hosts: ["watch", "vscode"] },
-  { text: "Put \\label after \\caption: \\ref then gives the figure's number, not the section's." },
-  { text: "A ~ is a space the line never breaks at: Figure~\\ref{fig:plot}." },
+  { text: "± Changes marks what changed since an earlier version on the pages, the way latexdiff does.", hosts: ["watch", "vscode"] },
+  { text: "Put \\label after \\caption so that \\ref gives the figure's number, not the section's." },
+  { text: "A ~ is a space where a line never breaks, as in Figure~\\ref{fig:plot}." },
   { text: "You can pick your favourite loading animation, or turn them off, in Settings › View." },
-  { text: "Donald Knuth began TeX in 1977; its version number gets one more digit of π at each release (3.141592653)." },
+  { text: "Donald Knuth began TeX in 1977. Each release adds one more digit of π to its version number (3.141592653)." },
 ];
 
 /** The hints true in `host`. */
