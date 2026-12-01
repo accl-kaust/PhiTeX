@@ -197,6 +197,9 @@ export interface ChangesPanel {
   pageSize?(): { w: number; h: number };
 }
 
+/** How long ⚙ marks the look (its animation). */
+const LOOK_MARK_MS = 1100;
+
 export const CHANGES_CSS = `
 ${COMMITS_CSS}
 .chg-pop { --phc-bg: var(--ph-menu, var(--ph-bar)); --phc-fg: var(--ph-fg); --phc-muted: var(--ph-fg2); --phc-line: var(--ph-border);
@@ -264,7 +267,7 @@ ${COMMITS_CSS}
 .chg-pop .primary:hover { filter: brightness(1.08); }
 /* (the look: the mode's few settings, at the top of its list, always open; ⚙ comes here and marks it a moment) */
 .chg-pop .look { padding: 10px 12px; border-bottom: 1px solid var(--phc-line); display: grid; gap: 7px; }
-.chg-pop .look.mark { animation: chg-mark 1.1s ease-out; }
+.chg-pop .look.mark { animation: chg-mark ${LOOK_MARK_MS}ms ease-out; }
 @keyframes chg-mark { from, 35% { background: var(--phc-sel); box-shadow: inset 3px 0 0 var(--phc-focus); } }
 .chg-pop .look .opt2 { grid-template-columns: 92px minmax(0, 1fr); gap: 6px; }
 .chg-pop .look .lab2 { font-size: 12.5px; color: var(--phc-muted); }
@@ -451,6 +454,8 @@ export class Changes {
   private heldRight: number | null = null;
   /** The look's options shown (⚙), else folded away. */
   private lookOpen = false;
+  /** When ⚙ last marked the look (performance.now()): a redraw within its mark marks the one drawn, where the mark was. */
+  private lookMarked = -Infinity;
   /** Redraws held while a press in it is down (its click kept). */
   private hold!: PressHold;
   private blameSig = "";
@@ -1098,6 +1103,10 @@ export class Changes {
       if (!g.commits.length && g.hasMore && !g.busy) void g.load();
     } else body.replaceChildren(this.diffLook(), this.list());
     body.scrollTop = keep;
+    // (⚙'s mark on the look drawn again, carried on where it was: a diff's answer drew the list
+    // again a moment after ⚙ and the mark was gone)
+    const look = body.querySelector<HTMLElement>("#chg-look"), since = performance.now() - this.lookMarked;
+    if (look && since < LOOK_MARK_MS) (look.style.animationDelay = `${-Math.round(since)}ms`), look.classList.add("mark");
     this.wireBody();
     this.badge();
   }
@@ -1336,6 +1345,8 @@ export class Changes {
       const body = this.el.querySelector<HTMLElement>(".body"), look = this.el.querySelector<HTMLElement>("#chg-look");
       if (!body || !look) return;
       body.scrollTo({ top: 0, behavior: reduced() ? "auto" : "smooth" });
+      this.lookMarked = performance.now();
+      look.style.animationDelay = "";
       look.classList.remove("mark");
       void look.offsetWidth;
       look.classList.add("mark");

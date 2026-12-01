@@ -9138,6 +9138,7 @@ ${c.new_text}`;
   if (kind === "Section") old = old || "", neu = neu || "";
   return { k, kind, sec: c.section ?? c.new.file ?? c.old.file, old: c.kind === "add" ? "" : old, neu: c.kind === "del" ? "" : neu, file: c.new.file, at: c.new.start, end: c.new.end, oldAt: c.old.start, oldEnd: c.old.end, was: c.kind === "add" ? "" : words(c.old_text, 70) };
 }
+var LOOK_MARK_MS = 1100;
 var CHANGES_CSS = `
 ${COMMITS_CSS}
 .chg-pop { --phc-bg: var(--ph-menu, var(--ph-bar)); --phc-fg: var(--ph-fg); --phc-muted: var(--ph-fg2); --phc-line: var(--ph-border);
@@ -9205,7 +9206,7 @@ ${COMMITS_CSS}
 .chg-pop .primary:hover { filter: brightness(1.08); }
 /* (the look: the mode's few settings, at the top of its list, always open; \u2699 comes here and marks it a moment) */
 .chg-pop .look { padding: 10px 12px; border-bottom: 1px solid var(--phc-line); display: grid; gap: 7px; }
-.chg-pop .look.mark { animation: chg-mark 1.1s ease-out; }
+.chg-pop .look.mark { animation: chg-mark ${LOOK_MARK_MS}ms ease-out; }
 @keyframes chg-mark { from, 35% { background: var(--phc-sel); box-shadow: inset 3px 0 0 var(--phc-focus); } }
 .chg-pop .look .opt2 { grid-template-columns: 92px minmax(0, 1fr); gap: 6px; }
 .chg-pop .look .lab2 { font-size: 12.5px; color: var(--phc-muted); }
@@ -9383,6 +9384,8 @@ var Changes = class {
   heldRight = null;
   /** The look's options shown (⚙), else folded away. */
   lookOpen = false;
+  /** When ⚙ last marked the look (performance.now()): a redraw within its mark marks the one drawn, where the mark was. */
+  lookMarked = -Infinity;
   /** Redraws held while a press in it is down (its click kept). */
   hold;
   blameSig = "";
@@ -9940,6 +9943,8 @@ var Changes = class {
       if (!g.commits.length && g.hasMore && !g.busy) void g.load();
     } else body.replaceChildren(this.diffLook(), this.list());
     body.scrollTop = keep;
+    const look2 = body.querySelector("#chg-look"), since = performance.now() - this.lookMarked;
+    if (look2 && since < LOOK_MARK_MS) look2.style.animationDelay = `${-Math.round(since)}ms`, look2.classList.add("mark");
     this.wireBody();
     this.badge();
   }
@@ -10155,6 +10160,8 @@ var Changes = class {
       const body = this.el.querySelector(".body"), look2 = this.el.querySelector("#chg-look");
       if (!body || !look2) return;
       body.scrollTo({ top: 0, behavior: reduced3() ? "auto" : "smooth" });
+      this.lookMarked = performance.now();
+      look2.style.animationDelay = "";
       look2.classList.remove("mark");
       void look2.offsetWidth;
       look2.classList.add("mark");
