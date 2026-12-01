@@ -174,7 +174,7 @@ test("a .bib edited while watching is read again (item 17)", async () => {
  * ± Changes opened, Diff: the last commit (one end, the picker's first row) against the
  * working tree (the other, its row above), its `n` changes counted in the popover's footer.
  */
-async function compareWith(t, n) {
+async function compareWith(t, n, asked = () => {}) {
   if (await t.q(`!!$(".tip [data-t=skip]") && !$(".tip").hidden`)) await t.click(".tip [data-t=skip]");
   await t.click("#b-changes");
   await t.until(`!$(".chg-pop").hidden`, "the popover");
@@ -182,6 +182,7 @@ async function compareWith(t, n) {
   await t.until(`$$(".phx-commits .row[data-i]").length > 0`, "the commits");
   await t.click(".phx-commits .row[data-i='0']");
   await t.click(".phx-commits .row:not([data-i]):not(.skel)");
+  await asked();
   await t.until(`$(".chg-pop .foot [aria-live]")?.textContent === "${n} changes"`, "the diff", 120000);
 }
 
@@ -225,9 +226,16 @@ test("Next change goes to the page of that change; Diff's settings float over th
 
 test("Compare started while the document is typeset, Next pressed while the diff is: each change shown on its page once the diff's are in (#49)", async () => {
   // (a long document: its build and the diff's take seconds, pages streamed
-  // as they go; the changes far apart, each paragraph's number on its page)
+  // as they go; the changes far apart, each paragraph's number on its page.
+  // The first build is held after paragraph 60, its first pages streamed, by
+  // a command that says it waits and waits for this test's word, given once
+  // Compare is asked: Compare is asked while that build is open by
+  // construction. CI's runner had built all 400 paragraphs by the time page
+  // 4 showed, a Compare asked after it)
   const at = [0, 150, 300];
-  const para = (i, w) => `Paragraph ${i} ${w} ` + "lorem ipsum dolor sit amet ".repeat(30) + "\n\n";
+  const gate = mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-hold-"));
+  const hold = `\\immediate\\write18{touch '${gate}/held'; until [ -e '${gate}/go' ]; do sleep 0.05; done}\n\n`;
+  const para = (i, w) => `Paragraph ${i} ${w} ` + "lorem ipsum dolor sit amet ".repeat(30) + "\n\n" + (i === 60 ? hold : "");
   const body = (w) => Array.from({ length: 400 }, (_, i) => para(i, at.includes(i) ? w : "same")).join("");
   const dir = project({ "main.tex": doc(body("alpha")) });
   git(dir, "init", "-q");
@@ -235,11 +243,12 @@ test("Compare started while the document is typeset, Next pressed while the diff
   git(dir, "commit", "-qm", "one");
   writeFileSync(join(dir, "main.tex"), doc(body("beta")));
   // (a home of its own: the tip its tab shows is the first, beside the status, not one over the diff bar)
-  const w = new Watch(dir, { home: mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-home-")) });
+  const w = new Watch(dir, { home: mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-home-")), args: ["--shell-escape"] });
   const t = await browser.tab(await w.url());
   await t.until(`+$("#pgn")?.textContent > 3`, "the first pages");
+  for (const end = Date.now() + 120000; !existsSync(join(gate, "held")); await sleep(50)) if (Date.now() > end) throw new Error(`the first build never came to its hold: ${w.out}`);
   assert.equal(builds(w), 0, "Compare asked while the document's first build streams its pages");
-  await compareWith(t, 3);
+  await compareWith(t, 3, () => writeFileSync(join(gate, "go"), ""));
   // (the changes counted at once, Next pressed then: the diff not typeset
   // yet, no change placed, none marked along the scrollbar)
   const pages = [await nextChange(t, async () => assert.equal(await t.q(`$$("#smarks i.change").length`), 0, "Next pressed before the changes were placed"))];
