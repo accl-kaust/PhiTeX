@@ -87,7 +87,7 @@ test("a page that is ready is never dimmed by a build: one that ships none, a ne
   // (pdflatex's "No pages of output.": no error, no output, never an ok)
   assert.match(w.out, /^no output:\s+2\s/m);
   await t.until(`$("#stage").classList.contains("stale")`, "the strip: the last complete render");
-  assert.match(await t.q(`$("#banner").textContent`), /^This build shipped no page: showing the last complete render\./, "the strip: the cause first, then what is shown");
+  assert.match(await t.q(`$("#banner").textContent`), /^This build produced no pages\. Showing the last complete version\./, "the strip: the cause first, then what is shown");
   assert.deepEqual(await t.q(CRISP), CRISP_IS, "the last pages after a build that shipped none");
   // (the watch gone: the pages dimmed until taken in, the strip saying the engine is lost, with Dismiss)
   const DIM = { ...CRISP_IS, o: 0.4 };

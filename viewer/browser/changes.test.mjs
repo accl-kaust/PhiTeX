@@ -196,7 +196,7 @@ test("Changes, Diff: the tip once; a hover does nothing; a click opens it, start
   await t.until(`${view} === "diff-pick" && ${to} === ${JSON.stringify(ids[m].slice(0, 7))}`, "the merge against its first parent, the picker open", 5000);
   await click("#chg-done");
   await t.until(counted, "the merge's changes", 120000);
-  assert.ok(await t.q(`$("#chg-n").textContent === $(".chg-pop .foot .count").textContent.split(" ")[0] && /The number: \\d+ changes? in the diff shown/.test($("#b-changes").title)`), "Diff's badge: the diff's changes, as the title says");
+  assert.ok(await t.q(`$("#chg-n").textContent === $(".chg-pop .foot .count").textContent.split(" ")[0] && /\\(\\d+ changes? in this diff\\)/.test($("#b-changes").title)`), "Diff's badge: the diff's changes, as the title says");
   assert.ok(await t.q(`$$(".chg-pop .citem").some((c) => /Lina/.test(c.textContent))`), "what the merge brought: Lina's paragraph");
   // (against the working tree: the sentence not committed, yours; ] [ and N step, D the pages)
   await click("#chg-to");
@@ -587,7 +587,7 @@ test("Blame on a 16-page paper: words as a reader counts them, said as partial t
   await t.click(`[data-m="blame"]`);
   await t.until(`/· [\\d,]+ words$/.test($(".chg-pop .sec h3 span")?.textContent ?? "")`, "the words counted", 120000);
   const heads = await t.q("globalThis.__heads");
-  assert.ok(heads.every((h) => /· so far · \d of 3 files$/.test(h) || h === heads.at(-1)), `partial heads said so: ${JSON.stringify(heads)}`);
+  assert.ok(heads.every((h) => /· so far · \d of 3 files read$/.test(h) || h === heads.at(-1)), `partial heads said so: ${JSON.stringify(heads)}`);
   const n = +(await t.q(`$(".chg-pop .sec h3 span").textContent.match(/· ([\\d,]+) words$/)[1].replace(/,/g, "")`));
   assert.ok(n >= expected && n <= expected * 1.02 + 10, `words: ${n}, the reader's ${expected} (no numbers, no drawing)`);
   assert.deepEqual(await t.q(`$$(".chg-pop .prow .nm > span:first-child").map((e) => e.textContent).sort()`), ["Bob", "Carol", "Lina", "Mary"]);

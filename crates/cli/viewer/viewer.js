@@ -77,25 +77,25 @@ function diagnose(files, main, build2) {
       out.push({
         severity: "warning",
         code: "unclosed-brace",
-        message: `{ never closed${s.openBraces.length > 1 ? ` (${s.openBraces.length} open)` : ""}: the group runs to the end of the file`,
+        message: `${s.openBraces.length > 1 ? `${s.openBraces.length} { are` : "A { is"} never closed, so the group runs to the end of the file`,
         file,
         line: lineAt(text, at)
       });
     }
     for (const at of s.strayBraces.slice(0, 3))
-      out.push({ severity: "warning", code: "stray-brace", message: "} with no { to close", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "stray-brace", message: "Extra } with no matching {", file, line: lineAt(text, at) });
     for (const at of s.openDollars.slice(0, 3))
-      out.push({ severity: "warning", code: "unclosed-math", message: "$ never closed in this paragraph", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "unclosed-math", message: "A $ is not closed in this paragraph", file, line: lineAt(text, at) });
     for (const m of text.matchAll(/(^|[^\\])\\[gex]?def\s*\\([A-Za-z@]+)([^{\n%]*)$/gm))
-      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined with no { body } on its line`, file, line: lineAt(text, m.index + m[1].length) });
+      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined without a { body } on the same line`, file, line: lineAt(text, m.index + m[1].length) });
     const ifs = [...text.matchAll(/\\if[a-z]*\b/g)];
     const fis = (text.match(/\\fi\b/g) ?? []).length;
     if (ifs.length > fis && !/\\[gex]?def/.test(text))
-      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if\u2026 without \\fi`, file, line: lineAt(text, ifs.at(-1).index) });
+      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if\u2026 without a matching \\fi`, file, line: lineAt(text, ifs.at(-1).index) });
     for (const m of text.matchAll(/\\input\s*\{?([^\s}\\%]+)/g)) {
       const n = m[1];
       if (!(n in files) && !(`${n}.tex` in files) && !/\.(aux|bbl|ind|toc)$/.test(n) && !n.startsWith("\\"))
-        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: no such file in the project`, file, line: lineAt(text, m.index) });
+        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: file not found in the project`, file, line: lineAt(text, m.index) });
     }
     const latex = build2?.latex ? [] : [...new Set(text.match(LATEX) ?? [])];
     if (latex.length) {
@@ -103,7 +103,7 @@ function diagnose(files, main, build2) {
       out.push({
         severity: "error",
         code: "latex",
-        message: `LaTeX is not supported yet (dropped): ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " \u2026" : ""}`,
+        message: `LaTeX commands are not supported here yet and were skipped: ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " \u2026" : ""}`,
         file,
         line: lineAt(text, first)
       });
@@ -116,12 +116,12 @@ function diagnose(files, main, build2) {
         if (firstNon < 0) firstNon = i;
       }
     if (nonAscii && !build2?.latex)
-      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters: PhiTeX's fonts may not typeset them`, file, line: lineAt(text, firstNon) });
+      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters that PhiTeX's fonts may not support`, file, line: lineAt(text, firstNon) });
   }
   if (main && files[main] !== void 0 && !/\\(bye|end|enddocument)\b/.test(files[main]))
-    out.push({ severity: "info", code: "no-end", message: "no \\bye: the last page ships at the end of the file anyway", file: main });
+    out.push({ severity: "info", code: "no-end", message: "No \\bye at the end of the file. The last page is output anyway.", file: main });
   for (const f of build2?.packageErrors ?? [])
-    out.push({ severity: "error", code: "package-download", message: `couldn't download ${f.name}: ${f.error}` });
+    out.push({ severity: "error", code: "package-download", message: `Couldn't download ${f.name}: ${f.error}` });
   if (build2?.texError) {
     const e = build2.texError;
     const stuck = e.missing && build2.unavailable?.includes(e.missing);
@@ -129,7 +129,7 @@ function diagnose(files, main, build2) {
     out.push({
       severity: "error",
       code: e.missing ? "tex-missing-file" : "tex-error",
-      message: e.missing ? `${e.missing} not found${stuck ? ` in the project or ${build2.packageSource ?? "the package source"}` : failed ? " (its download failed, above)" : " (still downloading?)"}: the build stopped here` : e.message,
+      message: e.missing ? `${e.missing} was not found${stuck ? ` in the project or in ${build2.packageSource ?? "the package source"}` : failed ? " because its download failed (see above)" : " (it may still be downloading)"}, so the build stopped here` : e.message,
       file: e.file ?? void 0,
       line: e.line ?? void 0,
       detail: e.context
@@ -137,18 +137,18 @@ function diagnose(files, main, build2) {
   }
   if (build2) {
     if (build2.pending)
-      out.push({ severity: "warning", code: "pending", message: `${build2.pending} part${build2.pending === 1 ? "" : "s"} not read: out of fuel (a loop?) or unsupported` });
-    if (build2.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `undefined: ${build2.undefinedNames.join(" ")}` });
+      out.push({ severity: "warning", code: "pending", message: `${build2.pending} part${build2.pending === 1 ? "" : "s"} could not be read. ${build2.pending === 1 ? "It may be" : "They may be"} unsupported or stuck in a loop.` });
+    if (build2.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `Undefined: ${build2.undefinedNames.join(" ")}` });
     const optional = [...new Set(build2.unavailable?.filter((n) => n !== build2.texError?.missing).map((n) => n.replace(/(\.[a-z]+)\.tex$/, "$1")))];
     if (optional.length) {
       const names = optional.slice(0, 6).join(" ") + (optional.length > 6 ? " \u2026" : "");
       out.push({
         severity: "info",
         code: "package-unavailable",
-        message: build2.packageSource ? `looked for and not found in ${build2.packageSource} (usually optional): ${names}` : `packages are not downloaded yet: ${names}`
+        message: build2.packageSource ? `Not found in ${build2.packageSource} (these are usually optional): ${names}` : `Packages not downloaded yet: ${names}`
       });
     }
-    if (build2.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "no page shipped yet" });
+    if (build2.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "No pages yet" });
   }
   const rank2 = { error: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank2[a.severity] - rank2[b.severity]);
@@ -177,9 +177,9 @@ ${note}` : note;
 }
 var STOP = /^\*\*\* \(job aborted|^Emergency stop|^==> Fatal error|Fatal error occurred|^\*\*\* \(cannot \\read/;
 function stopWords(m) {
-  if (/no legal \\end found/.test(m)) return "the file ended with no \\end{document}";
-  if (/^Emergency stop/.test(m)) return "it could not go on";
-  return "it could not go on";
+  if (/no legal \\end found/.test(m)) return "the file ended without \\end{document}";
+  if (/^Emergency stop/.test(m)) return "it could not continue";
+  return "it could not continue";
 }
 var internal = (s) => s.replace(/\\@[A-Za-z@]*/g, "a LaTeX internal command");
 var TEX_HELP = /type [`'‘]?I[`'’]?|I'll |I'm |I've |Otherwise just continue|Try typing|Type\s+<return>|\\def'ed|misspelled/i;
@@ -194,7 +194,7 @@ function plainError(d) {
     hint = "Check its spelling, or load the package that defines it.";
   } else if (/^File ended while scanning use of|^Runaway argument|^Paragraph ended before .* was complete/.test(message)) {
     const open2 = ex ? openBrace(ex.text) : null;
-    message = open2 ? `Missing } after ${open2.text}` : "Missing }: a brace opened and never closed";
+    message = open2 ? `Missing } after ${open2.text}` : "Missing }: a brace was opened but never closed";
     if (open2) mark = [open2.at, [...open2.text].length];
     hint = "Close the brace where the argument ends.";
   } else message = internal(message);
@@ -847,7 +847,7 @@ var Viewer = class _Viewer {
     if (typeof to === "string") {
       el.querySelector(".pu").textContent = to;
       const web = /^(https?:|mailto:)/i.test(to), go = el.querySelector(".go");
-      el.querySelector(".where").textContent = web ? "Opens in your browser" : "Not followed (not a web address)";
+      el.querySelector(".where").textContent = web ? "Opens in your browser" : "Can't open this link because it isn't a web address";
       [go.hidden, go.textContent] = [!web, "Open"];
     } else {
       const [x0, y0, x1, y1] = at.link;
@@ -1745,10 +1745,10 @@ var Viewer = class _Viewer {
     const more = b.querySelector(".more");
     more.hidden = this.past.length < 2;
     more.textContent = `+${this.past.length - 1} \u25BE`;
-    more.title = "Every place before, to go straight back to one";
+    more.title = "Go back to an earlier place";
     b.querySelector(".t").textContent = t ? `Back to page ${t.k + 1}` : "Back";
-    b.querySelector(".go").title = this.host.backWith ? "Back (the mouse's back button, Alt+\u2190)" : "Back";
-    b.querySelector(".fw").title = this.host.backWith ? "Forward (the mouse's forward button, Alt+\u2192)" : "Forward";
+    b.querySelector(".go").title = this.host.backWith ? "Back (mouse back button or Alt+\u2190)" : "Back";
+    b.querySelector(".fw").title = this.host.backWith ? "Forward (mouse forward button or Alt+\u2192)" : "Forward";
   }
   goToPlace(k, top) {
     const s = this.slots[k];
@@ -3738,7 +3738,7 @@ var Outline = class {
     this.flat = [];
     this.marked = null;
     if (!items.length) {
-      this.el.innerHTML = `<p class="phx-none">No contents: the document has no sections.</p>`;
+      this.el.innerHTML = `<p class="phx-none">No contents. The document has no sections.</p>`;
       return;
     }
     const list = (es, path, depth) => html`<ul>${es.map((e) => {
@@ -3958,24 +3958,24 @@ function zoomAnchor(r, p) {
 
 // viewer/src/keys.ts
 var KEYS = [
-  ["j k  \u2193 \u2191", "scroll down, up"],
-  ["h l", "scroll left, right"],
-  ["Ctrl+d  Ctrl+u", "half a screen down, up"],
-  ["Ctrl+b", "a screen up"],
-  ["Ctrl+f  /", "find in the pages"],
-  ["Enter  n / Shift+Enter  N", "next, previous match"],
-  ["Space  Shift+Space", "next, previous page"],
-  ["\u2192 \u2190  PgDn PgUp", "next, previous page"],
-  ["gg  Home", "first page"],
-  ["G  End", "last page"],
-  ["12G  12gg", "page 12"],
-  ["K J  + \u2212", "zoom in, out"],
-  ["Ctrl+wheel  pinch", "zoom at the pointer"],
-  ["Ctrl+ +  Ctrl+ \u2212  Ctrl+0", "zoom in, out, fit"],
-  ["0  w", "fit the page's width"],
-  ["f", "fit the whole page"],
-  ["?", "these keys"],
-  ["Esc", "close; forget a count"]
+  ["j k  \u2193 \u2191", "Scroll down / up"],
+  ["h l", "Scroll left / right"],
+  ["Ctrl+d  Ctrl+u", "Scroll half a screen down / up"],
+  ["Ctrl+b", "Scroll a screen up"],
+  ["Ctrl+f  /", "Find in the pages"],
+  ["Enter  n / Shift+Enter  N", "Next / previous match"],
+  ["Space  Shift+Space", "Next / previous page"],
+  ["\u2192 \u2190  PgDn PgUp", "Next / previous page"],
+  ["gg  Home", "First page"],
+  ["G  End", "Last page"],
+  ["12G  12gg", "Go to page 12"],
+  ["K J  + \u2212", "Zoom in / out"],
+  ["Ctrl+wheel  pinch", "Zoom at the pointer"],
+  ["Ctrl+ +  Ctrl+ \u2212  Ctrl+0", "Zoom in / out / fit"],
+  ["0  w", "Fit the page width"],
+  ["f", "Fit the whole page"],
+  ["?", "Show keyboard shortcuts"],
+  ["Esc", "Close, or cancel a typed count"]
 ];
 function typing(e) {
   const el = e.composedPath?.()[0] ?? e.target;
@@ -4530,14 +4530,14 @@ function crtOff(el) {
 // viewer/src/hints.ts
 var HINTS = [
   { text: "Double-click a word on the page to go to its source." },
-  { text: "Builds run by themselves as you type: Rebuild is for a change made outside the editor." },
+  { text: "PhiTeX builds automatically as you type. Use Rebuild after changing files outside the editor." },
   { text: "Press {`} to see everything phitex watch printed in the terminal.", hosts: ["watch"] },
   { text: "Press {?} over the pages for the keyboard shortcuts.", hosts: ["watch"] },
-  { text: "\xB1 Changes shows what changed since an earlier version, marked on the pages as latexdiff marks it.", hosts: ["watch", "vscode"] },
-  { text: "Put \\label after \\caption: \\ref then gives the figure's number, not the section's." },
-  { text: "A ~ is a space the line never breaks at: Figure~\\ref{fig:plot}." },
+  { text: "\xB1 Changes marks what changed since an earlier version on the pages, the way latexdiff does.", hosts: ["watch", "vscode"] },
+  { text: "Put \\label after \\caption so that \\ref gives the figure's number, not the section's." },
+  { text: "A ~ is a space where a line never breaks, as in Figure~\\ref{fig:plot}." },
   { text: "You can pick your favourite loading animation, or turn them off, in Settings \u203A View." },
-  { text: "Donald Knuth began TeX in 1977; its version number gets one more digit of \u03C0 at each release (3.141592653)." }
+  { text: "Donald Knuth began TeX in 1977. Each release adds one more digit of \u03C0 to its version number (3.141592653)." }
 ];
 function hintsFor(host2) {
   return HINTS.filter((h) => !h.hosts || h.hosts.includes(host2)).map((h) => h.text);
@@ -6489,18 +6489,18 @@ var Review = class {
     const seg = (v, label, n) => html`<button type="button" data-filter="${v}" aria-pressed="${this.filter === v}">${label} ${n ? String(n) : ""}</button>`;
     const tools = html`<div class="rtools"><span class="seg" role="group" aria-label="Show">${seg("open", "Open", all.length - resolved)}${seg("resolved", "Resolved", resolved)}${seg("all", "All", 0)}</span><span class="grow"></span>${resolved ? html`<button type="button" class="btn" data-act="clear" title="Delete every resolved note">Clear resolved</button>` : ""}</div>`;
     if (!all.length)
-      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, note it, or comment for your agent. <b>Alt+click</b> notes a spot with no text, such as a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
+      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, add a note, or leave a comment for your agent. <b>Alt+click</b> to add a note where there is no text, such as on a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
     if (!shown.length)
-      return html`${tools}<div class="empty">${this.filter === "open" ? "Every note is resolved." : "No resolved notes."}</div>`;
+      return html`${tools}<div class="empty">${this.filter === "open" ? "All notes are resolved." : "No resolved notes."}</div>`;
     const order = this.numbers(this.rank);
     const placed = shown.filter((n) => !n.detached).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const detached = shown.filter((n) => n.detached);
-    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text is gone from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
+    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text was removed from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
   }
   /** The box editing note `n`'s words (post `i`; its kind with the first). */
   editBox(n, i) {
     const kinds = ["highlight", "note", "comment"].map((k) => html`<button type="button" data-kind="${k}" data-id="${n.id}" aria-pressed="${n.kind === k}">${KIND_WORD[k]}</button>`);
-    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit the words" placeholder="${i === 0 && n.kind === "highlight" ? "Words for this highlight (none: a plain highlight)" : "Your words"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
+    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit text" placeholder="${i === 0 && n.kind === "highlight" ? "Add text to this highlight (optional)" : "Your text"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
   }
   noteCard(n, inHunk = false) {
     const on = this.sel === n.id;
@@ -6512,9 +6512,9 @@ var Review = class {
     if (editingNote) thread.unshift(this.editBox(n, 0));
     const lastBy = n.thread.at(-1)?.by;
     const waiting = n.status === "open" && n.kind === "comment" && lastBy !== "agent" && !n.draft && !n.verdict;
-    const reply = on && !n.draft && !this.editing?.startsWith(n.id) ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note\u2026" : "Reply\u2026"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit its words or kind (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>` : "";
+    const reply = on && !n.draft && !this.editing?.startsWith(n.id) ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note\u2026" : "Reply\u2026"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit the text or type (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>` : "";
     const answered = (n.hunks ?? []).length;
-    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Its pin on the page says ${num}`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was edited away: shown where it was">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? "" : "s"} answer this note: see Changes</div>` : ""}${reply}</div>`;
+    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Marked ${num} on the page`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was removed. The note is shown where the text used to be.">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? " responds" : "s respond"} to this note. See Changes.</div>` : ""}${reply}</div>`;
   }
   post(p) {
     if (p.changes?.length)
@@ -6534,21 +6534,21 @@ var Review = class {
     const last = this.s.reviews.at(-1);
     const rec = last ? html`<div class="reviewrec">Last review: ${VERDICT_WORD[last.verdict]}${last.summary ? `: ${oneLine(last.summary, 80)}` : ""} · ${ago(last.at)}</div>` : "";
     const segb = (m, label, title) => html`<button type="button" data-mode="${m}" aria-pressed="${mode === m}" title="${title}">${label}</button>`;
-    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent's changes come">${segb("direct", "Edits", "It edits the files; its changes show on the pages, waiting for you")}${segb("propose", "Proposes", "Its changes are kept apart until you accept them; the pages show them only with Show diff")}</span></div>`;
+    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent submits changes">${segb("direct", "Edits", "Your agent edits the files directly. Its changes show on the pages and wait for your review.")}${segb("propose", "Proposes", "Your agent's changes are kept separate until you accept them. Use Show diff to see them on the pages.")}</span></div>`;
     const batch = this.s.hunks.length ? this.batchCard(props.find((x) => x.mode === "direct" && x.status !== "done")) : "";
     const live = props.filter((x) => x.mode === "propose" && (x.status === "open" || x.status === "changes_requested"));
     const decided = props.filter((x) => x.mode === "propose" && !live.includes(x));
-    const empty = !this.s.hunks.length && !live.length ? mode === "propose" ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its change in the workspace (<code>.phitex/work/</code>) and sends it with <code>phitex session propose -m "why"</code>. Your files and pages stay as they are until you accept it here.<br><br>Accept all, or change by change; <b>Show diff</b> typesets it against your text.</div>` : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show here, word by word, to accept or reject. ${this.s.git ? "Accepting one stages it in git; rejecting one puts the staged text back." : "Accepted text is kept in .phitex/baseline."}<br><br>Edits you type in an editor attached to this watch are yours and are accepted as you type.</div>` : "";
+    const empty = !this.s.hunks.length && !live.length ? mode === "propose" ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its changes in <code>.phitex/work/</code> and sends them with <code>phitex session propose -m "why"</code>. Your files and pages stay unchanged until you accept them here.<br><br>Accept everything at once or change by change. <b>Show diff</b> typesets the proposal against your text.</div>` : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show up here word by word, so you can accept or reject them. ${this.s.git ? "Accepting a change stages it in git. Rejecting it restores the staged text." : "Accepted text is kept in .phitex/baseline."}<br><br>Your own edits in an editor connected to this watch are accepted automatically.</div>` : "";
     return html`${bar2}${rec}${modes}${empty}${live.map((x) => this.propCard(x))}${batch}${decided.length ? html`<h3>Decided</h3>${decided.slice(0, 6).map((x) => this.propCard(x))}` : ""}${this.earlier(!this.s.hunks.length)}`;
   }
   /** The keys of a card's changes, said under its buttons. */
   keysHint() {
-    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next, previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
+    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next / previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
   }
   /** A card's buttons and its compose box (`id`: the proposal, "" the direct batch not named). */
   cardTools(id, open2, showing, propose) {
     const lines3 = this.lines.has(id);
-    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open2}" title="Accept every change waiting${propose ? ": applied to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open2}" title="${propose ? "Reject every change waiting: your files stay as they are" : "Reject every change: the files get the accepted text back"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent to change it (it is told at once)">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Typeset it against your text (latexdiff), on the pages"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="The source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines3}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines3}">Lines</button></span></div>${this.composeBox(id)}`;
+    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open2}" title="Accept all pending changes${propose ? " and apply them to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open2}" title="${propose ? "Reject all pending changes. Your files stay unchanged." : "Reject all changes and restore the accepted text"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent for changes. It is notified right away.">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Show the changes on the pages, typeset against your text with latexdiff"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="Show source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines3}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines3}">Lines</button></span></div>${this.composeBox(id)}`;
   }
   composeBox(id) {
     const c = this.pcompose;
@@ -6565,7 +6565,7 @@ var Review = class {
     const hs = this.s.hunks;
     const files = [...new Set(hs.map((h) => h.file))];
     const groups = groupHunks(this.s);
-    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so they show on the pages: <code>phitex session propose</code> makes them a proposal and puts the files back.</div>` : "";
+    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so the changes already show on the pages. Run <code>phitex session propose</code> to turn them into a proposal and restore the files.</div>` : "";
     return html`<div class="card pcard batch" data-p="${id}"><div class="top"><span class="chip st-${x?.status ?? "open"}">${STATUS_WORD[x?.status ?? "open"]}</span><span class="grow"></span><span>${x ? ago(x.updated) : ""}</span></div><div class="ptitle">${x?.title || "The agent's changes"}</div>${x?.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${files.join(", ")} · ${String(hs.length)} change${hs.length === 1 ? "" : "s"}${this.s.git ? " \xB7 accepting stages them in git" : ""}</div>${flash}${this.cardTools(id, hs.length, this.showing && this.showingP === "", false)}${(x?.thread ?? []).map((p) => this.post(p))}<div class="phunks">${groups.map((g) => html`${groups.length > 1 || g.note ? html`<h3>${g.title}${g.note ? html` <button type="button" class="place" data-note="${g.note.id}">${g.note.id}</button>` : ""}</h3>` : ""}${g.hunks.map((h) => this.hunkCard(h, this.lines.has(id)))}`)}</div>${this.keysHint()}</div>`;
   }
   /** A proposal: its title, why, files, hunks and thread, and what the user can do with it. */
@@ -6614,8 +6614,8 @@ var Review = class {
     });
     const what = h.whole === "added" ? " (new file)" : h.whole === "deleted" ? " (file deleted)" : "";
     const diff2 = lines3 ? this.source(h, true) : h.whole ? html`<div class="diff">${h.whole === "added" ? html`<ins data-at="${String(h.now[0])}">${oneLine(h.new, 600)}</ins>` : html`<del>${oneLine(h.old, 600)}</del>`}</div>` : html`<div class="diff" data-hunk="${h.id}"><span class="ctx">${h.before}</span>${parts}<span class="ctx">${h.after}</span></div>`;
-    const box = on ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change (select words in it to comment on them)…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Gather it with others and submit them as one review">Add to review</button></div>` : "";
-    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="Accept: ${this.s.git ? "staged in git" : "kept as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject: the file gets the accepted text back" aria-label="Reject this change">Reject</button></div>${diff2}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
+    const box = on ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change, or select words in it to comment on them…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Add this comment to a review and submit them all together">Add to review</button></div>` : "";
+    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="${this.s.git ? "Accept and stage in git" : "Accept and keep as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject and restore the accepted text" aria-label="Reject this change">Reject</button></div>${diff2}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
   }
   // ---- what the user does in the side ----
   keyed(e) {
@@ -6706,7 +6706,7 @@ var Review = class {
   /** The review mode: this watch's (and said). */
   async setMode(m) {
     if ((this.s.mode ?? "direct") === m) return;
-    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now come as proposals: your files stay as they are until you accept one" : "Your agent edits the files; its changes wait for you here");
+    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now arrive as proposals. Your files stay unchanged until you accept one." : "Your agent now edits the files directly. Its changes wait for your review here.");
   }
   /** Show diff of proposal `id` ("" the direct batch): typeset, or back to the pages. */
   pshow(id, on) {
@@ -6749,14 +6749,14 @@ var Review = class {
         if (!r) return;
         this.drafts.delete(`p:${id}`);
         this.pcompose = null;
-        this.p.msg(c?.request ? "Changes requested: your agent is told" : "Comment sent to your agent");
+        this.p.msg(c?.request ? "Changes requested. Your agent has been notified." : "Comment sent to your agent");
         return this.render();
       }
       case "accept-all":
       case "reject-all": {
         const n = direct ? this.s.hunks.length : x ? openHunks(x).length : 0;
         const yes = act === "accept-all";
-        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The files get the accepted text back." : " Your files stay as they are."}`)) return;
+        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The accepted text will be restored." : " Your files stay unchanged."}`)) return;
         if (direct && !id) return this.verdict(yes ? "accept" : "reject", "all");
         const r = await this.req(`review_proposal_${yes ? "accept" : "reject"}`, { id, hunks: "all" });
         if (r) this.p.msg(`${yes ? "Accepted" : "Rejected"} ${String(r.done ?? n)} change${Number(r.done ?? n) === 1 ? "" : "s"}${yes && !direct ? ": applied to your files" : ""}`);
@@ -6773,7 +6773,7 @@ var Review = class {
         else {
           const r = await this.req(`review_proposal_${act}`, { id, hunks: [h] });
           if (!r) return;
-          this.p.msg(act === "accept" ? direct ? "Accepted" : "Accepted: applied to your file" : "Rejected");
+          this.p.msg(act === "accept" ? direct ? "Accepted" : "Accepted and applied to your file" : "Rejected");
         }
         await this.afterDecision(id);
         const el = next ? this.body.querySelector(`[data-ph="${CSS.escape(next)}"], .card.hunk[data-id="${CSS.escape(next)}"]`) : null;
@@ -6861,7 +6861,7 @@ var Review = class {
       }
       case "delete": {
         const n = this.s.notes.find((x) => x.id === id);
-        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note with its thread? Your agent's replies go too.")) return;
+        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note and its thread? Your agent's replies will be deleted too.")) return;
         const g = await r("review_delete", { id });
         if (!g) return;
         this.select(null);
@@ -6875,7 +6875,7 @@ var Review = class {
       case "accept-all":
       case "reject-all": {
         const n = this.s.hunks.length;
-        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The files get the accepted text back.`)) return;
+        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The accepted text will be restored.`)) return;
         await this.verdict(act === "accept-all" ? "accept" : "reject", "all");
         return;
       }
@@ -6926,7 +6926,7 @@ var Review = class {
     const { id, ...rest } = params ?? {};
     const r = await this.host.request(op, id === void 0 ? rest : { ...rest, target: id });
     if (!r.ok) {
-      this.p.msg(r.error ?? "The watch did not answer", true);
+      this.p.msg(r.error ?? "phitex watch did not respond", true);
       return null;
     }
     return r.json ?? {};
@@ -6967,7 +6967,7 @@ var Review = class {
     if (n && !n.anchor.quote && n.anchor.point && n.anchor.page !== void 0) return void this.p.viewer.scrollToPlace(n.anchor.page, n.anchor.point[1]);
     const at = n ? await this.host.extent(file, a, b, n.anchor.page) : await this.host.boxes(file, a, Math.max(b, a + 1));
     if (at.length) this.p.viewer.scrollToPlace(at[0].k, at[0].boxes[0][1]);
-    else this.p.msg("Not on the pages (none of its text is typeset)");
+    else this.p.msg("Not on the pages. None of its text was typeset.");
   }
   /** Bytes [a, b) of `file` shown on the pages a moment (an edit a thread recorded). */
   async reveal(file, a, b) {
@@ -7045,7 +7045,7 @@ var Review = class {
       if (!place4) return void this.marks();
       const l = place4.line, [x0, x1] = char(l, place4.off), n0 = l.text.length;
       const at = await this.host.source([{ k: place4.k, rects: [], from: [end ? l.xs?.[0] ?? l.x : x0, l.y], to: [end ? x1 : l.rs?.[n0 - 1] ?? l.x + l.w, l.y] }]);
-      if (!at || at.file !== n.anchor.file) return void (this.p.msg("Not in the note's file there", true), this.marks());
+      if (!at || at.file !== n.anchor.file) return void (this.p.msg("That spot is not in the note's file", true), this.marks());
       if (await this.req("review_anchor", end ? { id: n.id, end: Math.max(at.end, n.anchor.start + 1), snap: true } : { id: n.id, start: Math.min(at.start, n.anchor.end - 1), snap: true })) this.select(n.id);
       else this.marks();
     };
@@ -7168,7 +7168,7 @@ var Review = class {
     if (e.altKey) {
       e.preventDefault();
       const at = await this.host.spot(k, x, y);
-      if (!at) return this.p.msg("No source near that spot (nothing typeset from a file there)", true);
+      if (!at) return this.p.msg("No source near that spot. Nothing there comes from a project file.", true);
       return this.openCompose(e.clientX, e.clientY, { kind: "note", anchor: { file: at.file, start: at.start, end: at.start, page: k, point: [x, y] } }, "A spot on this page");
     }
     const hit = this.markAt(slot, e.clientX, e.clientY);
@@ -7194,7 +7194,7 @@ var Review = class {
     if (this.pop?.dataset.sig === sig) return;
     this.closePop();
     const picked = this.picked;
-    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="A note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="A request for your agent (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild;
+    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="Add a note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="Ask your agent to do something (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild;
     pop.dataset.sig = sig;
     const first = rects[0] ?? end;
     this.place(pop, first.left + first.width / 2, first.top - 6, true, true);
@@ -7239,7 +7239,7 @@ var Review = class {
   /** A note of `kind` on the selection `picked` (its source looked up now). */
   async make(kind, picked, end) {
     const src = await this.host.source(picked);
-    if (!src) return void (this.closePop(), this.p.msg("That text came from no file of the project (a header, a number the class made): Alt+click notes a spot instead", true));
+    if (!src) return void (this.closePop(), this.p.msg("That text doesn't come from a project file. It may be a header or a number added by the document class. Alt+click to add a note to that spot instead.", true));
     const anchor = { file: src.file, start: src.start, end: src.end, page: picked[0].k };
     const sel = this.p.root.getSelection?.() ?? document.getSelection();
     const seen = sel?.toString() ?? "";
@@ -7254,7 +7254,7 @@ var Review = class {
   /** The box to write a note in, at (x, y). */
   openCompose(x, y, note, quote) {
     this.closePop();
-    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note\u2026"}" aria-label="Its text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild;
+    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note\u2026"}" aria-label="Text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild;
     const ta = c.querySelector("textarea");
     const save2 = async () => {
       const text = ta.value.trim();
@@ -7292,7 +7292,7 @@ var Review = class {
     const on = new Set(drafts.map((n2) => n2.hunk?.id).filter(Boolean));
     const n = this.s.hunks.filter((h) => on.has(h.id)).length;
     const opt = (v, label, help, checked = false) => html`<label><input type="radio" name="rv-verdict" value="${v}" checked="${checked}"><span>${label}<small>${help}</small></span></label>`;
-    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments; decide later", true)}${opt("request_changes", "Request changes", "Your agent revises them; nothing is applied")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild;
+    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments and decide later", true)}${opt("request_changes", "Request changes", "Your agent revises the changes. Nothing is applied.")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild;
     c.querySelector("[data-x]").onclick = () => this.closePop();
     c.querySelector("[data-go]").onclick = async () => {
       const verdict = c.querySelector("input[name=rv-verdict]:checked")?.value ?? "comment";
@@ -8227,7 +8227,7 @@ var Blame = class {
       }
       const more = m.wanted();
       if (more.length) {
-        say("Reading the figures' and the bibliography's history\u2026");
+        say("Reading the history of figures and the bibliography\u2026");
         const d2 = await this.host.blame(more, opts);
         if (turn !== this.turn) return;
         if (typeof d2 !== "string" && !await take(d2)) return;
@@ -8639,7 +8639,7 @@ var Blame = class {
       const color = c ? this.colorOf(c) : UNCOMMITTED;
       const via = c ? this.host.via?.(c) ?? null : null;
       this.card.replaceChildren(
-        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : "You"}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : `now \xB7 not ${word === "version" ? "saved to the history" : "committed"}`}</div><div class="sub">${c ? c.subject || "(no subject)" : word === "version" ? "Typed since the last version" : "Typed since the last commit"}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${`Diff of this ${word} against the one before it`}">${`What this ${word} changed`}</button>` : ""}<button type="button" data-a="src" title="The editor at this line">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy" title="Copy the full hash">Copy hash</button>` : ""}</div>`
+        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : "You"}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : `now \xB7 ${word === "version" ? "not saved to the history yet" : "not committed"}`}</div><div class="sub">${c ? c.subject || "(no subject)" : word === "version" ? "Typed since the last version" : "Typed since the last commit"}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${`Compare this ${word} with the one before it`}">${`What this ${word} changed`}</button>` : ""}<button type="button" data-a="src" title="Open this line in the editor">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy" title="Copy the full hash">Copy hash</button>` : ""}</div>`
       );
       this.card.hidden = false;
       this.cardSize = [this.card.offsetWidth || 300, this.card.offsetHeight || 120];
@@ -9118,7 +9118,7 @@ var Commits = class _Commits {
     const tree = this.from !== null && !this.to;
     const color = (c) => this.host.color?.(c) ?? "#8a96a3";
     const hashes = this.host.words?.hashes !== false;
-    const t = this.host.tree === void 0 ? { title: "Working tree", detail: "The files as they are, not committed" } : this.host.tree;
+    const t = this.host.tree === void 0 ? { title: "Working tree", detail: "Your files, including uncommitted changes" } : this.host.tree;
     const top = t ? html`<div class="${`row${tree ? " to" : ""}`}" title="${t.detail}"><svg width="${W2}" height="${ROW}"><circle cx="${x(0)}" cy="${ROW / 2}" r="5" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 2"/><line x1="${x(0)}" y1="${ROW / 2 + 5}" x2="${x(0)}" y2="${ROW * 1.5}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 3" stroke-width="1.6"/></svg><span class="t"><span class="s">${tree ? html`<span class="endtag">TO</span>` : ""}<i>${t.title}</i></span><span class="m">${t.detail}</span></span></div>` : "";
     const fresh = this.seen.size > 0;
     const lines3 = this.commits.map((c, i) => {
@@ -9133,7 +9133,7 @@ var Commits = class _Commits {
       const isNew = fresh && !this.seen.has(c.id);
       const title = `${c.subject}
 ${c.author}, ${new Date(c.time * 1e3).toLocaleString()}
-click: one end \xB7 shift-click: To \xB7 double-click: against its first parent`;
+Click to set one end \xB7 Shift-click to set To \xB7 Double-click to compare with its parent`;
       return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W2}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>merge:</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago2(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
     });
     for (const c of this.commits) this.seen.add(c.id);
@@ -9150,7 +9150,7 @@ var DIFF_COLORS = {
   mono: ["#111111", "#7a7a7a", "Black / grey (print)"]
 };
 var DIFF_LOOK = { colors: "blue", ins: "wavy", del: "strike", fig: "side", bars: false };
-var CHANGES_TITLE = "Changes: what changed between two versions, and who wrote what";
+var CHANGES_TITLE = "Changes: see what changed between two versions and who wrote what";
 var KINDS3 = ["Text", "Section", "Citation", "Table", "Figure", "Equation", "Bibliography"];
 function words(src, n = 12) {
   return src.replace(/%.*$/gm, " ").replace(/\\(?:cite[tp]?|ref|label|eqref|includegraphics)\*?(\[[^\]]*\])?\{[^}]*\}/g, (m) => /\\cite/.test(m) ? `[${m.replace(/.*\{|\}/g, "")}]` : " ").replace(/\\[a-zA-Z@]+\*?/g, " ").replace(/[{}$\\%&~^_#[\]]/g, " ").split(/\s+/).filter(Boolean).slice(0, n).join(" ");
@@ -9529,7 +9529,7 @@ var Changes = class {
     chip2.hidden = true;
     chip2.setAttribute("role", "group");
     chip2.setAttribute("aria-label", "Comparing");
-    chip2.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing: the pages back to the current version, the marks and the count cleared">✕ Stop</button>`);
+    chip2.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing and show the current version">✕ Stop</button>`);
     chip2.querySelector(".chg-chip-open").onclick = (e) => {
       e.stopPropagation();
       this.setOpen(true, btn);
@@ -9849,7 +9849,7 @@ var Changes = class {
   }
   /** The words of a version: its subject (a tag's name) and its short hash. */
   name(id) {
-    if (id === null) return { b: this.host.tree?.title ?? "Working tree", k: "as it is now" };
+    if (id === null) return { b: this.host.tree?.title ?? "Working tree", k: "now" };
     const g = this.graph;
     const i = g ? g.find(id) : -1;
     const c = i >= 0 ? g.commits[i] : null;
@@ -9878,7 +9878,7 @@ var Changes = class {
     let n = 0, says = "";
     if (this.mode === "diff") {
       n = this.ran && !this.busy ? this.shown().length : 0;
-      says = `${n} change${n === 1 ? "" : "s"} in the diff shown`;
+      says = `${n} change${n === 1 ? "" : "s"} in this diff`;
     } else if (this.blameAsked && this.blame) {
       const s = this.blame.summary();
       n = s.waiting || s.busy ? 0 : s.people.filter((p) => p.key).length;
@@ -9893,8 +9893,8 @@ var Changes = class {
         b.classList.add("tick");
       }
     }
-    const cmp = this.comparing && this.ran ? `Comparing ${this.name(this.ran.from).b} \u2192 ${this.name(this.ran.to).b}, on the pages till Stop comparing. ` : "";
-    for (const a of this.anchors) a.title = `${cmp}${CHANGES_TITLE}${n > 0 ? `. The number: ${says}` : ""}`;
+    const cmp = this.comparing && this.ran ? `Comparing ${this.name(this.ran.from).b} \u2192 ${this.name(this.ran.to).b}. The pages show the diff until you stop comparing. ` : "";
+    for (const a of this.anchors) a.title = `${cmp}${CHANGES_TITLE}${n > 0 ? ` (${says})` : ""}`;
     this.lastCount = n;
     this.anchorState();
   }
@@ -9932,8 +9932,8 @@ var Changes = class {
       const key = `${kind}:${what}`;
       if (o.dataset.what !== key) {
         o.dataset.what = key;
-        if (blame2) o.replaceChildren(html`<b>Blame</b>`), o.title = "Blame is on: click to open Changes";
-        else o.replaceChildren(html`Comparing <b>${what}</b>`), o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}: click to open Changes`;
+        if (blame2) o.replaceChildren(html`<b>Blame</b>`), o.title = "Blame is on. Click to open Changes.";
+        else o.replaceChildren(html`Comparing <b>${what}</b>`), o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}. Click to open Changes.`;
       }
     }
   }
@@ -9958,7 +9958,7 @@ var Changes = class {
     const was = this.el.dataset.view;
     const view = `${this.mode}${this.pick ? "-pick" : ""}`;
     this.el.dataset.view = view;
-    this.el.replaceChildren(html`<div class="grip" title="Drag to make it wider or narrower"></div>${this.head()}<div class="prog" hidden></div><div class="${`body${this.hide ? " hidedel" : ""}`}"></div>${this.foot()}`);
+    this.el.replaceChildren(html`<div class="grip" title="Drag to resize"></div>${this.head()}<div class="prog" hidden></div><div class="${`body${this.hide ? " hidedel" : ""}`}"></div>${this.foot()}`);
     this.renderProg();
     this.renderBody();
     const body = this.el.querySelector(".body");
@@ -9993,18 +9993,18 @@ var Changes = class {
     this.refocus(focus);
   }
   head() {
-    const seg = html`<div class="seg" role="group" aria-label="Mode"><button type="button" data-m="diff" aria-pressed="${String(this.mode === "diff")}" disabled="${!this.host.diff}" title="Diff: what changed between two versions, marked on the pages">Diff</button><button type="button" data-m="blame" aria-pressed="${String(this.mode === "blame")}" disabled="${!this.blame}" title="Blame: who wrote each line of the paper as it is now">Blame</button></div>`;
-    const ttl = html`<div class="ttl"><h2>Changes</h2><span class="acts"><button type="button" class="ib2" id="chg-gear" aria-controls="chg-look" aria-expanded="${String(this.lookOpen)}" aria-label="${this.mode === "blame" ? "Blame's look" : "Diff's look"}" title="${this.mode === "blame" ? "Blame's look: colour by, style, not committed (at the top of the list)" : "Diff's look: colours and marks (at the top of the list)"}">⚙</button><button type="button" class="ib2" id="chg-x" aria-label="Close Changes" title="Close (Esc)">✕</button></span></div>`;
+    const seg = html`<div class="seg" role="group" aria-label="Mode"><button type="button" data-m="diff" aria-pressed="${String(this.mode === "diff")}" disabled="${!this.host.diff}" title="Diff: see what changed between two versions, marked on the pages">Diff</button><button type="button" data-m="blame" aria-pressed="${String(this.mode === "blame")}" disabled="${!this.blame}" title="Blame: see who last changed each line">Blame</button></div>`;
+    const ttl = html`<div class="ttl"><h2>Changes</h2><span class="acts"><button type="button" class="ib2" id="chg-gear" aria-controls="chg-look" aria-expanded="${String(this.lookOpen)}" aria-label="${this.mode === "blame" ? "Blame style" : "Diff style"}" title="${this.mode === "blame" ? "Blame style: colours, highlighting and uncommitted lines" : "Diff style: colours and marks"}">⚙</button><button type="button" class="ib2" id="chg-x" aria-label="Close Changes" title="Close (Esc)">✕</button></span></div>`;
     let below;
-    if (this.mode === "blame") below = html`<p class="sub">Who last changed each line of the paper as it is now</p>`;
+    if (this.mode === "blame") below = html`<p class="sub">Who last changed each line</p>`;
     else {
       const p = this.pair;
       const f = p ? this.name(p.from) : null, t = this.name(p ? p.to : null);
-      const field2 = (which, n, clear) => html`<div class="end"><span class="lab">${which === "from" ? "From" : "To"}</span><div class="${`field${this.pick === which ? " picking" : ""}`}" id="${`chg-${which}`}" tabindex="0" role="button" aria-expanded="${String(this.pick === which)}" aria-label="${`${which === "from" ? "From" : "To"}: ${n ? n.b : "choose a version"}`}" title="${which === "from" ? "The older version: click to choose it from the history" : "The newer version: click to choose it from the history"}"><span class="tx">${n ? html`<b>${n.b}</b><code>${n.k || "\xA0"}</code>` : html`<b class="ph2">Choose…</b><code>a version from the history</code>`}</span>${clear ? html`<button type="button" class="clr" data-clr="${which}" aria-label="${which === "from" ? "Stop comparing" : "To the working tree"}" title="${which === "from" ? "Stop comparing: the pages back to the current version" : `Back to ${this.host.tree?.title ?? "the working tree"}`}">×</button>` : html`<span class="chev" aria-hidden="true">▾</span>`}</div></div>`;
+      const field2 = (which, n, clear) => html`<div class="end"><span class="lab">${which === "from" ? "From" : "To"}</span><div class="${`field${this.pick === which ? " picking" : ""}`}" id="${`chg-${which}`}" tabindex="0" role="button" aria-expanded="${String(this.pick === which)}" aria-label="${`${which === "from" ? "From" : "To"}: ${n ? n.b : "choose a version"}`}" title="${which === "from" ? "The older version. Click to choose it from the history." : "The newer version. Click to choose it from the history."}"><span class="tx">${n ? html`<b>${n.b}</b><code>${n.k || "\xA0"}</code>` : html`<b class="ph2">Choose…</b><code>a version from the history</code>`}</span>${clear ? html`<button type="button" class="clr" data-clr="${which}" aria-label="${which === "from" ? "Stop comparing" : "Compare with the working tree"}" title="${which === "from" ? "Stop comparing and show the current version" : `Compare with ${this.host.tree?.title ?? "the working tree"} instead`}">×</button>` : html`<span class="chev" aria-hidden="true">▾</span>`}</div></div>`;
       const can = !!this.host.diff?.download && !!this.ran && !this.busy && !this.error;
-      const off = !can, why = off ? " (once the diff is made)" : "";
+      const off = !can, why = off ? " (available once the diff is ready)" : "";
       const dl = this.host.diff?.download ? html`<span class="dls"><span aria-hidden="true">⤓</span><button type="button" class="lnk" data-dl="pdf" disabled="${off}" title="${`Download the diff's PDF${why}`}">PDF</button><button type="button" class="lnk" data-dl="tex" disabled="${off}" title="${`Download the marked-up source, diff.tex${why}`}">diff.tex</button></span>` : html``;
-      const acts = p ? html`<div class="cmpacts"><button type="button" class="stop" id="chg-stop" title="Stop comparing: the pages back to the current version, the marks and the count cleared">✕ Stop comparing</button>${dl}</div>` : html``;
+      const acts = p ? html`<div class="cmpacts"><button type="button" class="stop" id="chg-stop" title="Stop comparing and show the current version">✕ Stop comparing</button>${dl}</div>` : html``;
       below = html`<div class="ends">${field2("from", f, !!p)}<span class="arrow" aria-hidden="true">→</span>${field2("to", t, !!p?.to)}</div>${acts}`;
     }
     return html`<div class="ph">${ttl}${seg}${below}</div>`;
@@ -10064,7 +10064,7 @@ var Changes = class {
     const has = !!this.ran && !this.busy;
     const say = !this.ran ? "No diff yet" : this.busy && !this.items.length ? "\u2026" : this.cur < 0 ? `${n} change${n === 1 ? "" : "s"}` : `${this.cur + 1} of ${n}`;
     const pg = (w, l, t) => html`<button type="button" data-pg="${w}" aria-pressed="${String(this.pages === w)}" disabled="${!has}" title="${t}">${l}</button>`;
-    return html`<div class="foot"><div class="seg tiny" role="group" aria-label="Pages shown (D)">${pg("diff", "Diff", "Show the diff's pages, the changes marked (D)")}${pg("current", "Current", "Show the current version's pages, the diff kept (D)")}</div><span class="count" aria-live="polite">${say}</span><span class="r nav"><button type="button" id="chg-prev" aria-label="Previous change" title="Previous change ([ or Shift+N)" disabled="${!n}">‹</button><button type="button" id="chg-next" aria-label="Next change" title="Next change (] or N)" disabled="${!n}">›</button></span></div>`;
+    return html`<div class="foot"><div class="seg tiny" role="group" aria-label="Pages shown (D)">${pg("diff", "Diff", "Show the pages with the changes marked (D)")}${pg("current", "Current", "Show the current version and keep the diff for later (D)")}</div><span class="count" aria-live="polite">${say}</span><span class="r nav"><button type="button" id="chg-prev" aria-label="Previous change" title="Previous change ([ or Shift+N)" disabled="${!n}">‹</button><button type="button" id="chg-next" aria-label="Next change" title="Next change (] or N)" disabled="${!n}">›</button></span></div>`;
   }
   pickerHead() {
     const w = this.pick;
@@ -10074,23 +10074,23 @@ var Changes = class {
     const q = [];
     if (w === "from") {
       const visit2 = this.host.lastVisit?.();
-      if (visit2 && g.find(visit2) >= 0) q.push([cs[g.find(visit2)].id, "Your last visit", "The version as it was when you last opened Changes here"]);
+      if (visit2 && g.find(visit2) >= 0) q.push([cs[g.find(visit2)].id, "Your last visit", "The version from when you last opened Changes here"]);
       const tag = cs.find((c) => c.refs.some((r) => r.kind === "tag"));
       const far = this.farKnown;
       if (!tag && !far) void this.farTag();
       const tagWord = word === "version" ? "label" : "tag";
-      if (tag) q.push([tag.id, `The last ${tagWord} \xB7 ${tag.refs.find((r) => r.kind === "tag").name}`, `From the newest ${tagWord}`]);
-      else if (far) q.push([far.id, `The last ${tagWord} \xB7 ${far.name}`, `From the newest ${tagWord}`]);
+      if (tag) q.push([tag.id, `The last ${tagWord} \xB7 ${tag.refs.find((r) => r.kind === "tag").name}`, `Compare from the newest ${tagWord}`]);
+      else if (far) q.push([far.id, `The last ${tagWord} \xB7 ${far.name}`, `Compare from the newest ${tagWord}`]);
       const merge2 = cs.find((c) => c.parents.length > 1);
-      if (merge2) q.push([merge2.parents[0], "Before the merge", "From just before the newest merge"]);
-      if (cs[0] && !q.length) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit \xB7 HEAD", `From the newest ${word}`]);
+      if (merge2) q.push([merge2.parents[0], "Before the merge", "Compare from just before the newest merge"]);
+      if (cs[0] && !q.length) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit \xB7 HEAD", `Compare from the newest ${word}`]);
     } else {
-      q.push([null, this.host.tree?.title ?? "Working tree", "Up to the text as it is now"]);
-      if (cs[0]) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit \xB7 HEAD", `Up to the newest ${word}`]);
+      q.push([null, this.host.tree?.title ?? "Working tree", "Compare up to the current text"]);
+      if (cs[0]) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit \xB7 HEAD", `Compare up to the newest ${word}`]);
     }
-    const hint = g.aiming ? html`Compared with now. <b>Click another</b> for a range; Done when it's right.` : html`Click a ${word} to compare it with now.`;
-    const more = `A second click: a range between the two. Drag for a range. Shift-click: To. Double-click: one ${word}'s own changes.`;
-    return html`<div class="pickhead"><b>${w === "from" ? "Compare from\u2026" : "\u2026up to"}</b><button type="button" class="done" id="chg-done" title="Compare what the list shows (Esc: nothing changed)">Done</button></div><div class="quick">${q.map(([h, l, t]) => html`<button type="button" class="qb" data-q="${h ?? ""}" title="${t}">${l}</button>`)}</div><div class="hint" id="chg-hint" title="${more}">${hint}</div>`;
+    const hint = g.aiming ? html`Compared with now. <b>Click another</b> to pick a range, then click Done.` : html`Click a ${word} to compare it with the current version.`;
+    const more = `Click a second ${word} or drag to pick a range. Shift-click sets To. Double-click shows only that ${word}'s changes.`;
+    return html`<div class="pickhead"><b>${w === "from" ? "Compare from\u2026" : "\u2026up to"}</b><button type="button" class="done" id="chg-done" title="Compare the selected versions (Esc cancels)">Done</button></div><div class="quick">${q.map(([h, l, t]) => html`<button type="button" class="qb" data-q="${h ?? ""}" title="${t}">${l}</button>`)}</div><div class="hint" id="chg-hint" title="${more}">${hint}</div>`;
   }
   /** A list's skeleton: rows shaped like the changes'. */
   skeleton(n = 5) {
@@ -10102,20 +10102,20 @@ var Changes = class {
     const word = this.host.words?.commit ?? "commit";
     const chips = KINDS3.map((k) => {
       const m = all.filter((c) => c.kind === k).length;
-      return m ? html`<button type="button" class="fchip" data-k="${k}" aria-pressed="${String(this.kinds.has(k))}" title="${this.kinds.has(k) ? `Hide the ${k.toLowerCase()} changes from the list` : `Show the ${k.toLowerCase()} changes`}">${k} <small>${m}</small></button>` : "";
+      return m ? html`<button type="button" class="fchip" data-k="${k}" aria-pressed="${String(this.kinds.has(k))}" title="${this.kinds.has(k) ? `Hide ${k.toLowerCase()} changes` : `Show ${k.toLowerCase()} changes`}">${k} <small>${m}</small></button>` : "";
     });
-    const filters = all.length ? html`<div class="filters" role="group" aria-label="Kinds of change">${chips}<label class="toggle hd" title="Leave deleted text out of the list and the pages"><input type="checkbox" id="chg-hide" checked="${this.hide}"> Hide deletions</label></div>` : html``;
+    const filters = all.length ? html`<div class="filters" role="group" aria-label="Kinds of change">${chips}<label class="toggle hd" title="Hide deleted text in the list and on the pages"><input type="checkbox" id="chg-hide" checked="${this.hide}"> Hide deletions</label></div>` : html``;
     if (!this.ran) {
       const g = this.ensureGraph();
       if (!g.commits.length && g.hasMore && !g.busy) void g.load();
-      if (g.failed && !g.commits.length) return html`<div class="empty"><b>${word === "version" ? "No history here" : "No git repository here"}</b>${word === "version" ? g.failed : "Changes compares versions from git's history: run git init and commit once, and what changes after shows here."}</div>`;
-      if (!g.commits.length && !g.hasMore) return html`<div class="empty"><b>No history yet</b>${word === "version" ? "The project's versions show here once Overleaf has saved them." : "Commit once, and what changes after shows here."}</div>`;
-      return html`<div class="empty"><b>Pick a version to compare with</b>Choose From: a ${word}, a ${word === "version" ? "label" : "tag"} or your last visit. What changed since then is listed here and marked on the pages.<button type="button" class="primary" id="chg-start" title="Open the history to choose From">Choose a version…</button></div>`;
+      if (g.failed && !g.commits.length) return html`<div class="empty"><b>${word === "version" ? "No history here" : "No git repository here"}</b>${word === "version" ? g.failed : "Changes compares versions from git history. Run git init and make a first commit, and later changes will show up here."}</div>`;
+      if (!g.commits.length && !g.hasMore) return html`<div class="empty"><b>No history yet</b>${word === "version" ? "The project's versions will show up here once Overleaf has saved them." : "Make a first commit, and later changes will show up here."}</div>`;
+      return html`<div class="empty"><b>Pick a version to compare with</b>Choose a ${word}, a ${word === "version" ? "label" : "tag"} or your last visit as the starting point. Everything that changed since then is listed here and marked on the pages.<button type="button" class="primary" id="chg-start" title="Open the history to choose a starting version">Choose a version…</button></div>`;
     }
     if (!all.length && this.busy) return this.skeleton();
     if (!all.length && this.error) return html``;
-    if (!all.length) return html`<div class="empty"><b>Nothing between these two points</b>The two versions have the same text. Choose another From.</div>`;
-    if (!n) return html`${filters}<div class="empty"><b>No changes match these filters</b>Turn a kind back on above.</div>`;
+    if (!all.length) return html`<div class="empty"><b>No differences</b>The two versions have the same text. Choose a different starting version.</div>`;
+    if (!n) return html`${filters}<div class="empty"><b>No changes match these filters</b>Turn one of the filters above back on.</div>`;
     const groups = /* @__PURE__ */ new Map();
     this.shown().forEach((c, i) => (groups.get(c.sec) ?? groups.set(c.sec, []).get(c.sec)).push([c, i]));
     const seen = this.seenItems;
@@ -10127,7 +10127,7 @@ var Changes = class {
       const who = c.who;
       const col = who?.color ?? (who ? hashColor(who.name) : UNCOMMITTED);
       const mine = word === "version" ? "not saved yet" : "not committed";
-      const by = who ? html`<span class="av sm" style="${`background:${col}`}">${initials(who.name)}</span>${who.name}${who.time ? ` \xB7 ${agoWords(who.time, Date.now() / 1e3)}` : ""}${who.short ? html` · <code>${who.short}</code>` : ""}${who.via ? html` · <span class="refp">via merge</span>` : ""}${c.wip ? ` \xB7 and yours, ${mine}` : ""}` : c.wip ? html`<span class="av sm" style="${`background:${UNCOMMITTED}`}">Y</span>You · ${mine}` : html`<span>${c.file}</span>`;
+      const by = who ? html`<span class="av sm" style="${`background:${col}`}">${initials(who.name)}</span>${who.name}${who.time ? ` \xB7 ${agoWords(who.time, Date.now() / 1e3)}` : ""}${who.short ? html` · <code>${who.short}</code>` : ""}${who.via ? html` · <span class="refp">via merge</span>` : ""}${c.wip ? ` \xB7 plus your edits, ${mine}` : ""}` : c.wip ? html`<span class="av sm" style="${`background:${UNCOMMITTED}`}">Y</span>You · ${mine}` : html`<span>${c.file}</span>`;
       return html`<button type="button" class="${`citem${i === this.cur ? " cur" : ""}${isNew ? " new" : ""}`}" data-i="${i}" title="Show this change on the pages"><span class="k">${c.kind}</span><span class="w"><div>${c.old ? html`<del>${c.old}</del> ` : ""}${c.neu ? html`<ins>${c.neu}</ins>` : ""}</div><small>${by}</small></span></button>`;
     })}`);
     return html`${filters}<div class="rows">${rows}</div>`;
@@ -10141,19 +10141,19 @@ var Changes = class {
     const word = b.words.commit;
     const look2 = this.blameLook();
     if (!this.blameAsked)
-      return html`${look2}<div class="empty"><b>See who wrote each line</b>Every line of the pages coloured by ${L.color === "age" ? "its age" : "who wrote it"}; the people and the ${word}s that wrote this version listed here.<button type="button" class="primary" id="chg-blame-go" title="Read the history and colour who wrote each line">Show who wrote what</button></div>`;
+      return html`${look2}<div class="empty"><b>See who wrote each line</b>Each line on the pages is coloured by ${L.color === "age" ? "its age" : "who wrote it"}, and the people and ${word}s behind this version are listed here.<button type="button" class="primary" id="chg-blame-go" title="Read the history and colour each line by who wrote it">Show who wrote what</button></div>`;
     const s = b.summary();
     if (!s.lines && (s.busy || s.waiting)) return html`${look2}<div class="sec"><h3>Who wrote this version</h3>${this.skeleton(3)}</div>`;
     if (!s.lines && s.error) return look2;
-    if (!s.lines) return html`${look2}<div class="empty"><b>Nothing to blame yet</b>The colours come once the pages are built.</div>`;
-    const people = s.people.map((p) => html`<button type="button" class="${`prow${b.focusP === p.key ? " sel" : ""}`}" data-p="${p.key}" aria-pressed="${String(b.focusP === p.key)}" title="${b.focusP === p.key ? "Show everyone's lines again (Esc)" : `Pick out ${p.name}'s lines on the pages`}"><span class="av" style="${`background:${p.color}`}">${p.key ? initials(p.name) : "Y"}</span><span class="nm"><span>${p.name}</span><span class="bar6"><i style="${`width:${Math.round(100 * p.n / s.lines)}%;background:${p.color}`}"></i></span></span><span class="ct">${p.n}</span></button>`);
+    if (!s.lines) return html`${look2}<div class="empty"><b>No pages yet</b>Blame colours appear once the document is built.</div>`;
+    const people = s.people.map((p) => html`<button type="button" class="${`prow${b.focusP === p.key ? " sel" : ""}`}" data-p="${p.key}" aria-pressed="${String(b.focusP === p.key)}" title="${b.focusP === p.key ? "Show everyone's lines again (Esc)" : `Highlight ${p.name}'s lines on the pages`}"><span class="av" style="${`background:${p.color}`}">${p.key ? initials(p.name) : "Y"}</span><span class="nm"><span>${p.name}</span><span class="bar6"><i style="${`width:${Math.round(100 * p.n / s.lines)}%;background:${p.color}`}"></i></span></span><span class="ct">${p.n}</span></button>`);
     const known2 = b.commitsKnown();
     for (const c of known2) this.seenCommits.set(c.id, c);
     const hashes = b.words.hashes !== false;
     const rows = s.commits.map((c) => {
       const x = c.commit;
-      const main = html`<button type="button" class="${`crow${b.focusC === c.c ? " sel" : ""}`}" data-c="${String(c.c)}" aria-pressed="${String(b.focusC === c.c)}" title="${b.focusC === c.c ? "Show every line again (Esc)" : `Pick out this ${word}'s lines on the pages`}"><span class="${`sw${x ? "" : " hatch"}`}" style="${`background:${c.color}`}"></span><span style="min-width:0"><div class="s">${x ? x.subject || "(no subject)" : word === "version" ? "Not saved to the history yet" : "Not committed"}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1e3)}${hashes ? html` · <code>${x.short}</code>` : ""}${c.via ? html` · <span class="refp">${c.via.replace(/^On (\S+),.*/, "$1")}</span>` : ""}` : "You \xB7 now"}</small></span><span class="ct">${c.n}</span></button>`;
-      const skip = x ? html`<button type="button" class="skipb" data-skip="${x.id}" aria-pressed="false" title="${`Skip this ${word}: its lines go to whoever wrote them before (a reformat, a spell-check)`}">Skip</button>` : html``;
+      const main = html`<button type="button" class="${`crow${b.focusC === c.c ? " sel" : ""}`}" data-c="${String(c.c)}" aria-pressed="${String(b.focusC === c.c)}" title="${b.focusC === c.c ? "Show all lines again (Esc)" : `Highlight this ${word}'s lines on the pages`}"><span class="${`sw${x ? "" : " hatch"}`}" style="${`background:${c.color}`}"></span><span style="min-width:0"><div class="s">${x ? x.subject || "(no subject)" : word === "version" ? "Not saved to the history yet" : "Not committed"}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1e3)}${hashes ? html` · <code>${x.short}</code>` : ""}${c.via ? html` · <span class="refp">${c.via.replace(/^On (\S+),.*/, "$1")}</span>` : ""}` : "You \xB7 now"}</small></span><span class="ct">${c.n}</span></button>`;
+      const skip = x ? html`<button type="button" class="skipb" data-skip="${x.id}" aria-pressed="false" title="${`Skip this ${word} (for example, a reformat or spell-check). Its lines are credited to whoever wrote them before.`}">Skip</button>` : html``;
       return { time: x ? x.time : Infinity, row: html`<div class="crw">${main}${skip}</div>` };
     });
     for (const id of L.skip) {
@@ -10161,12 +10161,12 @@ var Changes = class {
       const what = x ? x.subject || "(no subject)" : `${word === "version" ? "Version" : "Commit"} ${id.slice(0, 7)}`;
       rows.push({
         time: x ? x.time : -Infinity,
-        row: html`<div class="crw skipped"><button type="button" class="crow" disabled title="${`Skipped: its lines go to whoever wrote them before`}"><span class="sw" style="background:transparent"></span><span style="min-width:0"><div class="s">${what}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1e3)}${hashes ? html` · <code>${x.short}</code>` : ""}` : ""}<span class="tag">skipped</span></small></span><span class="ct">–</span></button><button type="button" class="skipb" data-skip="${id}" aria-pressed="true" title="${`Skipped: click to blame this ${word} again`}">Skipped</button></div>`
+        row: html`<div class="crw skipped"><button type="button" class="crow" disabled title="${`Skipped. Its lines are credited to whoever wrote them before.`}"><span class="sw" style="background:transparent"></span><span style="min-width:0"><div class="s">${what}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1e3)}${hashes ? html` · <code>${x.short}</code>` : ""}` : ""}<span class="tag">skipped</span></small></span><span class="ct">–</span></button><button type="button" class="skipb" data-skip="${id}" aria-pressed="true" title="${`Skipped. Click to include this ${word} again.`}">Skipped</button></div>`
       });
     }
     rows.sort((a, b2) => b2.time - a.time);
-    const count = s.waiting ? `so far \xB7 ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files` : `${s.lines.toLocaleString()} ${s.unit}`;
-    return html`${look2}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Words as a reader counts them: runs of letters, no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
+    const count = s.waiting ? `so far \xB7 ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files read` : `${s.lines.toLocaleString()} ${s.unit}`;
+    return html`${look2}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Counts words as a reader would: no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
   }
   /** A commit by its id, from the history read (a skipped one, kept from before, named). */
   commitOf(id) {
@@ -10182,20 +10182,20 @@ var Changes = class {
     const word = this.blame.words.commit;
     const ramp = AGE_RAMPS[L.ages] ?? AGE_RAMPS.violet;
     return html`<div class="${`look${this.lookOpen ? "" : " folded"}`}" id="chg-look" role="group" aria-label="Blame's look">
-      <div class="opt2"><span class="lab2">Colour by</span>${this.segOf("color", L.color, [["author", "Author", "A colour per person"], ["age", "Age", "Newer lines stronger"]])}</div>
+      <div class="opt2"><span class="lab2">Colour by</span>${this.segOf("color", L.color, [["author", "Author", "One colour per person"], ["age", "Age", "Newer lines are stronger"]])}</div>
       ${L.color === "age" ? html`<div class="ramp">newer ${ramp.light.map((c) => html`<i style="${`background:${c}`}"></i>`)} older</div>` : ""}
-      <div class="opt2"><span class="lab2">Style</span>${this.segOf("style", L.style ?? "highlight", [["highlight", "Highlight", "A soft highlight behind each line's words"], ["text", "Text", "The words themselves coloured"], ["bar", "Bar", "A bar in the margin of each line"]])}</div>
-      <div class="opt2"><span class="lab2">${word === "version" ? "Not saved yet" : "Not committed"}</span>${this.segOf("wip", L.wip, [["show", "Hatched", "Grey stripes"], ["hide", "Hide", "Not marked"]])}</div>
-      <button type="button" class="lnk all" id="chg-all" title="All of Blame's settings: detail, spacing, moved text, changed since, the bar's side and width, the colours">All settings…</button></div>`;
+      <div class="opt2"><span class="lab2">Style</span>${this.segOf("style", L.style ?? "highlight", [["highlight", "Highlight", "A soft highlight behind the text"], ["text", "Text", "Colour the text itself"], ["bar", "Bar", "A bar in the margin next to each line"]])}</div>
+      <div class="opt2"><span class="lab2">${word === "version" ? "Not saved yet" : "Not committed"}</span>${this.segOf("wip", L.wip, [["show", "Hatched", "Grey stripes"], ["hide", "Hide", "No marking"]])}</div>
+      <button type="button" class="lnk all" id="chg-all" title="All Blame settings, including detail, spacing, moved text, age cutoff, bar position and width, and colours">All settings…</button></div>`;
   }
   /** Diff's look, at the top of its list: colours, added and deleted text; the rest in Settings. */
   diffLook() {
     const L = this.look;
     return html`<div class="${`look${this.lookOpen ? "" : " folded"}`}" id="chg-look" role="group" aria-label="Diff's look">
       <div class="opt2"><span class="lab2">Colours</span><div class="swatches">${Object.entries(DIFF_COLORS).map(([k, v]) => html`<button type="button" class="swb" data-look="colors" data-v="${k}" aria-pressed="${String(L.colors === k)}" title="${v[2]}" aria-label="${v[2]}"><i style="${`background:${v[0]}`}"></i><i style="${`background:${v[1]}`}"></i></button>`)}</div></div>
-      <div class="opt2"><span class="lab2">Added</span>${this.segOf("ins", L.ins, [["wavy", "Wavy", "A wavy underline"], ["line", "Underline", "A straight underline"], ["mark", "Marker", "A highlight behind it"], ["colour", "Colour", "Its colour only"]])}</div>
-      <div class="opt2"><span class="lab2">Deleted</span>${this.segOf("del", L.del, [["strike", "Struck", "Struck through"], ["mark", "Marker", "Struck, a highlight behind it"], ["caret", "Caret", "A caret where it was, the text left out"]])}</div>
-      <button type="button" class="lnk all" id="chg-all" title="All of Diff's settings: a changed figure, change bars, hide deletions">All settings…</button></div>`;
+      <div class="opt2"><span class="lab2">Added</span>${this.segOf("ins", L.ins, [["wavy", "Wavy", "A wavy underline"], ["line", "Underline", "A straight underline"], ["mark", "Marker", "A highlight behind the text"], ["colour", "Colour", "Colour only"]])}</div>
+      <div class="opt2"><span class="lab2">Deleted</span>${this.segOf("del", L.del, [["strike", "Struck", "Struck through"], ["mark", "Marker", "Struck through and highlighted"], ["caret", "Caret", "Hide the deleted text and show a caret where it was"]])}</div>
+      <button type="button" class="lnk all" id="chg-all" title="All Diff settings, including changed figures, change bars and hiding deletions">All settings…</button></div>`;
   }
   segOf(key, cur, opts) {
     return html`<div class="seg small" role="group">${opts.map(([v, l, t]) => html`<button type="button" data-look="${key}" data-v="${String(v)}" aria-pressed="${String(cur === v)}" title="${t ?? null}">${l}</button>`)}</div>`;
@@ -10229,13 +10229,13 @@ var Changes = class {
     const L = this.look;
     if (this.host.diff) {
       groups.push({ title: "Diff", rows: [
-        { id: "chg-colors", label: "Diff: colours", help: "Added and deleted text", kind: "choice", options: Object.entries(DIFF_COLORS).map(([k, v]) => [k, v[2].replace(/ \(.*\)/, "")]), value: L.colors, set: (v) => this.setDiffLook({ colors: v }) },
+        { id: "chg-colors", label: "Diff: colours", help: "Colours for added and deleted text", kind: "choice", options: Object.entries(DIFF_COLORS).map(([k, v]) => [k, v[2].replace(/ \(.*\)/, "")]), value: L.colors, set: (v) => this.setDiffLook({ colors: v }) },
         { id: "chg-ins", label: "Diff: added text", kind: "choice", options: [["wavy", "Wavy"], ["line", "Underline"], ["mark", "Marker"], ["colour", "Colour"]], value: L.ins, set: (v) => this.setDiffLook({ ins: v }) },
         { id: "chg-del", label: "Diff: deleted text", kind: "choice", options: [["strike", "Struck"], ["mark", "Marker"], ["caret", "Caret only"]], value: L.del, set: (v) => this.setDiffLook({ del: v }) },
         { id: "chg-fig", label: "Diff: changed figure", kind: "choice", options: [["side", "Side by side"], ["over", "Overlay"], ["new", "New only"]], value: L.fig, set: (v) => this.setDiffLook({ fig: v }) },
-        { id: "chg-bars", label: "Diff: change bars", help: "A bar beside each changed line (latexdiff's classic marks)", kind: "toggle", value: !!L.bars, set: (v) => this.setDiffLook({ bars: !!v }) },
-        { id: "chg-hide", label: "Diff: hide deletions", help: "Deleted text left out of the list and the pages", kind: "toggle", value: this.hide, set: (v) => this.setHide(!!v) },
-        { id: "chg-reset", label: "Diff: its look as it came", kind: "action", button: "Reset", set: () => this.setDiffLook({ ...DIFF_LOOK }) }
+        { id: "chg-bars", label: "Diff: change bars", help: "Show a bar next to each changed line, like latexdiff", kind: "toggle", value: !!L.bars, set: (v) => this.setDiffLook({ bars: !!v }) },
+        { id: "chg-hide", label: "Diff: hide deletions", help: "Hide deleted text in the list and on the pages", kind: "toggle", value: this.hide, set: (v) => this.setHide(!!v) },
+        { id: "chg-reset", label: "Diff: restore default style", kind: "action", button: "Reset", set: () => this.setDiffLook({ ...DIFF_LOOK }) }
       ] });
     }
     const b = this.blame;
@@ -10246,14 +10246,14 @@ var Changes = class {
         { id: "bl-color", label: "Blame: colour lines by", kind: "choice", options: [["author", "Author"], ["age", "Age"]], value: B.color, set: (v) => this.setBlameLook({ color: v }) },
         { id: "bl-ws", label: "Blame: spacing-only edits", kind: "choice", options: [["ignore", "Ignore"], ["count", "Count"]], value: B.ws, set: (v) => this.setBlameLook({ ws: v }) },
         { id: "bl-moved", label: "Blame: moved text", kind: "choice", options: [["keep", "Keep its writer"], ["mover", "Credit the mover"]], value: B.moved, set: (v) => this.setBlameLook({ moved: v }) },
-        { id: "bl-style", label: "Blame: style", help: "Every line coloured while Blame is on: a soft highlight behind its words, the words themselves, or a bar in the margin", kind: "choice", options: [["highlight", "Highlight"], ["text", "Text"], ["bar", "Bar"]], value: B.style ?? "highlight", set: (v) => this.setBlameLook({ style: v }) },
+        { id: "bl-style", label: "Blame: style", help: "How lines are coloured while Blame is on: a soft highlight behind the text, coloured text, or a bar in the margin", kind: "choice", options: [["highlight", "Highlight"], ["text", "Text"], ["bar", "Bar"]], value: B.style ?? "highlight", set: (v) => this.setBlameLook({ style: v }) },
         { id: "bl-wip", label: b.words.commit === "version" ? "Blame: not saved yet" : "Blame: not committed", kind: "choice", options: [["show", "Hatched"], ["hide", "Hide"]], value: B.wip, set: (v) => this.setBlameLook({ wip: v }) },
-        { id: "bl-since", label: "Blame: changed since", help: "Lines older than this set back, uncoloured", kind: "select", options: [["off", "Off"], ...b.summary().since.map((x) => [x.v, x.label]), ...B.since !== "off" && !b.summary().since.some((x) => x.v === B.since) ? [[B.since, B.since.split(":").slice(1).join(":")]] : []], value: B.since, set: (v) => this.setBlameLook({ since: String(v) }) },
-        { id: "bl-bars", label: "Blame: bars", help: "With the Bar style", kind: "choice", options: [["left", "Left margin"], ["right", "Right margin"]], value: B.bars, set: (v) => this.setBlameLook({ bars: v }) },
-        { id: "bl-width", label: "Blame: bar width", help: "With the Bar style", kind: "choice", options: [["2", "Thin"], ["4", "Medium"], ["7", "Wide"]], value: String(B.width), set: (v) => this.setBlameLook({ width: Number(v) }) },
+        { id: "bl-since", label: "Blame: changed since", help: "Lines older than this are not coloured", kind: "select", options: [["off", "Off"], ...b.summary().since.map((x) => [x.v, x.label]), ...B.since !== "off" && !b.summary().since.some((x) => x.v === B.since) ? [[B.since, B.since.split(":").slice(1).join(":")]] : []], value: B.since, set: (v) => this.setBlameLook({ since: String(v) }) },
+        { id: "bl-bars", label: "Blame: bars", help: "Only for the Bar style", kind: "choice", options: [["left", "Left margin"], ["right", "Right margin"]], value: B.bars, set: (v) => this.setBlameLook({ bars: v }) },
+        { id: "bl-width", label: "Blame: bar width", help: "Only for the Bar style", kind: "choice", options: [["2", "Thin"], ["4", "Medium"], ["7", "Wide"]], value: String(B.width), set: (v) => this.setBlameLook({ width: Number(v) }) },
         { id: "bl-people", label: "Blame: people's colours", kind: "choice", options: [["okabe", "Okabe\u2013Ito"], ["overleaf", "Overleaf's"]], value: B.people, set: (v) => this.setBlameLook({ people: v }) },
         { id: "bl-ages", label: "Blame: age colours", kind: "choice", options: Object.entries(AGE_RAMPS).map(([k, v]) => [k, v.name]), value: B.ages, set: (v) => this.setBlameLook({ ages: v }) },
-        { id: "bl-reset", label: "Blame: its look as it came", help: "Skipped commits kept", kind: "action", button: "Reset", set: () => this.setBlameLook({ ...BLAME_LOOK, skip: b.look.skip }) }
+        { id: "bl-reset", label: "Blame: restore default style", help: "Skipped commits stay skipped", kind: "action", button: "Reset", set: () => this.setBlameLook({ ...BLAME_LOOK, skip: b.look.skip }) }
       ] });
     }
     return groups;
@@ -10901,7 +10901,7 @@ async function machineLine(nav = navigator) {
 }
 
 // viewer/src/panel.ts
-var MAKING = "Making the format, once per PhiTeX update";
+var MAKING = "Preparing the format (once per PhiTeX update)";
 var PKG_QUIET = 600;
 var KIND_HELP = {
   error: "LaTeX errors and files not found",
@@ -10909,7 +10909,7 @@ var KIND_HELP = {
   underfull: "Lines spread too far apart",
   reference: "Undefined references and citations",
   font: "Missing characters and substituted fonts",
-  other: "Every other warning"
+  other: "All other warnings"
 };
 var SECTIONS = [
   ["View", ["Preview", "Links", "Loading"]],
@@ -10925,24 +10925,24 @@ function settingsSection(title) {
 }
 var OVERLEAF_WORDS = {
   badge: "Unofficial \xB7 experimental",
-  badgeTitle: "An unofficial extension, not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser; Overleaf's PDF is the real one.",
+  badgeTitle: "An unofficial extension that is not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser. Overleaf's own PDF is the official one.",
   byline: "Unofficial PhiTeX extension \xB7 experimental",
   // (made when a panel reads it, not when this module loads: nothing of the DOM before a page)
   get about() {
-    return html`<b>⚡ Instant is not part of Overleaf.</b> It is added by the <b>unofficial PhiTeX</b> browser extension, not made,
-      endorsed or supported by Overleaf: an experimental incremental TeX engine that runs entirely in your browser. Nothing is
-      sent anywhere; Overleaf's own PDF is on the <b>PDF</b> tab.
-      <div class="about-foot">LaTeX, with TeX Live's packages fetched as needed. Free software (AGPL-3.0-only,
+    return html`<b>⚡ Instant is not part of Overleaf.</b> It comes from the <b>unofficial PhiTeX</b> browser extension and is not made,
+      endorsed or supported by Overleaf. PhiTeX is an experimental incremental TeX engine that runs entirely in your browser. Nothing is
+      sent anywhere. Overleaf's own PDF is on the <b>PDF</b> tab.
+      <div class="about-foot">PhiTeX fetches TeX Live packages as needed. It is free software (AGPL-3.0-only,
       <a id="license" target="_blank" rel="noopener">full license</a>), provided as is, without any warranty.
-      To turn it off: <code>chrome://extensions</code>.</div>`;
+      To turn it off, go to <code>chrome://extensions</code>.</div>`;
   },
-  preparing: "Getting ready for instant edits\u2026 {s} s (pages still scroll)",
+  preparing: "Getting ready for instant edits\u2026 {s} s. You can still scroll the pages.",
   license: "LICENSE.txt",
-  realPdf: "Overleaf's PDF is the real one.",
-  stopped: "Open \u24D8 diagnostics for the details. Overleaf's PDF is one click away (PDF).",
-  notReady: "Use Overleaf's PDF for it",
-  openFailed: "Overleaf's PDF is one click away. Reload the tab to try again.",
-  reading: "Your project's files stay in this browser: read from Overleaf, typeset here.",
+  realPdf: "Overleaf's own PDF is the official one.",
+  stopped: "Open \u24D8 diagnostics for details. Overleaf's own PDF is still on the PDF tab.",
+  notReady: "Use Overleaf's PDF for this project.",
+  openFailed: "Overleaf's own PDF is still on the PDF tab. Reload the tab to try again.",
+  reading: "Your project's files stay in this browser. PhiTeX reads them from Overleaf and typesets them here.",
   keptIn: "this browser",
   steps: ["Reading the project", "Fetching packages", "Typesetting"]
 };
@@ -10985,7 +10985,7 @@ var PATHS2 = {
   rate_review: "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 14v-2.47l6.88-6.88c.2-.2.51-.2.71 0l1.77 1.77c.2.2.2.51 0 .71L8.47 14H6zm12 0h-7.5l2-2H18v2z",
   tips: "M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7z"
 };
-var copyBtn = (i) => html`<button type="button" class="copyai" data-i="${i}" title="Copy for an AI assistant: this problem with its source around it, the preamble, the other problems and the log, to paste into the assistant you use (nothing is sent anywhere)" aria-label="Copy for an AI assistant">${icon2("copy", 16)}</button>`;
+var copyBtn = (i) => html`<button type="button" class="copyai" data-i="${i}" title="Copy this problem for an AI assistant, with the source around it, the preamble, the other problems and the log. Nothing is sent anywhere." aria-label="Copy for an AI assistant">${icon2("copy", 16)}</button>`;
 var icon2 = (name, size2 = 18) => html`<svg class="icon" viewBox="0 0 24 24" width="${size2}" height="${size2}" aria-hidden="true"><path fill="currentColor" d="${PATHS2[name]}"/></svg>`.firstElementChild;
 function zoomToward(f, goal, dt) {
   if (!(f > 0) || !Number.isFinite(f)) return goal;
@@ -11007,7 +11007,7 @@ function framePart(json) {
   if (!json) return "";
   const f = JSON.parse(json);
   const split = [["finding what changed", f.probe], ["drawing", f.draw], ["waiting for the engine", Math.max(0, f.request - f.watch)], ["decoding", f.decode]];
-  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page drawn, ${f.kept} kept from before</span></div>`;
+  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">Drew ${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page and reused ${f.kept}</span></div>`;
 }
 function frameText(json) {
   const f = JSON.parse(json);
@@ -11021,8 +11021,8 @@ var PART_NAMES = {
   batching: "Edits batched"
 };
 var PART_NOTES = {
-  "first paint": "in the engine",
-  "fixed point": "the whole document, references and contents included",
+  "first paint": "Time spent in the engine",
+  "fixed point": "The whole document, including references and the table of contents",
   rebuilt: "",
   batching: ""
 };
@@ -11055,7 +11055,7 @@ var TIPS = [
     id: "live",
     at: "#st",
     title: "Typeset as you type",
-    text: "No need to compile: pages update as you type. Only what you touched is typeset again, in milliseconds.",
+    text: "No need to compile. The pages update as you type, and only what you changed is typeset again, in milliseconds.",
     // (a heading typed in the editor, the page's heading following it letter by letter, the time it took)
     demo: () => html`<div class="demo live" aria-hidden="true"><div class="ed"><span class="k">\\section{</span><span class="ty">Results</span><span class="car"></span><span class="k">}</span><i style="width:80%"></i><i style="width:60%"></i></div><div class="pg"><b>1&nbsp;&nbsp;<span class="ty">Results</span></b>${lines(95, 90, 70)}</div><span class="ms">${icon2("bolt", 11)}12 ms</span></div>`
   },
@@ -11064,7 +11064,7 @@ var TIPS = [
     at: "#b-changes",
     title: "Changes",
     fresh: true,
-    text: "Click \xB1 Changes to see what changed since an earlier version, marked on the pages, or switch to Blame to see who wrote each line. Click it again to close it.",
+    text: "Click \xB1 Changes to see what changed since an earlier version, marked on the pages. Switch to Blame to see who wrote each line. Click the button again to close it.",
     // (a sentence changes, then the change marked, then the navigator; Overleaf's compare tip had it first)
     demo: () => html`<div class="demo cmp" aria-hidden="true">The results are <span class="del">good</span><span class="add">&nbsp;excellent</span>.<span class="ver"><i class="v0">Submitted v1</i><i class="v1">Now vs Submitted v1</i></span><span class="tag">‹ 1 / 1 ›</span></div>`
   },
@@ -11072,21 +11072,21 @@ var TIPS = [
     id: "timing",
     at: "#st",
     title: "How long it took",
-    text: "Click the status for the last build's times and how long a keystroke takes to reach the page.",
+    text: "Click the status to see how long the last build took and how long a keystroke takes to reach the page.",
     demo: () => html`<div class="demo tim" aria-hidden="true"><div class="mbar"><span class="mst">Built · 42 ms</span></div><div class="mpop"><b>Keystroke to page</b><p><span>edit</span><i style="--w:30%"></i><em>11 ms</em></p><p><span>typeset</span><i style="--w:55%"></i><em>25 ms</em></p><p><span>paint</span><i style="--w:18%"></i><em>6 ms</em></p></div></div>`
   },
   {
     id: "rebuild",
     at: "#b-rec",
     title: "Clean rebuild",
-    text: "Builds run by themselves as you type. Start over from a clean slate here, or clear what PhiTeX keeps.",
+    text: "PhiTeX builds automatically as you type. Use this menu to start a clean build or to clear PhiTeX's cache.",
     demo: () => html`<div class="demo reb" aria-hidden="true"><div class="mbar"><span class="msplit"><span class="go">${icon2("refresh", 12)}Rebuild</span><span class="dd">${icon2("expand_more", 12)}</span></span></div><div class="mmenu"><span>Rebuild</span><span class="pick">Clean rebuild</span></div><div class="pg">${lines(60, 95, 90, 70, 92, 50)}</div></div>`
   },
   {
     id: "more",
     at: "#b-more",
     title: "Dark PDF and more",
-    text: "The pages in dark mode, the log, the contents and the keys are in this menu.",
+    text: "Dark PDF, the log, the table of contents and keyboard shortcuts are in this menu.",
     demo: () => html`<div class="demo drk" aria-hidden="true"><div class="mbar"><span class="dots">${icon2("more_horiz", 14)}</span></div><div class="mmenu"><span class="pick">${icon2("dark", 11)}Dark PDF<b>✓</b></span><span>View log</span></div><div class="pg">${lines(55, 95, 88, 92, 60, 85)}</div></div>`
   },
   {
@@ -11094,7 +11094,7 @@ var TIPS = [
     at: "#b-side",
     title: "Contents",
     fresh: true,
-    text: "The document's sections beside the pages: click one to go there. This button (or t) shows or hides them.",
+    text: "Shows the document's sections next to the pages. Click a section to jump to it. Press this button (or t) to show or hide them.",
     demo: () => html`<div class="demo toc" aria-hidden="true"><div class="col"><span>1 Introduction</span><span>2 Method</span><span>3 Results</span><i class="at"></i></div><div class="pg"><div class="roll">${lines(45, 95, 90, 70)}<s></s>${lines(40, 92, 85, 60)}<s></s>${lines(42, 90, 94, 75)}</div></div></div>`
   }
 ];
@@ -11147,12 +11147,12 @@ var Panel = class {
   <header><span>PhiTeX</span><span class="grow"></span><button class="ib" id="min" title="Collapse (Alt+Shift+P)" aria-label="Collapse"><span class="icon">close_fullscreen</span></button></header>
   <div class="bar" role="toolbar" aria-label="PhiTeX">
     <button type="button" class="ib" id="b-side" title="Contents (t)" aria-label="Contents" aria-pressed="false"><span class="icon">toc</span></button>
-    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again with the files as they are (builds run by themselves as you type)"><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
-    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="The last build's times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
+    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again now. PhiTeX also builds automatically as you type."><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
+    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="Build times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
     <span class="grow"></span>
     <span class="find" id="find" hidden><input id="findq" type="search" placeholder="Find" spellcheck="false" aria-label="Find in the pages"><span id="findn"></span></span>
     <button type="button" class="ib wide" id="b-find" title="Find in the pages (Ctrl+F)" aria-label="Find"><span class="icon">search</span></button>
-    <button type="button" class="ib chg-btn" id="b-changes" title="Changes: what changed between two versions, and who wrote what" aria-label="Changes" aria-pressed="false" hidden><span class="chg-glyph" aria-hidden="true">±</span><span class="wide">Changes</span><span class="chg-badge" id="chg-n"></span></button>
+    <button type="button" class="ib chg-btn" id="b-changes" title="Changes: see what changed between two versions and who wrote what" aria-label="Changes" aria-pressed="false" hidden><span class="chg-glyph" aria-hidden="true">±</span><span class="wide">Changes</span><span class="chg-badge" id="chg-n"></span></button>
     <button type="button" class="ib wide" id="pdf" title="Download PDF" aria-label="Download PDF"><span class="icon">download</span></button>
     <span class="pageno"><input id="pgin" value="–" aria-label="Page" inputmode="numeric" autocomplete="off"><span>/&nbsp;<span id="pgn">0</span></span></span>
     <button type="button" class="ib zoomb wide" id="b-zoom" aria-haspopup="menu" aria-expanded="false" title="Zoom"><span id="zl">Page width</span><span id="zs">Fit</span><span class="icon">expand_more</span></button>
@@ -11161,10 +11161,10 @@ var Panel = class {
     <button type="button" class="ib" id="b-more" aria-haspopup="menu" aria-expanded="false" title="More" aria-label="More"><span class="icon">more_horiz</span></button>
     <span class="progress" id="prog"></span>
     <div class="menu" id="m-rec" role="menu" hidden style="left:6px;top:calc(100% + 4px)">
-      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the files as they are</span></span></button>
-      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Start over: the project read again, built from the start</span></span></button>
-      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Changes…<span class="desc">What changed since an earlier version, and who wrote what</span></span></button>
-      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">The packages and formats PhiTeX keeps</span></span></button>
+      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the current files</span></span></button>
+      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Read the project again and build from scratch</span></span></button>
+      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Changes…<span class="desc">See what changed since an earlier version and who wrote what</span></span></button>
+      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">Delete the packages and formats PhiTeX has stored</span></span></button>
     </div>
     <div class="menu timing" id="m-time" role="dialog" aria-label="Timing" hidden style="left:6px;top:calc(100% + 4px)"></div>
     <div class="menu" id="m-zoom" role="menu" hidden style="right:60px;top:calc(100% + 4px);min-width:170px">
@@ -11190,7 +11190,7 @@ var Panel = class {
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="Diff"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="Contents"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages, undimmed (Esc, or a click on them)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages without dimming (Esc or click the pages)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="Diff style"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="Problems" hidden><header><span id="logshead">Problems</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="Close (Esc)" aria-label="Close"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -11198,10 +11198,10 @@ var Panel = class {
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <div class="dialog keys" id="keyhelp" role="dialog" aria-label="Keys" hidden></div>
     <div class="dialog small about" id="about" role="dialog" aria-label="About the PhiTeX preview" hidden><header>About PhiTeX<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><div>${typeof w.about === "string" ? rich(w.about) : w.about.cloneNode(true)}</div></div>
-    <div class="dialog" id="logview" role="dialog" aria-label="The build's log" hidden><header>The last build's log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
+    <div class="dialog" id="logview" role="dialog" aria-label="Build log" hidden><header>Build log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
     <div class="dialog" id="report" role="dialog" aria-label="Debug report" hidden>
       <header>Debug report</header>
-      <p>Anonymized: no document text, nothing you typed, no file names (file1.tex, …), no project id. Read it before you send it.</p>
+      <p>This report is anonymized. It contains no document text, nothing you typed, no file names (they appear as file1.tex, …) and no project ID. Please read it before you send it.</p>
       <textarea id="reporttext" readonly spellcheck="false"></textarea>
       <div class="btns"><button type="button" class="btn" id="reportcopy">Copy</button><button type="button" class="btn" id="reportmail">Email</button><button type="button" class="btn" id="reportclose">Close</button></div>
     </div>
@@ -11308,7 +11308,7 @@ var Panel = class {
       if (card?.dataset.key)
         void this.placeOf(card.dataset.key).then((place4) => {
           if (place4) this.viewer.mark(place4.k, [place4.box]);
-          else this.msg("Not on the pages (no text of it was typeset)", false, true);
+          else this.msg("Not on the pages. None of its text was typeset.", false, true);
         });
     };
     document.addEventListener("pointerdown", (e) => {
@@ -11728,8 +11728,8 @@ var Panel = class {
     this.$("#stmore").textContent = m ? `\xB7 ${m}` : "";
     const st = this.$("#st");
     st.classList.toggle("err", err);
-    st.title = err && m ? `${t}: click for the problems` : `${m ? `${t} \xB7 ${m}` : t}. The last build's times`;
-    this.$("#stmore").title = m ? "The last build's times" : "";
+    st.title = err && m ? `${t}. Click to see the problems` : `${m ? `${t} \xB7 ${m}` : t}. Click for build times`;
+    this.$("#stmore").title = m ? "Build times" : "";
   });
   /** The status as last said (ViewState.status: a host's toolbar shows it). */
   statusNow = { text: "", more: "", err: false, busy: false };
@@ -11750,12 +11750,12 @@ var Panel = class {
     if (e.code === "engine") {
       card.querySelector("h3").textContent = "PhiTeX's engine stopped";
       card.querySelector(".count").textContent = e.message;
-      card.querySelector(".note").textContent = "Your document is probably fine. Save again to retry.";
+      card.querySelector(".note").textContent = "Your document is probably fine. Save again to try again.";
       if (e.detail) card.append(foldedDetail(e.detail, "Engine details"));
       this.reportLink(card);
       return true;
     }
-    card.querySelector("h3").textContent = "The build stopped before a page could be shown";
+    card.querySelector("h3").textContent = "The build stopped before the first page";
     card.querySelector(".count").textContent = e.message + (e.file && e.line ? ` (${e.file}:${e.line})` : "");
     card.querySelector(".note").textContent = this.words.stopped;
     if (this.mainFiles.names.length > 1 && this.mainFiles.main) {
@@ -11794,7 +11794,7 @@ var Panel = class {
     const a = this.$("#approx");
     a.classList.toggle("on", this.approx);
     this.placeStrips();
-    a.textContent = `Approximate: needs ${ENGINES[e.engine].label}, shown with pdfLaTeX (fonts substituted, breaks may differ). ${this.words.realPdf}`;
+    a.textContent = `Approximate preview: this project needs ${ENGINES[e.engine].label}, so it is shown with pdfLaTeX. Fonts are substituted and line breaks may differ. ${this.words.realPdf}`;
     if (!e.ready) this.stopped();
     else if (this.$("#empty").querySelector(".engine")) this.$("#empty").hidden = true;
   }
@@ -11809,15 +11809,15 @@ var Panel = class {
     card.style.setProperty("--sev", "var(--ph-info)");
     card.insertAdjacentHTML("beforeend", `<div class="btns"></div>`);
     card.querySelector("h3").textContent = error ? `This project needs ${want === "lualatex" ? "LuaLaTeX" : "XeLaTeX or LuaLaTeX"}` : `This project runs with ${ENGINES[want].label}`;
-    card.querySelector(".count").textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (fontspec, unicode-math, polyglossia, \u2026), or the engine was chosen for it.";
-    card.querySelector(".note").textContent = ready2 ? `Run it with ${ENGINES[want].label}?` : `\u26A1 Instant doesn't run ${ENGINES[want].label} yet: only pdfLaTeX. ${this.words.notReady}, or try pdfLaTeX if the project can do without those packages.`;
+    card.querySelector(".count").textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (such as fontspec, unicode-math or polyglossia), or this engine was chosen for it.";
+    card.querySelector(".note").textContent = ready2 ? `Run it with ${ENGINES[want].label}?` : `PhiTeX doesn't support ${ENGINES[want].label} here yet, only pdfLaTeX.${this.words.notReady ? ` ${this.words.notReady}` : ""} You can also try pdfLaTeX if the project works without those packages.`;
     const btns = card.querySelector(".btns");
     const offer = this.engineNow?.engine === want ? ["pdflatex"] : want === "xelatex" ? ["xelatex", "lualatex"] : [want];
     for (const e of offer) {
       const b = document.createElement("button");
       b.className = "btn";
-      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming)"}`;
-      b.title = e === "pdflatex" ? "For this project: pdfLaTeX, whatever its preamble loads" : `For this project from now on (Settings \u2192 Build \u2192 Engine for every project)`;
+      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming soon)"}`;
+      b.title = e === "pdflatex" ? "Use pdfLaTeX for this project, whatever its preamble loads" : `Use it for this project from now on. To change it for every project, go to Settings \u2192 Build \u2192 Engine.`;
       b.onclick = () => this.ev.onEngine?.(e);
       btns.append(b);
     }
@@ -11918,7 +11918,7 @@ var Panel = class {
     const tip = this.$("#ctip");
     tip.dataset.i = "";
     tip.className = `ctip ${m.p?.severity ?? "change"}`;
-    if (m.p) tip.replaceChildren(icon2(m.p.severity, 14), culpritTip(m.p, "click to see it on the page"));
+    if (m.p) tip.replaceChildren(icon2(m.p.severity, 14), culpritTip(m.p, "click to show it on the page"));
     else tip.replaceChildren(html`<div class="txt"><div>${m.title}</div></div>`);
     tip.hidden = false;
     const body = this.$(".body").getBoundingClientRect(), r = t.getBoundingClientRect();
@@ -11994,7 +11994,7 @@ var Panel = class {
     this.chip = {
       level: worst === "error" ? "error" : partial || worst === "warning" ? "warning" : "ok",
       text: `${s.pages} page${s.pages === 1 ? "" : "s"}${s.pending ? " \xB7 partial" : ""}`,
-      title: (s.pending ? `${s.pending} parts not read (out of fuel or unsupported). ` : "") + (diags.length ? `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}` : "No problems found") + (s.file ? ` \xB7 editing ${s.file}` : "")
+      title: (s.pending ? `${s.pending} parts could not be read (unsupported, or they ran too long). ` : "") + (diags.length ? `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}` : "No problems found") + (s.file ? ` \xB7 editing ${s.file}` : "")
     };
     const list = this.$("#diags");
     list.innerHTML = "";
@@ -12032,7 +12032,7 @@ var Panel = class {
         if (copy) card.firstElementChild.prepend(copy);
         if (prob.file && prob.range) {
           card.dataset.key = `${prob.file}\0${prob.range[0]}`;
-          card.title = "Show it on the page (its file:line opens it in the editor)";
+          card.title = "Click to show it on the page. Click file:line to open it in the editor.";
         }
         list.append(card);
         for (const pre of card.querySelectorAll(".phx-excerpt")) {
@@ -12067,7 +12067,7 @@ var Panel = class {
       more.className = "diag info more";
       const next = document.createElement("button");
       next.type = "button";
-      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show the other ${left}`;
+      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show ${left} more`;
       next.onclick = (e) => (e.stopPropagation(), this.listMore(50));
       more.append(next);
       if (left > 50) {
@@ -12136,14 +12136,14 @@ var Panel = class {
     const source2 = async (f) => (await this.ev.onSource(f).catch(() => null))?.split("\n") ?? null;
     const numbered = (lines4, from2, to, at) => lines4.slice(from2 - 1, to).map((t, i) => `${String(from2 + i).padStart(4)}${from2 + i === at ? ">" : " "} ${t}`);
     const parts = [
-      `I'm writing a LaTeX document (typeset by PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
+      `I'm writing a LaTeX document (built with PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
       "",
       `## The ${d.severity}`,
       `${d.message}${file ? ` (${file}${line ? `, line ${line}${p?.col ? `, column ${p.col}` : ""}` : ""})` : ""}${p?.code ? ` [${p.code}]` : ""}`
     ];
     if (p?.notes.length) parts.push(...p.notes.map((n) => `- ${n}`));
-    if (p?.context.length) parts.push(`TeX was inside: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}\u2038${m.after})`).join(" \u2190 ")}`);
-    if (p?.included.length) parts.push(`Its file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" \u2190 ")}`);
+    if (p?.context.length) parts.push(`Inside these macros: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}\u2038${m.after})`).join(" \u2190 ")}`);
+    if (p?.included.length) parts.push(`This file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" \u2190 ")}`);
     if (p?.help.length || p?.suggestions.length) parts.push(`PhiTeX's hint: ${[...p?.help ?? [], ...p?.suggestions ?? []].join(" ")}`);
     const lines3 = file ? await source2(file) : null;
     if (lines3 && line) parts.push("", `## ${file}, lines around ${line}`, "```latex", ...numbered(lines3, Math.max(1, line - 15), Math.min(lines3.length, line + 15), line), "```");
@@ -12160,13 +12160,13 @@ var Panel = class {
     if (log2) {
       const key = d.message.replace(/^.*?:\s*/, "").slice(0, 40);
       const at = key ? log2.findIndex((l) => l.includes(key)) : -1;
-      if (at >= 0) parts.push("", "## The log where it was met", "```", ...log2.slice(Math.max(0, at - 10), at + 15), "```");
+      if (at >= 0) parts.push("", "## The log around it", "```", ...log2.slice(Math.max(0, at - 10), at + 15), "```");
       if (d.severity === "error" && (at < 0 || at + 15 < log2.length - 40)) parts.push("", "## The end of the log", "```", ...log2.slice(-40), "```");
     }
     const text = parts.join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      this.msg("Copied: paste it into your AI assistant", false, true);
+      this.msg("Copied. Paste it into your AI assistant.", false, true);
     } catch {
       this.msg("Couldn't copy to the clipboard", true, true);
     }
@@ -12212,7 +12212,7 @@ var Panel = class {
       this.pkgNow = void 0;
       this.toastLine.reset();
       const f = p.failed[0];
-      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. Asked again at the next build.`, pct: null, icon: "warning", err: true });
+      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. PhiTeX will try again at the next build.`, pct: null, icon: "warning", err: true });
       return this.activity();
     }
     if (p.loading.length) {
@@ -12523,7 +12523,7 @@ var Panel = class {
     const why = ds.find((d) => d.severity === "error" && d.code !== "no-pages") ?? ds.find((d) => d.severity !== "info" && d.code !== "no-pages");
     const b = this.$("#banner");
     b.classList.toggle("err", why?.severity === "error");
-    b.textContent = why ? `${why.message}${why.line ? ` (${why.file}:${why.line})` : ""}. Showing the last complete render.` : "This build shipped no page: showing the last complete render.";
+    b.textContent = why ? `${why.message}${why.line ? ` (${why.file}:${why.line})` : ""}. Showing the last complete version.` : "This build produced no pages. Showing the last complete version.";
   }
   /**
    * The connection to the engine lost (`up` false: the watch stopped or
@@ -12544,7 +12544,7 @@ var Panel = class {
       stage.classList.remove("offline", "unacked");
       return;
     }
-    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} The pages shown are from the last build.`;
+    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} These pages are from the last build.`;
     this.placeStrips();
     this.$("#gonewhy").textContent = text;
     stage.classList.add("offline");
@@ -12746,7 +12746,7 @@ var Panel = class {
     const g = document.createElement("div");
     g.className = "grip";
     g.tabIndex = 0;
-    g.title = "Drag to resize (double-click: the default width)";
+    g.title = "Drag to resize. Double-click to reset the width.";
     g.setAttribute("role", "separator");
     g.setAttribute("aria-orientation", "vertical");
     g.setAttribute("aria-label", `Resize ${col.getAttribute("aria-label") ?? "the column"}`);
@@ -12865,7 +12865,7 @@ var Panel = class {
     const keysOn = opts.keys ? window : this.host;
     if (!opts.keys) this.$("#stage").tabIndex = -1;
     const help = this.$("#keyhelp");
-    const extra = [["e / F8", "the next error or warning: its source and its place"], ["Shift+E / Shift+F8", "the one before"], ...opts.outline ? [["t", "the contents beside the pages"]] : []];
+    const extra = [["e / F8", "Go to the next error or warning"], ["Shift+E / Shift+F8", "Go to the previous error or warning"], ...opts.outline ? [["t", "Show or hide the table of contents"]] : []];
     help.replaceChildren(html`<header>Keyboard shortcuts<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close">${icon2("close")}</button></header><table>${[...KEYS, ...extra].map(([k, w]) => html`<tr><td><kbd>${k}</kbd></td><td>${w}</td></tr>`)}</table>`);
     keysOn.addEventListener(
       "keydown",
@@ -13541,27 +13541,27 @@ var Panel = class {
       if (!why) apply2(v);
       return why;
     };
-    const keep = ev.onPref ? void 0 : "This host doesn't keep it";
+    const keep = ev.onPref ? void 0 : "Not available here";
     const preview2 = [];
     const opening2 = [];
     const project = [];
     if (this.mainFiles.names.length)
-      project.push({ id: "main", label: "Main file", help: "The file PhiTeX typesets", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
+      project.push({ id: "main", label: "Main file", help: "The file PhiTeX builds", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
     preview2.push({
       id: "margin",
-      label: "Keep a margin",
-      help: "The highlight that follows your editor stays at least this far from the top and bottom of the view; the page scrolls just enough to keep it there. 0: it scrolls only once the highlight leaves the view",
+      label: "Scroll margin",
+      help: "How far the highlight that follows your editor stays from the top and bottom of the view. At 0, the page scrolls only when the highlight leaves the view.",
       kind: "range",
       max: 45,
       value: String(this.prefs.margin),
       set: (v) => (this.prefs.margin = Math.max(0, Math.min(45, Number(v) || 0)), this.marginApply(), this.save())
     });
-    const dark = { id: "dark-pdf", label: "Dark PDF", help: "Darker pages; it inverts figures and photos too", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) };
+    const dark = { id: "dark-pdf", label: "Dark PDF", help: "Shows the pages in dark colours. Figures and photos are inverted too.", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) };
     opening2.push(
       {
         id: "opening",
         label: "Loading animation",
-        help: "Played on the first page while it is typeset: one of those picked, a different one each time. None: no animation",
+        help: "Plays while the first page is being built. If you pick several, a different one plays each time. Pick None to turn animations off.",
         kind: "picks",
         options: LOOKS.map((l) => [l.id, l.name]),
         value: looksIn(this.look).join(","),
@@ -13579,7 +13579,7 @@ var Panel = class {
       }
     );
     const underline = [];
-    if (ev.onBoxes) underline.push({ id: "underline", label: "Show them on the PDF", help: "A wavy line under each one, and a mark beside the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
+    if (ev.onBoxes) underline.push({ id: "underline", label: "Underline problems on the pages", help: "Draws a wavy line under each problem and a mark next to the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
     const problems = KINDS.map(([k, name]) => ({
       id: `kind-${k}`,
       label: name,
@@ -13590,10 +13590,10 @@ var Panel = class {
     }));
     problems.push(...underline);
     const build2 = [];
-    if (ev.onDebug) build2.push({ id: "debug", label: "Debug check", help: "Compare with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
-    build2.push({ id: "reload", label: "Reload the files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
-    const tips = [{ id: "tips", label: "Feature tips", help: "Shown again, from the start", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
-    if (ev.onTour) tips.push({ id: "tour", label: "The tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour()) });
+    if (ev.onDebug) build2.push({ id: "debug", label: "Debug check", help: "Compares with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
+    build2.push({ id: "reload", label: "Reload files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
+    const tips = [{ id: "tips", label: "Feature tips", help: "Show all feature tips again from the beginning", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
+    if (ev.onTour) tips.push({ id: "tour", label: "Tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour()) });
     if (ev.onNews) tips.push({ id: "news", label: "What's new", kind: "action", button: "Show", set: () => (this.settings(false), ev.onNews()) });
     return [
       { title: "Preview", rows: preview2 },
@@ -13757,7 +13757,7 @@ var Panel = class {
       {
         id: "page-colours",
         label: "Page colours",
-        help: "The pages' background and text in other colours, figures too; downloads keep the PDF's own. While Dark PDF is on, its colours are used instead",
+        help: "Changes the colours of the page background, text and figures. Downloaded PDFs keep their original colours. Dark PDF overrides this setting while it is on.",
         kind: "swatches",
         options: opts,
         value: l.id,
@@ -13767,8 +13767,8 @@ var Panel = class {
         under: {
           custom: {
             id: "page-custom",
-            label: "Custom: page and text",
-            help: "Custom's page colour, then its text colour",
+            label: "Custom page and text colours",
+            help: "The page colour and the text colour",
             kind: "colors",
             options: [["page", "Page"], ["text", "Text"]],
             value: (l.id === "custom" ? [l.page, l.text] : DEFAULTS.pageCustom).join(","),
@@ -13784,11 +13784,11 @@ var Panel = class {
       {
         id: "mark-colour",
         label: "Marker",
-        help: "The highlight where your editor's cursor is, and where a jump lands",
+        help: "The highlight that shows your editor's cursor position and where a link jumps to",
         kind: "color",
         value: l.mark || MARK3,
         set: (v) => kept(() => this.prefs.markColour = String(v)),
-        reset: { to: MARK3, help: "Back to the marker's own amber", set: () => kept(() => this.prefs.markColour = "") }
+        reset: { to: MARK3, help: "Reset to the default amber", set: () => kept(() => this.prefs.markColour = "") }
       }
     ];
   }
@@ -13810,27 +13810,27 @@ var Panel = class {
     };
     const colours = [...WASP_PRESETS.map((x) => [x.id, x.name]), ["custom", "Custom"]];
     const sample = () => {
-      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of the text fades into a colour at its end,<i></i></span><span>and the next line starts with that same colour, so the<i></i></span><span>eye, going back across the page, lands on the right<i></i></span><span>line. The colour changes every two lines.<i></i></span></div>`.firstElementChild;
+      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of text fades into a colour at its end,<i></i></span><span>and the next line starts with the same colour. This<i></i></span><span>helps your eyes find the start of the next line as<i></i></span><span>you read. The colour changes every two lines.<i></i></span></div>`.firstElementChild;
       this.waspSample = box;
       queueMicrotask(() => this.waspApply());
       return box;
     };
     return [
-      { id: "wasp", label: "Colour lines", help: "A reading aid: each line of text shades into a colour, the next one starts with it, so the eye finds the next line", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
+      { id: "wasp", label: "Colour lines", help: "A reading aid. Each line fades into a colour and the next line starts with the same colour, which makes it easier to find the next line.", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
       {
         id: "wasp-colours",
         label: "Colours",
-        help: "Each pair of lines fades into one colour, the next pair into the other",
+        help: "Lines alternate between the two colours, two lines at a time",
         kind: "swatches",
         options: colours,
         value: l.colours,
         set: (v) => kept("waspColours", String(v)),
         // (Custom's two pickers under its tile, while it is picked)
-        under: { custom: { id: "wasp-custom", label: "Custom colours", help: "Custom's two colours; on Dark PDF, each lightened", kind: "colors", options: [["1", "First"], ["2", "Second"]], value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) } }
+        under: { custom: { id: "wasp-custom", label: "Custom colours", help: "Your two colours. With Dark PDF on, they are lightened.", kind: "colors", options: [["1", "First"], ["2", "Second"]], value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) } }
       },
-      { id: "wasp-strength", label: "Strength", help: "Left, a hint of the colour; the middle, as it comes; right, vivid blue and red (each preset's brightest)", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
-      { id: "wasp-length", label: "Fade length", help: "Left, the colour only near a line's ends; the middle, the whole line one fade; right, the colour held across most of the line", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
-      { id: "wasp-text", label: "Which text", help: "All text: headings, captions and footnotes too; never display maths", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
+      { id: "wasp-strength", label: "Strength", help: "How strong the colour is, from a faint tint on the left to the brightest version of each preset on the right", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
+      { id: "wasp-length", label: "Fade length", help: "How far along each line the colour reaches, from only the line ends on the left to most of the line on the right", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
+      { id: "wasp-text", label: "Which text", help: "All text includes headings, captions and footnotes. Display maths is never coloured.", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
       { id: "wasp-sample", label: "Sample", kind: "custom", make: sample }
     ];
   }
@@ -13851,11 +13851,11 @@ var Panel = class {
       this.save();
     };
     const rows = [
-      { id: "peeks", label: "Preview links on hover", help: "A window over a link shows where it goes: the page, a citation's works, an address. Its pin keeps it open, moved and resized as you like", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
-      { id: "backs", label: "Back and Forward after a jump", help: "A Back button in the corner once you follow a link, with the places before it; the mouse's back and forward buttons", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
-      { id: "flashes", label: "Light up where a jump lands", help: "What a link pointed at lit for a moment", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") }
+      { id: "peeks", label: "Preview links on hover", help: "Hover over a link to see where it goes: a page, a cited work or a web address. Pin the preview to keep it open, then move and resize it as you like.", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
+      { id: "backs", label: "Back and Forward after a jump", help: "After you follow a link, a Back button appears in the corner and lists the places you came from. Your mouse's back and forward buttons work too.", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
+      { id: "flashes", label: "Highlight link targets", help: "Briefly highlights the place a link takes you to", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") }
     ];
-    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "A link Ctrl+clicked (\u2318 on a Mac) or middle-clicked opens this preview in a new tab at its target", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
+    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "Ctrl+click (\u2318+click on a Mac) or middle-click a link to open its target in a new tab", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
     return rows;
   }
   /** The highlight's scroll margin as chosen, given to the viewer. */
@@ -14070,7 +14070,7 @@ var Panel = class {
     }
     const n = d.busy ? html`<span class="n busy">${d.busy}</span>` : html`<span class="n">${d.changes ? `${d.at > 0 ? `${d.at} / ` : ""}${d.changes} change${d.changes === 1 ? "" : "s"}` : "no changes"}</span>`;
     const stuck = !!d.busy || !d.changes;
-    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "The diff is shown: its style (colors, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "The current version is shown" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colors, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
+    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "Showing the diff. Click for its style (colours, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "Showing the current version" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colours, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
     el.className = "diffbar on";
     el.onclick = (e) => {
       const a = e.target.closest("button[data-a]")?.dataset.a;
@@ -14117,7 +14117,7 @@ var Panel = class {
       const line = add && /^(underline|culinechbar)$/.test(look2.markup) ? `text-decoration: underline wavy ${c}; text-underline-offset: 3px;` : "";
       return `color:${c};${strike ? `text-decoration: line-through ${c};` : ""}${line}${look2.markup === "bold" && add ? "font-weight:700;" : ""}`;
     };
-    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars2}" aria-pressed="${bars2}" disabled="${!canBars}" title="${canBars ? null : "Not with this style"}">${bars2 ? "On" : "Off"}</button></div><h4>Colors</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look2.add_color === a && look2.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look2.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look2.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars2 ? `box-shadow: inset 3px 0 0 ${look2.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>As latexdiff's --type, --subtype</small><button data-reset="1">Reset</button></div>`);
+    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars2}" aria-pressed="${bars2}" disabled="${!canBars}" title="${canBars ? null : "Not available with this style"}">${bars2 ? "On" : "Off"}</button></div><h4>Colours</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look2.add_color === a && look2.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look2.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look2.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars2 ? `box-shadow: inset 3px 0 0 ${look2.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>Same as latexdiff's --type and --subtype options</small><button data-reset="1">Reset</button></div>`);
     el.className = "menu diffset on";
     const set = (l) => {
       const next = { ...look2, ...l };
@@ -14158,7 +14158,7 @@ var Panel = class {
       this.renderStatus();
       if (this.ownBar || !this.warm) return;
       const s = Math.round((Date.now() - this.warm.since) / 1e3);
-      this.toast("warm", { title: "Preparing instant typing\u2026", detail: `${s} s${w.slow ? " \xB7 edits are slower until it is ready" : ""}`, pct: null });
+      this.toast("warm", { title: "Preparing instant typing\u2026", detail: `${s} s${w.slow ? " \xB7 Edits are slower until this finishes" : ""}`, pct: null });
     };
     tick();
     this.warmTimer = setInterval(tick, 1e3);
@@ -14193,7 +14193,7 @@ var Panel = class {
     const now = this.shownNow();
     const w = this.walk ??= { since: now, parts: [], at: now };
     if (w.ms !== void 0) return;
-    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? this.making ? "Making the format" : what : this.words.steps[0];
+    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? this.making ? "Preparing the format" : what : this.words.steps[0];
     if (step === w.now) return;
     this.walkAdd(now);
     w.now = step, w.at = now;
@@ -14236,7 +14236,7 @@ var Panel = class {
     const parts = p.parts.filter(([, ms]) => ms >= 1);
     if (!parts.length) return "";
     const beside = p.beside.filter(([, ms]) => ms >= 1).map(([n, ms]) => `${n} ${dur(ms)}`).join(", ");
-    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">Alongside: ${beside}</span>` : ""}</div>`;
+    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">At the same time: ${beside}</span>` : ""}</div>`;
   }
   /** The packages fetched since the project opened: how many, their bytes, and the time any was on its way (`since`: one is now). */
   downloads = { n: 0, bytes: 0, ms: 0 };
@@ -14246,7 +14246,7 @@ var Panel = class {
     if (!d.n && d.since === void 0) return "";
     const ms = d.ms + (d.since === void 0 ? 0 : performance.now() - d.since);
     const size2 = d.bytes ? ` \xB7 ${d.bytes < 1e6 ? `${Math.max(1, Math.round(d.bytes / 1e3))} kB` : `${(d.bytes / 1e6).toFixed(1)} MB`}` : "";
-    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size2}${d.since === void 0 ? "" : ", more on the way"}</span></div>`;
+    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size2}${d.since === void 0 ? "" : ", more downloading"}</span></div>`;
   }
   /** The first build's time and the edits' since (the watch's), for the popover's bars. */
   times = { edits: [] };
@@ -14306,7 +14306,7 @@ var Panel = class {
     const rows = [
       ["First build", t.first, "first"],
       ["This edit", t.edits[t.edits.length - 1], "edit"],
-      ...t.edits.length > 2 ? [["Edits, median", sorted[sorted.length >> 1], "median"]] : []
+      ...t.edits.length > 2 ? [["Median edit", sorted[sorted.length >> 1], "median"]] : []
     ];
     const max = Math.max(...rows.map((r) => r[1]), 1e-3);
     const x = t.first / Math.max(t.edits[t.edits.length - 1], 1e-3);
@@ -14410,7 +14410,7 @@ var Panel = class {
     if (this.ev.onReport) {
       const el = this.$("#toast");
       el.style.cursor = "pointer";
-      el.title = "Click for a debug report to send";
+      el.title = "Click to create a debug report";
       el.onclick = () => (el.onclick = null, el.style.cursor = "", el.title = "", void this.report());
     }
   }
@@ -14419,7 +14419,7 @@ var Panel = class {
     else this.error(`\u2717 mismatch vs fresh build: ${r.mismatch}`);
   }
   files(names, _skipped, took) {
-    this.msg(`${names.length} file${names.length === 1 ? "" : "s"} read ${took} \xB7 they stay in this browser`);
+    this.msg(`Read ${names.length} file${names.length === 1 ? "" : "s"} ${took}. Your files stay in this browser.`);
   }
   /**
    * The main files to pick from (Settings' Main file), and the one built.
@@ -14464,7 +14464,7 @@ var Panel = class {
     keep.className = "keep";
     keep.textContent = "Yes, build it";
     keep.onclick = () => this.mainAnswered(this.mainFiles.main);
-    el.replaceChildren(html`<span class="q">Main file</span>`, this.mainSelect(), keep, html`<span class="why">PhiTeX picked this one. Change it here, or later in ⚙ Settings.</span>`);
+    el.replaceChildren(html`<span class="q">Main file</span>`, this.mainSelect(), keep, html`<span class="why">PhiTeX chose this file. You can change it here or later in ⚙ Settings.</span>`);
   }
   mainFiles = { names: [], main: null };
   /** The document's main file as the host names it, where it has no Main file to pick (the watch): the openings that show it (a prompt's, a title bar's). */
@@ -14487,7 +14487,7 @@ var Panel = class {
       b = document.createElement("button");
       b.id = "newstips";
       b.className = "btn";
-      b.textContent = "Show the new features";
+      b.textContent = "Show me the new features";
       b.onclick = () => (box.hidden = true, this.tips("fresh"));
       box.append(b);
     }
@@ -14499,13 +14499,13 @@ var Panel = class {
   async showLog() {
     const box = this.$("#logview"), pre = this.$("#logtext");
     pre.textContent = "Reading the log\u2026";
-    box.querySelector("header").firstChild.textContent = "The last build's log";
+    box.querySelector("header").firstChild.textContent = "Build log";
     const nb = box.querySelector("#newstips");
     if (nb) nb.hidden = true;
     box.hidden = false;
     box.querySelector("[data-close]")?.focus();
     const text = await this.ev.onLog?.().catch((e) => `Couldn't read the log: ${e instanceof Error ? e.message : String(e)}`);
-    pre.textContent = text ?? "No log yet: the first build hasn't finished.";
+    pre.textContent = text ?? "No log yet. The first build hasn't finished.";
   }
   redraw() {
     this.laidScale = this.scale();
@@ -14577,7 +14577,7 @@ var Panel = class {
     const mail = this.$("#reportmail");
     mail.hidden = !REPORT_TO;
     mail.onclick = () => void copy().then(() => {
-      const body = "Please paste the debug report here (it is on your clipboard), and say what you were doing:\n\n";
+      const body = "Please paste the debug report here (it is on your clipboard) and tell us what you were doing:\n\n";
       window.open(`mailto:${REPORT_TO}?subject=${encodeURIComponent("PhiTeX Instant debug report")}&body=${encodeURIComponent(body)}`);
     });
     this.$("#reportclose").onclick = () => box.hidden = true;
@@ -14590,7 +14590,7 @@ var Panel = class {
     if (!img) {
       if (!this.last && !this.anim) {
         const empty = this.$("#empty");
-        empty.textContent = n ? "This page is empty." : "No page shipped yet.";
+        empty.textContent = n ? "This page is empty." : "No pages yet.";
         empty.hidden = false;
       }
       if (this.lastStatus) this.stale({ ...this.lastStatus, pages: n });
@@ -14684,10 +14684,10 @@ function untilWords(at, now = Date.now()) {
 }
 function stateOf(d, now = Date.now()) {
   if (!d) return null;
-  const where = d.tabs > 1 ? `open in ${d.tabs} tabs` : d.tabs === 1 ? "open in a tab" : d.live ? "no tab open: kept ready, it builds when shown again" : "stopped: opening it builds it again";
+  const where = d.tabs > 1 ? `Open in ${d.tabs} tabs` : d.tabs === 1 ? "Open in a tab" : d.live ? "Not open in any tab. It stays ready and builds again when you open it." : "Stopped. Opening it starts a new build.";
   const s = (text, tone, more = "") => ({ text, tone, title: [more, where].filter(Boolean).join(" \xB7 ") });
   if (!d.live) return s("Stopped", "none", d.message ?? "");
-  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`No viewer \xB7 stops in ${untilWords(d.stops_at, now)}`, "idle", "No tab shows it: it stops by itself, freeing its memory, unless one opens it first");
+  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`Not open \xB7 stops in ${untilWords(d.stops_at, now)}`, "idle", "It stops on its own to free memory unless you open it first");
   switch (d.build) {
     case "building":
       return s("Building\u2026", "busy");
@@ -14960,7 +14960,7 @@ var FileList = class {
   <button type="button" class="fm-ib fm-sort" title="Sort" aria-label="Sort"></button>
 </div>
 <div class="fm-note" role="status" hidden></div>
-<section class="fm-run" aria-label="Running" hidden><header><b>Running</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="Stop every document: their sessions end, their memory is freed">Stop all</button></header><div class="fm-run-list"></div></section>
+<section class="fm-run" aria-label="Running" hidden><header><b>Running</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="Stop all documents and free their memory">Stop all</button></header><div class="fm-run-list"></div></section>
 <div class="fm-head" role="presentation">
   <span class="fm-c-icon"></span>
   <button type="button" class="fm-h" data-sort="name">Name<span class="fm-dir"></span></button>
@@ -15042,7 +15042,7 @@ var FileList = class {
   }
   renderSortButton() {
     this.sortBtn.textContent = this.by === "name" ? "A\u2013Z" : "Newest";
-    this.sortBtn.title = this.by === "name" ? "Sorted by name: click to sort by modified" : "Sorted by modified, newest first: click to sort by name";
+    this.sortBtn.title = this.by === "name" ? "Sorted by name. Click to sort by date modified." : "Sorted by date modified, newest first. Click to sort by name.";
     for (const h of this.head.querySelectorAll("[data-sort]")) {
       const on = h.dataset.sort === this.by;
       h.classList.toggle("on", on);
@@ -15088,7 +15088,7 @@ var FileList = class {
   connection(on) {
     this.lost = !on;
     if (on) this.say(null);
-    else this.say(this.link.everUp ? "phitex watch has stopped. Start it again in this folder and this page joins it by itself." : "Joining phitex watch\u2026", this.link.everUp ? "bad" : "info");
+    else this.say(this.link.everUp ? "phitex watch has stopped. Start it again in this folder and this page will reconnect automatically." : "Joining phitex watch\u2026", this.link.everUp ? "bad" : "info");
     this.el.classList.toggle("lost", !on && this.link.everUp);
   }
   /** A line above the list (null: none). */
@@ -15119,7 +15119,7 @@ var FileList = class {
         const a = document.createElement("a");
         a.className = "fm-run-name";
         a.href = this.host.docHref(d.id, d.path);
-        a.title = `Open ${d.path} (${MOD}+click: in a new tab)`;
+        a.title = `Open ${d.path} (${MOD}+click to open in a new tab)`;
         a.append(fileIcon("tex", 16), Object.assign(document.createElement("span"), { textContent: d.path }));
         const state = document.createElement("span");
         state.className = `fm-badge tone-${st.tone}`;
@@ -15127,12 +15127,12 @@ var FileList = class {
         state.append(document.createElement("i"), st.text);
         const tabs = document.createElement("span");
         tabs.className = "fm-run-tabs";
-        tabs.textContent = d.tabs === 0 ? "no tab" : d.tabs === 1 ? "1 tab" : `${d.tabs} tabs`;
+        tabs.textContent = d.tabs === 0 ? "no tabs" : d.tabs === 1 ? "1 tab" : `${d.tabs} tabs`;
         const stop = document.createElement("button");
         stop.type = "button";
         stop.className = "fm-btn fm-stop";
         stop.textContent = "Stop";
-        stop.title = `Stop ${d.path}: its session ends and its memory is freed; open it again to start it`;
+        stop.title = `Stop ${d.path} and free its memory. Open it again to restart it.`;
         stop.onclick = () => (stop.disabled = true, this.link.stop(d.path));
         row.append(a, state, tabs, stop);
         return row;
@@ -15193,7 +15193,7 @@ var FileList = class {
     if (focused) this.rowEl(this.sel)?.focus({ preventScroll: true });
     const tex = f.entries.filter((e) => e.kind === "tex").length;
     const dirs = f.entries.filter((e) => e.kind === "dir").length;
-    if (!f.entries.length) this.emptyState("This folder is empty", f.dir ? "Nothing in it yet. Files you add here show up at once." : "Add a .tex file to it and it shows up here at once.");
+    if (!f.entries.length) this.emptyState("This folder is empty", f.dir ? "Files you add here will show up right away." : "Add a .tex file here and it will show up right away.");
     else if (!this.shown.length) this.emptyState(`Nothing here matches \u201C${q.trim()}\u201D`, "", true);
     else this.empty.hidden = true;
     const noTex = f.entries.length > 0 && !tex && !dirs && !q;
@@ -15203,7 +15203,7 @@ var FileList = class {
       tip ??= this.list.insertBefore(document.createElement("div"), this.list.firstChild);
       tip.className = "fm-tip";
       tip.setAttribute("role", "presentation");
-      tip.replaceChildren(html`<b>No .tex files here.</b> Only a .tex file opens; the other files are shown as they are.`);
+      tip.replaceChildren(html`<b>No .tex files here.</b> Only .tex files can be opened. Other files are listed for reference.`);
     }
     this.foot.textContent = q ? `${this.shown.length} of ${f.entries.length} shown` : counts(f.entries);
   }
@@ -15228,7 +15228,7 @@ var FileList = class {
     const at = q ? e.name.toLowerCase().indexOf(q.trim().toLowerCase()) : -1;
     name.append(at >= 0 ? marked(e.name, Array.from({ length: q.trim().length }, (_, k) => at + k)) : e.name);
     const kindWord = { dir: "Folder", tex: "Document", pdf: "PDF", image: "Picture", other: "File" }[e.kind];
-    r.title = e.kind === "other" ? `${e.name}: only .tex files open here` : e.path === this.host.current ? `${e.name}: shown in this tab` : `${e.name}: ${e.kind === "dir" ? "open the folder" : "open it"} (${MOD}+click: in a new tab)`;
+    r.title = e.kind === "other" ? `${e.name}: only .tex files can be opened here` : e.path === this.host.current ? `${e.name}: open in this tab` : `${e.name}: click to open${e.kind === "dir" ? " the folder" : ""} (${MOD}+click to open in a new tab)`;
     const sub = document.createElement("span");
     sub.className = "fm-sub";
     sub.textContent = [e.kind === "dir" ? kindWord : "", when(e.mtime), e.kind === "dir" ? "" : sizeOf(e.size)].filter(Boolean).join(" \xB7 ");
@@ -15341,7 +15341,7 @@ var QuickOpen = class {
     this.back.className = "qo-back";
     this.back.hidden = true;
     this.back.append(html`<div class="qo" role="dialog" aria-modal="true" aria-label="Open a document by its name">
-  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="Open a .tex file by name" aria-label="A document's name" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
+  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="Open a .tex file by name" aria-label="Document name" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
   <div class="qo-list" id="qo-list" role="listbox" aria-label="Documents"></div>
   <div class="qo-foot"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>${MOD}</kbd><kbd>Enter</kbd> new tab</span><span><kbd>Esc</kbd> close</span>${hint ? html`<span class="qo-hint">${hint}</span>` : ""}</div>
 </div>`);
@@ -15435,11 +15435,11 @@ var QuickOpen = class {
     this.shown = ms.map((m) => byPath.get(m.path));
     this.hitsOf = new Map(ms.map((m) => [m.path, m.hits]));
     if (!this.files.length) {
-      this.listEl.replaceChildren(html`<div class="qo-none"><b>No .tex files in this folder</b>Add one and it shows up here.</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>No .tex files in this folder</b>Add one and it will appear here.</div>`);
       return;
     }
     if (!this.shown.length) {
-      this.listEl.replaceChildren(html`<div class="qo-none"><b>No document matches “${q.trim()}”</b>Try fewer letters, or part of its folder's name.</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>No document matches “${q.trim()}”</b>Try fewer letters or part of the folder name.</div>`);
       return;
     }
     this.at = Math.min(this.at, this.shown.length - 1);
@@ -16005,7 +16005,7 @@ var PreviewSession = class {
       if (!p.done?.includes(e.id)) p.loading = [...p.loading, e.id];
     } else if (e.state === "done") {
       if (!p.done?.includes(e.id)) p.done = [...p.done ?? [], e.id], p.bytes = (p.bytes ?? 0) + (e.bytes ?? 0);
-    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "could not be fetched" }];
+    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "Download failed" }];
     this.tellPackages();
   }
   /** Core requests sent and not answered yet; of them, ones that may build. */
@@ -16214,7 +16214,7 @@ var PreviewSession = class {
   minted = false;
   /** A fresh core session from the texts with every queued edit in. */
   async reopen() {
-    if (!this.main) return this.sink.error("no main .tex file found");
+    if (!this.main) return this.sink.error("No main .tex file found");
     for (const [f, b] of this.batches) this.files[f] = b.text;
     this.batches.clear();
     const t = this.now();
@@ -16249,7 +16249,7 @@ var PreviewSession = class {
       const d = await new Promise((res) => this.streamEnd = res);
       this.sink.busy?.(false);
       this.sink.streaming?.(null);
-      if (!d.ok || !d.json) return this.sink.error(d.error ?? "the build stopped");
+      if (!d.ok || !d.json) return this.sink.error(d.error ?? "The build stopped");
       r.json = d.json;
     }
     this.opened = true;
@@ -17636,13 +17636,13 @@ function timing(s, drawn) {
   const total = since === null ? null : since + (drawn ?? 0);
   const parts = [
     [
-      drawn === void 0 ? "save to built" : "keystroke\u2192page",
+      drawn === void 0 ? "save to build" : "keystroke\u2192page",
       total === null ? null : `${total.toFixed(1)} ms = ${sum([["queued", wait], ["build", ms], ["files and viewer", after], ...drawn === void 0 ? [] : [["paint", drawn]]])}`
     ],
     ["before the build", wait >= 1 ? `${wait.toFixed(1)} ms = ${sum(waited)}` : null],
-    [s.cold ? "first build" : "build", `${dur2(ms)}${s.cold ? " (the format, the packages, the whole document)" : ""}`],
+    [s.cold ? "first build" : "build", `${dur2(ms)}${s.cold ? " (includes the format, the packages and the whole document)" : ""}`],
     ["LaTeX runs", s.passes === void 0 ? null : String(s.passes)],
-    ["steps", s.ran === void 0 ? null : `${s.ran} run, ${s.kept ?? 0} kept from the last build`],
+    ["steps", s.ran === void 0 ? null : `${s.ran} rerun, ${s.kept ?? 0} reused from the last build`],
     ["packages fetched", s.fetched ? String(s.fetched) : null],
     ["threads", s.threads === void 0 ? null : String(s.threads)]
   ];
@@ -17765,9 +17765,9 @@ async function clearCache() {
   const now = await sock.request({ op: "cache" });
   if (!now.ok) return void panel.msg(`Couldn't clear the cache: ${now.error ?? "not available"}`, true, true);
   const bytes = Number(now.json?.bytes ?? 0);
-  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats are fetched again when a build needs them.`)) return;
+  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats will be downloaded again when a build needs them.`)) return;
   const r = await sock.request({ op: "cache", clear: true });
-  panel.msg(r.ok ? `Cache cleared: ${mb(Number(r.json?.freed ?? 0))} freed` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
+  panel.msg(r.ok ? `Cache cleared. Freed ${mb(Number(r.json?.freed ?? 0))}.` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
 }
 var source = (file, line, col = 1) => void sock.request({ op: "source", file, line, col });
 var review = {
@@ -17783,14 +17783,14 @@ var review = {
   goto: (file, line) => source(file, line),
   showChanges(on, git, proposal) {
     if (!on) return panel.changes?.off();
-    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your files as they are", to: `Proposal ${proposal}` });
+    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your current files", to: `Proposal ${proposal}` });
     panel.changes?.show({ from: git ? "staged" : "baseline", to: null }, { from: git ? "What git has staged" : "The accepted text" });
   }
 };
 var blame = {
   async blame(files, o) {
     const r = await sock.request({ op: "blame", files, ...o ? { detail: o.detail, ws: o.ws, moved: o.moved, skip: o.skip } : {} });
-    return r.ok ? r.json : r.error ?? "no history here";
+    return r.ok ? r.json : r.error ?? "No history here";
   },
   glyphs: (k) => session.pageGlyphs(k),
   // (a build done: a file blamed again only once its text on disk changed, every file once HEAD moved)
@@ -17810,7 +17810,7 @@ var diffSaid = "";
 var counted;
 var ask = async (op) => {
   const r = await sock.request(op);
-  if (!r.ok) throw new Error(r.error ?? "the watch refused");
+  if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
 };
 var save = (name) => {
   const a = document.createElement("a");
@@ -17829,7 +17829,7 @@ var gotoChange = async (k) => {
   if (!c) return;
   if (typeof c.page !== "number" && diffState.built === false) {
     wanted = k;
-    return void panel.msg(`Change ${k}: the diff is being typeset, its page shown once it is`, false, true);
+    return void panel.msg(`Change ${k}: the diff is still being typeset. Its page will show once it's ready.`, false, true);
   }
   const q = words2(c.new_text || "") || words2(c.old_text || "");
   const hits = q ? await pages.find(q) : [];
@@ -18011,17 +18011,17 @@ var panel = new Panel(
     footer: false,
     words: {
       badge: "watch",
-      badgeTitle: "phitex watch: built from the files on disk, again at each save",
+      badgeTitle: "phitex watch builds the document from the files on disk each time you save",
       byline: "phitex watch",
-      about: html`<b>phitex watch</b>: the document built from the files on disk, again at each save, its pages here as
-        they are shipped. Nothing leaves this machine.
+      about: html`<b>phitex watch</b> builds the document from the files on disk each time you save and shows the pages here as
+        they are ready. Nothing leaves this machine.
         <div class="about-foot">Free software (AGPL-3.0-only), provided as is, without any warranty.</div>`,
       openFailed: "Restart phitex watch, then reload this page.",
       reading: "Reading the document from phitex watch.",
       keptIn: "this machine",
       preparing: "",
-      stopped: "The build stopped: its problems are listed above (e).",
-      notReady: "This engine does not run here yet.",
+      stopped: "The build stopped. Press e to go to the problems listed above.",
+      notReady: "",
       steps: ["Connecting to phitex watch", "Preparing the format", "Typesetting"],
       realPdf: ""
     }
@@ -18104,7 +18104,7 @@ sock.onEvent((e) => {
   if (diffWait) diffWait(diffState), diffWait = void 0;
   else counted?.(diffState.changes);
   if (diffState.built && wanted !== void 0) void gotoChange(wanted);
-  const stopped = diffState.built && diffState.errors ? `The diff's document stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
+  const stopped = diffState.built && diffState.errors ? `The diff document's build stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
   if (stopped && stopped !== diffSaid) panel.msg(stopped, true, true);
   diffSaid = stopped;
 });
@@ -18124,7 +18124,7 @@ var printPdf = async () => {
       f.contentWindow.print();
     } catch {
       window.open(url, "_blank");
-      panel.msg("The PDF opened in a new tab: print it from there", false, true);
+      panel.msg("The PDF opened in a new tab. Print it from there.", false, true);
     }
   };
   f.src = url;
@@ -18159,8 +18159,8 @@ var folderDoc;
   const m = /\/d\/([0-9a-f]{12})\/$/.exec(location.pathname);
   if (m) folderMode(m[1]);
   panel.addKeys([
-    ...m ? [["b", "the Files column: switch documents"], ["Ctrl+P", "find a document by name (print: the \u2026 menu's Print PDF)"], ["x (terminal)", "stop the highlighted document (or Stop in the folder's Running list)"]] : [["Ctrl+P", "print the PDF"]],
-    ["`", "the terminal"]
+    ...m ? [["b", "Show or hide the Files column"], ["Ctrl+P", "Find a document by name. To print, use Print PDF in the \u2026 menu."], ["x (terminal)", "Stop the highlighted document (also: Stop in the folder's Running list)"]] : [["Ctrl+P", "Print the PDF"]],
+    ["`", "Show the terminal"]
   ]);
 }
 function folderMode(id) {
@@ -18187,8 +18187,8 @@ function folderMode(id) {
   const close = document.createElement("button");
   close.type = "button";
   close.className = "fm-ib";
-  close.title = "Hide the files (b)";
-  close.setAttribute("aria-label", "Hide the files");
+  close.title = "Hide files (b)";
+  close.setAttribute("aria-label", "Hide files");
   close.append(fileIcon("close", 16));
   head.append(title, Object.assign(document.createElement("span"), { className: "fm-grow" }), close);
   col.append(head);
@@ -18219,7 +18219,7 @@ function folderMode(id) {
   button.onclick = () => show(!on);
   close.onclick = () => show(false);
   const root = col.getRootNode();
-  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host2, link, "print: the \u2026 menu");
+  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host2, link, "To print, use the \u2026 menu");
   let files;
   link.onHello = (h) => {
     if (!h.doc) return;
@@ -18246,7 +18246,7 @@ function folderMode(id) {
 }
 var started = false;
 sock.onOpen = () => {
-  panel.msg("connected to phitex watch");
+  panel.msg("Connected to phitex watch");
   panel.connection(true);
   if (started) return void session.resync();
   started = true;
@@ -18262,18 +18262,18 @@ sock.onOpen = () => {
 };
 var unreached = async () => {
   if (started) return;
-  if (!await sock.there()) return panel.error("phitex watch isn't answering here: is it still running? (trying again)");
+  if (!await sock.there()) return panel.error("phitex watch isn't responding. Is it still running? Trying again\u2026");
   if (sock.ws?.readyState === WebSocket.CONNECTING)
     return panel.error(
-      "phitex watch answers, but the browser hasn't opened the WebSocket to it yet. Firefox opens one at a time to this machine and waits longer after failures: another tab connecting to 127.0.0.1 (an old phitex viewer?) holds it back. Closing such tabs lets it through."
+      "phitex watch is running, but the browser hasn't opened a connection to it yet. Firefox opens only one connection at a time to this machine and waits longer after failures, so another tab connecting to 127.0.0.1, such as an old PhiTeX viewer, can hold it up. Close those tabs to let it through."
     );
-  panel.error("phitex watch answers, but the browser refused the WebSocket to it (trying again): a browser add-on blocking connections to 127.0.0.1? Try a private window, or allow 127.0.0.1 in the add-on.");
+  panel.error("phitex watch is running, but the browser refused to connect to it. A browser add-on may be blocking connections to 127.0.0.1. Try a private window, or allow 127.0.0.1 in the add-on. Trying again\u2026");
 };
 sock.onClose = () => {
   if (!started) return void unreached();
-  panel.msg("not connected to phitex watch (retrying)", true);
-  panel.connection(false, "phitex watch stopped, or the connection dropped. Reconnecting\u2026");
-  status = { kind: "status", text: "not connected to phitex watch" };
+  panel.msg("Not connected to phitex watch. Retrying\u2026", true);
+  panel.connection(false, "phitex watch stopped or the connection dropped. Reconnecting\u2026");
+  status = { kind: "status", text: "Not connected to phitex watch" };
   busy = "";
   showBar();
 };
@@ -18318,12 +18318,12 @@ document.head.append(Object.assign(document.createElement("style"), {
 pane.style.bottom = "24px";
 var bar = document.createElement("div");
 bar.id = "phx-bar";
-bar.title = "phitex watch's status: click (or `) for everything it printed";
+bar.title = "phitex watch status. Click (or press `) to see everything it printed.";
 bar.innerHTML = `<span class="dot"></span><span class="text">phitex watch</span><span class="new" hidden></span><span class="hint">Terminal (\`)</span>`;
 var con = document.createElement("div");
 con.id = "phx-con";
 con.hidden = true;
-con.innerHTML = `<header><b>Terminal</b><small>what phitex watch printed</small><button type="button" data-a="rebuild" title="Build again (r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
+con.innerHTML = `<header><b>Terminal</b><small>Output from phitex watch</small><button type="button" data-a="rebuild" title="Build again (or press r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
 document.body.append(con, bar);
 var log = con.querySelector(".log");
 var dot = bar.querySelector(".dot");
@@ -18377,7 +18377,7 @@ var said = (s, live) => {
     const parts = busy.split(" \xB7 ");
     if (parts.length >= 3) {
       const [phase, time] = [parts[1], parts[2]];
-      if (phase.startsWith("making")) panel.loadStep(1, `Making the format, once per PhiTeX update \xB7 ${time}`);
+      if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) \xB7 ${time}`);
       else if (phase === "format") panel.loadStep(1, `Loading the format \xB7 ${time}`);
       else panel.loadStep(2, `Preparing the live preview \xB7 ${time}`);
     }
@@ -18429,14 +18429,14 @@ var backlog = async () => {
 var follow = "cursor";
 var setPref = async (k, v) => {
   const r = await sock.request({ op: "prefs", set: { [k]: v } });
-  return r.ok ? void 0 : r.error ?? "not saved";
+  return r.ok ? void 0 : r.error ?? "Not saved";
 };
 async function watchSettings() {
   const [r, info, cache, rv] = await Promise.all([sock.request({ op: "prefs" }), sock.request({ op: "info", what: "settings" }), sock.request({ op: "cache" }), sock.request({ op: "review_state" })]);
-  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read them: ${r.error ?? "not available"}` }] }];
+  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read your settings: ${r.error ?? "not available"}` }] }];
   const p = r.json ?? {}, at = info.ok ? info.json ?? {} : {};
   const file = String(p.file ?? "phitex.toml");
-  const project = "In the project's phitex.toml (or the command line): the page never changes a project's files";
+  const project = "Set in the project's phitex.toml or on the command line. This page never changes project files.";
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
   const toggle2 = (id, label, help) => ({ id, label, help, kind: "toggle", value: !!p[id], set: (v) => setPref(id, v) });
   const cores = Number(p.cores ?? 1);
@@ -18447,7 +18447,7 @@ async function watchSettings() {
         {
           id: "follow",
           label: "Highlight follows",
-          help: "Where your editor is, on the page: as the cursor moves, what you select, or a double-click alone",
+          help: "When the page highlights your editor's position: as the cursor moves, when you select text, or only when you double-click",
           kind: "choice",
           options: [["cursor", "Cursor"], ["selection", "Selection"], ["dblclick", "Double-click"]],
           value: String(p.follow ?? "cursor"),
@@ -18459,35 +18459,35 @@ async function watchSettings() {
       title: "Project",
       rows: [
         { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
-        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml (or a `% !TEX program` line)", kind: "info", value: String(at.engine ?? "") }
+        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml or add a `% !TEX program` line", kind: "info", value: String(at.engine ?? "") }
       ]
     },
     {
       title: "Builds",
       rows: [
-        toggle2("watch-write", "Write the PDF into the folder", "After each build, the PDF with its .synctex.gz, as phitex build does. From the next phitex watch on."),
-        toggle2("watch-ask-write", "Ask at quit whether to write the PDF", "When nothing was written while watching, quitting asks whether to write the PDF here. Off: it writes nothing and asks nothing."),
-        toggle2("synctex", "SyncTeX file with a written PDF", "JOB.synctex.gz beside the PDF, for a PDF viewer's jumps to the source."),
+        toggle2("watch-write", "Write the PDF to the folder", "After each build, write the PDF and its .synctex.gz to the folder, like phitex build does. Takes effect the next time you start phitex watch."),
+        toggle2("watch-ask-write", "Ask to write the PDF when quitting", "If no PDF was written while watching, ask whether to write one when you quit. When off, nothing is written and nothing is asked."),
+        toggle2("synctex", "Write a SyncTeX file with the PDF", "Writes JOB.synctex.gz next to the PDF so PDF viewers can jump to the source."),
         {
           id: "threads",
           label: "Threads",
-          help: at.jobs ? `This watch runs with -j ${at.jobs}, over this. After a restart of phitex watch.` : "After a restart of phitex watch. The output is the same at any count.",
+          help: at.jobs ? `This watch was started with -j ${at.jobs}, which overrides this setting. Takes effect after you restart phitex watch.` : "Takes effect after you restart phitex watch. The output is the same with any number of threads.",
           kind: "select",
           options: [["0", `One per core (${cores})`], ...Array.from({ length: cores }, (_, i) => [String(i + 1), String(i + 1)])],
           value: String(p.threads ?? 0),
           set: (v) => setPref("threads", Number(v))
         },
-        { id: "w-files", label: "TeX's files", help: "From TeX Live or from Shelf: `files` in your phitex.toml or the project's, or --shelf", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" }
+        { id: "w-files", label: "TeX files", help: "Where TeX files come from: TeX Live or Shelf. Set `files` in your phitex.toml or the project's, or use --shelf.", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" }
       ]
     },
     {
       title: "Packages",
       rows: [
-        { id: "cache", label: "The cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} in ${cache.json?.dir ?? "its folder"}: packages and formats, fetched again when a build needs them` : "Its size: not available", kind: "action", button: "Clear", set: () => void clearCache() },
+        { id: "cache", label: "Cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} of packages and formats in ${cache.json?.dir ?? "the cache folder"}. They are downloaded again when a build needs them.` : "Size not available", kind: "action", button: "Clear", set: () => void clearCache() },
         {
           id: "cache-limit",
-          label: "Keep at most",
-          help: "Past it, the least recently used go first",
+          label: "Cache size limit",
+          help: "When the cache grows past this, the least recently used files are removed first",
           kind: "choice",
           options: [["500MB", "500 MB"], ["1GB", "1 GB"], ["4GB", "4 GB"], ["16GB", "16 GB"]],
           value: { 5e8: "500MB", 1e9: "1GB", 4e9: "4GB", 16e9: "16GB" }[Number(p["cache-limit"] ?? 4e9)] ?? "",
@@ -18501,32 +18501,32 @@ async function watchSettings() {
         {
           id: "experimental-review",
           label: "Review your agent's edits",
-          help: "Its edits to your files shown here change by change, to accept, reject or comment on (the Changes tab beside the pages). Off: nothing of it is shown or kept. For this watch now, and from the next on.",
+          help: "Show your agent's edits change by change so you can accept, reject or comment on them in the Changes tab next to the pages. When off, nothing is shown or kept. Applies now and to future watches.",
           kind: "toggle",
           value: !!p["experimental-review"],
           set: async (v) => {
             const r2 = await sock.request({ op: "review_changes", on: !!v });
-            if (!r2.ok) return r2.error ?? "not changed";
+            if (!r2.ok) return r2.error ?? "Not changed";
             return await setPref("experimental-review", !!v) ?? void 0;
           }
         },
         {
           id: "review-mode",
           label: "Your agent's changes",
-          help: "Edits: it edits the files, its changes show on the pages and wait for you. Proposes: they are kept apart until you accept them (the agent writes in .phitex/work/). For this watch now, and your default from the next.",
+          help: "Edits: your agent edits the files directly, and its changes show on the pages and wait for your review. Proposes: your agent writes to .phitex/work/ and its changes are kept separate until you accept them. Applies now and becomes your default for future watches.",
           kind: "choice",
           options: [["direct", "Edits"], ["propose", "Proposes"]],
           value: String(rv.json?.mode ?? p["review-mode"] ?? "direct"),
           set: async (v) => {
             const r2 = await sock.request({ op: "review_mode", mode: v });
-            if (!r2.ok) return r2.error ?? "not changed";
+            if (!r2.ok) return r2.error ?? "Not changed";
             return await setPref("review-mode", v) ?? void 0;
           }
         }
       ]
     },
-    { title: "Updates and tips", rows: [toggle2("update-check", "Say when a newer PhiTeX is out", "Asked once a day, in the terminal.")] },
-    { title: "Where", rows: [{ id: "w-file", label: "Your settings", help: "Every document and port: `phitex config` lists them all", kind: "info", value: file }] }
+    { title: "Updates and tips", rows: [toggle2("update-check", "Tell me when a new PhiTeX version is out", "Checks once a day and tells you in the terminal.")] },
+    { title: "Settings file", rows: [{ id: "w-file", label: "Your settings", help: "Used for every document and port. Run `phitex config` to list them all.", kind: "info", value: file }] }
   ];
 }
 var applyPrefs = (p) => {

@@ -240,7 +240,7 @@ test("the Running strip: what runs, its state and tabs, Stop and Stop all; a dot
   assert.match(await ix.q(`$(".fm-run-row .fm-run-name").href`), /\/d\/[0-9a-f]{12}\/\?path=talk/);
   // (the talk's tab closed: no viewer, it stops in 10 min)
   await fetch(`http://127.0.0.1:${browser.port}/json/close/${t2.id}`);
-  await ix.until(`/No viewer · stops in 10 min/.test($(".fm-run-row[data-path='talk/slides.tex'] .fm-badge")?.textContent ?? "")`, "the talk without a viewer");
+  await ix.until(`/Not open · stops in 10 min/.test($(".fm-run-row[data-path='talk/slides.tex'] .fm-badge")?.textContent ?? "")`, "the talk without a viewer");
   await ix.until(`$(".fm-run-row[data-path='talk/slides.tex'] .fm-run-tabs").textContent === "no tab"`, "no tab");
   // (the Files column: a dot a running document, in its state's colour)
   if (await t1.q(`!!$("#tip") && !$("#tip").hidden`)) await t1.click("#tip button[data-t='skip']");

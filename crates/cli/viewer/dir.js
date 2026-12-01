@@ -98,10 +98,10 @@ function untilWords(at, now = Date.now()) {
 }
 function stateOf(d, now = Date.now()) {
   if (!d) return null;
-  const where = d.tabs > 1 ? `open in ${d.tabs} tabs` : d.tabs === 1 ? "open in a tab" : d.live ? "no tab open: kept ready, it builds when shown again" : "stopped: opening it builds it again";
+  const where = d.tabs > 1 ? `Open in ${d.tabs} tabs` : d.tabs === 1 ? "Open in a tab" : d.live ? "Not open in any tab. It stays ready and builds again when you open it." : "Stopped. Opening it starts a new build.";
   const s = (text, tone, more = "") => ({ text, tone, title: [more, where].filter(Boolean).join(" \xB7 ") });
   if (!d.live) return s("Stopped", "none", d.message ?? "");
-  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`No viewer \xB7 stops in ${untilWords(d.stops_at, now)}`, "idle", "No tab shows it: it stops by itself, freeing its memory, unless one opens it first");
+  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`Not open \xB7 stops in ${untilWords(d.stops_at, now)}`, "idle", "It stops on its own to free memory unless you open it first");
   switch (d.build) {
     case "building":
       return s("Building\u2026", "busy");
@@ -374,7 +374,7 @@ var FileList = class {
   <button type="button" class="fm-ib fm-sort" title="Sort" aria-label="Sort"></button>
 </div>
 <div class="fm-note" role="status" hidden></div>
-<section class="fm-run" aria-label="Running" hidden><header><b>Running</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="Stop every document: their sessions end, their memory is freed">Stop all</button></header><div class="fm-run-list"></div></section>
+<section class="fm-run" aria-label="Running" hidden><header><b>Running</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="Stop all documents and free their memory">Stop all</button></header><div class="fm-run-list"></div></section>
 <div class="fm-head" role="presentation">
   <span class="fm-c-icon"></span>
   <button type="button" class="fm-h" data-sort="name">Name<span class="fm-dir"></span></button>
@@ -456,7 +456,7 @@ var FileList = class {
   }
   renderSortButton() {
     this.sortBtn.textContent = this.by === "name" ? "A\u2013Z" : "Newest";
-    this.sortBtn.title = this.by === "name" ? "Sorted by name: click to sort by modified" : "Sorted by modified, newest first: click to sort by name";
+    this.sortBtn.title = this.by === "name" ? "Sorted by name. Click to sort by date modified." : "Sorted by date modified, newest first. Click to sort by name.";
     for (const h of this.head.querySelectorAll("[data-sort]")) {
       const on = h.dataset.sort === this.by;
       h.classList.toggle("on", on);
@@ -502,7 +502,7 @@ var FileList = class {
   connection(on) {
     this.lost = !on;
     if (on) this.say(null);
-    else this.say(this.link.everUp ? "phitex watch has stopped. Start it again in this folder and this page joins it by itself." : "Joining phitex watch\u2026", this.link.everUp ? "bad" : "info");
+    else this.say(this.link.everUp ? "phitex watch has stopped. Start it again in this folder and this page will reconnect automatically." : "Joining phitex watch\u2026", this.link.everUp ? "bad" : "info");
     this.el.classList.toggle("lost", !on && this.link.everUp);
   }
   /** A line above the list (null: none). */
@@ -533,7 +533,7 @@ var FileList = class {
         const a = document.createElement("a");
         a.className = "fm-run-name";
         a.href = this.host.docHref(d.id, d.path);
-        a.title = `Open ${d.path} (${MOD}+click: in a new tab)`;
+        a.title = `Open ${d.path} (${MOD}+click to open in a new tab)`;
         a.append(fileIcon("tex", 16), Object.assign(document.createElement("span"), { textContent: d.path }));
         const state = document.createElement("span");
         state.className = `fm-badge tone-${st.tone}`;
@@ -541,12 +541,12 @@ var FileList = class {
         state.append(document.createElement("i"), st.text);
         const tabs = document.createElement("span");
         tabs.className = "fm-run-tabs";
-        tabs.textContent = d.tabs === 0 ? "no tab" : d.tabs === 1 ? "1 tab" : `${d.tabs} tabs`;
+        tabs.textContent = d.tabs === 0 ? "no tabs" : d.tabs === 1 ? "1 tab" : `${d.tabs} tabs`;
         const stop = document.createElement("button");
         stop.type = "button";
         stop.className = "fm-btn fm-stop";
         stop.textContent = "Stop";
-        stop.title = `Stop ${d.path}: its session ends and its memory is freed; open it again to start it`;
+        stop.title = `Stop ${d.path} and free its memory. Open it again to restart it.`;
         stop.onclick = () => (stop.disabled = true, this.link.stop(d.path));
         row.append(a, state, tabs, stop);
         return row;
@@ -607,7 +607,7 @@ var FileList = class {
     if (focused) this.rowEl(this.sel)?.focus({ preventScroll: true });
     const tex = f.entries.filter((e) => e.kind === "tex").length;
     const dirs = f.entries.filter((e) => e.kind === "dir").length;
-    if (!f.entries.length) this.emptyState("This folder is empty", f.dir ? "Nothing in it yet. Files you add here show up at once." : "Add a .tex file to it and it shows up here at once.");
+    if (!f.entries.length) this.emptyState("This folder is empty", f.dir ? "Files you add here will show up right away." : "Add a .tex file here and it will show up right away.");
     else if (!this.shown.length) this.emptyState(`Nothing here matches \u201C${q.trim()}\u201D`, "", true);
     else this.empty.hidden = true;
     const noTex = f.entries.length > 0 && !tex && !dirs && !q;
@@ -617,7 +617,7 @@ var FileList = class {
       tip ??= this.list.insertBefore(document.createElement("div"), this.list.firstChild);
       tip.className = "fm-tip";
       tip.setAttribute("role", "presentation");
-      tip.replaceChildren(html`<b>No .tex files here.</b> Only a .tex file opens; the other files are shown as they are.`);
+      tip.replaceChildren(html`<b>No .tex files here.</b> Only .tex files can be opened. Other files are listed for reference.`);
     }
     this.foot.textContent = q ? `${this.shown.length} of ${f.entries.length} shown` : counts(f.entries);
   }
@@ -642,7 +642,7 @@ var FileList = class {
     const at = q ? e.name.toLowerCase().indexOf(q.trim().toLowerCase()) : -1;
     name.append(at >= 0 ? marked(e.name, Array.from({ length: q.trim().length }, (_, k) => at + k)) : e.name);
     const kindWord = { dir: "Folder", tex: "Document", pdf: "PDF", image: "Picture", other: "File" }[e.kind];
-    r.title = e.kind === "other" ? `${e.name}: only .tex files open here` : e.path === this.host.current ? `${e.name}: shown in this tab` : `${e.name}: ${e.kind === "dir" ? "open the folder" : "open it"} (${MOD}+click: in a new tab)`;
+    r.title = e.kind === "other" ? `${e.name}: only .tex files can be opened here` : e.path === this.host.current ? `${e.name}: open in this tab` : `${e.name}: click to open${e.kind === "dir" ? " the folder" : ""} (${MOD}+click to open in a new tab)`;
     const sub = document.createElement("span");
     sub.className = "fm-sub";
     sub.textContent = [e.kind === "dir" ? kindWord : "", when(e.mtime), e.kind === "dir" ? "" : sizeOf(e.size)].filter(Boolean).join(" \xB7 ");
@@ -755,7 +755,7 @@ var QuickOpen = class {
     this.back.className = "qo-back";
     this.back.hidden = true;
     this.back.append(html`<div class="qo" role="dialog" aria-modal="true" aria-label="Open a document by its name">
-  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="Open a .tex file by name" aria-label="A document's name" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
+  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="Open a .tex file by name" aria-label="Document name" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
   <div class="qo-list" id="qo-list" role="listbox" aria-label="Documents"></div>
   <div class="qo-foot"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>${MOD}</kbd><kbd>Enter</kbd> new tab</span><span><kbd>Esc</kbd> close</span>${hint ? html`<span class="qo-hint">${hint}</span>` : ""}</div>
 </div>`);
@@ -849,11 +849,11 @@ var QuickOpen = class {
     this.shown = ms.map((m) => byPath.get(m.path));
     this.hitsOf = new Map(ms.map((m) => [m.path, m.hits]));
     if (!this.files.length) {
-      this.listEl.replaceChildren(html`<div class="qo-none"><b>No .tex files in this folder</b>Add one and it shows up here.</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>No .tex files in this folder</b>Add one and it will appear here.</div>`);
       return;
     }
     if (!this.shown.length) {
-      this.listEl.replaceChildren(html`<div class="qo-none"><b>No document matches “${q.trim()}”</b>Try fewer letters, or part of its folder's name.</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>No document matches “${q.trim()}”</b>Try fewer letters or part of the folder name.</div>`);
       return;
     }
     this.at = Math.min(this.at, this.shown.length - 1);
