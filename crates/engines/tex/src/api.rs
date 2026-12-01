@@ -527,6 +527,9 @@ struct Absorb<'a> {
     /// A format's text's chunks as the environment has them
     /// ([`Graph::ini`]), cut again with each text applied.
     ini: &'a mut crate::chunks::Chunks,
+    /// The build's progress: told each text taken
+    /// ([`crate::Progress::set_document`]).
+    progress: Arc<crate::exec::Progress>,
 }
 
 impl phitex_defuse::EditSource for Absorb<'_> {
@@ -540,6 +543,8 @@ impl phitex_defuse::EditSource for Absorb<'_> {
     fn absorb(&mut self, eng: &Engine) -> Option<u64> {
         let (raw, hint, version) = self.edits.take()?;
         crate::timeline::lap("engine: the edit taken");
+        // (the pages it streams matched against it when asked)
+        self.progress.document_text(raw.clone());
         // (the units hold the last text as a file, [`as_file`]: a range of
         // the last text is one of theirs only where that text ended its
         // lines already; a text cut off mid-line, as a file read while
@@ -3347,6 +3352,21 @@ pub(crate) fn rest_lines(rest: &RestLines, text: &str, pieces: &[(ValueId, usize
 /// The build's cut document files, by name ([`DocFile`]).
 pub(crate) type DocFiles = Arc<std::sync::Mutex<FxHashMap<String, Arc<std::sync::Mutex<DocFile>>>>>;
 
+/// Each document file cut so far ([`DocFile`]): its path and its text,
+/// each file's lock held only while its text is copied (a page streamed
+/// is matched against them, [`crate::origins::StreamedOrigins`], while
+/// the evaluation cuts more).
+pub(crate) fn doc_file_texts(docs: &DocFiles) -> Vec<(String, Arc<str>)> {
+    let files: Vec<Arc<std::sync::Mutex<DocFile>>> = docs.locked().values().cloned().collect();
+    files
+        .iter()
+        .map(|d| {
+            let d = d.locked();
+            (d.path.clone(), Arc::from(d.text.as_str()))
+        })
+        .collect()
+}
+
 /// The provider's answers for cut files in an evaluation, by name: each
 /// file cut once.
 type DocCuts = std::sync::Mutex<FxHashMap<String, Arc<OnceLock<Option<ValueId>>>>>;
@@ -3582,11 +3602,13 @@ impl Graph {
         let stream_on: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let stream_objs: Arc<std::sync::Mutex<crate::pdfout::StreamObjs>> = Arc::default();
         let watch: Arc<std::sync::RwLock<Option<crate::exec::Watch>>> = Arc::default();
+        let docs: DocFiles = Arc::default();
         let pdfpage = eng.register(Arc::new(crate::pdfout::PdfPage {
             origins: origins_on.clone(),
             stream: stream_on.clone(),
             watch: watch.clone(),
             objs: stream_objs.clone(),
+            docs: docs.clone(),
         }));
         let xe: Arc<std::sync::OnceLock<crate::xetex::XeTeX>> = Arc::default();
         let xdvpage = eng.register(Arc::new(crate::xdvpdf::XdvPage {
@@ -3594,6 +3616,8 @@ impl Graph {
             watch: watch.clone(),
             xe: xe.clone(),
             start: Arc::default(),
+            origins: origins_on.clone(),
+            docs: docs.clone(),
         }));
         let readback = eng.register(Arc::new(crate::ops::ReadBack(shared.clone())));
         let pic = eng.register(Arc::new(crate::pic::Pic(shared.clone())));
@@ -3640,7 +3664,7 @@ impl Graph {
             pkg_log: Arc::new(Mutex::new(Vec::new())),
             rec_ran: Arc::default(),
             pkg_loads: Arc::new(std::sync::RwLock::new(None)),
-            docs: Arc::default(),
+            docs,
             rest_lines: Arc::default(),
             syms: Arc::default(),
             out_ok: Arc::new(Mutex::new(None)),
@@ -7648,6 +7672,7 @@ impl Build {
             applied: 0,
             dlines: &mut self.dlines,
             ini: &mut self.ini,
+            progress: self.g.watch.progress.clone(),
         };
         let t_before = t_all.elapsed();
         crate::timeline::lap("engine: the edit's inputs");

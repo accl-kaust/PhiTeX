@@ -1735,6 +1735,12 @@ pub(crate) struct XdvPage {
     /// from a session one of them had just replaced, with none of the
     /// glyphs its pages so far used).
     pub(crate) start: Arc<AloneStart>,
+    /// Origins are made (`Ops::origins`): a page streamed keeps its
+    /// glyphs, its origins made when asked
+    /// (`crate::origins::StreamedOrigins`), matched against the document
+    /// files cut (`Ops::docs`).
+    pub(crate) origins: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) docs: crate::api::DocFiles,
 }
 
 /// The session a XeTeX page's file of its own begins from
@@ -1989,9 +1995,18 @@ impl phitex_defuse::Operation for XdvPage {
             .collect();
         let mut dw = DviWriter::new_xdv_ops(mag, &comment);
         dw.set_font_numbers(Arc::new(nums));
-        let Some(ops) = walk(&mut dw, &w, &defs, None) else {
+        // (origins on: its glyphs kept as the walk shows them, by its
+        // identity, as the end node's walk keeps them)
+        let origins = self
+            .origins
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .then(|| v.instance());
+        let Some(ops) = walk(&mut dw, &w, &defs, origins) else {
             return Ok(ValueId::UNIT);
         };
+        let origins = origins.and_then(|inst| {
+            crate::origins::StreamedOrigins::of(inst, w.id, &self.docs, progress.document())
+        });
         let id = (node.cast_unsigned(), u32::try_from(i).unwrap_or(u32::MAX));
         progress.page_colors(id, xdv_color_ops(&ops), v);
         progress.page_doc_specials(
@@ -2014,7 +2029,7 @@ impl phitex_defuse::Operation for XdvPage {
         );
         cx.told_outside();
         let writer = (cx.node().raw(), id);
-        progress.stream_page_beside(k, hash, writer, Box::new(move |start, last| {
+        progress.stream_page_beside(k, hash, writer, origins, Box::new(move |start, last| {
             let progress = prog;
             let t0 = std::time::Instant::now();
             // (the document's named objects the pages before it made, made

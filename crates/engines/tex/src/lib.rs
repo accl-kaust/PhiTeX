@@ -119,7 +119,7 @@ pub fn internal_names_from(from: u32) -> Vec<String> {
 pub fn intern_name(name: &str) {
     let _ = val::Tok::cs(name);
 }
-pub use origins::{OriginsCapture, OriginsSnapshot, PageOrigins};
+pub use origins::{OriginsCapture, OriginsSnapshot, PageOrigins, StreamedOrigins};
 pub use phitex_otf::index::FontIndex;
 pub use phitex_otf::{FontSource, KpseFormat};
 pub use shell::{ShellHook, ShellRan, TEXLIVE_COMMANDS, texlive_commands};

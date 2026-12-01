@@ -3062,6 +3062,10 @@ pub(crate) struct PdfPage {
     pub(crate) watch: Arc<std::sync::RwLock<Option<crate::exec::Watch>>>,
     /// The read-time commands kept for the pages streamed (`Ops::stream_objs`).
     pub(crate) objs: Arc<Mutex<StreamObjs>>,
+    /// The document files cut (`Ops::docs`): a page streamed is matched
+    /// against them when its origins are asked
+    /// (`crate::origins::StreamedOrigins`).
+    pub(crate) docs: crate::api::DocFiles,
 }
 
 /// The keys of the pages a run shipped ([`PagePiece`]s, in its shipouts'
@@ -3175,7 +3179,17 @@ impl phitex_defuse::Operation for PdfPage {
                     let shown = v.int(shown_id(v, kx, Some(&h)).cast_signed());
                     let hash = phitex_defuse::hash_words(0x7061_6765, &[v.digest(shown)]);
                     cx.told_outside();
-                    p.stream_page(k, hash, (cx.node().raw(), id), |start, last| {
+                    // (its glyphs, kept as its writer showed them: its
+                    // origins made only when asked, while the build goes on)
+                    let origins = glyphs.and_then(|g| {
+                        crate::origins::StreamedOrigins::of(
+                            v.instance(),
+                            g,
+                            &self.docs,
+                            p.document(),
+                        )
+                    });
+                    p.stream_page(k, hash, (cx.node().raw(), id), origins, |start, last| {
                         let t0 = std::time::Instant::now();
                         let none = crate::exec::ColorStart::new();
                         let (pdf, exact, file) = match page_alone(

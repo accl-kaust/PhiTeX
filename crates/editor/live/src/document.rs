@@ -178,15 +178,7 @@ impl Document {
             session
                 .status()
                 .meter()
-                .on_streamed(Box::new(move |p, pages| {
-                    if let Ok(k) = usize::try_from(p.page.saturating_sub(1)) {
-                        if p.gone {
-                            v.withdraw_page(k);
-                        } else {
-                            v.stream_page(k, p.hash, p.pdf.clone(), pages, p.exact);
-                        }
-                    }
-                }));
+                .on_streamed(Box::new(move |p, pages| v.streamed(p, pages)));
             let l = lsp.clone();
             session
                 .status()
@@ -3395,6 +3387,252 @@ mod tests {
             glyphs("abcxyzqw").is_subset(&has),
             "an edit's page embeds every glyph streamed: {has:?}"
         );
+    }
+
+    /// The `origins` op's codes of one array (`file`, `start`, ...):
+    /// base64 of little-endian words.
+    fn words_of(v: &Value, key: &str) -> Vec<u32> {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let s = v[key].as_str().unwrap_or("");
+        let mut bits = 0u32;
+        let mut n = 0;
+        let mut bytes = Vec::new();
+        for c in s.bytes().filter(|&c| c != b'=') {
+            let d = u32::try_from(A.iter().position(|&a| a == c).unwrap()).unwrap();
+            bits = bits << 6 | d;
+            n += 6;
+            if n >= 8 {
+                n -= 8;
+                bytes.push(u8::try_from(bits >> n & 0xff).unwrap());
+            }
+        }
+        bytes
+            .chunks(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()
+    }
+
+    /// The pages a clean build streams answer the viewer's sync while it
+    /// runs: each page's glyph origins (`origins`) as it is told, and the
+    /// pages a paragraph of the source was placed on (`page_of`), with no
+    /// wait for the build's end (they waited for it: a long first build's
+    /// pages, shown, had no double-click to the source, no cursor marks).
+    /// Each page's origins as the build's own answer them once it is in;
+    /// a place on a page not streamed yet "pending", not "nowhere". At one
+    /// thread and four.
+    #[test]
+    fn streamed_pages_answer_their_origins_while_the_build_runs() {
+        let mut doc = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\vsize=100pt \\hsize=200pt \\pdfpagewidth=220pt \\pdfpageheight=120pt \\baselineskip=12pt \\tolerance=10000 \\parfillskip=0pt plus 1fil \\output={\\shipout\\box255} \\pdfmapline{cmr10 CMR10 <cmr10.pfb}\\font\\r=cmr10 \\r\n\n".to_owned();
+        let names = [
+            "apple", "birch", "cedar", "daisy", "ember", "fjord", "grove", "heron", "iris",
+            "juniper", "kelp", "lotus", "maple", "nectar", "orchid", "pine", "quill", "reed",
+        ];
+        for (i, n) in names.iter().enumerate() {
+            for j in 0..12 {
+                doc.push_str(&format!(
+                    "{n} wanders {} by the {n}stone ",
+                    names[(i + j) % names.len()]
+                ));
+            }
+            doc.push_str("\n\n");
+        }
+        let last_at = doc.len() - 40;
+        doc.push_str("\\end\n");
+        let host: Arc<dyn Host> = Arc::new(Files(HashMap::from([
+            (
+                "cmr10.tfm".to_owned(),
+                include_bytes!("../../../fonts/tfm/tests/fixtures/cmr10.tfm").to_vec(),
+            ),
+            (
+                "cmr10.pfb".to_owned(),
+                include_bytes!("../../../output/pdf/tests/fixtures/cmr10.pfb").to_vec(),
+            ),
+        ])));
+        for threads in [1, 4] {
+            let session = Session::new(
+                Job {
+                    engine: crate::tex::engine("pdftex").unwrap(),
+                    threads: Some(threads),
+                    origins: true,
+                    ..job()
+                },
+                Arc::from(doc.as_str()),
+                host.clone(),
+                None,
+                Arc::new(Memory::default()),
+                Arc::new(Status::default()),
+            );
+            // (each page's answers as it is told, while the build runs)
+            let told: Arc<Mutex<HashMap<u64, (Value, Value)>>> = Arc::default();
+            let viewer: Arc<std::sync::OnceLock<Arc<Viewer>>> = Arc::default();
+            let (t, vw) = (told.clone(), viewer.clone());
+            let building = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let b = building.clone();
+            let mut d = Document::new_with_emit(session, "doc.tex", move |e| {
+                if e["event"] == "building" {
+                    b.store(e["on"] == true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if e["event"] == "page"
+                    && let (Some(v), Some(k)) = (vw.get(), e["k"].as_u64())
+                {
+                    assert!(
+                        b.load(std::sync::atomic::Ordering::SeqCst),
+                        "told while it builds"
+                    );
+                    let o = v.answer(&json!({"id": 1, "op": "origins", "page": k}));
+                    let o: Value = serde_json::from_str(&o).unwrap();
+                    // (a word of its own: its pages; and the last
+                    // paragraph's, on the last page)
+                    let at = words_of(&o["json"], "start")
+                        .into_iter()
+                        .zip(words_of(&o["json"], "file"))
+                        .find(|&(_, f)| f != u32::MAX)
+                        .map_or(0, |x| x.0);
+                    let page_of = |at: usize| -> Value {
+                        let p = v.answer(
+                            &json!({"id": 2, "op": "page_of", "file": "doc.tex", "at": at}),
+                        );
+                        serde_json::from_str::<Value>(&p).unwrap()["json"].clone()
+                    };
+                    let own = page_of(at as usize);
+                    let last = page_of(last_at);
+                    lock(&t).insert(
+                        k,
+                        (
+                            o["json"].clone(),
+                            json!({"own": own, "at": at, "last": last}),
+                        ),
+                    );
+                }
+            });
+            let _ = viewer.set(d.viewer().clone());
+            step(&mut d);
+            let told = lock(&told).clone();
+            let v = d.viewer().clone();
+            let pages: Value =
+                serde_json::from_str(&v.answer(&json!({"id": 4, "op": "pages"}))).unwrap();
+            let n = pages["json"]["pages"].as_array().map_or(0, Vec::len);
+            assert!(n >= 6, "{threads} threads: a document of pages ({n})");
+            assert_eq!(told.len(), n, "{threads} threads: every page streamed");
+            // (the build's own answers, once it is in: asked, made by the
+            // owner, asked again)
+            let mut agree = (0usize, 0usize);
+            let mut finals: HashMap<usize, Value> = HashMap::new();
+            for (&k, (o, _)) in &told {
+                assert!(
+                    o["pending"].is_null(),
+                    "{threads} threads: page {k} answered while streaming: {o}"
+                );
+                let req = json!({"id": 3, "op": "origins", "page": k});
+                let mut fin: Value = serde_json::from_str(&v.answer(&req)).unwrap();
+                for _ in 0..3 {
+                    if fin["json"]["pending"] != true {
+                        break;
+                    }
+                    step(&mut d);
+                    fin = serde_json::from_str(&v.answer(&req)).unwrap();
+                }
+                let fin = &fin["json"];
+                finals.insert(usize::try_from(k).unwrap(), fin.clone());
+                assert_eq!(o["n"], fin["n"], "{threads} threads: page {k}'s codes");
+                let name = |a: &Value, i: u32| a["files"][i as usize].as_str().map(str::to_owned);
+                let (fs, ss, es) = (
+                    words_of(o, "file"),
+                    words_of(o, "start"),
+                    words_of(o, "end"),
+                );
+                let (ff, sf, ef) = (
+                    words_of(fin, "file"),
+                    words_of(fin, "start"),
+                    words_of(fin, "end"),
+                );
+                assert!(
+                    fs.iter().any(|&f| name(o, f).as_deref() == Some("doc.tex")),
+                    "{threads} threads: page {k} has the document's glyphs"
+                );
+                for i in 0..fs.len().min(ff.len()) {
+                    if ff[i] == u32::MAX {
+                        continue;
+                    }
+                    agree.1 += 1;
+                    if name(o, fs[i]) == name(fin, ff[i]) && ss[i] == sf[i] && es[i] == ef[i] {
+                        agree.0 += 1;
+                    }
+                }
+            }
+            assert!(
+                agree.0 * 100 >= agree.1 * 98,
+                "{threads} threads: the streamed pages' origins are the build's: {} of {} glyphs",
+                agree.0,
+                agree.1
+            );
+            // (`page_of` while streaming: a place on a page streamed
+            // answered with that page, as the build's answer has it; the
+            // last paragraph's "pending" until its page is streamed)
+            // (the pages the build's own origins show a glyph of the
+            // paragraph holding `at` on)
+            let placed = |at: usize| -> Vec<usize> {
+                let a = doc[..at].rfind("\n\n").map_or(0, |x| x + 2);
+                let b = doc[at..].find("\n\n").map_or(doc.len(), |x| at + x);
+                let mut ks: Vec<usize> = finals
+                    .iter()
+                    .filter(|(_, f)| {
+                        let (ff, sf) = (words_of(f, "file"), words_of(f, "start"));
+                        ff.iter().zip(&sf).any(|(&x, &st)| {
+                            x != u32::MAX
+                                && f["files"][x as usize] == "doc.tex"
+                                && (a..b).contains(&(st as usize))
+                        })
+                    })
+                    .map(|(&k, _)| k)
+                    .collect();
+                ks.sort_unstable();
+                ks
+            };
+            let last_pages = placed(last_at);
+            assert!(
+                !last_pages.is_empty(),
+                "{threads} threads: the last paragraph placed"
+            );
+            for (&k, (_, p)) in &told {
+                let k = usize::try_from(k).unwrap();
+                let own = p["own"]["pages"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{threads} threads: page {k}'s own word: {p}"));
+                let own: Vec<usize> = own
+                    .iter()
+                    .map(|x| usize::try_from(x.as_u64().unwrap()).unwrap())
+                    .collect();
+                assert!(
+                    own.contains(&k),
+                    "{threads} threads: page {k}'s own word placed on it: {own:?}"
+                );
+                let at = usize::try_from(p["at"].as_u64().unwrap()).unwrap();
+                let want = placed(at);
+                assert!(
+                    own.iter().all(|x| want.contains(x)),
+                    "{threads} threads: page {k}'s word at {at}: {own:?}, the build's {want:?}"
+                );
+                match p["last"]["pages"].as_array() {
+                    Some(ks) => {
+                        assert!(
+                            ks.iter().all(|x| last_pages
+                                .contains(&usize::try_from(x.as_u64().unwrap()).unwrap())),
+                            "{threads} threads: the last paragraph: {ks:?}, the build's {last_pages:?}"
+                        );
+                    }
+                    None => assert_eq!(
+                        p["last"]["pending"], true,
+                        "{threads} threads: page {k}: {p}"
+                    ),
+                }
+            }
+            let first = told[&0].1["last"].clone();
+            assert_eq!(
+                first["pending"], true,
+                "{threads} threads: the last paragraph while only the first page is streamed: {first}"
+            );
+        }
     }
 
     /// An edit of one paragraph runs again the writer of the page it is on

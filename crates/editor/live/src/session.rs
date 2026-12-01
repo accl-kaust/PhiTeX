@@ -1972,6 +1972,7 @@ impl Session {
         // them, `Meter::on_streamed`: every one of them, and then
         // each edit's, the pages it changed)
         progress.set_streaming(self.status.meter().streams());
+        progress.set_document(&self.printed_name(), text.clone());
         {
             let (status, name) = (self.status.clone(), self.job.engine.name);
             let making = std::sync::atomic::AtomicBool::new(false);
@@ -2235,6 +2236,7 @@ impl Session {
         // (the files staged and the text sent, for the graph check's twin)
         let mut staged: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         let hint = ends.as_ref().map(|(old, (p, s))| (old.clone(), *p, *s));
+        let doc_name = self.printed_name();
         let ran = crate::panics::catch(|| -> Result<(), String> {
             if let Some(b) = &mut self.build {
                 let progress = b.progress();
@@ -2243,6 +2245,9 @@ impl Session {
                 // viewer shows them, as the clean build's: those it
                 // changed, `phitex_tex::Progress::stream_page`)
                 progress.set_streaming(self.status.meter().streams() && !self.unstreamed);
+                // (the text its pages streamed are matched against when
+                // their origins are asked, `phitex_tex::StreamedOrigins`)
+                progress.set_document(&doc_name, text.clone());
                 self.status.set_live(Some(live(progress)));
                 self.status.set("typesetting");
                 // (evaluated with the text, one evaluation: its stats

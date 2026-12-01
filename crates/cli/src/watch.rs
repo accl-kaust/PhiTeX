@@ -2260,14 +2260,10 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     if let Some(v) = view.as_ref().map(View::viewer) {
         let ui = ui.clone();
         status.meter().on_streamed(Box::new(move |p, pages| {
-            if let Ok(k) = usize::try_from(p.page.saturating_sub(1)) {
-                if p.gone {
-                    v.withdraw_page(k);
-                    return;
-                }
-                v.stream_page(k, p.hash, p.pdf.clone(), pages, p.exact);
+            v.streamed(p, pages);
+            if !p.gone {
+                ui.streamed(p.page, p.hash);
             }
-            ui.streamed(p.page, p.hash);
         }));
     }
     // (the diff's session's own status (Compare, made when first asked):
@@ -4397,6 +4393,20 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                                     edits
                                         .buffers
                                         .insert(file.clone(), splice_utf16(&cur, start, end, text));
+                                }
+                                // (the editor's cursor: shown at once, the
+                                // pages streamed so far following it)
+                                Ask::Cursor {
+                                    file,
+                                    at,
+                                    word,
+                                    line,
+                                    select,
+                                } => {
+                                    if let Some(v) = view.as_deref() {
+                                        v.cursor(&file, at, word, line, select);
+                                    }
+                                    continue;
                                 }
                                 other => {
                                     // (a read: to its thread, which answers

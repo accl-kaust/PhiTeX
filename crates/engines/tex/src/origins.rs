@@ -3801,6 +3801,167 @@ fn snapshot_until(
     })
 }
 
+// ---- a page streamed while its build runs ----
+
+/// A page streamed while its build runs (`crate::StreamedPage::origins`):
+/// its glyphs as its writer showed them, kept when it was told, and the
+/// texts they are matched against when asked, on any thread while the
+/// build goes on: the document's text the build was given and the
+/// document files it cut so far (`crate::api::DocFile`). Those are the
+/// text nodes' texts, each cut here at its blank lines, as the nodes are
+/// placed in nothing the evaluation holds: no lock it takes, nothing of
+/// the Build read. The answer is of the page as it was streamed; the
+/// build's own page (another identity) is answered by the Build's
+/// origins once it is in.
+#[derive(Clone)]
+pub struct StreamedOrigins {
+    id: u64,
+    glyphs: Arc<PageGlyphs>,
+    docs: crate::api::DocFiles,
+    /// The document's name (as origins name it) and the text its build
+    /// was given ([`crate::Progress::set_document`]).
+    doc: Option<(String, Arc<str>)>,
+    /// The streamed pages' memos (the index of the texts, the pages'
+    /// matches), shared by every page streamed by the Build's writers.
+    st: Arc<State>,
+}
+
+impl std::fmt::Debug for StreamedOrigins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StreamedOrigins({:x})", self.id)
+    }
+}
+
+/// The memos of the pages streamed ([`StreamedOrigins`]), apart from the
+/// Build's: their texts are not its nodes'.
+pub(crate) fn streamed_state() -> &'static Arc<State> {
+    static S: OnceLock<Arc<State>> = OnceLock::new();
+    S.get_or_init(Arc::default)
+}
+
+impl StreamedOrigins {
+    /// Page `id` (its identity in the link, `crate::pdfout::shown_id`)
+    /// of the values' instance `inst`, as its writer kept its glyphs
+    /// ([`keep`]); none kept, none.
+    pub(crate) fn of(
+        inst: u64,
+        id: u64,
+        docs: &crate::api::DocFiles,
+        doc: Option<(String, Arc<str>)>,
+    ) -> Option<StreamedOrigins> {
+        Some(StreamedOrigins {
+            id,
+            glyphs: kept(inst, id)?,
+            docs: docs.clone(),
+            doc,
+            st: streamed_state().clone(),
+        })
+    }
+
+    /// The texts matched against: the document's, then each document
+    /// file cut so far, by name (as origins name them).
+    fn texts(&self) -> Vec<(String, Arc<str>)> {
+        let mut out: Vec<(String, Arc<str>)> = Vec::new();
+        if let Some((n, t)) = &self.doc {
+            out.push((n.trim_start_matches("./").to_owned(), t.clone()));
+        }
+        let mut files = crate::api::doc_file_texts(&self.docs);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        for (n, t) in files {
+            let n = n.trim_start_matches("./").to_owned();
+            if !out.iter().any(|(m, _)| *m == n) {
+                out.push((n, t));
+            }
+        }
+        out
+    }
+
+    /// The page's glyph origins ([`crate::Build::page_origins`]'s, of
+    /// the page as it was streamed) and the files they name, `pdf` the
+    /// page's own file (a form's codes the writer did not tell are
+    /// counted in it). None: no text to match against.
+    #[must_use]
+    pub fn page(&self, pdf: &[u8]) -> (Vec<String>, Option<Arc<PageOrigins>>) {
+        let texts = self.texts();
+        let Some((doc_name, _)) = texts.first() else {
+            return (Vec::new(), None);
+        };
+        let doc_name = doc_name.clone();
+        let mut spans: Vec<SpanRow> = Vec::new();
+        let mut key = 0x7374_726d_u64;
+        for (f, (name, text)) in texts.iter().enumerate() {
+            key = hash_words(key, &[hash_bytes(f as u64, text.as_bytes())]);
+            for (s, e) in paragraphs(text) {
+                let raw = hash_words(0x7374_726d, &[f as u64, s as u64]);
+                spans.push((raw, Some((name.clone(), text.clone())), s, e, f, raw));
+            }
+        }
+        let gs = [Some(self.glyphs.clone())];
+        let inp = Input {
+            inst: 0,
+            shown: vec![self.id],
+            spans: Arc::from(spans),
+            doc_name,
+            doc_text: "",
+            doc_raw: None,
+            glyphs: Some(&gs),
+            key: key.max(1),
+        };
+        let cx = self.st.ctx(inp);
+        let pdf: Arc<Vec<u8>> = Arc::new(pdf.to_vec());
+        let page = answer(&self.st, &cx, 0, &|| pdf.clone());
+        (self.st.files.locked().clone(), page)
+    }
+
+    /// The bytes of the text node of `file` that holds byte `at` (a
+    /// paragraph, as [`StreamedOrigins::page`] cuts the texts): a page
+    /// showing a glyph from them is one `at`'s lines were placed on.
+    /// None: no such file, or `at` past its end.
+    #[must_use]
+    pub fn node_of(&self, file: &str, at: usize) -> Option<(u32, u32)> {
+        let file = file.trim_start_matches("./");
+        let (_, t) = self
+            .texts()
+            .into_iter()
+            .find(|(n, _)| n == file || format!("{n}.tex") == file)?;
+        let b = Bytes::of(&t);
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        paragraphs(&t)
+            .into_iter()
+            .map(|(s, e)| {
+                (
+                    b.at(u32::try_from(s).unwrap_or(u32::MAX)),
+                    b.at(u32::try_from(e).unwrap_or(u32::MAX)),
+                )
+            })
+            .find(|&(s, e)| s <= at && at < e)
+    }
+}
+
+/// The paragraphs of `t` (its runs of lines not blank), as byte ranges
+/// with their line ends.
+fn paragraphs(t: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut at = 0;
+    for line in t.split_inclusive('\n') {
+        let blank = line.trim().is_empty();
+        match (blank, start) {
+            (false, None) => start = Some(at),
+            (true, Some(s)) => {
+                out.push((s, at));
+                start = None;
+            }
+            _ => {}
+        }
+        at += line.len();
+    }
+    if let Some(s) = start {
+        out.push((s, at));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
