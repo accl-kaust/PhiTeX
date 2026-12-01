@@ -82,9 +82,9 @@ and why; the engine is picked from the document (xelatex for fontspec), LuaLaTeX
 fn short_after_help() -> String {
     let l = STYLES.get_literal();
     format!(
-        "Settings: the project's phitex.toml and yours in ~/.config/phitex/phitex.toml (or PHITEX_CONFIG).
-  Change one with {l}phitex config KEY VALUE{l:#} (e.g. update-check on). {l}phitex config --init{l:#} writes a file with every setting.
-Engine: chosen from the document (xelatex for fontspec), or set with {l}--engine NAME{l:#}. LuaLaTeX is not supported yet.
+        "Settings: the project's phitex.toml and yours in ~/.config/phitex/phitex.toml (PHITEX_CONFIG).
+  Change one with {l}phitex config KEY VALUE{l:#}; {l}phitex config --init{l:#} writes every setting.
+Engine: chosen from the document, or set with {l}--engine NAME{l:#}. LuaLaTeX is not supported yet.
 All options: {l}phitex --help-all{l:#} · https://phitex.org
 
 {AGENTS}"
@@ -232,7 +232,7 @@ enum Sub {
         #[command(flatten)]
         watch: WatchArgs,
     },
-    /// Incremental rebuilds for you and your agent, with problems at file:line and figures as PNGs
+    /// Incremental rebuilds for you and your agent: problems, pages and figures
     ///
     /// Each verb finds the watch running in this folder
     /// (docs/spec-editor-protocol.md §9): `phitex session start` runs one
@@ -311,7 +311,7 @@ enum Sub {
     /// Checks the signature. Works for installs made with
     /// phitex.org/install.sh (install.ps1 on Windows).
     Upgrade,
-    /// Show or change your settings: phitex config [KEY [VALUE]], e.g. phitex config update-check on
+    /// Show or change your settings, e.g. phitex config update-check on
     ///
     /// Saved to ~/.config/phitex/phitex.toml. Other lines in the file are kept.
     Config {
@@ -334,8 +334,7 @@ enum Sub {
         )]
         init: Option<String>,
     },
-    /// Remove a build's files (--all: the whole cache; with no file,
-    /// show the cache's status)
+    /// Remove a build's files, or the whole cache with --all
     Clean {
         /// Remove the whole cache for every document (no file allowed)
         #[arg(long, conflicts_with = "file")]
@@ -362,7 +361,7 @@ enum Sub {
 /// questions are asked.
 #[derive(Args, Debug, Default)]
 struct Global {
-    /// Show more detail: each pass, each warning, the cache (-vv adds the engine's counters)
+    /// Show more detail (-vv: the engine's counters too)
     #[arg(
         short,
         long,
@@ -376,7 +375,7 @@ struct Global {
     /// Print only problems and the result
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     quiet: bool,
-    /// Answer yes to every question (upgrade, writing the PDF when watch quits)
+    /// Answer yes to every question
     #[arg(short = 'y', long = "no-confirm", visible_alias = "yes", global = true)]
     no_confirm: bool,
     /// Print the build's events on standard output as one JSON object per

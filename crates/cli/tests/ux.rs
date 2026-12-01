@@ -799,7 +799,7 @@ fn exit_statuses_completions_help() {
     assert_eq!(code(&["--compat=pdflatex", "-frob", "x.tex"]), Some(1));
     let help = text(&run(&dir, &["--help-all"]).stdout);
     assert!(
-        help.contains("2 PhiTeX could not start") && help.contains("3 PhiTeX failed"),
+        help.contains("2 if PhiTeX could not start") && help.contains("3 if PhiTeX itself failed"),
         "{help}"
     );
     for shell in ["bash", "zsh", "fish", "elvish", "powershell"] {
