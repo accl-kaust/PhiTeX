@@ -248,9 +248,11 @@ test("Changes, Diff: the tip once; a hover does nothing; a click opens it, start
   await t.until(`$(".chg-pop").hidden && $("#b-changes").getAttribute("aria-expanded") === "false"`, "Esc closes it", 5000);
   assert.deepEqual(await t.q(`[$("#b-changes").getAttribute("aria-pressed"), $("#b-changes").classList.contains("chg-comparing"), !!$("#chg-n").textContent, /^Comparing /.test($("#b-changes").title)]`), ["true", true, true, true], "closed with a diff shown: the button pressed, its count, its title says so");
   assert.ok(!(await t.q(`globalThis.__ops.slice(${ops}).includes("diff_show")`)), "closed: the diff's pages stay (no diff_show current)");
+  assert.deepEqual(await t.q(`[!$(".chg-chip").hidden, $(".chg-chip").previousElementSibling?.id, $(".chg-chip-open").textContent.startsWith("Comparing "), $(".chg-chip-x").textContent]`), [true, "b-changes", true, "✕ Stop"], "closed with a diff shown: the chip beside ± Changes, Comparing and ✕ Stop");
   await shot("closed-comparing-light");
   await click("#b-changes");
   assert.ok(await t.q(`$$(".chg-pop .citem").length > 0`), "opened again: the list at once");
+  assert.equal(await t.q(`$(".chg-chip").hidden`), true, "opened: no chip");
   assert.ok(!(await t.q(`globalThis.__ops.slice(${ops}).some((o) => o === "diff_start")`)), "opened again: the same comparison, nothing rebuilt");
   // (closed by a press on the pages: the diff stays there too)
   await t.mouse(60, 400);
