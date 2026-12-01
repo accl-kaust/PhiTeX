@@ -261,7 +261,7 @@ impl Watch {
         Some(match name {
             "phitex.openViewer" => match lock(&self.viewer).clone() {
                 Some(url) if crate::view::open_browser(&url) => Ok(json!(url)),
-                Some(url) => Err(format!("could not start a browser: open {url}")),
+                Some(url) => Err(format!("could not open a browser. Open {url} yourself")),
                 None => Err("no viewer (--no-view)".to_owned()),
             },
             "phitex.stop" => {

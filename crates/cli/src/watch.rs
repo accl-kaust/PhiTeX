@@ -1358,7 +1358,7 @@ impl Here {
             Key::Open if self.url.is_some() => {
                 let url = self.url.as_deref().unwrap_or_default();
                 if !view::open_browser(url) {
-                    ui.warning(&format!("could not start a browser: open {url}"));
+                    ui.warning(&format!("could not open a browser. Open {url} yourself"));
                 }
             }
             // (q or Ctrl-C while the loop works: out now, the work dropped,
@@ -2200,7 +2200,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                             std::thread::sleep(Duration::from_millis(100));
                         }
                         if !view::open_browser(&url) {
-                            ui2.warning("could not start a browser");
+                            ui2.warning("could not open a browser");
                         }
                     });
                 }
@@ -3837,7 +3837,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                             (Some(v), _, _) => {
                                 if !view::open_browser(v.url()) {
                                     ui.warning(&format!(
-                                        "could not start a browser: open {}",
+                                        "could not open a browser. Open {} yourself",
                                         v.url()
                                     ));
                                 }

@@ -433,19 +433,25 @@ pub const BAR: &str = "h: keys";
 /// with its key).
 pub const HELP: &[(&str, &str)] = &[
     ("r, Enter", "build again now"),
-    ("Ctrl-R", "clean rebuild: start over from scratch"),
-    ("o", "open the viewer (or the --open program on the output)"),
+    ("Ctrl-R", "clean rebuild from scratch"),
+    ("o", "open the viewer (or your --open program)"),
     ("p", "show the last build's errors again"),
-    ("w", "warnings, after every build (w again: off)"),
-    ("s", "build stats, after every build (s again: off)"),
+    ("w", "show warnings after every build (press again to stop)"),
+    (
+        "s",
+        "show build stats after every build (press again to stop)",
+    ),
     ("c", "clear the screen"),
-    ("h, ?", "these keys"),
+    ("h, ?", "show these keys"),
     (
         "q",
-        "quit (asks whether to write the PDF here, if none was)",
+        "quit (asks whether to write the PDF if none was written)",
     ),
-    ("Ctrl-C", "quit at once: nothing asked, nothing written"),
-    ("Ctrl-Z", "suspend (fg resumes)"),
+    (
+        "Ctrl-C",
+        "quit right away without asking or writing anything",
+    ),
+    ("Ctrl-Z", "suspend (run fg to resume)"),
 ];
 
 #[cfg(test)]

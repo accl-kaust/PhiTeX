@@ -72,28 +72,28 @@ const SCRIPT: &[u8] = include_bytes!("../viewer/dir.js");
 pub const HELP: &[(&str, &str)] = &[
     (
         "↑ ↓",
-        "highlight a document (the top line: every open document)",
+        "highlight a document (the top line selects all open documents)",
     ),
     (
         "Enter",
-        "open the highlighted document in the browser (started if it is not running)",
+        "open the highlighted document in the browser, starting it if needed",
     ),
     ("r", "build it again now"),
-    ("Ctrl-R", "clean rebuild: start over from scratch"),
-    ("x", "stop it: its session ends, its memory freed"),
+    ("Ctrl-R", "clean rebuild from scratch"),
+    ("x", "stop it and free its memory"),
     ("p", "show the last build's errors again"),
     (
         "w",
-        "the warnings, now and after every build (again: hide them)",
+        "show warnings now and after every build (press again to hide them)",
     ),
     (
         "s",
-        "how the build went, now and after every build (again: hide it)",
+        "show build stats now and after every build (press again to hide them)",
     ),
     ("o", "open the folder in the browser"),
     ("c", "clear the screen"),
-    ("h, ?", "these keys"),
-    ("q, Ctrl-C", "quit, every document's session with it"),
+    ("h, ?", "show these keys"),
+    ("q, Ctrl-C", "quit and stop all documents"),
 ];
 
 /// A wait as people say it: 5 min, 30 s.
@@ -2117,7 +2117,7 @@ pub fn main(dir: &Path, o: &Options, args: &[String], ui: &Ui) -> ! {
     ));
     ui.event(&json!({"event": "viewer", "url": url}));
     if o.open && !crate::view::open_browser(&url) {
-        ui.warning(&format!("could not start a browser: open {url}"));
+        ui.warning(&format!("could not open a browser. Open {url} yourself"));
     }
     let raw = !ui.json && keys::raw();
     {
@@ -2189,7 +2189,7 @@ pub fn main(dir: &Path, o: &Options, args: &[String], ui: &Ui) -> ! {
                 let mut s = lock(&sh.st);
                 let ts = targets(&s);
                 if ts.is_empty() {
-                    ui.line("phitex watch: nothing running to stop");
+                    ui.line("phitex watch: no running document to stop");
                 }
                 for r in ts {
                     stop_doc(&sh, &mut s, &r, "stopped", "stopped");
@@ -2241,7 +2241,7 @@ pub fn main(dir: &Path, o: &Options, args: &[String], ui: &Ui) -> ! {
                     .map(|r| format!("{}d/{}/?path={}", sh.url, doc_id(r), escape(r)));
                 let u = target.unwrap_or_else(|| sh.url.clone());
                 if !crate::view::open_browser(&u) {
-                    ui.warning(&format!("could not start a browser: open {u}"));
+                    ui.warning(&format!("could not open a browser. Open {u} yourself"));
                 }
             }
             Key::Clear => ui.clear(),

@@ -31,24 +31,26 @@ const STYLES: Styles = Styles::styled()
 const ABOUT: &str = "\
 PhiTeX: a fast TeX compiler with a live preview
 
-`phitex build` makes the PDF as latexmk -pdf does: it runs LaTeX,
-BibTeX, biber and makeindex as often as the document needs (at most 5
-passes, latexmk's limit), byte for byte the PDF pdflatex makes.
+`phitex build` makes the PDF the way latexmk -pdf does. It runs LaTeX,
+BibTeX, biber and makeindex as many times as the document needs (up to 5
+passes, like latexmk), and the PDF is byte for byte what pdflatex makes.
 `phitex watch` rebuilds as you edit and shows the pages in your
-browser; each PDF is the one a clean build makes. PhiTeX never stops to
-ask for input, and never runs an external TeX, BibTeX or \\write18
+browser. Every PDF it makes is identical to a clean build's. PhiTeX never
+stops to ask for input, and never runs an external TeX, BibTeX or \\write18
 command.
 
-The engine is picked from the document: pdflatex, or xelatex when it
-loads fontspec, unicode-math or polyglossia (a `% !TEX program = …`
-comment, --engine or phitex.toml's `engine` names one instead); each
-build says which. LuaLaTeX is not supported yet.
+PhiTeX picks the engine from the document: pdflatex, or xelatex if it
+loads fontspec, unicode-math or polyglossia. A `% !TEX program = …`
+comment, --engine or the `engine` setting in phitex.toml overrides this.
+Each build says which engine it used. LuaLaTeX is not supported yet.
 
-Exit status: 0 done (warnings allowed); 1 the document has errors (as
-pdflatex's 1); 2 PhiTeX could not start: a usage error, a wrong setting,
-a file not found, no TeX Live; 3 PhiTeX failed: the engine stopped, a
-file could not be written, the network (upgrade, Shelf). Standard error
-says which. Under an engine's name (pdflatex, --compat) web2c's 0 and 1.";
+Exit status: 0 if the build succeeded (warnings are fine); 1 if the
+document has errors (like pdflatex); 2 if PhiTeX could not start, for
+example because of a usage error, a wrong setting, a missing file or no
+TeX Live; 3 if PhiTeX itself failed, for example because the engine
+stopped, a file could not be written or the network failed (upgrade,
+Shelf). Standard error says which. When run as an engine (pdflatex,
+--compat), the exit status is web2c's 0 or 1.";
 
 /// `phitex` and `phitex --help`'s last section: the loop an agent edits a
 /// document in (a person reads the description and the commands first).
@@ -80,10 +82,10 @@ and why; the engine is picked from the document (xelatex for fontspec), LuaLaTeX
 fn short_after_help() -> String {
     let l = STYLES.get_literal();
     format!(
-        "Settings: the project's phitex.toml, yours in ~/.config/phitex/phitex.toml (or PHITEX_CONFIG):
-  {l}phitex config KEY VALUE{l:#} (e.g. update-check on); {l}phitex config --init{l:#}: a file with every setting
-Engine: from the document (xelatex for fontspec), or {l}--engine NAME{l:#}; LuaLaTeX not supported yet
-Every option: {l}phitex --help-all{l:#} · https://phitex.org
+        "Settings: the project's phitex.toml and yours in ~/.config/phitex/phitex.toml (or PHITEX_CONFIG).
+  Change one with {l}phitex config KEY VALUE{l:#} (e.g. update-check on). {l}phitex config --init{l:#} writes a file with every setting.
+Engine: chosen from the document (xelatex for fontspec), or set with {l}--engine NAME{l:#}. LuaLaTeX is not supported yet.
+All options: {l}phitex --help-all{l:#} · https://phitex.org
 
 {AGENTS}"
     )
@@ -96,14 +98,14 @@ fn after_help() -> String {
     let l = STYLES.get_literal();
     format!(
         "{h}Examples:{h:#}
-  {l}phitex build paper.tex{l:#}              the PDF beside it, pdflatex for LaTeX
-  {l}phitex watch -o out paper.tex{l:#}       rebuild on each change, the viewer in the browser
-  {l}phitex watch .{l:#}                       a folder: browse its files in the viewer, open any .tex there
-  {l}phitex watch --lsp{l:#}                  the same for an editor's LSP client (its buffers, problems, cursor)
-  {l}phitex build --shelf paper.tex{l:#}      TeX's files from Shelf's packs, not TeX Live (v1.shelf.phitex.org)
-  {l}phitex build --json paper.tex{l:#}       the build's events as JSON lines
+  {l}phitex build paper.tex{l:#}              build paper.pdf next to it (pdflatex for LaTeX)
+  {l}phitex watch -o out paper.tex{l:#}       rebuild on every change and show the pages in the browser
+  {l}phitex watch .{l:#}                       browse a folder in the viewer and open any .tex file in it
+  {l}phitex watch --lsp{l:#}                  the same for an editor's LSP client (buffers, problems, cursor)
+  {l}phitex build --shelf paper.tex{l:#}      use TeX files from Shelf (v1.shelf.phitex.org) instead of TeX Live
+  {l}phitex build --json paper.tex{l:#}       print the build's events as JSON lines
   {l}phitex clean paper.tex{l:#}              remove its outputs and its part of the cache
-  {l}phitex clean --all{l:#}                  remove the whole cache, every document's
+  {l}phitex clean --all{l:#}                  remove the whole cache for every document
 
 {h}Configuration:{h:#}
   Without a file, `phitex.toml` (here or above) names it:
@@ -190,11 +192,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Sub {
-    /// Build the PDF (its reruns, BibTeX, biber and makeindex included)
+    /// Build the PDF, including reruns, BibTeX, biber and makeindex
     ///
-    /// The document is built to its fixpoint as latexmk builds it, the
-    /// tools run in process. Its warnings are listed as file:line:
-    /// message.
+    /// The document is built until it stops changing, as latexmk does,
+    /// with the tools run in process. Warnings are listed as
+    /// file:line: message.
     #[command(after_help = BUILD_AFTER_HELP)]
     Build {
         /// The main .tex file (default: phitex.toml's `main`)
@@ -203,25 +205,26 @@ enum Sub {
         #[command(flatten)]
         build: BuildArgs,
     },
-    /// Rebuild on every change, the pages live in the browser
+    /// Rebuild on every change and show the pages live in the browser
     ///
-    /// Build, then rebuild whenever a file the document reads changes;
-    /// keys on a terminal: r rebuild, q quit, h the rest (with --lsp:
-    /// an editor's language client on standard input and output).
+    /// Builds, then rebuilds whenever a file the document reads changes.
+    /// Keys in a terminal: r rebuilds, q quits, h lists the rest. With
+    /// --lsp, it talks to an editor's language client over standard
+    /// input and output.
     ///
-    /// Given a folder (`phitex watch .`): its address opens a file
-    /// manager of the folder in the browser. A .tex file clicked there
-    /// opens in a tab of its own and builds on every save, as `phitex
-    /// watch FILE` would (its nearest phitex.toml or .latexmkrc applied);
-    /// the viewer's Files panel and Ctrl+P switch documents. Nothing is
-    /// built until a document is opened; builds run one at a time with
-    /// all the threads; the page's Running list stops one (Stop, Stop
-    /// all), and one no tab shows stops by itself after --auto-stop (5m;
-    /// -1: never) or past --memory. Terminal: ↑ ↓ highlight a document,
-    /// Enter opens it, x stops it, r p w s Ctrl-R act on it.
+    /// Given a folder (`phitex watch .`), its address opens a file
+    /// browser for the folder. A .tex file you click there opens in its
+    /// own tab and rebuilds on every save, as `phitex watch FILE` would,
+    /// using its nearest phitex.toml or .latexmkrc. Switch documents with
+    /// the viewer's Files panel or Ctrl+P. Nothing is built until you open
+    /// a document, and builds run one at a time with all threads. Stop a
+    /// document from the page's Running list (Stop, Stop all). A document
+    /// no tab shows stops on its own after --auto-stop (5m; -1: never) or
+    /// when --memory is exceeded. In the terminal, ↑ ↓ highlight a
+    /// document, Enter opens it, x stops it, and r p w s Ctrl-R act on it.
     Watch {
-        /// The main .tex file (default: phitex.toml's `main`; with --lsp,
-        /// the editor's), or a folder to browse
+        /// The main .tex file (default: `main` in phitex.toml, or the
+        /// editor's with --lsp), or a folder to browse
         #[arg(value_name = "FILE|DIR")]
         file: Option<String>,
         #[command(flatten)]
@@ -229,7 +232,7 @@ enum Sub {
         #[command(flatten)]
         watch: WatchArgs,
     },
-    /// Incremental rebuilds for you and your agent: problems at file:line, figures as PNGs
+    /// Incremental rebuilds for you and your agent, with problems at file:line and figures as PNGs
     ///
     /// Each verb finds the watch running in this folder
     /// (docs/spec-editor-protocol.md §9): `phitex session start` runs one
@@ -259,7 +262,7 @@ enum Sub {
         #[arg(long, value_name = "PID|URL", global = true)]
         session: Option<String>,
     },
-    /// Draw pages, or figures, tables and equations by their labels, as PNGs
+    /// Render pages, or figures, tables and equations by label, as PNGs
     ///
     /// A look at the pages without a watch to keep: the document built
     /// once (a running watch of it used, else one started for this and
@@ -286,15 +289,15 @@ enum Sub {
         #[arg(long, value_name = "N", default_value_t = 150)]
         dpi: u32,
     },
-    /// What is new in this version
+    /// Show what's new in this version
     News,
-    /// Check PhiTeX's setup: the program, TeX's files, the cache, the running watches
+    /// Check PhiTeX's setup: the program, TeX files, the cache and running watches
     ///
     /// For any editor (Emacs and Neovim have M-x phitex-doctor and
     /// :PhiTeXDoctor) and for a bug report: it names files and folders,
     /// never a document's text, and ends with where to open an issue.
     Doctor,
-    /// Shell completions: phitex completions bash, zsh or fish (where to put them: --help)
+    /// Print shell completions for bash, zsh or fish (see --help for where to put them)
     ///
     /// The script for SHELL on standard output. bash: into
     /// ~/.local/share/bash-completion/completions/phitex; zsh: a file
@@ -305,22 +308,22 @@ enum Sub {
     },
     /// Install the latest release
     ///
-    /// Its signature checked, for an install made by phitex.org/install.sh
-    /// (Windows: install.ps1).
+    /// Checks the signature. Works for installs made with
+    /// phitex.org/install.sh (install.ps1 on Windows).
     Upgrade,
-    /// Your settings: phitex config [KEY [VALUE]], e.g. phitex config update-check on
+    /// Show or change your settings: phitex config [KEY [VALUE]], e.g. phitex config update-check on
     ///
-    /// Written into ~/.config/phitex/phitex.toml, its other lines kept.
+    /// Saved to ~/.config/phitex/phitex.toml. Other lines in the file are kept.
     Config {
         #[arg(value_name = "KEY")]
         key: Option<String>,
         #[arg(value_name = "VALUE")]
         value: Option<String>,
-        /// Take KEY out of your settings (its default holds again)
+        /// Remove KEY from your settings so its default applies again
         #[arg(long, value_name = "KEY", conflicts_with_all = ["key", "value"])]
         unset: Option<String>,
-        /// Write a phitex.toml with every setting, commented out: here (the
-        /// project's) or yours
+        /// Write a phitex.toml with every setting commented out, either here
+        /// (for the project) or yours
         #[arg(
             long,
             value_name = "WHERE",
@@ -331,13 +334,13 @@ enum Sub {
         )]
         init: Option<String>,
     },
-    /// Remove a build's files (--all: the whole cache; no file: the
-    /// cache's status)
+    /// Remove a build's files (--all: the whole cache; with no file,
+    /// show the cache's status)
     Clean {
-        /// The whole cache, every document's (no file then)
+        /// Remove the whole cache for every document (no file allowed)
         #[arg(long, conflicts_with = "file")]
         all: bool,
-        /// Say what would be removed, remove nothing
+        /// Show what would be removed without removing anything
         #[arg(short = 'n', long)]
         dry_run: bool,
         /// Where the build's outputs are (TeX's -output-directory)
@@ -359,25 +362,25 @@ enum Sub {
 /// questions are asked.
 #[derive(Args, Debug, Default)]
 struct Global {
-    /// More detail: each pass, each warning, the cache (-vv: the engine's counters)
+    /// Show more detail: each pass, each warning, the cache (-vv adds the engine's counters)
     #[arg(
         short,
         long,
         action = clap::ArgAction::Count,
         global = true,
-        long_help = "More detail: each pass over the document and why it ran, each warning's \
-                     first lines, a failure's whole message, the cache's use; -vv adds the \
+        long_help = "Show more detail: each pass over the document and why it ran, the first \
+                     lines of each warning, full failure messages and cache use; -vv adds the \
                      engine's own counters and tables"
     )]
     verbose: u8,
-    /// Only problems and the result
+    /// Print only problems and the result
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     quiet: bool,
-    /// Yes to every question (upgrade's, watch's PDF on quitting)
+    /// Answer yes to every question (upgrade, writing the PDF when watch quits)
     #[arg(short = 'y', long = "no-confirm", visible_alias = "yes", global = true)]
     no_confirm: bool,
-    /// The build's events on standard output, one JSON object a line
-    /// (nothing else is printed)
+    /// Print the build's events on standard output as one JSON object per
+    /// line (nothing else is printed)
     #[arg(long, global = true, hide_short_help = true)]
     json: bool,
     /// Print help (--help-all: every option)
@@ -410,7 +413,7 @@ struct BuildArgs {
         value_name = "DIR"
     )]
     output_dir: Option<String>,
-    /// pdflatex (default), xelatex, latex, pdftex, …
+    /// The engine: pdflatex (default), xelatex, latex, pdftex, …
     #[arg(
         long,
         alias = "program",
@@ -503,17 +506,17 @@ struct BuildArgs {
 #[derive(Args, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)]
 struct WatchArgs {
-    /// watch: open the viewer in the browser (the default where there is a display)
+    /// watch: open the viewer in the browser (default when there is a display)
     #[arg(
         long,
         conflicts_with = "no_open",
-        long_help = "watch: open the viewer in the browser, or start your `viewer` setting \
-                     (zathura or the like) on the output. The default on a terminal with a \
-                     display (macOS, Windows, Linux with DISPLAY or WAYLAND_DISPLAY), but not \
-                     over SSH, with --lsp or --json; the viewer's address is printed either way"
+        long_help = "watch: open the viewer in the browser, or open the output in your `viewer` \
+                     setting (such as zathura). This is the default in a terminal with a display \
+                     (macOS, Windows, Linux with DISPLAY or WAYLAND_DISPLAY), but not over SSH or \
+                     with --lsp or --json. The viewer's address is printed either way"
     )]
     open: bool,
-    /// watch: don't open the viewer (its address is printed: open it yourself)
+    /// watch: don't open the viewer (its address is printed so you can open it yourself)
     #[arg(long)]
     no_open: bool,
     /// watch: no live viewer (the PDF and its files are then written, as by --write)
@@ -2317,7 +2320,7 @@ pub fn main(args: &[String]) -> ! {
                 Some(PathBuf::from(crate::config::FILE))
             };
             let Some(path) = path else {
-                ui.error("no home directory for your phitex.toml (or set PHITEX_CONFIG to a file)");
+                ui.error("no home directory found for your phitex.toml. Set PHITEX_CONFIG to a file instead.");
                 std::process::exit(crate::EXIT_USAGE);
             };
             match crate::config::init(&path, yours) {
@@ -2400,7 +2403,7 @@ pub fn main(args: &[String]) -> ! {
     // where the watch runs and may name the main file)
     let lsp = if o.lsp && command == Command::Watch {
         if o.json {
-            ui.error("--lsp and --json both speak on standard output: one of them");
+            ui.error("--lsp and --json both use standard output. Use only one of them.");
             std::process::exit(crate::EXIT_USAGE);
         }
         let l = crate::lsp::Lsp::begin(&mut o.file);
