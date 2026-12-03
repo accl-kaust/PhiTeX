@@ -877,7 +877,9 @@ impl<'a> Em<'a> {
                     self.push(&format!("\\DIFfloatnumber{{{}}}", self.old_number(t)));
                 }
                 self.push("\\DIFblockdelbegin ");
-                self.push(&self.unlabel(body));
+                // (its images as the line's are: the new version may not
+                // have their files)
+                self.push(&old_images(&self.unlabel(body)));
                 self.push("\\DIFblockdelend ");
                 if numbered {
                     self.push("\\DIFfloatrestore ");
@@ -907,7 +909,7 @@ impl<'a> Em<'a> {
         ));
         self.push(&match side {
             Side::Add => text.to_owned(),
-            Side::Del => self.unlabel(text),
+            Side::Del => old_images(&self.unlabel(text)),
         });
         self.unit_end(&format!("\\DIFcolor{s}end"), &src[t.cend..t.end]);
     }
@@ -957,6 +959,8 @@ impl<'a> Em<'a> {
             Some(path) if side == Side::Del => {
                 self.push(&format!("\\DIFoldimage{{{path}}}{{{text}}}"));
             }
+            // (a picture's images, as the line's)
+            None if side == Side::Del && framed => self.push(&old_images(text)),
             _ => self.push(text),
         }
         self.unit_end(&format!("\\DIF{kind}{s}end"), &src[t.cend..t.end]);
@@ -1051,7 +1055,7 @@ impl<'a> Em<'a> {
     /// gone, marked `(deleted)` where its number would be (eqnarray's:
     /// unnumbered).
     fn del_row(&self, row: &str) -> String {
-        let body = untag(&unlabel(row, |_| true));
+        let body = no_par(&untag(&unlabel(row, |_| true)));
         let mark = if self.amsmath {
             "\\tag*{\\DIFmathdeltag}"
         } else {
@@ -1107,19 +1111,21 @@ impl<'a> Em<'a> {
                         .filter(|r| !r.0.trim().is_empty())
                         .map(|r| self.del_row(r.0))
                         .collect();
-                    self.push(&rows.join("\\\\\n"));
+                    self.push(&no_par(&rows.join("\\\\\n")));
                 } else {
                     self.push(&format!("\\DIFmath{s}begin "));
                     let tagged =
                         self.amsmath && !open.starts_with("$$") && ams_tagged(env, star.as_deref());
-                    if tagged {
-                        self.push(&untag(&unlabel(&inner[..cut], |_| true)));
-                        self.push(&format!("{} ", untag(&unlabel(&inner[cut..], |_| true))));
-                        self.push("\\tag*{\\DIFmathdeltag}");
+                    let math = if tagged {
+                        format!(
+                            "{}{} \\tag*{{\\DIFmathdeltag}}",
+                            untag(&unlabel(&inner[..cut], |_| true)),
+                            untag(&unlabel(&inner[cut..], |_| true))
+                        )
                     } else {
-                        self.push(&unlabel(&inner[..cut], |_| true));
-                        self.push(&unlabel(&inner[cut..], |_| true));
-                    }
+                        unlabel(inner, |_| true)
+                    };
+                    self.push(&no_par(&math));
                     self.push(&format!("\\DIFmath{s}end "));
                 }
                 self.push(&swap(close));
@@ -1258,7 +1264,8 @@ impl<'a> Em<'a> {
         has(self.old, a) && !self.new_has_label(a) && self.new_has_label(b) && !has(self.old, b)
     }
 
-    /// Whether deleted text uses a command only the old preamble defines.
+    /// Whether deleted text uses a command only the old preamble defines,
+    /// or names a counter only it makes (`\arabic{c}`).
     fn old_only(&self, text: &str) -> bool {
         let b = text.as_bytes();
         let mut i = 0;
@@ -1266,6 +1273,21 @@ impl<'a> Em<'a> {
             let (name, e) = cs_at(text, i + k);
             if self.sigs.old_only(name) {
                 return true;
+            }
+            if COUNTER_CMDS.contains(&name) {
+                let mut g = e;
+                while b.get(g).is_some_and(u8::is_ascii_whitespace) {
+                    g += 1;
+                }
+                if b.get(g) == Some(&b'{') {
+                    let end = brace_end(b, g);
+                    if text
+                        .get(g + 1..end.saturating_sub(1))
+                        .is_some_and(|c| self.sigs.old_only_counter(c.trim()))
+                    {
+                        return true;
+                    }
+                }
             }
             i = e.max(i + k + 1);
             if i >= b.len() {
@@ -1456,6 +1478,21 @@ fn is_image(text: &str) -> bool {
     text.starts_with('\\') && matches!(name, "includegraphics" | "includesvg")
 }
 
+/// The commands whose first argument is a counter's name.
+const COUNTER_CMDS: &[&str] = &[
+    "arabic",
+    "roman",
+    "Roman",
+    "alph",
+    "Alph",
+    "fnsymbol",
+    "value",
+    "stepcounter",
+    "refstepcounter",
+    "addtocounter",
+    "setcounter",
+];
+
 /// Whether a deleted unsafe token is shown whole (an image, `\verb`)
 /// rather than commented out.
 fn shown_whole(text: &str) -> bool {
@@ -1483,7 +1520,22 @@ fn unlabel(text: &str, drop: impl Fn(&str) -> bool) -> String {
         if b.get(e) == Some(&b'{') {
             let end = brace_end(b, e);
             if drop(text[e + 1..end.saturating_sub(1)].trim()) {
-                out.push_str(&text[i..at]);
+                // (a label on a line of its own: the line too, else a
+                // blank line is left, a `\par`, which math cannot take)
+                let ls = text[..at].rfind('\n').map_or(0, |l| l + 1);
+                let le = text[end..].find('\n').map(|l| end + l + 1);
+                match le {
+                    Some(le)
+                        if ls >= i
+                            && text[ls..at].trim().is_empty()
+                            && text[end..le].trim().is_empty() =>
+                    {
+                        out.push_str(&text[i..ls]);
+                        i = le;
+                        continue;
+                    }
+                    _ => out.push_str(&text[i..at]),
+                }
             } else {
                 out.push_str(&text[i..end]);
             }
@@ -1494,6 +1546,105 @@ fn unlabel(text: &str, drop: impl Fn(&str) -> bool) -> String {
         }
     }
     out.push_str(&text[i..]);
+    out
+}
+
+/// `text`, deleted source shown as it is (a float's body, an alignment, a
+/// picture), with each image in it (`\includegraphics`, `\includesvg`)
+/// as a deleted image is shown in the line (`\DIFoldimage`): its name
+/// where its file is gone. Comments and verbatim text are not read.
+fn old_images(text: &str) -> String {
+    use phitex_source::{Green, SyntaxKind as K, lex};
+    fn images(g: &Green, at: usize, text: &str, out: &mut Vec<usize>) {
+        let mut k = at;
+        for c in g.children() {
+            match c.kind() {
+                K::Cs if matches!(&text[k..k + c.len()], "\\includegraphics" | "\\includesvg") => {
+                    out.push(k);
+                }
+                K::Group | K::Para => images(c, k, text, out),
+                _ => {}
+            }
+            k += c.len();
+        }
+    }
+    let mut at = Vec::new();
+    images(&lex(text), 0, text, &mut at);
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    for a in at {
+        if a < i {
+            continue;
+        }
+        // (its star, its options, its file's group)
+        let (_, mut e) = cs_at(text, a);
+        let skip_ws = |mut e: usize| {
+            while b.get(e).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n')) {
+                e += 1;
+            }
+            e
+        };
+        e = skip_ws(e);
+        if b.get(e) == Some(&b'*') {
+            e = skip_ws(e + 1);
+        }
+        while b.get(e) == Some(&b'[') {
+            let mut depth = 0usize;
+            let mut k = e + 1;
+            while k < b.len() && !(b[k] == b']' && depth == 0) {
+                match b[k] {
+                    b'\\' => k += 1,
+                    b'{' => depth += 1,
+                    b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                k += 1;
+            }
+            e = skip_ws(k + 1);
+        }
+        if b.get(e) != Some(&b'{') {
+            continue;
+        }
+        let end = brace_end(b, e).min(b.len());
+        let Some(cmd) = text.get(a..end) else {
+            continue;
+        };
+        if let Some(path) = image_path(cmd) {
+            out.push_str(&text[i..a]);
+            out.push_str("\\DIFoldimage{");
+            out.push_str(path);
+            out.push_str("}{");
+            out.push_str(cmd);
+            out.push('}');
+            i = end;
+        }
+    }
+    out.push_str(&text[i..]);
+    out
+}
+
+/// `text`, math, with no blank line (a `\par`, which math cannot take:
+/// one left where a label or a tag was dropped): each run of lines with
+/// nothing but white space on them gone. (A blank line after a comment
+/// line is one too: the comment ends at its line's end.)
+fn no_par(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split('\n').peekable();
+    let mut first = true;
+    while let Some(line) = lines.next() {
+        let last = lines.peek().is_none();
+        // (an inner line of white space alone: the blank line; the first
+        // and last pieces are the text's own ends, not lines)
+        if !first && !last && line.trim().is_empty() {
+            continue;
+        }
+        if !first {
+            out.push('\n');
+        }
+        out.push_str(line);
+        first = false;
+    }
     out
 }
 

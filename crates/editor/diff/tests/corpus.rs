@@ -410,3 +410,173 @@ fn split_cuts_added_runs() {
     let again = phitex_diff::flatten(&files, "main.tex").unwrap();
     assert_eq!(unopened(&again.text), unopened(&d.tex));
 }
+
+/// A corpus case's diff.
+fn case_diff(name: &str) -> phitex_diff::DiffOut {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus")
+        .join(name);
+    diff(
+        &Dir(case.join("old")),
+        &Dir(case.join("new")),
+        "main.tex",
+        &Options::default(),
+    )
+    .unwrap()
+}
+
+/// The diff's lines after the markup's definitions, each without its
+/// comment.
+fn body_lines(tex: &str) -> Vec<&str> {
+    let end = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF";
+    tex[tex.find(end).unwrap() + end.len()..]
+        .lines()
+        .map(|l| {
+            let b = l.as_bytes();
+            let mut k = 0;
+            while k < b.len() {
+                match b[k] {
+                    b'\\' => k += 1,
+                    b'%' => return &l[..k],
+                    _ => {}
+                }
+                k += 1;
+            }
+            l
+        })
+        .collect()
+}
+
+/// Deleted text that uses a colour only the old preamble defines (#64):
+/// the colour is defined after `\begin{document}` (the preamble the new
+/// one), as xcolor's `provide` forms, only where xcolor is loaded and the
+/// colours it is made from are defined, in the old preamble's order; one
+/// the new preamble defines is not; the document's build given first
+/// (`Baseline::with_definitions`) has them where the diff has them.
+#[test]
+fn old_only_colours_are_carried() {
+    let d = case_diff("deleted_old_only");
+    let begin = d.tex.find("\\begin{document}").unwrap();
+    let line = "\\ifdefined\\providecolor\\providecolor{P0701}{HTML}{EFEECB}\\fi %DIF PREAMBLE\n";
+    let at = d.tex.find(line).expect("P0701 carried");
+    assert!(at > begin);
+    assert!(d.tex.contains("\\colorbox{P0701}"));
+
+    let d = case_diff("deleted_old_only_more");
+    let is = |n: &str| format!("\\expandafter\\ifx\\csname\\string\\color@{n}\\endcsname\\relax");
+    let base = d
+        .tex
+        .find("\\ifdefined\\providecolor\\providecolor{base}{rgb}{0.2,0.4,0.6}\\fi")
+        .expect("base carried");
+    let soft = format!(
+        "\\ifdefined\\providecolor{}\\else{}\\else{}\\colorlet{{soft}}{{base!40!white}}\\fi\\fi\\fi\\fi",
+        is("base"),
+        is("white"),
+        is("soft")
+    );
+    let soft = d.tex.find(&soft).expect("soft carried, guarded");
+    assert!(base < soft, "in the old preamble's order");
+    assert!(d.tex.contains(
+        "\\ifdefined\\providecolor\\providecolorset{RGB}{my}{}{Ink,20,30,40;Paper,250,245,230}\\fi"
+    ));
+    // (the new preamble defines it: its own, not the old one's)
+    assert!(!d.tex.contains("\\providecolor{kept}"));
+    assert_eq!(d.tex.matches("\\definecolor{kept}").count(), 1);
+
+    // (the build given first has the carried colours where the diff has
+    // them: its head is the diff's)
+    let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/deleted_old_only_more");
+    let base = phitex_diff::Baseline::new(&Dir(case.join("old")), "main.tex", &Options::default())
+        .unwrap();
+    let text = Dir(case.join("new")).read("main.tex").unwrap();
+    let prime = base.with_definitions(&text).unwrap();
+    let start = text.find("\\begin{document}").unwrap() + "\\begin{document}".len();
+    let head = &prime[..prime.len() - (text.len() - start)];
+    assert!(head.contains("\\colorlet{soft}"));
+    assert!(d.tex.starts_with(head), "{head}");
+}
+
+/// Deleted text that uses a register, a switch or a counter only the old
+/// preamble makes is commented out (#64's class: what only the old
+/// preamble defines), as one that uses an old-only command is.
+#[test]
+fn old_only_registers_are_commented_out() {
+    let d = case_diff("deleted_old_only_more");
+    for l in body_lines(&d.tex) {
+        for used in ["\\gap", "\\arabic{step}", "\\ifdraft"] {
+            assert!(!l.contains(used), "{used} not commented out: {l}");
+        }
+    }
+    assert!(d.tex.contains("%DIFDELCMD < \\hspace{\\gap}"));
+}
+
+/// Deleted display math has no blank line (a `\par`, "Missing $
+/// inserted") where its labels were dropped (#64): a label on a line of
+/// its own goes with its line.
+#[test]
+fn deleted_math_has_no_blank_line() {
+    for case in [
+        "deleted_old_only",
+        "deleted_old_only_more",
+        "display_math",
+        "look_math",
+        "look_math_rows",
+    ] {
+        let d = case_diff(case);
+        let mut at = 0;
+        while let Some(k) = d.tex[at..].find("\\DIFmathdelbegin") {
+            let b = at + k;
+            let e = b + d.tex[b..].find("\\DIFmathdelend").unwrap();
+            let math = &d.tex[b..e];
+            assert!(
+                !math.lines().skip(1).any(|l| l.trim().is_empty()),
+                "{case}: a blank line in {math:?}"
+            );
+            assert!(!math.contains("\\label"), "{case}: {math:?}");
+            at = e;
+        }
+    }
+    let d = case_diff("deleted_old_only");
+    assert!(
+        d.tex.contains(
+            "\\begin{displaymath}\\DIFmathdelbegin \nx = 1\n\\DIFmathdelend \\end{displaymath}"
+        ),
+        "{}",
+        d.tex
+    );
+}
+
+/// A deleted float's (and alignment's) images are shown as a deleted
+/// image in the line is (#64): `\DIFoldimage`, their names where their
+/// files are gone; one in a comment is left as it is.
+#[test]
+fn deleted_float_images_are_old_images() {
+    for case in ["deleted_old_only", "deleted_old_only_more"] {
+        let d = case_diff(case);
+        for l in body_lines(&d.tex) {
+            let mut at = 0;
+            while let Some(k) = l[at..].find("\\includegraphics") {
+                let b = at + k;
+                assert!(
+                    l[..b].ends_with('{') && l[..b].contains("\\DIFoldimage{"),
+                    "{case}: an image not as an old image: {l}"
+                );
+                at = b + 1;
+            }
+        }
+    }
+    let d = case_diff("deleted_old_only");
+    assert!(
+        d.tex
+            .contains("\\DIFoldimage{figures/gone.png}{\\includegraphics{figures/gone.png}}")
+    );
+    let d = case_diff("deleted_old_only_more");
+    assert!(d.tex.contains(
+        "\\DIFoldimage{figures/gone-too}{\\includegraphics[width=0.5\\linewidth]{figures/gone-too}}"
+    ));
+    assert!(
+        d.tex
+            .contains("\\DIFoldimage{figures/cell}{\\includegraphics[height=1cm]{figures/cell}}")
+    );
+    assert!(d.tex.contains("% \\includegraphics{figures/commented}"));
+}

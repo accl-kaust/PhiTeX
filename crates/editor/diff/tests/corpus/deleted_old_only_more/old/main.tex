@@ -1,0 +1,44 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\definecolor{base}{rgb}{0.2,0.4,0.6}
+\colorlet{soft}{base!40!white}
+\definecolorset{RGB}{my}{}{Ink,20,30,40;Paper,250,245,230}
+\definecolor{kept}{rgb}{1,0,0}
+\newlength{\gap}
+\setlength{\gap}{2em}
+\newcounter{step}
+\newif\ifdraft
+\begin{document}
+\section{Kept}
+Text that stays.
+
+Deleted \textcolor{soft}{soft words} and \colorbox{myInk}{\textcolor{myPaper}{ink}} here.
+
+Gone \hspace{\gap} with step \arabic{step} and \ifdraft draft\fi{} switch.
+
+\begin{align}
+a &= b \label{eq:a}
+\\
+c &= d
+\label{eq:c}
+\end{align}
+
+\begin{equation*}
+y = 2
+\label{eq:y}
+\end{equation*}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.5\linewidth]{figures/gone-too}
+  % \includegraphics{figures/commented}
+  \caption{A gone figure.}
+  \label{fig:gone}
+\end{figure}
+
+\begin{tabular}{cc}
+\includegraphics[height=1cm]{figures/cell} & \textcolor{kept}{red}\\
+\end{tabular}
+\end{document}

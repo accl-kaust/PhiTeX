@@ -92,6 +92,9 @@ pub struct Signatures {
     /// Commands defined by the old preamble and not the new one: a deleted
     /// use of one would not compile, so it is commented out.
     old_only: HashSet<String>,
+    /// Counters made by the old preamble and not the new one: a deleted
+    /// command that names one (`\arabic{c}`) is commented out.
+    old_counters: HashSet<String>,
     /// Commands a preamble learnt defines (the document's own macros, the
     /// last preamble's read): a deleted use of one is shown, as the old
     /// version typeset it.
@@ -101,7 +104,6 @@ pub struct Signatures {
 /// latexdiff's `SAFECMD` list, as names (its patterns are in
 /// [`pattern_class`]): commands with no argument or with one.
 const SAFE0: &[&str] = &[
-    "arabic",
     "dag",
     "ddag",
     "copyright",
@@ -323,6 +325,9 @@ const SAFE0: &[&str] = &[
 
 /// Safe commands with arguments.
 const SAFE_ARGS: &[(&str, &str)] = &[
+    // (latexdiff lists it as safe, with no argument; read without its
+    // own, a run of deleted text ending at it gave it the markup's `}`)
+    ("arabic", "m"),
     ("emph", "m"),
     ("fbox", "m"),
     ("mbox", "m"),
@@ -706,12 +711,25 @@ impl Signatures {
         self.old_only.contains(name)
     }
 
-    /// Mark the commands the old preamble defines and the new one does not.
+    /// Whether counter `name` is made only by the old version's preamble.
+    #[must_use]
+    pub fn old_only_counter(&self, name: &str) -> bool {
+        self.old_counters.contains(name)
+    }
+
+    /// Mark the commands (and counters) the old preamble defines and the
+    /// new one does not.
     pub fn set_old_only(&mut self, old: &Learned, new: &Learned) {
         self.old_only = old
             .commands
             .iter()
             .filter(|n| !new.commands.contains(*n))
+            .cloned()
+            .collect();
+        self.old_counters = old
+            .counters
+            .iter()
+            .filter(|n| !new.counters.contains(*n))
             .cloned()
             .collect();
     }
@@ -832,6 +850,34 @@ impl Signatures {
                     learned.commands.insert(name.clone());
                     self.define(&name, Sig { spec, class });
                 }
+                // (registers and switches: no signature, but a deleted use
+                // of one only the old preamble makes would not compile)
+                "\\newlength" | "\\newsavebox" | "\\newcount" | "\\newdimen" | "\\newskip"
+                | "\\newmuskip" | "\\newtoks" | "\\newbox" | "\\newread" | "\\newwrite" => {
+                    if let Some((name, j)) = defined_name(&toks, i) {
+                        learned.commands.insert(name);
+                        i = j;
+                    }
+                }
+                "\\newif" => {
+                    if let Some(&(T::Cs, name)) = toks.get(i)
+                        && let Some(stem) = name[1..].strip_prefix("if")
+                    {
+                        learned.commands.insert(name[1..].to_owned());
+                        learned.commands.insert(format!("{stem}true"));
+                        learned.commands.insert(format!("{stem}false"));
+                        i += 1;
+                    }
+                }
+                "\\newcounter" => {
+                    let (name, j) = group_text(&toks, i);
+                    let name = name.trim();
+                    if !name.is_empty() && !name.contains('\\') {
+                        learned.commands.insert(format!("the{name}"));
+                        learned.counters.insert(name.to_owned());
+                    }
+                    i = j;
+                }
                 "\\newenvironment" | "\\renewenvironment" => {
                     i = skip_star(&toks, i);
                     let (name, j) = group_text(&toks, i);
@@ -866,6 +912,7 @@ impl Signatures {
             }
         }
         self.user.clone_from(&learned.commands);
+        learned.colors = color_defs(preamble);
         learned
     }
 
@@ -915,6 +962,194 @@ const SAFE_TEXT: &[&str] = &[
 #[derive(Clone, Debug, Default)]
 pub struct Learned {
     pub commands: HashSet<String>,
+    /// The counters it makes (`\newcounter`).
+    pub counters: HashSet<String>,
+    /// The colours it defines at its top level, in order.
+    pub colors: Vec<ColorDef>,
+}
+
+/// A colour definition of a preamble's top level (xcolor's
+/// `\definecolor`, `\providecolor`, `\colorlet`, `\definecolorset`,
+/// `\providecolorset`; color's `\definecolor`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorDef {
+    /// The colours it defines.
+    pub names: Vec<String>,
+    /// Its command's name (`definecolor`).
+    pub cmd: String,
+    /// Its text, the command and its arguments.
+    pub text: String,
+    /// Where its arguments begin in `text` (after the command's name).
+    pub args: usize,
+    /// The colours it is made from (`\colorlet{b}{a!50}`: `a`); None if
+    /// they are not known (an expression other than a mix of names and
+    /// percentages, a `named` model).
+    pub from: Option<Vec<String>>,
+}
+
+impl ColorDef {
+    /// Its text, run only where it cannot fail and changes nothing
+    /// defined: if xcolor is loaded (its `\providecolor`), every colour it
+    /// is made from is defined, and (xcolor's `provide` forms) for each
+    /// colour it defines, only if that one is not defined yet. None for one
+    /// whose colours are not known, or that has `@` in it (the body, where
+    /// `@` is not a letter, would read its command names another way).
+    #[must_use]
+    pub fn provided(&self) -> Option<String> {
+        let from = self.from.as_ref()?;
+        if self.text.contains('@') || self.names.iter().chain(from).any(|n| !color_name(n)) {
+            return None;
+        }
+        // (xcolor's `\@ifundefinedcolor`, written without `@` as a letter:
+        // `\color` then `@`, as a string, is the same name)
+        let defined =
+            |n: &str| format!("\\expandafter\\ifx\\csname\\string\\color@{n}\\endcsname\\relax");
+        let args = &self.text[self.args..];
+        let body = match self.cmd.as_str() {
+            "definecolor" | "providecolor" => format!("\\providecolor{args}"),
+            "definecolorset" | "providecolorset" => format!("\\providecolorset{args}"),
+            "colorlet" => format!("{}{}\\fi", defined(&self.names[0]), self.text),
+            _ => return None,
+        };
+        let mut s = String::from("\\ifdefined\\providecolor");
+        for n in from {
+            s.push_str(&defined(n));
+            s.push_str("\\else");
+        }
+        s.push_str(&body);
+        s.push_str(&"\\fi".repeat(from.len() + 1));
+        Some(s)
+    }
+}
+
+/// Whether `n` is a colour's name that can be written in `\csname` and an
+/// argument as it is.
+fn color_name(n: &str) -> bool {
+    !n.is_empty() && !n.contains(['\\', '{', '}', '#', '%', '@', '[', ']'])
+}
+
+/// The colours a colour expression (`a!50!b`, `-a!20`) is a mix of; None
+/// for any other expression (extended ones, series, functions).
+fn mix_names(expr: &str) -> Option<Vec<String>> {
+    let expr = expr.trim().trim_start_matches('-').trim();
+    if expr.is_empty()
+        || !expr
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '!' | '.' | '-' | ' ' | '_'))
+    {
+        return None;
+    }
+    let mut names = Vec::new();
+    for (k, part) in expr.split('!').enumerate() {
+        let part = part.trim();
+        if k % 2 == 1 {
+            // (a percentage)
+            if part.parse::<f64>().is_err() {
+                return None;
+            }
+        } else if part.is_empty() {
+            // (`a!50!`: white, xcolor's own)
+            if k == 0 {
+                return None;
+            }
+        } else if part != "." {
+            if part.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                return None;
+            }
+            names.push(part.to_owned());
+        }
+    }
+    Some(names)
+}
+
+/// The colour definitions at the top level of `text`, in order.
+#[must_use]
+pub fn color_defs(text: &str) -> Vec<ColorDef> {
+    let toks = flat_tokens(text);
+    let off = |s: &str| s.as_ptr() as usize - text.as_ptr() as usize;
+    let group = |i: usize| match toks.get(i) {
+        Some(&(T::Group, g)) => Some(g),
+        _ => None,
+    };
+    let inner = |g: &str| {
+        g.strip_prefix('{')
+            .and_then(|g| g.strip_suffix('}'))
+            .unwrap_or(g)
+            .trim()
+            .to_owned()
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let (kind, cs) = toks[i];
+        i += 1;
+        if kind != T::Cs {
+            continue;
+        }
+        let name = &cs[1..];
+        // (what it takes, in order: `o` an optional `[…]`, `m` a group)
+        let spec: &[u8] = match name {
+            "definecolor" | "providecolor" => b"ommm",
+            "colorlet" => b"omom",
+            "definecolorset" | "providecolorset" => b"ommmm",
+            _ => continue,
+        };
+        let mut j = i;
+        let mut groups = Vec::new();
+        let mut ok = true;
+        for &a in spec {
+            if a == b'o' {
+                if let Some((_, k)) = bracket(&toks, j) {
+                    j = k;
+                }
+            } else if let Some(g) = group(j) {
+                groups.push(g);
+                j += 1;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let start = off(cs);
+        let last = toks[j - 1].1;
+        let end = off(last) + last.len();
+        let driver = |model: &str| model.split('/').any(|m| m.trim() == "named");
+        let (names, from) = match name {
+            "definecolorset" | "providecolorset" => {
+                let (head, tail) = (inner(groups[1]), inner(groups[2]));
+                let set = inner(groups[3])
+                    .split(';')
+                    .map(|e| e.split(',').next().unwrap_or("").trim().to_owned())
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!("{head}{n}{tail}"))
+                    .collect();
+                (set, (!driver(&inner(groups[0]))).then(Vec::new))
+            }
+            "colorlet" => (vec![inner(groups[0])], mix_names(&inner(groups[1]))),
+            _ => {
+                // (a `named` model's colours are the driver's)
+                (
+                    vec![inner(groups[0])],
+                    (!driver(&inner(groups[1]))).then(Vec::new),
+                )
+            }
+        };
+        i = j;
+        if names.is_empty() || names.iter().any(String::is_empty) {
+            continue;
+        }
+        out.push(ColorDef {
+            names,
+            cmd: name.to_owned(),
+            text: text[start..end].to_owned(),
+            args: cs.len(),
+            from,
+        });
+    }
+    out
 }
 
 /// An xparse argument specification as `s`, `o`, `m`.
@@ -1073,5 +1308,58 @@ mod tests {
         assert_eq!(s.cmd("foo").unwrap(), Sig::new("som", Class::Safe));
         assert_eq!(s.env("thm").unwrap().spec, "o");
         assert!(l.commands.contains("note"));
+    }
+
+    #[test]
+    fn learns_registers_and_counters() {
+        let mut s = Signatures::latexdiff();
+        let l = s.learn(
+            "\\newlength{\\gap}\\newsavebox\\pic\\newif\\ifdraft\\newcounter{step}[section]\n",
+        );
+        for n in [
+            "gap",
+            "pic",
+            "ifdraft",
+            "drafttrue",
+            "draftfalse",
+            "thestep",
+        ] {
+            assert!(l.commands.contains(n), "{n}");
+        }
+        assert!(l.counters.contains("step"));
+        let new = Signatures::latexdiff().learn("\\newcounter{other}");
+        s.set_old_only(&l, &new);
+        assert!(s.old_only("gap") && s.old_only_counter("step") && !s.old_only_counter("other"));
+    }
+
+    #[test]
+    fn colour_definitions() {
+        let d = color_defs(
+            "\\usepackage{xcolor}\n% \\definecolor{c}{rgb}{0,0,0}\n\\definecolor[named]{a}{HTML}{EFEECB}\n\
+             \\colorlet{b}[rgb]{-a!50!.}\\colorlet{x}{rgb:red,1;blue,2}\\definecolor{n}{named}{Red}\n\
+             \\providecolorset{rgb}{p}{s}{one,1,0,0;two,0,1,0}\\definecolor{m@}{gray}{0.5}",
+        );
+        let names: Vec<_> = d.iter().map(|d| d.names.join(",")).collect();
+        assert_eq!(names, ["a", "b", "x", "n", "pones,ptwos", "m@"]);
+        assert_eq!(d[0].text, "\\definecolor[named]{a}{HTML}{EFEECB}");
+        assert_eq!(
+            d[0].provided().unwrap(),
+            "\\ifdefined\\providecolor\\providecolor[named]{a}{HTML}{EFEECB}\\fi"
+        );
+        assert_eq!(d[1].from.as_deref(), Some(&["a".to_owned()][..]));
+        assert_eq!(
+            d[1].provided().unwrap(),
+            "\\ifdefined\\providecolor\\expandafter\\ifx\\csname\\string\\color@a\\endcsname\\relax\\else\
+             \\expandafter\\ifx\\csname\\string\\color@b\\endcsname\\relax\\colorlet{b}[rgb]{-a!50!.}\\fi\\fi\\fi"
+        );
+        // (an extended expression, the driver's named colours, `@`: not
+        // carried)
+        assert!(d[2].provided().is_none());
+        assert!(d[3].provided().is_none());
+        assert!(d[5].provided().is_none());
+        assert_eq!(
+            d[4].provided().unwrap(),
+            "\\ifdefined\\providecolor\\providecolorset{rgb}{p}{s}{one,1,0,0;two,0,1,0}\\fi"
+        );
     }
 }

@@ -6,7 +6,11 @@
 //!   `--flatten`), each following its own inputs: a file the new version no
 //!   longer inputs is deleted text where it was, a new one is added text.
 //! - The preamble is the new version's, unmarked, with latexdiff's
-//!   definitions before `\begin{document}`.
+//!   definitions before `\begin{document}`. Deleted text keeps what only
+//!   the old preamble defined only where that is exact: its colours are
+//!   defined again after `\begin{document}` (where the new version does
+//!   not define them); a deleted use of its commands, registers or
+//!   counters is commented out.
 //! - The bodies are read from their CST ([`phitex_source`]) into tokens
 //!   (words, commands with their arguments, math as a unit; [`tok`]), by a
 //!   signature table ([`sig`]) extended from the preambles.
@@ -917,6 +921,9 @@ pub struct Baseline {
     flat: Flat,
     body: Body,
     learned: sig::Learned,
+    /// The old preamble's colour definitions its body may use (one whose
+    /// name it has, and those such a one is made from), in order.
+    colors: Vec<sig::ColorDef>,
     opts: Options,
 }
 
@@ -940,12 +947,67 @@ impl Baseline {
         let body = find_body(&flat.text);
         let mut sigs = Signatures::latexdiff();
         let learned = sigs.learn(&flat.text[..body.begin]);
+        let colors = used_colors(&learned.colors, &flat.text[body.start..body.end]);
         Baseline {
             flat,
             body,
             learned,
+            colors,
             opts: opts.clone(),
         }
+    }
+
+    /// `text`, a new version's main file, with the markup's definitions
+    /// put where the diff against this baseline has them, the colours
+    /// only the old preamble defines among them, and nothing else
+    /// changed: as [`with_definitions`], for this baseline.
+    #[must_use]
+    pub fn with_definitions(&self, text: &str) -> Option<String> {
+        let b = find_body(text);
+        if b.start == 0 {
+            return None;
+        }
+        let pre = &text[..b.begin];
+        Some(format!(
+            "{pre}{}{}{}{}{}",
+            dif_preamble(&self.opts, pre),
+            &text[b.begin..b.start],
+            dif_body(&self.opts, pre),
+            self.carried(pre),
+            &text[b.start..]
+        ))
+    }
+
+    /// The old preamble's colour definitions that deleted text may use and
+    /// the new preamble (`preamble`) does not make, for after
+    /// `\begin{document}` ([`sig::ColorDef::provided`]): run only if
+    /// xcolor is loaded and the colours each is made from are defined, and
+    /// as xcolor's `provide` forms, which keep a colour defined where they
+    /// run (by the new preamble's packages, say) as it is. Deleted text
+    /// that uses a colour only the old preamble defined then has it. (One
+    /// they cannot carry so, deleted text using it still does not find.)
+    fn carried(&self, preamble: &str) -> String {
+        if self.colors.is_empty() {
+            return String::new();
+        }
+        let new: std::collections::HashSet<String> = sig::color_defs(preamble)
+            .into_iter()
+            .flat_map(|d| d.names)
+            .collect();
+        let mut s = String::new();
+        for d in &self.colors {
+            if d.names.iter().all(|n| new.contains(n)) {
+                continue;
+            }
+            if let Some(p) = d.provided() {
+                if s.is_empty() {
+                    s.push_str("%DIF COLOURS ONLY THE OLD PREAMBLE DEFINES\n");
+                }
+                s.push_str(&p);
+                s.push_str(" %DIF PREAMBLE\n");
+            }
+        }
+        s
     }
 
     /// The old version's flattened text.
@@ -1057,6 +1119,7 @@ impl Baseline {
         // while the body is edited; a blank line made after it is a `\par`
         // in vertical mode, nothing)
         s.push_str(&look::dif_body(&self.opts, preamble));
+        s.push_str(&self.carried(preamble));
         (s, head_spans(nb, pre.len()))
     }
 
@@ -1115,6 +1178,35 @@ fn locate(f: &Flat, r: (usize, usize)) -> Loc {
         start,
         end,
     }
+}
+
+/// The colour definitions of `defs` that `body` may use: those whose
+/// names it has (as words), and, after them, those they are made from
+/// (`\colorlet{b}{a!50}`), in their order.
+fn used_colors(defs: &[sig::ColorDef], body: &str) -> Vec<sig::ColorDef> {
+    let mut used = vec![false; defs.len()];
+    let mut texts: Vec<&str> = vec![body];
+    while let Some(t) = texts.pop() {
+        for (k, d) in defs.iter().enumerate() {
+            if !used[k] && d.names.iter().any(|n| has_word(t, n)) {
+                used[k] = true;
+                texts.push(&d.text[d.args..]);
+            }
+        }
+    }
+    defs.iter()
+        .zip(used)
+        .filter(|&(_, u)| u)
+        .map(|(d, _)| d.clone())
+        .collect()
+}
+
+/// Whether `text` has `word` with no letter or digit next to it.
+fn has_word(text: &str, word: &str) -> bool {
+    let alnum = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(word).any(|(k, _)| {
+        !alnum(text[..k].chars().next_back()) && !alnum(text[k + word.len()..].chars().next())
+    })
 }
 
 /// Whether `preamble` loads one of `packages` (`\usepackage[…]{a,b}`).

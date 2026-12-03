@@ -504,7 +504,7 @@ impl Compare {
 
     /// A session started from the document's build: given first the
     /// document with the markup's definitions alone, and built
-    /// ([`phitex_diff::with_definitions`]): its paragraphs read none of
+    /// ([`phitex_diff::Baseline::with_definitions`]): its paragraphs read none of
     /// them, so that build runs the definitions only, and the next, the
     /// marked-up text, only what the markup changed. (Given at once, the
     /// two make one edit from the body's start to the last change.)
@@ -512,7 +512,7 @@ impl Compare {
         let Some(text) = self.session.built_text() else {
             return;
         };
-        if let Some(t) = phitex_diff::with_definitions(&text, &self.options()) {
+        if let Some(t) = self.live.baseline().with_definitions(&text) {
             self.session.set_text(t);
             // (the document's pages again: none streamed to the viewer)
             let _ = self.session.build_unstreamed();

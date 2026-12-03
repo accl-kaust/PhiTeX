@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use phitex_diff::{ChangeKind, Color, Markup, Options, Subtype, diff, with_definitions};
+use phitex_diff::{Baseline, ChangeKind, Color, Flat, Markup, Options, Subtype};
 use serde_json::{Value, json};
 
 // (the exports: raw pointers from the host, its only unsafe code)
@@ -80,8 +80,11 @@ fn answer(req: &[u8]) -> Value {
     };
     let main = r["main"].as_str().unwrap_or("main.tex");
     let new = files(&r["new"]);
-    let prime = new.get(main).and_then(|t| with_definitions(t, &opts));
-    match diff(&files(&r["old"]), &new, main, &opts) {
+    // (a new document: diffed against an empty one, everything added)
+    let base = Baseline::new(&files(&r["old"]), main, &opts)
+        .unwrap_or_else(|_| Baseline::from_flat(Flat::default(), &opts));
+    let prime = new.get(main).and_then(|t| base.with_definitions(t));
+    match base.diff(&new, main) {
         Err(e) => json!({ "error": e.to_string() }),
         Ok(d) => json!({
             "tex": d.tex,
