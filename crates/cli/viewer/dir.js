@@ -1337,7 +1337,6 @@ header:active { cursor: grabbing; }
 /* (the pages' size not known yet (no page drawn): laid out at a guess, not shown, nor what is on them; viewer.ts sized) */
 .unsized > .slot { visibility: hidden; }
 /* (a page streamed while the build runs and drawn without some of what it draws with: a quiet mark, gone when the build's page replaces it) */
-.slot.preview::after { content: "Preview: final colours and shading when the build ends"; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: 999px; background: rgb(20 24 31 / 55%); color: #fff; font: 500 clamp(8px, 1.7cqw, 12px)/1.5 var(--ph-font); pointer-events: none; }
 .win.dark-pdf .slot, .win.docked.pdf-dark .slot { background: ${DARK_PAGE}; }
 .win.dark-pdf .slot canvas, .win.docked.pdf-dark .slot canvas { filter: ${DARK_PDF_FILTER}; }
 /* (Page colours: the pages' white to the page's colour, black to the text's, by a colour matrix (Panel.pageApply); Dark PDF wins) */
