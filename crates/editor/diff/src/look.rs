@@ -500,11 +500,24 @@ fn units(m: Markup, a: &str, d: &str, colored: bool) -> Vec<String> {
     );
     l.push("\\providecommand{\\DIFoverend}{\\egroup\\rlap{\\box\\phitexdifobox}}".into());
     l.push("\\providecommand{\\DIFchangesep}{\\phitexdifchangesep}".into());
-    // (a deleted image: as it was where its file is still there, by its
-    // name or with graphics' usual extensions; else its name, framed as
-    // the image would be)
-    l.push("\\protected\\def\\phitexdifoldimage#1#2{\\IfFileExists{#1}{#2}{\\IfFileExists{#1.pdf}{#2}{\\IfFileExists{#1.png}{#2}{\\IfFileExists{#1.jpg}{#2}{\\IfFileExists{#1.eps}{#2}{\\hbox{\\strut image \\detokenize{#1}}}}}}}}".into());
+    // (a deleted image: as it was where graphicx finds its file, as
+    // `\includegraphics` looks for it, graphics' own lookup
+    // (`\Ginclude@graphics`) up to where it would give up: in
+    // `\graphicspath` (`\Ginput@path`), by its name or with the driver's
+    // extensions (`\Gin@extensions`), its rules; else its name, framed as
+    // the image would be. Its names with `@` by `\csname`: no catcode
+    // changed.)
+    l.push(r"\long\def\phitexdiffirst#1#2{#1}\long\def\phitexdifsecond#1#2{#2}".into());
+    l.push(r"\def\phitexdifeach{\csname @for\endcsname\phitexdiftemp:=\phitexdifexts\do{\expandafter\ifx\csname Gin@ext\endcsname\relax\csname Gin@getbase\endcsname\phitexdiftemp\fi}}".into());
+    l.push(r"\def\phitexdifgfind#1{\edef\phitexdiftmp{\csname Gin@extensions\endcsname}\expandafter\edef\csname Gin@extensions\endcsname{\detokenize\expandafter{\phitexdiftmp}}\edef\phitexdifexts{\csname Gin@extensions\endcsname}\ifcsname Ginput@path\endcsname\expandafter\let\csname input@path\expandafter\endcsname\csname Ginput@path\endcsname\else\expandafter\let\csname input@path\endcsname\phitexdifundefined\fi\expandafter\let\csname Gin@ext\endcsname\relax\ifcsname Gin@set@curr@file\endcsname\csname Gin@set@curr@file\endcsname{#1}\else\expandafter\xdef\csname @curr@file\endcsname{#1}\fi\edef\phitexdiftmp{\csname @curr@file\endcsname}\csname filename@parse\expandafter\endcsname\expandafter{\phitexdiftmp}\ifcsname Gin@gzext\endcsname\expandafter\ifx\csname filename@ext\expandafter\endcsname\csname Gin@gzext\endcsname\edef\phitexdiftmp{\csname filename@base\endcsname}\csname filename@parse\expandafter\endcsname\expandafter{\phitexdiftmp}\expandafter\ifx\csname filename@ext\endcsname\relax\expandafter\let\csname filename@ext\expandafter\endcsname\csname Gin@gzext\endcsname\else\expandafter\edef\csname filename@ext\endcsname{\csname filename@ext\endcsname\csname Gin@sepdefault\endcsname\csname Gin@gzext\endcsname}\fi\fi\fi\expandafter\ifx\csname filename@ext\endcsname\relax\phitexdifeach\else\csname Gin@getbase\endcsname{\csname Gin@sepdefault\endcsname\csname filename@ext\endcsname}\ifnum0\expandafter\ifx\csname Gin@ext\endcsname\relax 1\else\ifcsname Gin@rule@\csname Gin@ext\endcsname\endcsname 0\else 1\fi\fi>0 \expandafter\let\expandafter\phitexdifextsaved\csname Gin@ext\endcsname\expandafter\edef\csname filename@base\endcsname{\csname filename@base\endcsname\csname Gin@sepdefault\endcsname\csname filename@ext\endcsname}\expandafter\let\csname filename@ext\endcsname\relax\expandafter\let\csname Gin@ext\endcsname\relax\phitexdifeach\expandafter\ifx\csname Gin@ext\endcsname\relax\expandafter\let\csname Gin@ext\endcsname\phitexdifextsaved\fi\fi\fi\expandafter\ifx\csname Gin@ext\endcsname\relax\gdef\phitexdifres{0}\else\gdef\phitexdifres{1}\fi}".into());
+    l.push(r"\def\phitexdifshow#1#2{\ifnum\phitexdifres=1 \expandafter\phitexdiffirst\else\expandafter\phitexdifsecond\fi{#2}{\hbox{\strut image \detokenize{#1}}}}".into());
+    // (graphics not loaded: `\includegraphics` would be undefined)
+    l.push(r"\protected\def\phitexdifoldimage#1#2{\begingroup\ifcsname Gin@getbase\endcsname\phitexdifgfind{#1}\else\gdef\phitexdifres{0}\fi\endgroup\phitexdifshow{#1}{#2}}".into());
+    // (an `\includesvg`: its file by its name or with `.svg`, in
+    // `\graphicspath`)
+    l.push(r"\protected\def\phitexdifoldsvg#1#2{\begingroup\ifcsname Ginput@path\endcsname\expandafter\let\csname input@path\expandafter\endcsname\csname Ginput@path\endcsname\fi\IfFileExists{#1}{\gdef\phitexdifres{1}}{\IfFileExists{#1.svg}{\gdef\phitexdifres{1}}{\gdef\phitexdifres{0}}}\endgroup\phitexdifshow{#1}{#2}}".into());
     l.push("\\providecommand{\\DIFoldimage}{\\phitexdifoldimage}".into());
+    l.push("\\providecommand{\\DIFoldsvg}{\\phitexdifoldsvg}".into());
     l.push(format!("\\providecommand{{\\DIFmathdeltag}}{{{{\\phitexdifcontent{{{d}}}\\textnormal{{(deleted)}}\\phitexdifcpop}}}}"));
     l.push("\\providecommand{\\DIFfloatnumber}[1]{\\edef\\phitexdifsavedcount{\\the\\value{\\csname @captype\\endcsname}}\\setcounter{\\csname @captype\\endcsname}{#1}}".into());
     l.push("\\providecommand{\\DIFfloatrestore}{\\setcounter{\\csname @captype\\endcsname}{\\phitexdifsavedcount}}".into());

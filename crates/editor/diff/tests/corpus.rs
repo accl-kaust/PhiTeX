@@ -551,7 +551,11 @@ fn deleted_math_has_no_blank_line() {
 /// files are gone; one in a comment is left as it is.
 #[test]
 fn deleted_float_images_are_old_images() {
-    for case in ["deleted_old_only", "deleted_old_only_more"] {
+    for case in [
+        "deleted_old_only",
+        "deleted_old_only_more",
+        "deleted_image_graphicspath",
+    ] {
         let d = case_diff(case);
         for l in body_lines(&d.tex) {
             let mut at = 0;
@@ -579,4 +583,30 @@ fn deleted_float_images_are_old_images() {
             .contains("\\DIFoldimage{figures/cell}{\\includegraphics[height=1cm]{figures/cell}}")
     );
     assert!(d.tex.contains("% \\includegraphics{figures/commented}"));
+}
+
+/// A deleted image is looked for as `\includegraphics` looks for it (#64):
+/// in `\graphicspath`, with the driver's extensions (`\Gin@extensions`),
+/// by graphics' own lookup; one found only through the graphics path is
+/// shown as the image (`tests/compile.sh`, the end-to-end check, builds
+/// it), one not found as its name.
+#[test]
+fn old_images_are_looked_for_as_graphicx_does() {
+    let d = case_diff("deleted_image_graphicspath");
+    for want in [
+        r"\expandafter\let\csname input@path\expandafter\endcsname\csname Ginput@path\endcsname",
+        r"\csname @for\endcsname\phitexdiftemp:=\phitexdifexts\do",
+        r"\edef\phitexdifexts{\csname Gin@extensions\endcsname}",
+        r"\csname Gin@getbase\endcsname{\csname Gin@sepdefault\endcsname\csname filename@ext\endcsname}",
+    ] {
+        assert!(d.tex.contains(want), "{want}");
+    }
+    for img in [
+        "\\DIFoldimage{dot}{\\includegraphics[width=2cm]{dot}}",
+        "\\DIFoldimage{gone}{\\includegraphics[width=2cm]{gone}}",
+        "\\DIFoldimage{dot.png}{\\includegraphics[width=1cm]{dot.png}}",
+        "\\DIFoldimage{gone.png}{\\includegraphics[width=1cm]{gone.png}}",
+    ] {
+        assert!(d.tex.contains(img), "{img}");
+    }
 }

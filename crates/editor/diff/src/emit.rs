@@ -957,7 +957,7 @@ impl<'a> Em<'a> {
             // (a deleted image whose file the new version may not have:
             // its name shown where its file is gone)
             Some(path) if side == Side::Del => {
-                self.push(&format!("\\DIFoldimage{{{path}}}{{{text}}}"));
+                self.push(&old_image(path, text));
             }
             // (a picture's images, as the line's)
             None if side == Side::Del && framed => self.push(&old_images(text)),
@@ -1549,9 +1549,22 @@ fn unlabel(text: &str, drop: impl Fn(&str) -> bool) -> String {
     out
 }
 
+/// A deleted image `cmd` (`\includegraphics…`, `\includesvg…`) of file
+/// `path`, as the markup shows one: as it was where its file is found as
+/// the command would find it, else its name (`\DIFoldimage`,
+/// `\DIFoldsvg`).
+fn old_image(path: &str, cmd: &str) -> String {
+    let mac = if cs_at(cmd, 0).0 == "includesvg" {
+        "DIFoldsvg"
+    } else {
+        "DIFoldimage"
+    };
+    format!("\\{mac}{{{path}}}{{{cmd}}}")
+}
+
 /// `text`, deleted source shown as it is (a float's body, an alignment, a
 /// picture), with each image in it (`\includegraphics`, `\includesvg`)
-/// as a deleted image is shown in the line (`\DIFoldimage`): its name
+/// as a deleted image is shown in the line ([`old_image`]): its name
 /// where its file is gone. Comments and verbatim text are not read.
 fn old_images(text: &str) -> String {
     use phitex_source::{Green, SyntaxKind as K, lex};
@@ -1612,11 +1625,7 @@ fn old_images(text: &str) -> String {
         };
         if let Some(path) = image_path(cmd) {
             out.push_str(&text[i..a]);
-            out.push_str("\\DIFoldimage{");
-            out.push_str(path);
-            out.push_str("}{");
-            out.push_str(cmd);
-            out.push('}');
+            out.push_str(&old_image(path, cmd));
             i = end;
         }
     }

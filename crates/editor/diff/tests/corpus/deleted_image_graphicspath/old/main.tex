@@ -1,0 +1,20 @@
+\documentclass{article}
+\usepackage{graphicx}
+\graphicspath{{figs/}}
+\begin{document}
+Kept text.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=2cm]{dot}
+  \caption{Found only through the graphics path.}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=2cm]{gone}
+  \caption{Its file is gone.}
+\end{figure}
+
+Inline \includegraphics[width=1cm]{dot.png} and \includegraphics[width=1cm]{gone.png} images.
+\end{document}
