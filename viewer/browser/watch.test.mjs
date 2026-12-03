@@ -349,10 +349,10 @@ test("the same document is served at the same address; its tab joins again by it
   const t = await browser.tab(url);
   await t.until(`+$("#pgn")?.textContent > 0`, "the first page");
   await w.stop();
-  await t.until(`$("#phx-bar").innerText.includes("not connected")`, "the tab sees the watch go");
+  await t.until(`/not connected/i.test($("#phx-bar").innerText)`, "the tab sees the watch go");
   const w2 = new Watch(dir, { home });
   assert.equal(await w2.url(), url);
-  await t.until(`!$("#phx-bar").innerText.includes("not connected")`, "the tab back on its own", 15000);
+  await t.until(`!/not connected/i.test($("#phx-bar").innerText)`, "the tab back on its own", 15000);
   await w2.stop();
 });
 
