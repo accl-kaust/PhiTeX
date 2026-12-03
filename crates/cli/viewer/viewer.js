@@ -9464,7 +9464,12 @@ var Changes = class {
     this.el.addEventListener("pointerenter", () => void (this.over = true));
     this.el.addEventListener("pointerleave", () => {
       this.over = false;
-      if (this.placeOwed) this.follow();
+      if (!this.placeOwed || typeof ResizeObserver !== "function") return void (this.placeOwed && this.follow());
+      const once = new ResizeObserver(() => {
+        once.disconnect();
+        if (!this.over && this.placeOwed) this.follow();
+      });
+      once.observe(this.el);
     });
     blame2?.onState(() => {
       if (this.mode === "blame") this.badge();

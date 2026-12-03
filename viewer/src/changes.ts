@@ -510,7 +510,14 @@ export class Changes {
     this.el.addEventListener("pointerenter", () => void (this.over = true));
     this.el.addEventListener("pointerleave", () => {
       this.over = false;
-      if (this.placeOwed) this.follow();
+      if (!this.placeOwed || typeof ResizeObserver !== "function") return void (this.placeOwed && this.follow());
+      // (placed after the next layout, as its observers place it, not in the pointer's event: there, its
+      // reads made the layout at once, 26 ms of a 70 ms task on Blame's coloured pages, under a moving pointer)
+      const once = new ResizeObserver(() => {
+        once.disconnect();
+        if (!this.over && this.placeOwed) this.follow();
+      });
+      once.observe(this.el);
     });
     // (Blame's state: its progress line at once; the lists drawn again only when what they show changed,
     // in place: the head, the look and the scroll left as they are)
