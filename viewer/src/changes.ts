@@ -212,7 +212,9 @@ ${COMMITS_CSS}
   font: 13px/1.4 var(--ph-font, "Noto Sans", system-ui, sans-serif); transform-origin: top right; transition: opacity .15s, transform .15s; }
 .chg-pop[hidden] { display: flex; opacity: 0; transform: scale(.97); pointer-events: none; visibility: hidden; }
 .chg-pop::before { content: ""; position: absolute; top: -6px; right: var(--chg-arrow, 40px); width: 10px; height: 10px; background: var(--phc-bg); border-left: 1px solid var(--phc-line); border-top: 1px solid var(--phc-line); transform: rotate(45deg); }
-.chg-pop > * { flex: none; }
+/* (its placing's properties are its own and its pointer's: not inherited past its children, so a placing restyles
+   them, not Blame's lists in them, 25 ms of each placing under a moving pointer) */
+.chg-pop > * { flex: none; --chg-w: initial; --chg-h: initial; --chg-arrow: initial; }
 .chg-pop > .body { flex: 1 1 auto; min-height: 96px; overflow: auto; overscroll-behavior: contain; }
 .chg-pop { container: chgpop / inline-size; }
 .chg-pop button { font: inherit; color: inherit; }
@@ -728,6 +730,14 @@ export class Changes {
     this.place(this.over);
   }
 
+  /**
+   * One of its custom properties set, only if it changed: each is inherited, and setting one, even to the
+   * value it has, restyles everything in the popover (Blame's lists: 50 ms of a placing that moved it 12 px).
+   */
+  private setVar(name: string, v: string): void {
+    if (this.el.style.getPropertyValue(name) !== v) this.el.style.setProperty(name, v);
+  }
+
   /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
   private place(still = false): void {
     const a = this.anchor ?? this.anchors.find((x) => x.isConnected) ?? this.anchors[0];
@@ -754,11 +764,11 @@ export class Changes {
       // on it as the pane allows, so its pointer is at the button: docked to the pane's right side, it pointed at
       // whatever the toolbar had there (Overleaf's ± Changes is left of the middle, the pointer at the contrast button))
       w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
-      this.el.style.setProperty("--chg-w", `${w}px`);
+      this.setVar("--chg-w", `${w}px`);
       left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
       const top = r.bottom + 8;
       const bottom = Math.min(innerHeight, pane.bottom > top ? pane.bottom : innerHeight);
-      this.el.style.setProperty("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
+      this.setVar("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
       this.el.style.left = `${left}px`;
       this.el.style.top = `${top}px`;
       at = laid();
@@ -772,7 +782,7 @@ export class Changes {
     const cs = getComputedStyle(this.el), ps = getComputedStyle(this.el, "::before");
     const half = (parseFloat(ps.width) + parseFloat(ps.borderLeftWidth) + parseFloat(ps.borderRightWidth)) / 2 || 5;
     const inner = left + (at.width || w) - parseFloat(cs.borderRightWidth || "0");
-    this.el.style.setProperty("--chg-arrow", `${Math.max(14, Math.min((at.width || w) - 24, inner - (r.left + r.width / 2) - half))}px`);
+    this.setVar("--chg-arrow", `${Math.max(14, Math.min((at.width || w) - 24, inner - (r.left + r.width / 2) - half))}px`);
   }
 
   private key(e: KeyboardEvent): void {
