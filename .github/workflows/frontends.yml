@@ -194,6 +194,14 @@ jobs:
           node tools/dev/mock-run.mjs test/scenarios/dashboard.json
           # (Download names the PDF after the project, then after the PDF's title once it has one)
           node tools/dev/mock-run.mjs test/scenarios/pdfname.json
+          # (the project read file by file as Overleaf's editor reads it, never its slow ZIP: an
+          # 11 MB project's first page in seconds, a reload fetching no figure again; and the ZIP
+          # read only when the editor gives no file list)
+          node tools/dev/mock-run.mjs test/scenarios/zip-stall.json
+          node tools/dev/mock-run.mjs test/scenarios/files-fallback.json
+          # (a long first build: its first pages answer a double-click and the editor's cursor
+          # while it still runs)
+          node tools/dev/mock-run.mjs test/scenarios/stream-sync.json
           # (Changes, Diff and Blame in one popover under ± Changes, on a generated history of
           # 764 changes in 650 sessions (tools/mock/history-gen.mjs): its tip once, then never; a
           # hover does nothing and reads nothing; a click opens it, reading nothing till a version is
