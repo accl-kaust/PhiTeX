@@ -366,6 +366,14 @@ environment fields), each with the finder's path and a content key.
   the graph's own loop-back state, its `At::Final` reads. They are not
   inputs. A user who deletes `paper.aux` changes nothing for the graph,
   as for the watch.
+- **A name not found then, found now**: staged, unless the path it is
+  found at is one the job wrote (the manifest's `wrote`) and its key is
+  the one it was written with. A key a read of that path left (the file
+  read under another name, or read before it went: a figure the saved
+  build found, then did not, back with the bytes it had) is no such
+  key: a content-keyed host (the browser's, VS Code's) gives the same
+  key for the same bytes. A name found elsewhere now drops the key kept
+  for its old path.
 
 ### 3.3 The environment's other answers
 

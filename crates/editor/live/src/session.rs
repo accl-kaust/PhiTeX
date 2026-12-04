@@ -10,7 +10,7 @@
 //! The files, the store and the outputs are the host's ([`crate::host`]):
 //! the session decides what is read, kept and written, the host does it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -597,6 +597,13 @@ pub struct Session {
     /// are at most that new. Empty: read twice under two keys (changed
     /// while a build read it), unknown.
     stamps: Arc<Mutex<HashMap<PathBuf, Vec<u8>>>>,
+    /// The paths whose key in [`Session::stamps`] is the one the job
+    /// wrote the file with ([`Session::write_outputs`]): a name not found
+    /// then and found now at one of them is the build's own file, read
+    /// back, not a file that came. Any other key kept for the path (a
+    /// read of it, under another name or before it went) says nothing of
+    /// what the build holds for a name it did not find.
+    wrote: Mutex<HashSet<PathBuf>>,
     /// Every search the tools made since the last clean build (BibTeX's
     /// `.bib` and `.bst`, makeindex's `.ist`, ...: [`Session::tool_finder`]):
     /// the search, the name asked for, and the file it found (none: none),
@@ -832,6 +839,7 @@ impl Session {
             reported: None,
             inputs_by: InputIndex::default(),
             stamps: Arc::default(),
+            wrote: Mutex::default(),
             tool_reads: Arc::default(),
             records_dirty: false,
             absorb: Absorb::default(),
@@ -1177,7 +1185,8 @@ impl Session {
     /// kept, the graph saved after the build that staged it had the old
     /// place, and every later load found the name moved again.
     fn graph_moved_inputs(&mut self) -> Vec<String> {
-        let stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
         let mut out = Vec::new();
         let mut placed = Vec::new();
         for (i, (n, found, p, _)) in self.inputs.iter().enumerate() {
@@ -1191,9 +1200,13 @@ impl Session {
                 }
                 (false, _, None) => false,
                 // (found now where the job wrote it, its key the one it
-                // was written with: the build's own)
+                // was written with: the build's own. Not a key a read of
+                // that path left, under another name or before the file
+                // went: a figure the saved build found, then did not, is
+                // there again with the bytes it had, a file that came)
                 (false, _, Some(q)) => {
-                    !matches!((stamps.get(q), self.host.stamp(q)), (Some(a), Some(b)) if !a.is_empty() && *a == b)
+                    !(wrote.contains(q)
+                        && matches!((stamps.get(q), self.host.stamp(q)), (Some(a), Some(b)) if !a.is_empty() && *a == b))
                 }
                 _ => true,
             };
@@ -1202,6 +1215,16 @@ impl Session {
                 if now != *p {
                     placed.push((i, now));
                 }
+            }
+        }
+        drop(wrote);
+        // (the key kept for the place a name moved from is no read the
+        // build stands on now: it is read again where it is now, or not
+        // at all. Kept, a later read of the file there under another key
+        // was "read under two keys", read again at every load)
+        for (i, _) in &placed {
+            if let Some(p) = &self.inputs[*i].2 {
+                stamps.remove(p);
             }
         }
         drop(stamps);
@@ -1289,6 +1312,8 @@ impl Session {
             .into_iter()
             .map(|(p, k)| (PathBuf::from(p), k))
             .collect();
+        *self.wrote.lock().unwrap_or_else(PoisonError::into_inner) =
+            m.wrote.into_iter().map(PathBuf::from).collect();
         if let Some(log) = &self.outside {
             // (what the saved session read outside, the build stands on it;
             // but the PDF writer's where its file is made again: it reads
@@ -1426,6 +1451,10 @@ impl Session {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&self.stamps.lock().unwrap_or_else(PoisonError::into_inner));
+        s.wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&self.wrote.lock().unwrap_or_else(PoisonError::into_inner));
         s.tool_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1617,6 +1646,18 @@ impl Session {
                     .iter()
                     .map(|(p, k)| (p.to_string_lossy().into_owned(), k.clone()))
                     .collect(),
+                wrote: {
+                    let mut w: Vec<String> = self
+                        .wrote
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    // (the same build, the same bytes)
+                    w.sort_unstable();
+                    w
+                },
                 outside: self
                     .outside
                     .as_ref()
@@ -1729,6 +1770,10 @@ impl Session {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.build = None;
         self.built_text = None;
     }
@@ -1758,6 +1803,7 @@ impl Session {
         }
         let trace = phitex_tex::OBSERVE && std::env::var_os("PHITEX_REREAD_TRACE").is_some();
         let stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut keys, mut lookups, mut looked_up) = (Duration::ZERO, Duration::ZERO, 0);
         // (what was checked, in order: the paths keyed, the names looked
         // up; a test times the same calls on them, cli::watch_no_change_rebuild)
@@ -1776,11 +1822,14 @@ impl Session {
                     },
                     (true, None) => (true, "found nowhere now"),
                     // (found now where the job wrote it, its key the
-                    // one it was written with: the build's own)
+                    // one it was written with: the build's own; a key a
+                    // read of the path left is not, [`Session::wrote`])
                     (false, _) => match self.host.locate_key(n) {
                         None => (false, "not found then, nor now"),
                         Some(p) => match (stamps.get(&p), self.host.stamp(&p)) {
-                            (Some(a), Some(b)) if !a.is_empty() && *a == b => {
+                            (Some(a), Some(b))
+                                if !a.is_empty() && *a == b && wrote.contains(&p) =>
+                            {
                                 (false, "written by the job")
                             }
                             _ => (true, "not found then, found now"),
@@ -1844,7 +1893,7 @@ impl Session {
                 }
             }
         }
-        drop(stamps);
+        drop((stamps, wrote));
         let r = Reread {
             checked: self.inputs.len() + tools.len(),
             changed: stale.len(),
@@ -3624,6 +3673,7 @@ impl Session {
         // it: Grail's first `r` 4 ms of a round that ran no node)
         {
             let mut m = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
             for (n, written) in ours {
                 let Some(p) = self.host.locate_key(n) else {
                     continue;
@@ -3639,6 +3689,7 @@ impl Session {
                         .same_file(&p.to_string_lossy(), &written.to_string_lossy())
                     && let Some(now) = self.host.stamp(&p)
                 {
+                    wrote.insert(p.clone());
                     m.insert(p, now);
                 }
             }
