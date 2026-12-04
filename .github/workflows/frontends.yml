@@ -192,6 +192,8 @@ jobs:
           # (the dashboard's folders, on the mock's dashboard: the recent projects at the
           # top level, a search, a folder opened, a drag into a folder, a settings change)
           node tools/dev/mock-run.mjs test/scenarios/dashboard.json
+          # (Download names the PDF after the project, then after the PDF's title once it has one)
+          node tools/dev/mock-run.mjs test/scenarios/pdfname.json
           # (Changes, Diff and Blame in one popover under ± Changes, on a generated history of
           # 764 changes in 650 sessions (tools/mock/history-gen.mjs): its tip once, then never; a
           # hover does nothing and reads nothing; a click opens it, reading nothing till a version is
