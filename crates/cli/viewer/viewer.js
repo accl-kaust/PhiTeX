@@ -16089,6 +16089,8 @@ var PreviewSession = class {
       }
       if (e.event === "pack") return this.onPack(e);
       if (e.event === "latexmkrc") return void (this.rcNotes = latexmkNotes(e.notes), this.statusSoon());
+      const shipped = e;
+      if (shipped.event === "page" && typeof shipped.k === "number" || shipped.event === "withdrawn") return this.onWatch(e);
       if (e.event === "page" || e.event === "progress" || e.event === "done") this.onStream(e);
     });
     this.core = {

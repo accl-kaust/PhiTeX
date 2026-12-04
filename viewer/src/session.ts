@@ -504,6 +504,12 @@ export class PreviewSession {
       if (e.event === "pack") return this.onPack(e);
       // (the open's rc files: what they set that was not applied, said once an open)
       if (e.event === "latexmkrc") return void ((this.rcNotes = latexmkNotes(e.notes)), this.statusSoon());
+      // (a page the core's build streamed (`{k, hash}`, the live core's, as the
+      // watch's) or took back: laid out while the build runs, as the watch's
+      // are. Before, only a streamed open's pages (the old core's `{pages,
+      // hashes}`) were: the live core's first build showed no page till its end)
+      const shipped = e as { event?: string; k?: unknown };
+      if ((shipped.event === "page" && typeof shipped.k === "number") || shipped.event === "withdrawn") return this.onWatch(e as unknown as WatchEvent);
       if (e.event === "page" || e.event === "progress" || e.event === "done") this.onStream(e as StreamEvent);
     });
     this.core = {
