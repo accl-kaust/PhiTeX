@@ -110,8 +110,9 @@ differing object (`scripts/ci/pdfdiff.py`). Two lanes, one list:
   (`shelf/scripts/tl-tree.sh`, shared with Shelf's release check
   `shelf/scripts/check.sh`), never the image's own tree. That tree is in
   TeX Live's place, `/usr/share/texmf-dist/`, where PhiTeX names Shelf's
-  files (`phitex_shelf::TL`), the image's own removed from the lane's
-  container (`tl_aside`): pdfTeX writes the path it found a file at (an
+  files (`phitex_shelf::TL`), the image's own TeX files removed from the
+  lane's container (`tl_aside`; TeX Live's programs, its `scripts/`,
+  stay): pdfTeX writes the path it found a file at (an
   included PDF's `/PTEX.FileName`), so the oracle is TeX Live for a user
   with that tree where TeX Live installs it. What Shelf's
   release lacks or PhiTeX reads otherwise from it shows here. A red is

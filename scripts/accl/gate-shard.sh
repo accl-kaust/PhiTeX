@@ -718,7 +718,8 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
         # their formats made there; the release fetched from the host).
         # The tree is where PhiTeX names Shelf's files (phitex_shelf::TL,
         # /usr/share/texmf-dist/, TeX Live's tree in the CI image), the
-        # image's own moved out of its place (tl_aside): pdfTeX writes a
+        # image's own TeX files removed from it (tl_aside; TeX Live's
+        # programs, its scripts/, stay): pdfTeX writes a
         # file's path as found (an image's /PTEX.FileName), so the oracle
         # is TeX Live for a user with this tree, where TeX Live puts it
         rel=$(sed -n 's/^pub const RELEASE: &str = "\(.*\)";/\1/p' crates/cli/src/shelf.rs)
@@ -729,7 +730,7 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
         . shelf/scripts/tl-tree.sh
         if [ "$tldist" = "$tree" ]; then
           tl_aside "$w/tl/own" >> "$r/shelf-tree.txt" 2>&1 ||
-            red "research: TeX Live's tree not moved out of $tree: $(tail -1 "$r/shelf-tree.txt")"
+            red "research: TeX Live's own files not removed from $tree: $(tail -1 "$r/shelf-tree.txt")"
         fi
         tree_unpack "$w/releases/${rel%%.*}" "$rel" "$tree" >> "$r/shelf-tree.txt" 2>&1 ||
           red "research: unpacking $rel failed: $(tail -1 "$r/shelf-tree.txt")"
