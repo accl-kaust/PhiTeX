@@ -5419,6 +5419,105 @@ fn build_from_shelf() {
     );
 }
 
+/// A one-page PDF of nothing, `w` by `h` points, to include.
+fn blank_pdf(w: u32, h: u32) -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R /Resources << >> >>"
+        ),
+        "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+    ];
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut at = Vec::new();
+    for (k, o) in objs.iter().enumerate() {
+        at.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", k + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for a in at {
+        out.extend_from_slice(format!("{a:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// `phitex build --shelf` finds and names a file as kpathsea does
+/// (pdfTeX writes the name an image was found by as its
+/// `/PTEX.FileName`): the project's by a name searched for, from the
+/// project's directory (kpathsea's `.`), `./img.pdf` and `./gfx/img.pdf`
+/// (acmart's, classicthesis's figures); one from `./` as given; a name
+/// with folders that the project lacks, along the search in Shelf's
+/// tree (els-cas-dc's `thumbnails/cas-email.jpeg`, a file of its class's
+/// package), named under TeX Live's tree; a texmf path from the tree's
+/// root is no such name (pdfTeX does not find it).
+#[test]
+fn shelf_names_files_as_kpathsea() {
+    let _one = one();
+    let text = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0 \
+                \\setbox0\\hbox{\
+                \\pdfximage{img.pdf}\\pdfrefximage\\pdflastximage \
+                \\pdfximage{gfx/img.pdf}\\pdfrefximage\\pdflastximage \
+                \\pdfximage{./dot.pdf}\\pdfrefximage\\pdflastximage \
+                \\pdfximage{thumbs/pkg-img.pdf}\\pdfrefximage\\pdflastximage}\
+                \\openin1=tex/latex/pkg/pkg.sty \\immediate\\write16{[root path \\ifeof1 not \\fi found]}\\closein1 \
+                \\openin1=pkg/pkg.sty \\immediate\\write16{[folder path \\ifeof1 not \\fi found]}\\closein1 \
+                \\shipout\\box0 \\end\n";
+    let dir = scratch("shelf-names");
+    std::fs::write(dir.join("doc.tex"), text).expect("the document");
+    std::fs::create_dir_all(dir.join("gfx")).expect("gfx/");
+    for p in ["img.pdf", "gfx/img.pdf", "dot.pdf"] {
+        std::fs::write(dir.join(p), blank_pdf(20, 10)).expect("a picture");
+    }
+    let (port, _) = shelf_server(
+        &[
+            (
+                "tex/latex/pkg/thumbs/pkg-img.pdf".to_owned(),
+                blank_pdf(30, 10),
+            ),
+            ("tex/latex/pkg/pkg.sty".to_owned(), b"\\relax\n".to_vec()),
+        ],
+        false,
+    );
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["build", "--shelf", "--ini", "doc.tex"])
+        .env("PHITEX_CACHE_DIR", dir.join("cache"))
+        .env("PHITEX_SHELF_RELEASE", SHELF_RELEASE)
+        .env(
+            "PHITEX_SHELF_URL",
+            format!("http://127.0.0.1:{port}/tl2026/"),
+        )
+        .output()
+        .expect("phitex runs");
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let pdf = std::fs::read(dir.join("doc.pdf")).expect("the PDF");
+    for name in [
+        "./img.pdf",
+        "./gfx/img.pdf",
+        "./dot.pdf",
+        "/usr/share/texmf-dist/tex/latex/pkg/thumbs/pkg-img.pdf",
+    ] {
+        let want = format!("/PTEX.FileName ({name})");
+        assert!(
+            pdf.windows(want.len()).any(|w| w == want.as_bytes()),
+            "no {want} in the PDF: {said}"
+        );
+    }
+    let log = std::fs::read_to_string(dir.join("doc.log")).expect("the log");
+    assert!(log.contains("[root path not found]"), "{log}");
+    assert!(log.contains("[folder path found]"), "{log}");
+}
+
 /// XeTeX from Shelf (docs/spec-editor-protocol.md §5): a font by name
 /// found through the release's font index (`fonts/misc/partex/
 /// fontindex.pxfi`, its paths relative to the tree, as a release ships it),

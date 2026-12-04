@@ -715,15 +715,25 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
         # (the oracle: TeX Live's own engines over a texmf tree of the
         # release this commit builds in, as served, and nothing else
         # (shelf/scripts/tl-tree.sh, as Shelf's release check makes it),
-        # their formats made there; the release fetched from the host)
+        # their formats made there; the release fetched from the host).
+        # The tree is where PhiTeX names Shelf's files (phitex_shelf::TL,
+        # /usr/share/texmf-dist/, TeX Live's tree in the CI image), the
+        # image's own moved out of its place (tl_aside): pdfTeX writes a
+        # file's path as found (an image's /PTEX.FileName), so the oracle
+        # is TeX Live for a user with this tree, where TeX Live puts it
         rel=$(sed -n 's/^pub const RELEASE: &str = "\(.*\)";/\1/p' crates/cli/src/shelf.rs)
+        tree=$(sed -n 's/^pub const TL: &str = "\(.*\)\/";/\1/p' crates/tools/shelf/src/lib.rs)
         s0=$(date +%s)
         python3 -I shelf/scripts/fetch-live.py "${SHELF_HOST:-https://v1.shelf.phitex.org}" "${rel%%.*}" "$w/releases" > "$r/shelf-tree.txt" 2>&1 ||
           red "research: fetching Shelf's releases failed: $(tail -1 "$r/shelf-tree.txt")"
         . shelf/scripts/tl-tree.sh
-        tree_unpack "$w/releases/${rel%%.*}" "$rel" "$w/tl/tree/texmf-dist" >> "$r/shelf-tree.txt" 2>&1 ||
+        if [ "$tldist" = "$tree" ]; then
+          tl_aside "$w/tl/own" >> "$r/shelf-tree.txt" 2>&1 ||
+            red "research: TeX Live's tree not moved out of $tree: $(tail -1 "$r/shelf-tree.txt")"
+        fi
+        tree_unpack "$w/releases/${rel%%.*}" "$rel" "$tree" >> "$r/shelf-tree.txt" 2>&1 ||
           red "research: unpacking $rel failed: $(tail -1 "$r/shelf-tree.txt")"
-        tl_vars "$w/tl" "$w/tl/tree/texmf-dist" "$w/tl/tree/texmf-dist" > "$w/tl/env.txt"
+        tl_vars "$w/tl" "$tree" "$tree" > "$w/tl/env.txt"
         mapfile -t tlenv < "$w/tl/env.txt"
         tl() { env "${tlenv[@]}" SOURCE_DATE_EPOCH=1758800000 FORCE_SOURCE_DATE=1 "$@"; }
         tl_formats "$w/tl"

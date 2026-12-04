@@ -19,14 +19,18 @@
 //! - **The rule** a name resolves by ([`Index::resolve`]), kpathsea's per
 //!   engine (`release.json`'s `search`: per engine and kpathsea format,
 //!   the ordered path prefixes, TeX Live's texmf.cnf):
-//!   - a name with a `/` is a path: TeX Live's absolute prefix ([`TL`])
-//!     dropped, the rest looked up as is;
-//!   - else its basename's paths: the first prefix of the engine's list
-//!     for the format that holds any wins (at any depth under it), and
-//!     within one prefix the lexicographically smallest path; none under
-//!     any prefix: not found (kpathsea would not find it either);
+//!   - a name under TeX Live's absolute prefix ([`TL`]), as Shelf names
+//!     its files: that path; any other absolute name, or one from `./`
+//!     or `../`: none (kpathsea looks there only, never along a path);
+//!   - else the paths that end in the name (its basename, and its
+//!     folders when it has some: `thumbnails/cas-email.jpeg` is found as
+//!     `tex/latex/els-cas-templates/thumbnails/cas-email.jpeg`): the first
+//!     prefix of the engine's list for the format that holds any wins (at
+//!     any depth under it), and within one prefix the lexicographically
+//!     smallest path; none under any prefix: not found (kpathsea would not
+//!     find it either);
 //!   - a format the release has no list for (or an engine it does not
-//!     name): the smallest path of all with that basename.
+//!     name): the smallest of those paths.
 //! - **Packs** ([`unpack`]): gzip of `u32 n, (u32 len, path, u32 len,
 //!   bytes) × n`, little-endian.
 //! - **The files a build reads** ([`Files`]): a name resolved by the
@@ -230,22 +234,40 @@ impl Index {
     /// `format`, or none.
     #[must_use]
     pub fn resolve(&self, name: &str, format: &str, engine: &str) -> Option<&str> {
-        if name.contains('/') {
-            let p = name
-                .strip_prefix(TL)
-                .unwrap_or_else(|| name.strip_prefix("./").unwrap_or(name));
+        // (a file of the tree by the name Shelf gives it: that file)
+        if let Some(p) = name.strip_prefix(TL) {
             return self.rows.get_key_value(p).map(|(k, _)| &**k);
         }
-        let paths = self.by_base.get(name)?;
-        let Some(prefixes) = self.search.get(engine).and_then(|f| f.get(format)) else {
-            return paths.first().map(|p| &**p);
+        // (any other absolute name, or one from ./ or ../, is where it
+        // says, never in the tree: kpathsea does not search it)
+        if name.starts_with('/') || name.starts_with("./") || name.starts_with("../") {
+            return None;
+        }
+        // (else searched as kpathsea searches it, folders and all: a path
+        // whose end is the name's folders and file, `thumbnails/x.jpeg`
+        // under any folder the search reaches as `x.jpeg` is)
+        let base = name.rsplit_once('/').map_or(name, |(_, b)| b);
+        let ends = |p: &str| {
+            p.strip_suffix(name)
+                .is_some_and(|r| r.is_empty() || r.ends_with('/'))
         };
+        let mut paths = self
+            .by_base
+            .get(base)?
+            .iter()
+            .map(|p| &**p)
+            .filter(|p| ends(p));
+        let Some(prefixes) = self.search.get(engine).and_then(|f| f.get(format)) else {
+            return paths.next();
+        };
+        let paths: Vec<&str> = paths.collect();
         prefixes.iter().find_map(|pre| {
             let pre = pre.trim_end_matches('/');
-            paths
-                .iter()
-                .find(|p| p.strip_prefix(pre).is_some_and(|r| r.starts_with('/')))
-                .map(|p| &**p)
+            paths.iter().copied().find(|p| {
+                p.strip_prefix(pre)
+                    .and_then(|r| r.strip_suffix(name))
+                    .is_some_and(|r| r.starts_with('/'))
+            })
         })
     }
 
@@ -856,6 +878,73 @@ mod tests {
         // (a tfm under a tex prefix is not found by kpathsea's tfm search)
         assert_eq!(ix.resolve("article.cls", "tfm", "pdftex"), None);
         assert_eq!(ix.release(), "tl-test");
+    }
+
+    /// A name with folders is searched as kpathsea searches it (els-cas-dc's
+    /// `\includegraphics{thumbnails/cas-email.jpeg}`, a file of its class's
+    /// package): found where a searched folder holds the folders and the
+    /// file, never as a path from the tree's root; a name from `./`, `../`
+    /// or `/` (other than Shelf's own) is never the tree's.
+    #[test]
+    fn names_with_folders_are_searched_as_kpathsea_searches_them() {
+        let tsv = "tex/latex/els-cas-templates/thumbnails/cas-email.jpeg\tcas-1\t\t\n\
+                   tex/latex/els-cas-templates/cas-dc.cls\tcas-1\t\t\n\
+                   tex/generic/other/thumbnails/cas-email.jpeg\tother-1\t\t\n\
+                   tex/latex/zz/mythumbnails/cas-email.jpeg\tzz-1\t\t\n\
+                   doc/latex/els-cas-templates/thumbnails/cas-email.jpeg\tcas-doc\t\t\n\
+                   ghostscript/Resource/Font/NimbusRoman-Regular\tgs-1\t\t\n";
+        let ix = Index::new(tsv, &release_json());
+        assert_eq!(
+            ix.resolve("thumbnails/cas-email.jpeg", "tex", "pdftex"),
+            Some("tex/latex/els-cas-templates/thumbnails/cas-email.jpeg")
+        );
+        assert_eq!(
+            ix.resolve(
+                "els-cas-templates/thumbnails/cas-email.jpeg",
+                "tex",
+                "pdftex"
+            ),
+            Some("tex/latex/els-cas-templates/thumbnails/cas-email.jpeg")
+        );
+        // (a folder's name is matched whole: `mythumbnails` is not `thumbnails`)
+        assert_eq!(ix.resolve("bnails/cas-email.jpeg", "tex", "pdftex"), None);
+        // (a texmf path from the tree's root is not a name kpathsea finds)
+        assert_eq!(
+            ix.resolve("tex/latex/els-cas-templates/cas-dc.cls", "tex", "pdftex"),
+            None
+        );
+        assert_eq!(
+            ix.resolve(
+                "ghostscript/Resource/Font/NimbusRoman-Regular",
+                "tex",
+                "pdftex"
+            ),
+            None
+        );
+        // (from ./, ../ or another absolute folder: there only, not the tree's)
+        assert_eq!(ix.resolve("./cas-dc.cls", "tex", "pdftex"), None);
+        assert_eq!(
+            ix.resolve("../thumbnails/cas-email.jpeg", "tex", "pdftex"),
+            None
+        );
+        assert_eq!(
+            ix.resolve("/home/u/thumbnails/cas-email.jpeg", "tex", "pdftex"),
+            None
+        );
+        // (Shelf's own name for a file: that file, wherever it is)
+        assert_eq!(
+            ix.resolve(
+                &format!("{TL}{GS_FONTS}/NimbusRoman-Regular"),
+                "tex",
+                "pdftex"
+            ),
+            Some("ghostscript/Resource/Font/NimbusRoman-Regular")
+        );
+        // (no list for the format: the smallest path that ends in the name)
+        assert_eq!(
+            ix.resolve("thumbnails/cas-email.jpeg", "pict", "pdftex"),
+            Some("doc/latex/els-cas-templates/thumbnails/cas-email.jpeg")
+        );
     }
 
     #[test]

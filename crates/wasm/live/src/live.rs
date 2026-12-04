@@ -56,7 +56,12 @@ fn gs_font(files: &Arc<Files>, name: &str, engine: &'static str) -> Option<(Stri
     if name.is_empty() || name.contains('/') {
         return None;
     }
-    files.shelf_find(&format!("{}/{name}", phitex_shelf::GS_FONTS), None, engine)
+    // (by Shelf's name for it, a path in its tree: not a name searched for)
+    files.shelf_find(
+        &format!("{}{}/{name}", phitex_shelf::TL, phitex_shelf::GS_FONTS),
+        None,
+        engine,
+    )
 }
 
 /// dvipdfmx's kpathsea format name for `format`, as Shelf's index has it.

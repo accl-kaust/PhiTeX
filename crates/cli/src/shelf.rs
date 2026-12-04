@@ -357,11 +357,29 @@ pub fn files(
 }
 
 /// A project's file `name` (from the directory the build runs in, as
-/// kpathsea's `.` finds it, or an absolute name): its path, where it is
-/// readable and not a directory (kpathsea's `READABLE`: `/dev/null` is
-/// one).
+/// kpathsea's `.` finds it, or an absolute name): its path as kpathsea
+/// names it, where it is readable and not a directory ([`on_disk`]). A
+/// name searched for (not from `/`, `./` or `../`) found under `.` is
+/// `./name`, as kpathsea joins the folder and the name: what pdfTeX
+/// writes as an image's `/PTEX.FileName` and the log shows (`(./paper.aux)`).
+/// A name in Shelf's tree ([`phitex_shelf::TL`]) is Shelf's, never the
+/// disk's: one source a run.
 fn project(name: &str) -> Option<PathBuf> {
-    let p = Path::new(name);
+    if name.starts_with(phitex_shelf::TL) {
+        return None;
+    }
+    let p = on_disk(Path::new(name))?;
+    let given = name.starts_with('/') || name.starts_with("./") || name.starts_with("../");
+    Some(if given {
+        p
+    } else {
+        PathBuf::from(format!("./{name}"))
+    })
+}
+
+/// `p`, where a file there is readable and not a directory (kpathsea's
+/// `READABLE`: `/dev/null` is one).
+fn on_disk(p: &Path) -> Option<PathBuf> {
     (std::fs::metadata(p).is_ok_and(|m| !m.is_dir()) && std::fs::File::open(p).is_ok())
         .then(|| p.to_path_buf())
 }
@@ -504,7 +522,8 @@ fn along<T>(
         return default();
     }
     dirs.iter().find_map(|d| match d {
-        Some(d) => project(&d.join(name).to_string_lossy()).and_then(&found),
+        // (kpathsea's path: the folder as given, joined to the name)
+        Some(d) => on_disk(&d.join(name)).and_then(&found),
         None => default(),
     })
 }
@@ -827,9 +846,8 @@ impl Host for ShelfHost {
                 let targets = phitex_live::xefonts::kpse_targets(name, format);
                 // (kpathsea's path of a name found under `.`: `./name`;
                 // an absolute name, or one from ./ or ../, as given)
-                if let Some(t) = targets.iter().find(|t| project(t).is_some()) {
-                    let given = t.starts_with('/') || t.starts_with("./") || t.starts_with("../");
-                    return Some(if given { t.clone() } else { format!("./{t}") });
+                if let Some(p) = targets.iter().find_map(|t| project(t)) {
+                    return Some(p.to_string_lossy().into_owned());
                 }
                 let kind = phitex_live::xefonts::kpse_kind(format);
                 targets
@@ -857,7 +875,9 @@ impl Host for ShelfHost {
 }
 
 /// Where Shelf serves Ghostscript's font `name` (a file name, no
-/// directory): [`phitex_shelf::GS_FONTS`].
+/// directory): [`phitex_shelf::GS_FONTS`], by Shelf's name for it (under
+/// [`phitex_shelf::TL`]: a path in the tree, not a name searched for).
 fn gs_font_path(name: &str) -> Option<String> {
-    (!name.is_empty() && !name.contains('/')).then(|| format!("{}/{name}", phitex_shelf::GS_FONTS))
+    (!name.is_empty() && !name.contains('/'))
+        .then(|| format!("{}{}/{name}", phitex_shelf::TL, phitex_shelf::GS_FONTS))
 }
