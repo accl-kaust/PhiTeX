@@ -1645,6 +1645,18 @@ export class PreviewSession {
     return r.pdf;
   }
 
+  /**
+   * The PDF's title (its Info dictionary's /Title, as the core read it from the last
+   * build's PDF): what its download is named (filename.ts' fileStem); null: none, or a
+   * core without the `title` op.
+   */
+  async title(): Promise<string | null> {
+    await this.chain;
+    const r = await this.core.request({ op: "title" } as never).catch(() => null);
+    const t = r?.ok ? r.json?.title : null;
+    return typeof t === "string" ? t : null;
+  }
+
   /** `file` is now `text`: only the differing middle is sent. */
   sync(file: string, text: string): void {
     const old = this.batches.get(file)?.text ?? this.files[file];

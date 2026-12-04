@@ -2229,6 +2229,12 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             }));
         }
     }
+    // (the downloads' name where the PDF has no title: the job's, as
+    // pdflatex names its PDF; set again by each session, `--jobname` and
+    // the main file being the session's)
+    if let Some(v) = &view {
+        v.set_job(&s.job.jobname);
+    }
     // (the build's progress records: the viewer's `progress` event, the
     // editor's `$/progress` and `phitex/status`)
     {

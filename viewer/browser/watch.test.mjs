@@ -1099,6 +1099,11 @@ test("Compare: an added run ending in a control space (e.g.\\ ) builds the diff'
   if (!(await t.q(`$("#chg-look").offsetHeight > 0`))) await t.click("#chg-gear");
   await t.click(`#chg-look [data-look="del"][data-v="caret"]`);
   await t.until(`fetch(new URL("diff.tex", location.href)).then((r) => r.text()).then((x) => /scriptstyle\\\\wedge/.test(x))`, "the caret look", 60000);
+  // (the diff's downloads named after the document, as its PDF: no title here, the main file's job)
+  const named = (f) => t.q(`fetch(new URL("${f}", location.href)).then((r) => r.headers.get("content-disposition"))`);
+  assert.match(await named("diff.pdf"), /filename\*=UTF-8''main%20%28changes%29\.pdf$/);
+  assert.match(await named("diff.tex"), /filename\*=UTF-8''main%20%28changes%29\.tex$/);
+  assert.match(await named("doc.pdf"), /filename\*=UTF-8''main%20%28changes%29\.pdf$/, "the diff's pages shown: doc.pdf is the diff's");
   await t.key("Escape", "Escape", 27);
   await t.until(`$(".chg-pop").hidden && $("#b-changes").getAttribute("aria-pressed") === "true"`, "closed, the diff kept", 5000);
   const caret = await t.until(charAt("∧", "old words"), "the deleted words' caret on the page", 60000).catch(() => null);
@@ -1534,4 +1539,29 @@ test("the status says the last build's own time; a build that changed nothing sa
   await t.until(`$("#sttext").textContent === "Rebuilt"`, "Rebuild says it rebuilt", 10000);
   assert.match(await t.q(`$("#stmore").textContent`), /\d/, "with its time");
   await w.stop();
+});
+
+/** The names Download PDF saves as: each anchor clicked, its `download` recorded instead of followed. */
+async function downloadName(t) {
+  await t.js(`(() => { window.__dl = []; HTMLAnchorElement.prototype.click = function () { window.__dl.push(this.download); }; return 1; })()`);
+  await t.click("#pdf");
+  await t.until(`window.__dl.length > 0`, "the download", 30000);
+  return t.js(`window.__dl[0]`);
+}
+
+test("Download PDF names the file after the PDF's title (hyperref's pdftitle, Unicode kept, characters a file name can't hold dropped), and after the main file without one (the user: every download was doc.pdf, numbered)", async () => {
+  const { w, t } = await open({ "main.tex": doc("Hello.", "\\usepackage{hyperref}\n\\hypersetup{pdftitle={Über die Zeta: A/B Study}}\n") });
+  await waitBuild(w, 1);
+  assert.equal(await downloadName(t), "Über die Zeta A B Study.pdf");
+  // (the watch's own header, however the browser saves it)
+  assert.equal(await t.js(`fetch("doc.pdf").then((r) => r.headers.get("content-disposition"))`), `attachment; filename="_ber die Zeta A B Study.pdf"; filename*=UTF-8''%C3%9Cber%20die%20Zeta%20A%20B%20Study.pdf`);
+  await w.stop();
+
+  const dir = project({ "thesis.tex": doc("No title here.") });
+  const w2 = new Watch(dir, { home, file: "thesis.tex" });
+  const t2 = await browser.tab(await w2.url());
+  await t2.until(`+$("#pgn")?.textContent > 0`, "the first page", 240000);
+  await waitBuild(w2, 1);
+  assert.equal(await downloadName(t2), "thesis.pdf");
+  await w2.stop();
 });

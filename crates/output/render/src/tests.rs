@@ -1066,3 +1066,66 @@ fn page_numbers_in_roman_and_letters() {
     assert_eq!(letters(27), "aa");
     assert_eq!(letters(53), "aaa");
 }
+
+/// A one-page PDF whose Info dictionary is `info` (none: no `/Info`).
+fn pdf_info(info: Option<&str>) -> Arc<[u8]> {
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+    ];
+    if let Some(i) = info {
+        objs.push(i.to_owned());
+    }
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut at = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        at.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for a in at {
+        out.extend_from_slice(format!("{a:010} 00000 n \n").as_bytes());
+    }
+    let info = if info.is_some() { " /Info 4 0 R" } else { "" };
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R{info} >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    Arc::from(out)
+}
+
+/// The Info dictionary's `/Title` as text: a literal string's escapes,
+/// `PDFDocEncoding`, UTF-16BE after its mark (hex, or octal escapes as
+/// hyperref writes it); none without one.
+#[test]
+fn title_is_read() {
+    let mut r = Renderer::new();
+    let t = |r: &mut Renderer, i: Option<&str>| r.title(&pdf_info(i));
+    assert_eq!(
+        t(
+            &mut r,
+            Some(r"<< /Title (Caf\351 \(draft\) \204 one) /Producer (x) >>")
+        )
+        .as_deref(),
+        Some("Café (draft) — one")
+    );
+    assert_eq!(
+        t(&mut r, Some("<< /Title <FEFF00C90074006500200443> >>")).as_deref(),
+        Some("Éte у")
+    );
+    assert_eq!(
+        t(
+            &mut r,
+            Some(r"<< /Title (\376\377\000A\330\075\336\000) >>")
+        )
+        .as_deref(),
+        Some("A\u{1F600}")
+    );
+    assert_eq!(t(&mut r, Some("<< /Author (Q) >>")), None);
+    assert_eq!(t(&mut r, None), None);
+}

@@ -421,12 +421,28 @@ const ask = async (op: object) => {
   const r = await sock.request(op);
   if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
 };
-/** A file the watch serves (the diff's PDF or .tex), saved by the browser. */
-const save = (name: string) => {
+/**
+ * A file the watch serves (doc.pdf, the diff's PDF or .tex), saved by the browser under the
+ * name the watch gives it (its Content-Disposition: the document's title, else its job's,
+ * `thesis.pdf`, `thesis (changes).tex`), the same however the browser saves it.
+ */
+const save = async (path: string) => {
+  const r = await fetch(new URL(path, location.href), { cache: "no-store" }).catch(() => undefined);
+  if (!r?.ok) return panel.msg(path === "doc.pdf" ? "No PDF yet" : "No diff yet", false, true);
+  const cd = r.headers.get("content-disposition") ?? "";
+  const named = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="([^"]*)"/i.exec(cd)?.[1];
+  let name = path;
+  try {
+    if (named) name = decodeURIComponent(named);
+  } catch {
+    /* (the ASCII name, or the path's) */
+  }
+  const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
-  a.href = new URL(name, location.href).href;
+  a.href = url;
   a.download = name;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 };
 /** The look as the watch's diff ops take it. */
 const lookFields = (l: ChangesDiffLook, hide: boolean) => diffStyle(l, hide);
@@ -480,7 +496,7 @@ const runner: ChangesRunner = {
   show: (on) => void ask({ op: "diff_show", which: on ? "diff" : "current" }).catch(() => undefined),
   // (change k found in the diff's pages by its words, MuPDF's text: no SyncTeX here)
   goto: (k) => void gotoChange(k),
-  download: (what) => save(`diff.${what}`),
+  download: (what) => void save(`diff.${what}`),
   restyle: (l, hide) => void ask({ op: "diff_restyle", ...lookFields(l, hide) }).catch(() => undefined),
   // (each change's box on page k and its deleted part's, as the watch placed them)
   marks: (k) =>
@@ -568,12 +584,7 @@ const panel = new Panel(
     // (settled once the page is drawn: the viewer asks for a page once at a time)
     onNeed: (k): Promise<void> => session.fetch(k),
     // (the build's PDF, as the watch wrote it)
-    onPdf: () => {
-      const a = document.createElement("a");
-      a.href = new URL("doc.pdf", location.href).href;
-      a.download = "";
-      a.click();
-    },
+    onPdf: () => void save("doc.pdf"),
     onMain: () => {},
     onReload: () => void session.resync(),
     // (Clean rebuild: the watch drops its build and makes it again from nothing, its format kept)

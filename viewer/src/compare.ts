@@ -15,6 +15,7 @@
 // come from (Overleaf's history, history.ts; a git revision) and how a file
 // is saved are the host's (CompareHost); the popover is changes.ts's.
 
+import { fileStem, jobOf } from "./filename.ts";
 import { diffFlatAt, diffPlace, diffSource, diffSplitAt, diffTexts, type DiffChange, type DiffMarkup, type DiffOut, type DiffSubtype } from "./diff.ts";
 import { DIFF_COLORS, type ChangesDiffLook, type ChangesRunner, type DiffMark } from "./changes.ts";
 import { byteOffset, charOffset } from "./edits.ts";
@@ -135,6 +136,8 @@ export interface CompareHost<V> {
   /** The editor at [from, to) of `file` (UTF-16), the focus kept on the page. */
   goto(file: string, from: number, to: number): void;
   save(bytes: BlobPart, type: string, name: string): void;
+  /** The document's name where its PDF has no title (Overleaf's project name; none: the main file's job). */
+  docName?(): string;
   msg(text: string, err?: boolean, shown?: boolean): void;
   /** The marked-up document's session's options (the editor's). */
   options: Partial<Options>;
@@ -242,8 +245,10 @@ export class Compare<V> {
     return r.json as DiffOut;
   }
 
-  private base(): string {
-    return (this.h.session().main ?? "main.tex").replace(/\.tex$/, "").replace(/.*\//, "");
+  /** The downloads' stem: the document's title, else the host's name for it, else its job's (filename.ts). */
+  private async base(): Promise<string> {
+    const s = this.h.session();
+    return fileStem(await s.title(), this.h.docName?.() ?? jobOf(s.main));
   }
 
   /** Version `from` diffed against `to` (null: the editor's text), in `look`: its changes; `count` as edits change them. */
@@ -477,9 +482,10 @@ export class Compare<V> {
 
   async download(w: "pdf" | "tex"): Promise<void> {
     if (!this.c) return;
-    if (w === "tex") return this.h.save(this.c.d.tex, "application/x-tex", `${this.base()}-diff.tex`);
-    const pdf = await this.c.session.pdf();
-    if (pdf?.length) this.h.save(pdf as BlobPart, "application/pdf", `${this.base()}-diff.pdf`);
+    const c = this.c;
+    if (w === "tex") return this.h.save(c.d.tex, "application/x-tex", `${await this.base()} (changes).tex`);
+    const pdf = await c.session.pdf();
+    if (pdf?.length) this.h.save(pdf as BlobPart, "application/pdf", `${await this.base()} (changes).pdf`);
     else this.h.msg("No diff PDF yet. The marked-up document's build stopped. See ⓘ diagnostics for details.", false, true);
   }
 

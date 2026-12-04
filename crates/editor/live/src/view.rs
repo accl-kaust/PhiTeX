@@ -387,6 +387,9 @@ pub struct Viewer {
     /// The pages drawn as strips, their text and the outline
     /// (`phitex_render`, [`Viewer::frame`], [`Viewer::strips`]).
     strips: Mutex<phitex_render::Renderer>,
+    /// The document's job name, its PDF's name where the PDF has no
+    /// title ([`Viewer::set_job`]).
+    job: Mutex<String>,
     /// The pages streamed while the build runs ([`Viewer::stream_page`]),
     /// until it is in ([`Viewer::built`]).
     streamed: Mutex<Streamed>,
@@ -510,6 +513,7 @@ impl Default for Viewer {
             emit: Mutex::new(None),
             route: Mutex::new(None),
             strips: Mutex::new(phitex_render::Renderer::new()),
+            job: Mutex::new(String::new()),
             streamed: Mutex::new(Streamed::default()),
         }
     }
@@ -776,6 +780,26 @@ impl Viewer {
         }
         drop(d);
         lock(&self.pages).pdf.clone()
+    }
+
+    /// The document's job name (`thesis` of `thesis.tex`, `--jobname`'s):
+    /// its downloads' name where its PDF has no title.
+    pub fn set_job(&self, job: &str) {
+        job.clone_into(&mut lock(&self.job));
+    }
+
+    /// The last build's PDF's title (its Info dictionary's `/Title`), as
+    /// text; none: no PDF, or no title.
+    pub fn title(&self) -> Option<String> {
+        let pdf = lock(&self.pages).pdf.clone()?;
+        lock(&self.strips).title(&pdf)
+    }
+
+    /// The document's downloads' name, without its extension: its PDF's
+    /// title, else its job's, made a file name ([`crate::filename`]).
+    pub fn file_stem(&self) -> String {
+        let job = lock(&self.job).clone();
+        crate::filename::file_stem(self.title().as_deref(), &job)
     }
 
     /// The diff's PDF and marked-up text (none: no diff yet).
@@ -1467,6 +1491,9 @@ impl Viewer {
                 }
             }
             "text" => ok(json!({"pages": s.text_json()})),
+            // (the last build's PDF's title, and the name its download
+            // takes: the title made a file name, else the job's)
+            "title" => ok(json!({"title": s.title(), "name": s.file_stem()})),
             // (the PDF's own outline, hyperref's bookmarks, exact; else the
             // `.toc`'s, made when asked by the session's owner: the viewer
             // asks again, as for `origins`)

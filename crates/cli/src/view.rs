@@ -390,20 +390,27 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
         "viewer.js" => {
             let _ = ws::respond(&mut w, "200 OK", "text/javascript; charset=utf-8", SCRIPT);
         }
+        // (each saved as the document's title, else its job, names it:
+        // `thesis.pdf`, `thesis (changes).pdf`, `thesis (changes).tex`)
         "diff.pdf" => {
             let pdf = s.viewer.diff_pdf();
             let _ = match pdf {
-                Some(p) => ws::respond(&mut w, "200 OK", "application/pdf", &p),
+                Some(p) => ws::respond_file(
+                    &mut w,
+                    "application/pdf",
+                    &format!("{} (changes).pdf", s.viewer.file_stem()),
+                    &p,
+                ),
                 None => ws::respond(&mut w, "404 Not Found", "text/plain", b"no diff yet\n"),
             };
         }
         "diff.tex" => {
             let tex = s.viewer.diff_tex();
             let _ = match tex {
-                Some(t) => ws::respond(
+                Some(t) => ws::respond_file(
                     &mut w,
-                    "200 OK",
                     "application/x-tex; charset=utf-8",
+                    &format!("{} (changes).tex", s.viewer.file_stem()),
                     t.as_bytes(),
                 ),
                 None => ws::respond(&mut w, "404 Not Found", "text/plain", b"no diff yet\n"),
@@ -412,8 +419,18 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
         "doc.pdf" => {
             // (the diff's pages while they are the ones shown)
             let pdf = s.viewer.pdf();
+            let changes = if s.viewer.diff_is_shown() {
+                " (changes)"
+            } else {
+                ""
+            };
             let _ = match pdf {
-                Some(p) => ws::respond(&mut w, "200 OK", "application/pdf", &p),
+                Some(p) => ws::respond_file(
+                    &mut w,
+                    "application/pdf",
+                    &format!("{}{changes}.pdf", s.viewer.file_stem()),
+                    &p,
+                ),
                 None => ws::respond(&mut w, "404 Not Found", "text/plain", b"no PDF yet\n"),
             };
         }

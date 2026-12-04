@@ -86,6 +86,10 @@ Compare and Blame are now one thing: **± Changes** :)
   shifts under the pointer, so the selection begins where you pressed.
 - **Fixed:** SyncTeX and the viewer's follow take you to the right copy
   of text that repeats: clicking equation (2) no longer lands on (1).
+- **Fixed:** Download PDF names the file after the document's title, or
+  its main file without one (`thesis.pdf`), not `doc.pdf`; a diff's
+  downloads are `thesis (changes).pdf` and `.tex`. On Overleaf it is the
+  project's name.
 - **Fixed:** `files = texlive` finds TeX Live installed with Nix
   (home-manager's `texliveFull`, `texlive.withPackages`).
 - **Fixed:** a document in a subfolder finds its own files (a `.sty` or

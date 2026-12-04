@@ -231,6 +231,10 @@ test("the Running strip: what runs, its state and tabs, Stop and Stop all; a dot
   await t1.until(`+$("#pgn")?.textContent > 0`, "the thesis's page", 240000);
   const t2 = await open("talk/slides.tex");
   await t2.until(`+$("#pgn")?.textContent > 0`, "the talk's page", 240000);
+  // (each document's PDF saved under its own name: its main file's, as pdflatex names it)
+  const named = (t) => t.q(`fetch(new URL("doc.pdf", location.href)).then((r) => r.headers.get("content-disposition"))`);
+  assert.match(await named(t1), /filename="main\.pdf"/);
+  assert.match(await named(t2), /filename="slides\.pdf"/);
   // (both in the strip, built, a tab each; each row's link the document's)
   await ix.until(`$$(".fm-run-row").length === 2 && $$(".fm-run-row .fm-badge").every((b) => b.textContent.startsWith("Built"))`, "the strip");
   assert.deepEqual(await ix.q(`$$(".fm-run-row").map((r) => [r.dataset.path, r.querySelector(".fm-run-tabs").textContent])`), [

@@ -17072,6 +17072,17 @@ var PreviewSession = class {
     this.sink.latency(`PDF made in ${(this.now() - t).toFixed(1)} ms`);
     return r.pdf;
   }
+  /**
+   * The PDF's title (its Info dictionary's /Title, as the core read it from the last
+   * build's PDF): what its download is named (filename.ts' fileStem); null: none, or a
+   * core without the `title` op.
+   */
+  async title() {
+    await this.chain;
+    const r = await this.core.request({ op: "title" }).catch(() => null);
+    const t = r?.ok ? r.json?.title : null;
+    return typeof t === "string" ? t : null;
+  }
   /** `file` is now `text`: only the differing middle is sent. */
   sync(file, text) {
     const old = this.batches.get(file)?.text ?? this.files[file];
@@ -17856,11 +17867,22 @@ var ask = async (op) => {
   const r = await sock.request(op);
   if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
 };
-var save = (name) => {
+var save = async (path) => {
+  const r = await fetch(new URL(path, location.href), { cache: "no-store" }).catch(() => void 0);
+  if (!r?.ok) return panel.msg(path === "doc.pdf" ? "No PDF yet" : "No diff yet", false, true);
+  const cd = r.headers.get("content-disposition") ?? "";
+  const named = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="([^"]*)"/i.exec(cd)?.[1];
+  let name = path;
+  try {
+    if (named) name = decodeURIComponent(named);
+  } catch {
+  }
+  const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
-  a.href = new URL(name, location.href).href;
+  a.href = url;
   a.download = name;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1e4);
 };
 var lookFields = (l, hide) => diffStyle(l, hide);
 var goes = 0;
@@ -17900,7 +17922,7 @@ var runner = {
   show: (on) => void ask({ op: "diff_show", which: on ? "diff" : "current" }).catch(() => void 0),
   // (change k found in the diff's pages by its words, MuPDF's text: no SyncTeX here)
   goto: (k) => void gotoChange(k),
-  download: (what) => save(`diff.${what}`),
+  download: (what) => void save(`diff.${what}`),
   restyle: (l, hide) => void ask({ op: "diff_restyle", ...lookFields(l, hide) }).catch(() => void 0),
   // (each change's box on page k and its deleted part's, as the watch placed them)
   marks: (k) => (diffState.changes ?? []).flatMap((c, i) => {
@@ -17979,12 +18001,7 @@ var panel = new Panel(
     // (settled once the page is drawn: the viewer asks for a page once at a time)
     onNeed: (k) => session.fetch(k),
     // (the build's PDF, as the watch wrote it)
-    onPdf: () => {
-      const a = document.createElement("a");
-      a.href = new URL("doc.pdf", location.href).href;
-      a.download = "";
-      a.click();
-    },
+    onPdf: () => void save("doc.pdf"),
     onMain: () => {
     },
     onReload: () => void session.resync(),
