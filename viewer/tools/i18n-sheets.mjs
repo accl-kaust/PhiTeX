@@ -118,11 +118,23 @@ for (const k of Object.keys(en)) {
   places.set(k, `${AREAS[k.split(".")[0]] ?? ""}${hits.length ? ` — ${hits.slice(0, 3).join("; ")}${hits.length > 3 ? "; …" : ""}` : ""}`);
 }
 
+/** The extension's release notes (the frontends' news.ts), newest first; none without FRONTENDS. */
+const news = frontends ? (await import(path.join(frontends, "apps/overleaf/src/news.ts"))).NEWS : [];
+
 fs.mkdirSync(out, { recursive: true });
 for (const l of LANGS.filter((x) => x !== "en")) {
   const t = table(l);
   const rows = [csv(["key", "English", `${LANG_NAMES[l]} (draft)`, "where it appears", "screenshot", "your correction", "note"])];
   for (const k of Object.keys(en)) rows.push(csv([k, en[k], t[k], places.get(k) ?? "", shot(k, l), "", ""]));
+  // (the extension's release notes carry their own languages: one row a title or item, keyed news:VERSION:title or news:VERSION:N; an empty draft shows the English till it is written)
+  for (const n of news) {
+    const notes = [["title", n.title], ...n.items.map((x, i) => [String(i + 1), x])];
+    for (const [part, x] of notes) {
+      const e = typeof x === "string" ? x : x.en;
+      const d = typeof x === "string" ? "" : (x[l] ?? "");
+      rows.push(csv([`news:${n.version}:${part}`, e, d, `${AREAS.news} — frontends/apps/overleaf/src/news.ts (${n.version})`, part === "title" || n === news[0] ? `overleaf-${l}-01-whats-new.png` : "", "", ""]));
+    }
+  }
   fs.writeFileSync(path.join(out, `review-${l}.csv`), `﻿${rows.join("\r\n")}\r\n`);
   console.log(`docs/i18n/review-${l}.csv: ${rows.length - 1} rows`);
 }
