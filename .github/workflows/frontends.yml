@@ -270,25 +270,48 @@ jobs:
         env:
           PHITEX_CHROME: /usr/bin/google-chrome
         run: node apps/web/test/graph.mjs
+      # (VS Code 1.105.1: its extension host's runtime, Electron 37's Node 22.19 on V8 13.8, runs
+      # the built-in engine's checks below as the extension runs (ELECTRON_RUN_AS_NODE), and the
+      # editor the preview start opens. Not setup-node's Node 24, a runtime VS Code never runs an
+      # extension on: its V8 13.6 frees a wasm import wrapper twice when one core's threads tier it
+      # up while the last instance holding it is freed (nodejs/node#66366, fixed in V8 13.7 by
+      # 9b8ca54d5a): graph.mjs, ten cores one after another, died of it in its fourth open, a
+      # segfault in NativeModule::FreeCode under Runtime_TierUpWasmToJSWrapper, or V8's check
+      # "jit_page_->allocations_.erase(addr) == 1", in about 1 run in 100)
+      - name: VS Code 1.105.1
+        if: ${{ !cancelled() }}
+        run: |
+          curl -fsSL https://update.code.visualstudio.com/1.105.1/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
+          echo "VSCODE_HOST=$RUNNER_TEMP/VSCode-linux-x64/code" >> "$GITHUB_ENV"
+          ELECTRON_RUN_AS_NODE=1 "$RUNNER_TEMP/VSCode-linux-x64/code" -p '`the extension host: Node ${process.versions.node}, V8 ${process.versions.v8}`'
       - name: VS Code's built-in wasm engine
         if: ${{ !cancelled() }}
         working-directory: fe
-        run: node build/vscode/dist/smoke.mjs test/scenarios/ci main.tex
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: '"$VSCODE_HOST" build/vscode/dist/smoke.mjs test/scenarios/ci main.tex'
       # (built by tools/build/build-vscode.sh above, beside smoke.mjs)
       - name: VS Code's built-in wasm engine and the disk
         if: ${{ !cancelled() }}
         working-directory: fe
-        run: node build/vscode/dist/disk.mjs
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: '"$VSCODE_HOST" build/vscode/dist/disk.mjs'
       # (a core's end leaves no worker, and the process exits by itself: #46)
       - name: VS Code's built-in wasm engine ended
         if: ${{ !cancelled() }}
         working-directory: fe
-        run: node build/vscode/dist/end.mjs
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: '"$VSCODE_HOST" build/vscode/dist/end.mjs'
       # (the persisted graph: each open on a core of its own, its PDF a clean build's byte for byte)
       - name: VS Code's built-in wasm engine and its persisted graph
         if: ${{ !cancelled() }}
         working-directory: fe
-        run: node build/vscode/dist/graph.mjs
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: '"$VSCODE_HOST" build/vscode/dist/graph.mjs'
       # (PhiTeX #61 and #62: a folder with what can't be read (links to nowhere, loops, a FIFO, a
       # socket, mode 000) previews its main.tex, each skipped entry named once; documents in folders
       # of a common parent find their own files as pdflatex run in their folder does (latexmk -cd),
@@ -296,20 +319,20 @@ jobs:
       - name: VS Code's built-in wasm engine on issues 61 and 62's folders
         if: ${{ !cancelled() }}
         working-directory: fe
-        run: node build/vscode/dist/issues.mjs
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: '"$VSCODE_HOST" build/vscode/dist/issues.mjs'
       - name: the demo on issues 61 and 62's project ZIP
         if: ${{ !cancelled() }}
         working-directory: fe
         env:
           PHITEX_CHROME: /usr/bin/google-chrome
         run: node apps/web/test/issues.mjs
-      # (the extension in VS Code itself: its phitex.preview started, with each engine, on #61's folder)
+      # (the extension in VS Code itself (the VS Code 1.105.1 step's): its phitex.preview started, with each engine, on #61's folder)
       - name: the extension's preview start in VS Code
         if: ${{ !cancelled() }}
         working-directory: fe
         run: |
-          curl -fsSL https://update.code.visualstudio.com/1.105.1/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"
-          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
           PHITEX_CODE="$RUNNER_TEMP/VSCode-linux-x64/bin/code" PHITEX_CODE_FLAGS="" xvfb-run -a apps/vscode/test/vscode/run.sh
       # (Firefox's single-threaded core saving the graph in slices: an edit typed during a save
       # taken within one slice, each save begun at once after its build, the last one whole and
