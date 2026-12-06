@@ -40,6 +40,10 @@ import pdfdiff  # noqa: E402
 import shards  # noqa: E402
 
 WORK = manuals.WORK
+# (the md5 of no bytes, and the CLI's result line of a build that
+# shipped no page and had no error)
+EMPTY_MD5 = hashlib.md5(b"").hexdigest()
+NO_OUTPUT = re.compile(rb"^no output: .*, 0 pages,", re.M)
 
 
 def md5(p):
@@ -220,6 +224,14 @@ def run_one(c, j, args):
     pdf = run_dir / ores["pdf"]
     res["md5"] = md5(pdf) if pdf.exists() else None
     res["pages"] = npages(pdf) if pdf.exists() else None
+    if res["md5"] is None and r["exit"] == 0 and not r["timeout"] and NO_OUTPUT.search(text):
+        # (a build that shipped no page, no error: pdfTeX's output is a
+        # file of no bytes (hyperref opens it at read time), which the
+        # oracle's md5 pins; PhiTeX writes none and says "no output"
+        # (bba750790). The same output, no page: its md5 is the empty
+        # file's, exact against such an oracle, differing from any other)
+        res["md5"] = EMPTY_MD5
+        res["pages"] = 0
     if r["timeout"]:
         res.update(status="timeout", note=f"over {limit} s")
     elif b"panicked at" in text:
