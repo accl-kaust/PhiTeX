@@ -2064,7 +2064,7 @@ version = "0.0.0"
 
 [[package]]
 name = "phitex-cli"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "annotate-snippets",
  "bytesize",

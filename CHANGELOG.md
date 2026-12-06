@@ -8,7 +8,7 @@ run of that version, `phitex news` prints the whole entry, and the
 GitHub release's notes are the entry. The entries before 1.0 name
 milestones, not versions.
 
-## 1.0.5 (unreleased)
+## 1.0.5 (2026-12-06)
 
 Compare and Blame are now one thing: **± Changes** :)
 
@@ -73,6 +73,12 @@ Compare and Blame are now one thing: **± Changes** :)
   equation: a quick look without opening the PDF. Ask for several at once
   (`--page 1-4`, `--label` again), from one build; they go to the
   project's `.phitex/png/`, which git leaves out.
+- **Overleaf projects open faster.** PhiTeX reads the project file by
+  file and keeps the files in your browser, so reopening a project fetches
+  only what changed instead of downloading the whole project as a ZIP.
+- **Double-click while the first build runs.** Pages that are already
+  shown answer a double-click and follow your cursor before the build
+  ends.
 - **Ctrl+R in the terminal** starts a clean rebuild from scratch, as
   Clean rebuild does in the viewer (`h` lists it with the other keys).
 - **Fixed:** on Overleaf, a jump between the PDF and the source now opens
@@ -97,9 +103,20 @@ Compare and Blame are now one thing: **± Changes** :)
   its folder, as pdflatex run there does, in VS Code's built-in engine and
   the web demo; on Overleaf, the project's top folder first, as Overleaf
   compiles. VS Code also follows a `% !TEX root` comment to the main file.
+- **Fixed:** switching files on Overleaf no longer rebuilds the
+  document.
+- **Fixed:** Compare builds the diff's pages where removed text used
+  colours, counters or display math, and shows a removed figure's old
+  image.
+- **Fixed:** in VS Code, a double-click on the pages moves the cursor in
+  the tab already open, also for a folder opened through a link.
+- **Fixed:** no "Preview" badge flickers over the pages while you type.
 - **Fixed:** a link that leads nowhere, a folder you can't read or a file
   deleted while the folder is read no longer stops VS Code's preview or
   `phitex watch`: it is skipped and named once, and the rest loads.
+
+Thanks to vancleve, mocenigo, mateoinc, niv-l and yzr278892 for your
+reports, and to faris0x for a pull request!
 
 ## 1.0.4 (2026-11-17)
 
