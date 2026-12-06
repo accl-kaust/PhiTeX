@@ -833,7 +833,7 @@ addEventListener("keydown", (e) => {
     const b = pdf.cloneNode(true) as HTMLElement;
     b.id = "x-print";
     b.querySelector("path")?.setAttribute("d", PRINT_ICON);
-    for (const sp of b.querySelectorAll("span")) if (sp.textContent === "Download PDF") sp.textContent = tr("watch.print_pdf");
+    for (const sp of b.querySelectorAll("span")) if (sp.textContent === tr("panel.download_pdf")) sp.textContent = tr("watch.print_pdf");
     b.onclick = () => {
       // (the menu closed as its own button closes it)
       root.querySelector<HTMLElement>("#b-more")?.click();
