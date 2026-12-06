@@ -1303,6 +1303,7 @@ mod tests {
     /// editor names its files, never by the canonical path the watch
     /// runs in, which the editor would open again in a second tab.
     #[test]
+    #[cfg(unix)]
     fn places_shown_by_the_editors_link() {
         let tmp = std::env::temp_dir().join(format!("phitex-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
