@@ -130,7 +130,7 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       out.push({
         severity: "warning",
         code: "unclosed-brace",
-        message: tr("diagnostics.braces_never_closed", { n: s.openBraces.length }),
+        message: tr("diagnostics.braces_never_closed", { n: s.openBraces.length, brace: "{" }),
         file,
         line: lineAt(text, at),
       });

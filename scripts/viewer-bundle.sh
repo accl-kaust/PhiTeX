@@ -40,7 +40,7 @@ bundle() {
   local target="$dest"
   $check && target="$work/$(basename "$dest")"
   run "$work/node_modules/.bin/esbuild" "$src" \
-    --bundle --format=esm --target=es2022 --legal-comments=none --log-level=warning \
+    --bundle --format=esm --target=es2022 --charset=utf8 --legal-comments=none --log-level=warning \
     --banner:js="$banner" \
     --outfile="$target"
   if $check; then

@@ -6,7 +6,7 @@
 // and select (`{n, plural, one {# file} other {# files}}`: Arabic's six
 // forms, as Intl.PluralRules names them; `#` the number in the language's
 // digits). A `{word}` that names no parameter is text (TeX's
-// `\begin{document}` stays as written).
+// `\begin{document}` stays as written), as is `{ word }` with spaces.
 //
 // The language is chosen once, before the interface is made (a host calls
 // setLang first: the watch from the browser's languages, Overleaf from its
@@ -121,7 +121,7 @@ export function format(msg: string, params: Params, l: Lang, hash?: string): str
       i++;
       continue;
     }
-    const m = /^\{\s*([A-Za-z_]\w*)\s*(\}|,\s*(plural|select)\s*,)/.exec(msg.slice(i));
+    const m = /^\{([A-Za-z_]\w*)(\}|,\s*(plural|select)\s*,)/.exec(msg.slice(i));
     if (!m || !(m[1] in params)) {
       out += c;
       i++;

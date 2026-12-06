@@ -1154,7 +1154,7 @@ export const en = {
   "problems.list_sep": ", ",
   "problems.n_errors": "{n, plural, one {# error} other {# errors}}",
   "problems.n_warnings": "{n, plural, one {# warning} other {# warnings}}",
-  "diagnostics.braces_never_closed": "{n, plural, one {A { is} other {# { are}} never closed, so the group runs to the end of the file",
+  "diagnostics.braces_never_closed": "{n, plural, one {A {brace} is} other {# {brace} are}} never closed, so the group runs to the end of the file",
   "diagnostics.latex_not_supported_skipped": "LaTeX commands are not supported here yet and were skipped: {names}",
   "diagnostics.not_found_in_source_stopped": "{name} was not found in the project or in {source}, so the build stopped here",
   "diagnostics.not_found_download_failed_stopped": "{name} was not found because its download failed (see above), so the build stopped here",

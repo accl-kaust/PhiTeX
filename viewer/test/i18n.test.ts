@@ -17,13 +17,48 @@ const repo = path.resolve(here, "../..");
 const en = table("en");
 const keys = Object.keys(en) as Key[];
 
-/** A message's arguments: `{name}`, `{name, plural|select, …}`. */
+/** A message's arguments, `name` or `name:plural`/`name:select`, read as format() reads them (an option's body is a message of its own; a `{word}` there with no comma is a placeholder too, so a select's bodies are skipped by their selectors). */
+function parse(msg: string, out = new Set<string>()): Set<string> {
+  let i = 0;
+  while (i < msg.length) {
+    if (msg[i] !== "{") {
+      i++;
+      continue;
+    }
+    const m = /^\{([A-Za-z_]\w*)(\}|,\s*(plural|select)\s*,)/.exec(msg.slice(i));
+    if (!m) {
+      i++;
+      continue;
+    }
+    if (m[2] === "}") {
+      out.add(m[1]);
+      i += m[0].length;
+      continue;
+    }
+    out.add(`${m[1]}:${m[3]}`);
+    let j = i + m[0].length;
+    for (;;) {
+      while (j < msg.length && /\s/.test(msg[j])) j++;
+      if (j >= msg.length || msg[j] === "}") break;
+      const sel = /^(=\d+|[\w-]+)\s*\{/.exec(msg.slice(j));
+      if (!sel) break;
+      j += sel[0].length;
+      let depth = 1;
+      const from = j;
+      while (j < msg.length && depth) (msg[j] === "{" ? depth++ : msg[j] === "}" ? depth-- : 0), j++;
+      parse(msg.slice(from, j - 1), out);
+    }
+    i = j + 1;
+  }
+  return out;
+}
+/** Its placeholders (each argument's name). */
 function args(msg: string): string[] {
-  return [...msg.matchAll(/\{\s*([A-Za-z_]\w*)\s*(?=[},])/g)].map((m) => m[1]).filter((v, i, a) => a.indexOf(v) === i).sort();
+  return [...new Set([...parse(msg)].map((a) => a.split(":")[0]))].sort();
 }
 /** Its plural and select arguments, with their kinds. */
 function choices(msg: string): string[] {
-  return [...msg.matchAll(/\{\s*([A-Za-z_]\w*)\s*,\s*(plural|select)\s*,/g)].map((m) => `${m[1]}:${m[2]}`).filter((v, i, a) => a.indexOf(v) === i).sort();
+  return [...parse(msg)].filter((a) => a.includes(":")).sort();
 }
 /** Its inline tags, counted. */
 function tags(msg: string): string[] {
