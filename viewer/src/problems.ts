@@ -155,10 +155,10 @@ export const PROBLEMS_CSS = `
 .phx-card { max-width: 900px; margin: 0 auto; background: var(--ph-menu, #fff); color: var(--ph-fg, #1b222c); border-radius: var(--ph-radius, 4px);
   font: 13px/1.45 var(--ph-font, "Noto Sans", system-ui, sans-serif); }
 .phx-card header { display: flex; align-items: baseline; gap: 10px; padding: 12px 16px 10px; border-bottom: 1px solid var(--ph-border, #e7e9ee); font-weight: 600; }
-.phx-close { margin-left: auto; background: none; color: var(--ph-fg2, #495365); border: 1px solid var(--ph-border, #e7e9ee); border-radius: var(--ph-radius, 4px);
+.phx-close { margin-inline-start: auto; background: none; color: var(--ph-fg2, #495365); border: 1px solid var(--ph-border, #e7e9ee); border-radius: var(--ph-radius, 4px);
   padding: 1px 8px; font: inherit; font-size: 12px; cursor: pointer; }
 .phx-card ol { list-style: none; margin: 0; padding: 0; }
-.phx-card li { padding: 9px 14px 10px; border-bottom: 1px solid var(--ph-border, #e7e9ee); border-left: 3px solid var(--sev, var(--ph-fg2, #495365)); }
+.phx-card li { padding: 9px 14px 10px; border-bottom: 1px solid var(--ph-border, #e7e9ee); border-inline-start: 3px solid var(--sev, var(--ph-fg2, #495365)); }
 .phx-card li.phx-error { --sev: var(--ph-danger, #b83a33); }
 .phx-card li.phx-warning { --sev: var(--ph-warning, #8f5514); }
 .phx-card li.phx-note { --sev: var(--ph-info, #366cbf); }
@@ -172,7 +172,7 @@ export const PROBLEMS_CSS = `
   color: var(--ph-fg2, #495365); background: none; }
 .phx-excerpt mark, .phx-ctx mark { background: none; color: var(--sev, var(--ph-danger, #b83a33)); text-decoration: underline wavy; text-underline-offset: 3px; }
 .phx-ln { opacity: .6; }
-.phx-notes, .phx-help { margin: 6px 0 0; padding-left: 16px; color: var(--ph-fg2, #495365); white-space: pre-line; }
+.phx-notes, .phx-help { margin: 6px 0 0; padding-inline-start: 16px; color: var(--ph-fg2, #495365); white-space: pre-line; }
 .phx-ctx { margin-top: 6px; color: var(--ph-fg2, #495365); }
 .phx-ctx summary { cursor: pointer; }
 .phx-inc { margin-top: 6px; color: var(--ph-fg2, #495365); font-size: 12px; }

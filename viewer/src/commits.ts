@@ -183,12 +183,12 @@ export const COMMITS_CSS = `
 .phx-commits .row.new { animation: phc-in .2s ease-out both; }
 @keyframes phc-in { from { opacity: 0; transform: translateY(-4px); } }
 .phx-commits svg { flex: none; overflow: visible; }
-.phx-commits .t { min-width: 0; flex: 1; display: grid; padding-right: 10px; }
+.phx-commits .t { min-width: 0; flex: 1; display: grid; padding-inline-end: 10px; }
 .phx-commits .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .phx-commits .s i { color: var(--phc-muted); font-style: normal; }
 .phx-commits .m { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--phc-muted); white-space: nowrap; overflow: hidden; }
 .phx-commits code { font: 500 11px ui-monospace, "DM Mono", monospace; }
-.phx-commits .endtag { font-weight: 700; font-size: 9.5px; letter-spacing: .06em; color: #fff; background: var(--phc-focus); border-radius: 4px; padding: 1px 5px; margin-right: 6px; vertical-align: 1px; }
+.phx-commits .endtag { font-weight: 700; font-size: 9.5px; letter-spacing: .06em; color: #fff; background: var(--phc-focus); border-radius: 4px; padding: 1px 5px; margin-inline-end: 6px; vertical-align: 1px; }
 .phx-commits .ref { font: 600 10.5px ui-monospace, monospace; border-radius: 5px; padding: 0 5px; border: 1px solid var(--phc-line); }
 .phx-commits .ref.tag { color: #b5700f; border-color: currentColor; }
 .phx-commits .ref.head { background: var(--phc-fg); color: var(--phc-bg); border-color: var(--phc-fg); }
@@ -589,7 +589,7 @@ export class Commits {
       const end = i === fi ? html`<span class="endtag">${tr("commits.from_tag")}</span>` : i === ti ? html`<span class="endtag">${tr("commits.to_tag")}</span>` : "";
       const isNew = fresh && !this.seen.has(c.id);
       const title = `${c.subject}\n${c.author}, ${new Date(c.time * 1000).toLocaleString(locale())}\n${tr("commits.click_set_end")}`;
-      return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>merge:</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
+      return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>${tr("commits.merge")}</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
     });
     for (const c of this.commits) this.seen.add(c.id);
     const more = this.loading ? Commits.skeleton(2) : this.more ? html`<button type="button" class="more" data-more>${tr("commits.older", { word: this.host.words?.commit ?? "commit" })}</button>` : "";

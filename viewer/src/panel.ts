@@ -40,7 +40,7 @@ import { ScrollBars } from "./scrollbars.ts";
 import type { PageSel } from "./sync.ts";
 import { machineLine } from "./machine.ts";
 
-import { AUTO, LANGS, LANG_NAMES, tr, type Key } from "./i18n/index.ts";
+import { AUTO, LANGS, LANG_NAMES, localize, tr, type Key } from "./i18n/index.ts";
 /** What the status says while the engine makes the format (not cached: once per PhiTeX update). */
 const MAKING = tr("panel.preparing_format_once_per");
 /** A burst of packages after the first page ends once none is asked for in this long (ms): the next asked for as the last arrives is the same burst, its note kept up. */
@@ -675,7 +675,8 @@ export class Panel {
     const vscode = /\bvscode-/.test(document.body?.className ?? "");
     this.kind = opts.host ?? (vscode ? "vscode" : "overleaf");
     this.ownBar = !!opts.header;
-    const host = document.createElement("phitex-preview");
+    // (the panel in the person's language and its direction: Arabic's right to left; the pages' stage stays left to right)
+    const host = localize(document.createElement("phitex-preview"));
     this.root = host.attachShadow({ mode: "open" });
     const item = (id: string, name: string, label: string, sub = "", cls = "") =>
       html`<button type="button" role="menuitem" id="${id}" class="${cls || null}">${name ? html`<span class="icon">${name}</span>` : html`<span class="check"></span>`}<span>${label}</span>${sub ? html`<span class="sub">${sub}</span>` : ""}</button>`;
@@ -728,7 +729,7 @@ export class Panel {
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="${tr("panel.diff")}"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="${tr("panel.contents")}"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="${tr("panel.keep_viewing_these_pages")}">${tr("panel.dismiss")}</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="${tr("panel.main_file")}"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox" dir="ltr"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="${tr("panel.keep_viewing_these_pages")}">${tr("panel.dismiss")}</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="${tr("panel.main_file")}"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="${tr("panel.diff_style")}"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="${tr("panel.problems")}" hidden><header><span id="logshead">${tr("panel.problems")}</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="${tr("panel.close_esc")}" aria-label="${tr("panel.close")}"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -750,6 +751,8 @@ export class Panel {
     for (const ic of skeleton.querySelectorAll<HTMLElement>("span.icon"))
       if (ic.className === "icon" && /^\w+$/.test(ic.textContent ?? "")) ic.replaceWith(icon(ic.textContent!, ic.textContent === "expand_more" || ic.textContent === "refresh" ? 16 : 18));
     this.root.replaceChildren(style, skeleton);
+    // (what the stage shows in words, a card or a strip over the pages, in the language's direction)
+    for (const id of ["#empty", "#strips"]) localize(this.$(id));
     this.host = host;
     // (hidden until the host docks it, or decides it floats: no flash of a window on load)
     host.style.display = "none";
@@ -4153,7 +4156,7 @@ export class Panel {
       const line = add && /^(underline|culinechbar)$/.test(look.markup) ? `text-decoration: underline wavy ${c}; text-underline-offset: 3px;` : "";
       return `color:${c};${strike ? `text-decoration: line-through ${c};` : ""}${line}${look.markup === "bold" && add ? "font-weight:700;" : ""}`;
     };
-    el.replaceChildren(html`<h4>${tr("panel.style")}</h4>${seg("markup", MARKUP)}<div class="row bars"><span>${tr("panel.change_bars_margin")}</span><button data-bars="1" role="switch" aria-checked="${bars}" aria-pressed="${bars}" disabled="${!canBars}" title="${canBars ? null : tr("panel.not_available_with_this")}">${bars ? tr("panel.on") : tr("panel.off")}</button></div><h4>${tr("panel.colours")}</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look.add_color === a && look.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>${tr("panel.added")}</span><input type="color" data-c="add_color" value="${look.add_color}"><span>${tr("panel.deleted")}</span><input type="color" data-c="del_color" value="${look.del_color}"></div><h4>${tr("panel.mode")}</h4>${seg("subtype", SUB)}<div class="sample" style="${bars ? `box-shadow: inset 3px 0 0 ${look.add_color}; padding-left: 12px` : null}">${tr("panel.results_are")} <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>${tr("panel.same_as_latexdiff_s")}</small><button data-reset="1">${tr("panel.reset")}</button></div>`);
+    el.replaceChildren(html`<h4>${tr("panel.style")}</h4>${seg("markup", MARKUP)}<div class="row bars"><span>${tr("panel.change_bars_margin")}</span><button data-bars="1" role="switch" aria-checked="${bars}" aria-pressed="${bars}" disabled="${!canBars}" title="${canBars ? null : tr("panel.not_available_with_this")}">${bars ? tr("panel.on") : tr("panel.off")}</button></div><h4>${tr("panel.colours")}</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look.add_color === a && look.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>${tr("panel.added")}</span><input type="color" data-c="add_color" value="${look.add_color}"><span>${tr("panel.deleted")}</span><input type="color" data-c="del_color" value="${look.del_color}"></div><h4>${tr("panel.mode")}</h4>${seg("subtype", SUB)}<div class="sample" style="${bars ? `box-shadow: inset 3px 0 0 ${look.add_color}; padding-inline-start: 12px` : null}">${tr("panel.results_are")} <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>${tr("panel.same_as_latexdiff_s")}</small><button data-reset="1">${tr("panel.reset")}</button></div>`);
     el.className = "menu diffset on";
     const set = (l: Partial<DiffLook>) => {
       const next = { ...look, ...l };

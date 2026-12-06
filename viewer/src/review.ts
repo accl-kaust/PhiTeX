@@ -249,14 +249,14 @@ export function groupHunks(s: ReviewState): { key: string; title: string; note?:
 
 export const REVIEW_CSS = `
 .win.review-on .body { flex-direction: row; }
-.rside { display: none; flex: none; width: var(--rv-w, 340px); min-width: 260px; max-width: 70%; flex-direction: column; background: var(--ph-bar); border-left: 1px solid var(--ph-border); color: var(--ph-fg); min-height: 0; position: relative; }
+.rside { display: none; flex: none; width: var(--rv-w, 340px); min-width: 260px; max-width: 70%; flex-direction: column; background: var(--ph-bar); border-inline-start: 1px solid var(--ph-border); color: var(--ph-fg); min-height: 0; position: relative; }
 .win.review-on .rside { display: flex; }
 @container (max-width: 640px) { .win.review-on .rside { position: absolute; inset: 0 0 0 auto; width: min(100%, 360px); z-index: 6; box-shadow: -4px 0 16px rgb(0 0 0 / 22%); } }
 .rside .rgrip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
 .rside header { display: flex; align-items: center; gap: 2px; padding: 4px 6px 0; border-bottom: 1px solid var(--ph-border); }
 .rside .rtab { border: 0; background: none; padding: 7px 10px; border-bottom: 2px solid transparent; color: var(--ph-fg2); cursor: pointer; font-weight: 600; }
 .rside .rtab[aria-selected="true"] { color: var(--ph-fg); border-bottom-color: var(--ph-accent); }
-.rside .rtab .n { margin-left: 5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ph-fg2); }
+.rside .rtab .n { margin-inline-start: 5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ph-fg2); }
 .rside .ib { border: 0; background: none; padding: 4px; border-radius: var(--ph-radius); cursor: pointer; color: var(--ph-fg2); display: inline-flex; align-items: center; }
 .rside .ib:hover { background: var(--ph-hover); color: var(--ph-fg); }
 .rside .rbody { flex: 1; min-height: 0; overflow: auto; padding: 8px 8px 24px; }
@@ -284,15 +284,15 @@ export const REVIEW_CSS = `
 .rside .chip.draft { color: var(--ph-fg2); } .rside .chip.det { color: var(--ph-warning); } .rside .chip.done { color: #1a7f37; }
 .rside .place { color: var(--ph-link); text-decoration: none; cursor: pointer; font-variant-numeric: tabular-nums; border: 0; background: none; padding: 0; font: inherit; }
 .rside .place:hover { text-decoration: underline; }
-.rside .quote { margin: 6px 0 2px; padding-left: 8px; border-left: 3px solid var(--q, #d0b400); color: var(--ph-fg); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.rside .quote { margin: 6px 0 2px; padding-inline-start: 8px; border-inline-start: 3px solid var(--q, #d0b400); color: var(--ph-fg); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .rside .card.on .quote { -webkit-line-clamp: unset; }
 .rside .quote.spot { color: var(--ph-fg2); font-style: italic; }
 .rside .quote.comment { --q: #e08a1e; } .rside .quote.note { --q: #4b8cf0; }
 .rside .post { margin-top: 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .rside .card:not(.on) .post:not(.update) { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.rside .post .by { font-weight: 600; margin-right: 4px; }
+.rside .post .by { font-weight: 600; margin-inline-end: 4px; }
 .rside .post .by.agent { color: #7a4fc9; }
-.rside .post .when { color: var(--ph-fg2); font-size: 11px; margin-left: 4px; }
+.rside .post .when { color: var(--ph-fg2); font-size: 11px; margin-inline-start: 4px; }
 .rside .post .edited { display: block; margin-top: 2px; font-size: 12px; color: var(--ph-fg2); }
 .rside .post.update { font-size: 12px; color: var(--ph-fg2); }
 .rside .more { color: var(--ph-fg2); font-size: 12px; margin-top: 4px; }
@@ -316,7 +316,7 @@ export const REVIEW_CSS = `
 .rv-compose, .rv-finish { position: absolute; z-index: 31; width: min(340px, calc(100% - 16px)); padding: 10px; background: var(--ph-menu); border: 1px solid var(--ph-border); border-radius: calc(var(--ph-radius) + 2px); box-shadow: 0 8px 28px rgb(0 0 0 / 28%); }
 .rv-compose .q, .rv-finish .q { color: var(--ph-fg2); font-size: 12px; margin-bottom: 6px; overflow-wrap: anywhere; }
 .rv-compose .act, .rv-finish .act { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; align-items: center; }
-.rv-compose .act .hint, .rv-finish .act .hint { margin-right: auto; font-size: 11px; color: var(--ph-fg2); }
+.rv-compose .act .hint, .rv-finish .act .hint { margin-inline-end: auto; font-size: 11px; color: var(--ph-fg2); }
 .rv-finish label { display: flex; gap: 8px; align-items: flex-start; padding: 4px 2px; cursor: pointer; }
 .rv-finish label small { display: block; color: var(--ph-fg2); }
 .slot .rv { position: absolute; pointer-events: none; border-radius: 2px; }
@@ -325,7 +325,7 @@ export const REVIEW_CSS = `
 .slot .rv.n-comment { background: rgb(240 150 40 / 26%); mix-blend-mode: multiply; box-shadow: inset 0 -2px 0 rgb(224 138 30 / 85%); }
 .slot .rv.n-resolved { background: none; box-shadow: inset 0 -1px 0 rgb(120 120 120 / 45%); mix-blend-mode: normal; }
 .slot .rv.h-add { background: rgb(40 170 80 / 18%); box-shadow: inset 0 -2px 0 rgb(30 150 70 / 75%); mix-blend-mode: multiply; }
-.slot .rv.h-del { background: rgb(220 50 40 / 85%); width: 2px !important; margin-left: -1px; border-radius: 1px; }
+.slot .rv.h-del { background: rgb(220 50 40 / 85%); width: 2px !important; margin-inline-start: -1px; border-radius: 1px; }
 .slot .rv.on { outline: 2px solid var(--ph-accent, #1d3e72); outline-offset: 1px; }
 .slot .rv-pin { pointer-events: auto; position: absolute; right: -2px; transform: translate(100%, -10%); min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px 9px 9px 2px; border: 0; font: 600 10px/18px var(--ph-font, system-ui); color: #fff; cursor: pointer; z-index: 3; box-shadow: 0 1px 3px rgb(0 0 0 / 30%); }
 .slot .rv-pin.n-highlight { background: #b39500; } .slot .rv-pin.n-note { background: #2f6fd1; } .slot .rv-pin.n-comment { background: #d27510; }
@@ -346,12 +346,12 @@ export const REVIEW_CSS = `
 .rside .ldiff { font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ph-border); border-radius: var(--ph-radius); margin: 6px 0 0; max-height: 260px; overflow: auto; }
 .rside .ldiff div { padding: 0 6px; }
 .rside .ldiff .d { background: rgb(255 80 70 / 14%); } .rside .ldiff .a { background: rgb(40 170 80 / 16%); }
-.rside .ldiff .d::before { content: "−"; color: var(--ph-danger); margin-right: 6px; } .rside .ldiff .a::before { content: "+"; color: #1a7f37; margin-right: 6px; }
+.rside .ldiff .d::before { content: "−"; color: var(--ph-danger); margin-inline-end: 6px; } .rside .ldiff .a::before { content: "+"; color: #1a7f37; margin-inline-end: 6px; }
 .rside .keys { font-size: 11px; color: var(--ph-fg2); margin-top: 6px; }
 .rside .keys kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--ph-border); border-radius: 3px; padding: 0 3px; }
 .rside .post .on { color: var(--ph-fg2); font-size: 12px; }
 .rside .pcompose { margin-top: 8px; }
-.slot .rv-h { pointer-events: auto; position: absolute; width: 10px !important; margin-left: -5px; cursor: ew-resize; z-index: 4; background: none; }
+.slot .rv-h { pointer-events: auto; position: absolute; width: 10px !important; margin-inline-start: -5px; cursor: ew-resize; z-index: 4; background: none; }
 .slot .rv-h::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: var(--ph-accent, #1d3e72); }
 .slot .rv-h::after { content: ""; position: absolute; left: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--ph-accent, #1d3e72); }
 .slot .rv-h.start::after { top: -6px; } .slot .rv-h.end::after { bottom: -6px; }

@@ -503,7 +503,7 @@ export class Viewer {
     el.className = "peek";
     el.setAttribute("role", "tooltip");
     el.hidden = true;
-    el.innerHTML = `<div class="pv"><canvas></canvas><div class="pz"></div><i class="at"></i></div><div class="pc"></div><div class="pu"></div><div class="pf"><span class="where"></span><span class="zm"><button type="button" data-zoom="-1" title="Zoom out (Ctrl+scroll, or pinch)" aria-label="Zoom out">${MAG}<path d="M4.5 6.5h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button><button type="button" class="zl" data-zoom="0" title="Back to the page's width" aria-label="Back to the page's width">100%</button><button type="button" data-zoom="1" title="Zoom in (Ctrl+scroll, or pinch)" aria-label="Zoom in">${MAG}<path d="M4.5 6.5h4M6.5 4.5v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button></span><button type="button" class="go" data-jump>Go there</button><button type="button" class="pin" data-pin title="Keep it open (a window of its own, moved by its bar)" aria-label="Keep it open"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 1.6 14.4 6.2l-1.1 1.1-1-.3-2.6 2.6.2 2.6-1.1 1.1-2.6-2.6-3.2 3.2-.7-.7 3.2-3.2-2.6-2.6L4 6.4l2.6.2 2.6-2.6-.3-1z" fill="currentColor"/></svg></button></div>`;
+    el.innerHTML = `<div class="pv"><canvas></canvas><div class="pz"></div><i class="at"></i></div><div class="pc"></div><div class="pu"></div><div class="pf"><span class="where"></span><span class="zm"><button type="button" data-zoom="-1" title="${tr("viewer.zoom_out_pinch")}" aria-label="${tr("viewer.zoom_out")}">${MAG}<path d="M4.5 6.5h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button><button type="button" class="zl" data-zoom="0" title="${tr("viewer.back_to_width")}" aria-label="${tr("viewer.back_to_width")}">100%</button><button type="button" data-zoom="1" title="${tr("viewer.zoom_in_pinch")}" aria-label="${tr("viewer.zoom_in")}">${MAG}<path d="M4.5 6.5h4M6.5 4.5v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button></span><button type="button" class="go" data-jump>${tr("viewer.go_there")}</button><button type="button" class="pin" data-pin title="${tr("viewer.keep_open_title")}" aria-label="${tr("viewer.keep_open")}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 1.6 14.4 6.2l-1.1 1.1-1-.3-2.6 2.6.2 2.6-1.1 1.1-2.6-2.6-3.2 3.2-.7-.7 3.2-3.2-2.6-2.6L4 6.4l2.6.2 2.6-2.6-.3-1z" fill="currentColor"/></svg></button></div>`;
     // (the hover window's timers: a pinned one stays, whatever the pointer does)
     el.addEventListener("mouseenter", () => el === this.peekEl && clearTimeout(this.peekHiding));
     // (out of the window: gone, after a moment to land back on its link)
@@ -624,7 +624,7 @@ export class Viewer {
     const what = el.classList.contains("cite") ? (el.querySelector(".mh span")?.textContent ?? el.querySelector(".ti")?.textContent ?? "") : el.classList.contains("url") ? (el.querySelector(".pu")?.textContent ?? "") : (el.querySelector(".where")?.textContent ?? "");
     const bar = document.createElement("div");
     bar.className = "ph";
-    bar.innerHTML = `<span class="t"></span><button type="button" class="x" aria-label="Close" title="Close">×</button>`;
+    bar.innerHTML = `<span class="t"></span><button type="button" class="x" aria-label="${tr("viewer.close")}" title="${tr("viewer.close")}">×</button>`;
     bar.querySelector(".t")!.textContent = what;
     el.prepend(bar);
     [pv.scrollLeft, pv.scrollTop] = kept;
@@ -926,13 +926,13 @@ export class Viewer {
         // (the year next to the names: a long line cut at its end keeps it)
         `<div class="mt">${[[c.authors.length && esc(names(c.authors)), c.year && esc(c.year)].filter(Boolean).join(", "), c.venue && `<i>${esc(c.venue)}</i>`].filter(Boolean).join(" · ")}</div>` +
         `<div class="lk">` +
-        [doi ? `<button type="button" class="u" data-act="open" data-u="${esc(doi)}" title="${esc(doi)}">doi:${esc(c.doi!)}</button>` : c.url ? `<button type="button" class="u" data-act="open" data-u="${esc(c.url)}" title="${esc(c.url)}">${esc(c.url.replace(/^https?:\/\//, ""))}</button>` : "", c.bibtex ? `<button type="button" data-act="bib" data-i="${i}">Copy BibTeX</button>` : "", c.at ? `<button type="button" data-act="go" data-i="${i}">Go to it</button>` : ""].filter(Boolean).join("<i>·</i>") +
+        [doi ? `<button type="button" class="u" data-act="open" data-u="${esc(doi)}" title="${esc(doi)}">doi:${esc(c.doi!)}</button>` : c.url ? `<button type="button" class="u" data-act="open" data-u="${esc(c.url)}" title="${esc(c.url)}">${esc(c.url.replace(/^https?:\/\//, ""))}</button>` : "", c.bibtex ? `<button type="button" data-act="bib" data-i="${i}">${esc(tr("viewer.copy_bibtex"))}</button>` : "", c.at ? `<button type="button" data-act="go" data-i="${i}">${esc(tr("viewer.go_to_it"))}</button>` : ""].filter(Boolean).join("<i>·</i>") +
         `</div></section>`
       );
     };
     const bibs = list.filter((c) => c.bibtex).length;
     pc.innerHTML =
-      (list.length > 1 ? `<div class="mh"><span>${list.length} works cited here</span>${bibs > 1 ? `<button type="button" data-act="bib" data-i="all">Copy all BibTeX (${bibs})</button>` : ""}</div>` : "") +
+      (list.length > 1 ? `<div class="mh"><span>${esc(tr("viewer.works_cited_here", { n: list.length }))}</span>${bibs > 1 ? `<button type="button" data-act="bib" data-i="all">${esc(tr("viewer.copy_all_bibtex", { n: bibs }))}</button>` : ""}</div>` : "") +
       `<div class="cs">${list.map(card).join("")}</div>`;
     this.peekList = list;
     // (the one under the pointer in view, in the list's own scroll: scrollIntoView
@@ -1504,7 +1504,7 @@ export class Viewer {
     if (!this.backEl) {
       const b = (this.backEl = document.createElement("div"));
       b.className = "pback";
-      b.innerHTML = `<button type="button" class="go"><span class="ar">←</span><span class="t"></span></button><button type="button" class="more" aria-haspopup="menu"></button><button type="button" class="fw" aria-label="Forward">→</button><button type="button" class="x" aria-label="Forget">×</button><div class="stops" role="menu" hidden></div>`;
+      b.innerHTML = `<button type="button" class="go"><span class="ar">←</span><span class="t"></span></button><button type="button" class="more" aria-haspopup="menu"></button><button type="button" class="fw" aria-label="${tr("viewer.forward")}">→</button><button type="button" class="x" aria-label="${tr("viewer.forget")}">×</button><div class="stops" role="menu" hidden></div>`;
       b.querySelector(".go")!.addEventListener("click", () => this.back());
       b.querySelector(".fw")!.addEventListener("click", () => this.forward());
       b.querySelector(".x")!.addEventListener("click", () => ((this.past = []), (this.future = []), this.backShown()));

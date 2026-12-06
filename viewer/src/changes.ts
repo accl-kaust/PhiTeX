@@ -216,7 +216,7 @@ ${COMMITS_CSS}
   background: linear-gradient(var(--phc-bg), var(--phc-bg)), var(--ph-stage-solid, Canvas); color: var(--phc-fg); border: 1px solid var(--phc-line); border-radius: 12px; box-shadow: 0 10px 30px rgb(15 25 40 / 22%);
   font: 13px/1.4 var(--ph-font, "Noto Sans", system-ui, sans-serif); transform-origin: top right; transition: opacity .15s, transform .15s; }
 .chg-pop[hidden] { display: flex; opacity: 0; transform: scale(.97); pointer-events: none; visibility: hidden; }
-.chg-pop::before { content: ""; position: absolute; top: -6px; right: var(--chg-arrow, 40px); width: 10px; height: 10px; background: var(--phc-bg); border-left: 1px solid var(--phc-line); border-top: 1px solid var(--phc-line); transform: rotate(45deg); }
+.chg-pop::before { content: ""; position: absolute; top: -6px; right: var(--chg-arrow, 40px); width: 10px; height: 10px; background: var(--phc-bg); border-inline-start: 1px solid var(--phc-line); border-top: 1px solid var(--phc-line); transform: rotate(45deg); }
 /* (its placing's properties are its own and its pointer's: not inherited past its children, so a placing restyles
    them, not Blame's lists in them, 25 ms of each placing under a moving pointer) */
 .chg-pop > * { flex: none; --chg-w: initial; --chg-h: initial; --chg-arrow: initial; }
@@ -239,7 +239,7 @@ ${COMMITS_CSS}
 .chg-pop .ends .arrow { text-align: center; color: var(--phc-muted); padding-bottom: 14px; }
 .chg-pop .end { display: grid; gap: 3px; min-width: 0; }
 .chg-pop .lab { font-weight: 600; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--phc-muted); }
-.chg-pop .field { display: flex; align-items: center; gap: 6px; border: 1px solid var(--phc-line); background: var(--phc-chip); border-radius: 7px; padding: 5px 6px 5px 8px; min-width: 0; cursor: pointer; height: 46px; transition: border-color .15s, box-shadow .15s; text-align: left; }
+.chg-pop .field { display: flex; align-items: center; gap: 6px; border: 1px solid var(--phc-line); background: var(--phc-chip); border-radius: 7px; padding: 5px 6px 5px 8px; min-width: 0; cursor: pointer; height: 46px; transition: border-color .15s, box-shadow .15s; text-align: start; }
 .chg-pop .field:hover { border-color: var(--phc-focus); }
 .chg-pop .field.picking { border-color: var(--phc-focus); box-shadow: 0 0 0 2px var(--phc-sel); }
 .chg-pop .field .tx { display: grid; min-width: 0; flex: 1; }
@@ -279,8 +279,8 @@ ${COMMITS_CSS}
 .chg-pop .look .opt2 { grid-template-columns: 92px minmax(0, 1fr); gap: 6px; }
 .chg-pop .look .lab2 { font-size: 12.5px; color: var(--phc-muted); }
 .chg-pop .look .all { justify-self: end; font-size: 12px; }
-.chg-pop .look .ramp { justify-content: flex-start; margin-left: 98px; }
-@container chgpop (max-width: 330px) { .chg-pop .look .opt2 { grid-template-columns: 1fr; } .chg-pop .look .ramp { margin-left: 0; } }
+.chg-pop .look .ramp { justify-content: flex-start; margin-inline-start: 98px; }
+@container chgpop (max-width: 330px) { .chg-pop .look .opt2 { grid-template-columns: 1fr; } .chg-pop .look .ramp { margin-inline-start: 0; } }
 .chg-pop .look .swatches { gap: 4px; }
 .chg-pop .look .swb { padding: 3px 6px; }
 /* (a commit's row and its Skip beside it; skipped: muted, struck, said, Skip pressed to take it back) */
@@ -292,7 +292,7 @@ ${COMMITS_CSS}
 .chg-pop .skipb[aria-pressed="true"] { background: var(--phc-chip2); color: var(--phc-fg); }
 .chg-pop .crw.skipped .crow { opacity: .6; }
 .chg-pop .crw.skipped .crow .s { text-decoration: line-through; }
-.chg-pop .crw .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--phc-muted); border: 1px solid var(--phc-line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.chg-pop .crw .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--phc-muted); border: 1px solid var(--phc-line); border-radius: 4px; padding: 0 4px; margin-inline-start: 4px; }
 .chg-pop .dls { display: flex; gap: 10px; }
 /* (under From → To while a diff is chosen: Stop comparing, a filled button in the diff's deletion colour, the row's
    whole width; the diff's downloads in a row under it once it is made) */
@@ -304,8 +304,8 @@ ${COMMITS_CSS}
 .chg-pop .cmpacts .dls { justify-content: center; align-items: center; gap: 8px; color: var(--phc-muted); white-space: nowrap; }
 .chg-pop .lnk { border: 0; background: transparent; color: var(--phc-focus); padding: 0; cursor: pointer; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; }
 .chg-pop .lnk:disabled { color: var(--phc-muted); text-decoration: none; cursor: default; }
-.chg-pop .filters .hd { margin-left: auto; font-size: 12px; color: var(--phc-muted); white-space: nowrap; flex: none; }
-.chg-pop .preview.bars { box-shadow: inset 3px 0 0 var(--chg-add); padding-left: 14px; }
+.chg-pop .filters .hd { margin-inline-start: auto; font-size: 12px; color: var(--phc-muted); white-space: nowrap; flex: none; }
+.chg-pop .preview.bars { box-shadow: inset 3px 0 0 var(--chg-add); padding-inline-start: 14px; }
 .chg-pop .foot .r { justify-self: end; }
 .chg-pop .nav { display: inline-flex; gap: 2px; align-items: center; }
 .chg-pop .nav button { border: 0; background: transparent; width: 28px; height: 26px; border-radius: 6px; cursor: pointer; font-size: 15px; color: var(--phc-fg); }
@@ -337,10 +337,10 @@ ${COMMITS_CSS}
 /* (the kinds one column as wide as the longest shown: a fixed 60 px put BIBLIOGRAPHY over its text) */
 .chg-pop .rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
 .chg-pop .rows > * { grid-column: 1 / -1; }
-.chg-pop .citem { display: grid; grid-template-columns: subgrid; gap: 2px 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid transparent; background: transparent; padding: 7px 12px 7px 9px; cursor: pointer; transition: background .15s; }
+.chg-pop .citem { display: grid; grid-template-columns: subgrid; gap: 2px 8px; width: 100%; text-align: start; border: 0; border-inline-start: 3px solid transparent; background: transparent; padding: 7px 12px 7px 9px; cursor: pointer; transition: background .15s; }
 .chg-pop .citem.new { animation: phc-in .2s ease-out both; }
 .chg-pop .citem:hover { background: var(--phc-chip); }
-.chg-pop .citem.cur { background: var(--phc-sel); border-left-color: var(--phc-focus); }
+.chg-pop .citem.cur { background: var(--phc-sel); border-inline-start-color: var(--phc-focus); }
 .chg-pop .citem .k { font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--phc-muted); padding-top: 3px; }
 .chg-pop .citem .w { min-width: 0; overflow-wrap: anywhere; }
 .chg-pop .citem .w small { color: var(--phc-muted); display: flex; gap: 5px; align-items: center; flex-wrap: wrap; font-size: 11.5px; }
@@ -357,7 +357,7 @@ ${COMMITS_CSS}
 .chg-pop .sec { padding: 10px 12px; border-bottom: 1px solid var(--phc-line); display: grid; gap: 8px; }
 .chg-pop .sec:last-child { border-bottom: 0; }
 .chg-pop .sec h3 { margin: 0; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--phc-muted); display: flex; justify-content: space-between; }
-.chg-pop .prow, .chg-pop .crow { display: grid; gap: 8px; align-items: center; border: 0; background: transparent; text-align: left; padding: 5px 4px; border-radius: 6px; cursor: pointer; grid-template-columns: auto minmax(0, 1fr) auto; width: 100%; transition: background .15s; }
+.chg-pop .prow, .chg-pop .crow { display: grid; gap: 8px; align-items: center; border: 0; background: transparent; text-align: start; padding: 5px 4px; border-radius: 6px; cursor: pointer; grid-template-columns: auto minmax(0, 1fr) auto; width: 100%; transition: background .15s; }
 .chg-pop .prow:hover, .chg-pop .crow:hover { background: var(--phc-chip); }
 .chg-pop .prow.sel, .chg-pop .crow.sel { background: var(--phc-sel); }
 .chg-pop .prow .nm { display: grid; gap: 3px; min-width: 0; font-size: 13px; }
@@ -377,7 +377,7 @@ ${COMMITS_CSS}
 .chg-pop .note2 { margin: -4px 0 0 116px; font-size: 12px; color: var(--phc-muted); }
 /* (the look's choices sized by their words, the spare width shared: "Underline", "Side by side" whole) */
 .chg-pop .opt2 .seg { grid-auto-columns: auto; }
-@container chgpop (max-width: 330px) { .chg-pop .opt2 { grid-template-columns: 1fr; gap: 4px; } .chg-pop .note2 { margin-left: 0; } }
+@container chgpop (max-width: 330px) { .chg-pop .opt2 { grid-template-columns: 1fr; gap: 4px; } .chg-pop .note2 { margin-inline-start: 0; } }
 .chg-pop .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
 .chg-pop .swb { border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 8px; padding: 4px 8px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; font-size: 12px; }
 .chg-pop .swb[aria-pressed="true"] { border-color: var(--phc-focus); box-shadow: 0 0 0 2px var(--phc-sel); }
@@ -415,7 +415,7 @@ export const CHANGES_BUTTON_CSS = `
 .chg-badge:empty { display: none; }
 /* (a diff on the pages, the popover closed: a chip beside the button, "Comparing v8" (a click opens the popover) and
    ✕ Stop, filled in the diff's deletion colour as the popover's Stop comparing; narrow, ✕ Stop alone) */
-.chg-chip { display: inline-flex; align-items: stretch; flex: none; height: 24px; margin-left: 4px; vertical-align: middle; border-radius: 7px; overflow: hidden;
+.chg-chip { display: inline-flex; align-items: stretch; flex: none; height: 24px; margin-inline-start: 4px; vertical-align: middle; border-radius: 7px; overflow: hidden;
   box-shadow: inset 0 0 0 1px var(--chg-chip-line, color-mix(in srgb, currentColor 28%, transparent)); font-size: 12px; line-height: 1; white-space: nowrap; }
 .chg-chip[hidden] { display: none !important; }
 .chg-chip button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
