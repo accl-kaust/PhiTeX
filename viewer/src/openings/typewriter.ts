@@ -8,6 +8,7 @@ import { html } from "../html.ts";
 import { layer, ending, ellipsis, PAPER, type Opening } from "./kit.ts";
 import { plain } from "../hints.ts";
 
+import { tr } from "../i18n/index.ts";
 export function typewriter(box: HTMLElement, dark: boolean, doc = "document.tex"): Opening {
   const el = layer(
     box,
@@ -110,6 +111,6 @@ export function typewriter(box: HTMLElement, dark: boolean, doc = "document.tex"
     if (pkg && !pkgs.has(pkg)) (pkgs.add(pkg), type(...chars(`${pkgs.size > 1 ? "," : ""} ${pkg}`)));
     if (/^Page \d+/.test(detail) && detail !== page) (page = detail), type(...chars(` p.${detail.slice(5)}`));
   };
-  const hint = (text: string) => type("\n", "\n", { red: true }, ...chars(`Did you know? ${plain(text)}`), { red: false }, "\n");
+  const hint = (text: string) => type("\n", "\n", { red: true }, ...chars(`${tr("openings.did_you_know")}${plain(text)}`), { red: false }, "\n");
   return ending(el, () => (clearTimeout(timer), el.classList.add("out"), 520), () => clearTimeout(timer), { step, hint, rename });
 }

@@ -21,7 +21,7 @@
 // them.
 
 import { LAYER_LINES, ensureText, type TextLine } from "./text.ts";
-
+import { tr } from "./i18n/index.ts";
 /** The colours (Settings, Colour lines): a preset's or the user's two. */
 export type WaspColours = "classic" | "blues" | "gray" | "warm" | "custom";
 
@@ -32,10 +32,10 @@ export type WaspColours = "classic" | "blues" | "gray" | "warm" | "custom";
  * `vividDark` (bright, saturated tints, still above Dark PDF's grey page).
  */
 export const WASP_PRESETS: { id: Exclude<WaspColours, "custom">; name: string; light: [string, string]; dark: [string, string]; vivid: [string, string]; vividDark: [string, string] }[] = [
-  { id: "classic", name: "Classic", light: ["#1747d6", "#d0202a"], dark: ["#6e98ff", "#ff7b72"], vivid: ["#0000ff", "#ff0000"], vividDark: ["#4f86ff", "#ff4646"] },
-  { id: "blues", name: "Blues", light: ["#1a3ccf", "#0a8fc7"], dark: ["#7d93ff", "#5cc8ff"], vivid: ["#0028ff", "#00a2ff"], vividDark: ["#5a74ff", "#1fbcff"] },
-  { id: "gray", name: "Gray", light: ["#6e6e6e", "#8c8c8c"], dark: ["#8c8c8c", "#a6a6a6"], vivid: ["#9c9c9c", "#b8b8b8"], vividDark: ["#5e5e5e", "#787878"] },
-  { id: "warm", name: "Warm", light: ["#d8620a", "#8a2bbf"], dark: ["#ffa05a", "#c590ff"], vivid: ["#ff7000", "#a000ff"], vividDark: ["#ff8526", "#b060ff"] },
+  { id: "classic", name: tr("wasp.classic"), light: ["#1747d6", "#d0202a"], dark: ["#6e98ff", "#ff7b72"], vivid: ["#0000ff", "#ff0000"], vividDark: ["#4f86ff", "#ff4646"] },
+  { id: "blues", name: tr("wasp.blues"), light: ["#1a3ccf", "#0a8fc7"], dark: ["#7d93ff", "#5cc8ff"], vivid: ["#0028ff", "#00a2ff"], vividDark: ["#5a74ff", "#1fbcff"] },
+  { id: "gray", name: tr("wasp.gray"), light: ["#6e6e6e", "#8c8c8c"], dark: ["#8c8c8c", "#a6a6a6"], vivid: ["#9c9c9c", "#b8b8b8"], vividDark: ["#5e5e5e", "#787878"] },
+  { id: "warm", name: tr("wasp.warm"), light: ["#d8620a", "#8a2bbf"], dark: ["#ffa05a", "#c590ff"], vivid: ["#ff7000", "#a000ff"], vividDark: ["#ff8526", "#b060ff"] },
 ];
 
 /** `c` (#rrggbb) more saturated: pushed away from its grey, `t` of itself again (clamped). */

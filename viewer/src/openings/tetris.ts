@@ -8,7 +8,7 @@
 import { html } from "../html.ts";
 import { layer, loop, ending, RIBBON, PAPER, INK, type Opening } from "./kit.ts";
 import { keyed } from "../hints.ts";
-
+import { tr } from "../i18n/index.ts";
 const COLS = 10;
 const SHAPES = [
   [[0, 0], [1, 0], [2, 0], [3, 0]],
@@ -41,7 +41,7 @@ export function tetris(box: HTMLElement, dark: boolean): Opening {
 @keyframes phx-tet-tick { to { transform: translateX(-100%); } }
 .phx-tet.out { background: transparent; }
 .phx-tet.out .hud, .phx-tet.out .tick { opacity: 0; }`,
-    html`<canvas></canvas><div class="hud"><div><b>Stage</b><div class="v st">Ready</div></div><div><b>Packages</b><div class="meter">${Array.from({ length: 8 }, () => html`<i></i>`)}</div></div><div><b>Page</b><div class="v pg">–</div></div><div><b>Next</b><div class="next"></div></div></div>
+    html`<canvas></canvas><div class="hud"><div><b>${tr("openings.stage")}</b><div class="v st">${tr("openings.ready")}</div></div><div><b>${tr("openings.packages")}</b><div class="meter">${Array.from({ length: 8 }, () => html`<i></i>`)}</div></div><div><b>${tr("openings.page")}</b><div class="v pg">–</div></div><div><b>${tr("openings.next")}</b><div class="next"></div></div></div>
      <div class="tick"><span></span></div>`,
   );
   const $ = (s: string) => el.querySelector<HTMLElement>(s)!;
@@ -163,12 +163,12 @@ export function tetris(box: HTMLElement, dark: boolean): Opening {
   const tick = $(".tick span");
   let ticking = false, waiting: string | null = null;
   tick.addEventListener("animationiteration", () => {
-    if (waiting) keyed(tick, waiting, "Did you know? "), (waiting = null);
+    if (waiting) keyed(tick, waiting, tr("openings.did_you_know")), (waiting = null);
   });
   const hint = (text: string) => {
     if (ticking) return void (waiting = text);
     ticking = true;
-    keyed(tick, text, "Did you know? ");
+    keyed(tick, text, tr("openings.did_you_know"));
     tick.style.animation = "none";
     void tick.offsetWidth;
     tick.style.animation = "";

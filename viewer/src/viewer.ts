@@ -9,7 +9,7 @@ import { LAYER_LINES, caretAt, ensureText, holdText, textPending } from "./text.
 import type { TextLine } from "./text.ts";
 import type { PageSel } from "./sync.ts";
 import { waspLength, waspOff, waspOn } from "./wasp.ts";
-
+import { tr } from "./i18n/index.ts";
 export interface ViewerHost {
   /**
    * Draw page `k` (the viewer wants it: in view, and not drawn at its hash
@@ -480,8 +480,8 @@ export class Viewer {
     if (typeof to === "string") {
       el.querySelector(".pu")!.textContent = to;
       const web = /^(https?:|mailto:)/i.test(to), go = el.querySelector<HTMLElement>(".go")!;
-      el.querySelector(".where")!.textContent = web ? "Opens in your browser" : "Can't open this link because it isn't a web address";
-      [go.hidden, go.textContent] = [!web, "Open"];
+      el.querySelector(".where")!.textContent = web ? tr("viewer.opens_your_browser") : tr("viewer.can_t_open_this");
+      [go.hidden, go.textContent] = [!web, tr("viewer.open")];
     } else {
       const [x0, y0, x1, y1] = at.link;
       const mid = { k: at.k, x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
@@ -757,12 +757,12 @@ export class Viewer {
     const k = link[4], top = link[5] ?? 0, s = this.slots[k];
     el.classList.toggle("wait", !s?.img);
     if (!s?.img) {
-      el.querySelector(".where")!.textContent = `Page ${k + 1} · drawing…`;
+      el.querySelector(".where")!.textContent = tr("viewer.page_drawing", { page: k + 1 });
       if (s) this.ask(k);
       return;
     }
-    el.querySelector(".where")!.textContent = `Page ${k + 1}`;
-    Object.assign(el.querySelector<HTMLElement>(".go")!, { hidden: false, textContent: "Go there" });
+    el.querySelector(".where")!.textContent = tr("viewer.page", { page: k + 1 });
+    Object.assign(el.querySelector<HTMLElement>(".go")!, { hidden: false, textContent: tr("viewer.go_there") });
     const img = s.img;
     // (the page's printed width, its margins left out, at the window's: the
     // text at a size to read, not the whole sheet's width shrunk)
@@ -913,7 +913,8 @@ export class Viewer {
   private peekCard(list: Cited[], link: Link): void {
     const el = this.peekEl!, pc = el.querySelector<HTMLElement>(".pc")!;
     const esc = (t: string) => t.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
-    const names = (a: string[]) => (a.length > 4 ? `${a.slice(0, 3).join(", ")} and ${a.length - 3} others` : a.length > 1 ? `${a.slice(0, -1).join(", ")} and ${a.at(-1)}` : (a[0] ?? ""));
+    const sep = tr("viewer.list_sep");
+    const names = (a: string[]) => (a.length > 4 ? tr("viewer.names_and_others", { names: a.slice(0, 3).join(sep), n: a.length - 3 }) : a.length > 1 ? tr("viewer.names_and", { names: a.slice(0, -1).join(sep), last: a.at(-1)! }) : (a[0] ?? ""));
     const here = (c: Cited) => list.length > 1 && !!c.at && c.at[0] === link[4] && c.at[1] === (link[5] ?? null);
     // (each entry whole, one or many: its label and key, title, authors, where and when, its DOI or address, Copy BibTeX, Go)
     // (each entry the same, one or many: three lines, the label, title and key; who, when and where; its links)
@@ -940,9 +941,9 @@ export class Viewer {
     cs.scrollTop = 0;
     if (h && h.offsetTop + h.offsetHeight > cs.clientHeight) cs.scrollTop = h.offsetTop - 8;
     const pages = [...new Set(list.map((c) => c.at?.[0]).filter((k): k is number => k !== undefined))];
-    el.querySelector(".where")!.textContent = `References · page ${pages.length ? pages.map((k) => k + 1).join(", ") : Number(link[4]) + 1}`;
+    el.querySelector(".where")!.textContent = tr("viewer.references_page", { pages: pages.length ? pages.map((k) => k + 1).join(tr("viewer.list_sep")) : Number(link[4]) + 1, n: pages.length || 1 });
     // (one work: the footer's Go there; several: each card's own Go to it)
-    Object.assign(el.querySelector<HTMLElement>(".go")!, { hidden: list.length > 1, textContent: "Go there" });
+    Object.assign(el.querySelector<HTMLElement>(".go")!, { hidden: list.length > 1, textContent: tr("viewer.go_there") });
   }
   private peekList: Cited[] = [];
 
@@ -1303,7 +1304,7 @@ export class Viewer {
     const bib = (i === "all" ? st.list : i ? [st.list[Number(i)]] : st.list).map((c) => c?.bibtex).filter(Boolean).join("\n\n");
     void navigator.clipboard?.writeText(bib).then(() => {
       const was = b.textContent;
-      b.textContent = "Copied";
+      b.textContent = tr("viewer.copied");
       setTimeout(() => (b.textContent = was), 1200);
     });
   }
@@ -1520,8 +1521,8 @@ export class Viewer {
         // (each: what was clicked there, then where it was, page and line)
         list.querySelectorAll<HTMLElement>("[data-n]").forEach((e, i) => {
           const t = this.past[this.past.length - 1 - i];
-          e.querySelector("b")!.textContent = t.via ? `Clicked ${t.via}` : `Page ${t.k + 1}`;
-          e.querySelector("span")!.textContent = [`page ${t.k + 1}`, t.words && `“${t.words}”`].filter(Boolean).join(" · ");
+          e.querySelector("b")!.textContent = t.via ? tr("viewer.clicked", { via: t.via }) : tr("viewer.page", { page: t.k + 1 });
+          e.querySelector("span")!.textContent = [tr("viewer.page_2", { page: t.k + 1 }), t.words && `“${t.words}”`].filter(Boolean).join(" · ");
         });
       });
       list.addEventListener("click", (e) => {
@@ -1541,10 +1542,10 @@ export class Viewer {
     const more = b.querySelector<HTMLElement>(".more")!;
     more.hidden = this.past.length < 2;
     more.textContent = `+${this.past.length - 1} ▾`;
-    more.title = "Go back to an earlier place";
-    b.querySelector(".t")!.textContent = t ? `Back to page ${t.k + 1}` : "Back";
-    b.querySelector<HTMLElement>(".go")!.title = this.host.backWith ? "Back (mouse back button or Alt+←)" : "Back";
-    b.querySelector<HTMLElement>(".fw")!.title = this.host.backWith ? "Forward (mouse forward button or Alt+→)" : "Forward";
+    more.title = tr("viewer.go_back_earlier_place");
+    b.querySelector(".t")!.textContent = t ? tr("viewer.back_page", { page: t.k + 1 }) : tr("viewer.back");
+    b.querySelector<HTMLElement>(".go")!.title = this.host.backWith ? tr("viewer.back_mouse_back_button") : tr("viewer.back");
+    b.querySelector<HTMLElement>(".fw")!.title = this.host.backWith ? tr("viewer.forward_mouse_forward_button") : tr("viewer.forward");
   }
 
   goToPlace(k: number, top: number | null): void {
@@ -1720,7 +1721,7 @@ export class Viewer {
       tag.style.setProperty("--hue", String(hue));
       tag.textContent = label;
       // (a click on it: the editor to their cursor, as Overleaf's avatar does)
-      if (file !== undefined && pos !== undefined) Object.assign(tag.dataset, { file, pos: String(pos) }), (tag.title = `Go to ${label}'s cursor`);
+      if (file !== undefined && pos !== undefined) Object.assign(tag.dataset, { file, pos: String(pos) }), (tag.title = tr("viewer.go_s_cursor", { label }));
       // (its size the line's, as a part of the page's width: it zooms with the page, CSS's cqw on .slot)
       tag.style.setProperty("--fs", String((boxes[0][3] * 0.72) / w));
       at(tag, boxes[0][0], boxes[0][1]);
@@ -2040,7 +2041,7 @@ export class Viewer {
       const el = document.createElement("div");
       el.className = "slot";
       el.dataset.k = String(n);
-      el.setAttribute("aria-label", `Page ${n + 1}`);
+      el.setAttribute("aria-label", tr("viewer.page_3", { page: n + 1 }));
       this.root.append(el);
       const s: Slot = { el, hash: "", drawn: null, img: null };
       this.slots.push(s);

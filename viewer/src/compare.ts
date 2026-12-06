@@ -23,7 +23,7 @@ import { PreviewSession, type CoreTransport, type EditorHost, type Options, type
 import type { Diagnostic } from "./diagnostics.ts";
 import type { Glyph } from "./sync.ts";
 
-
+import { tr } from "./i18n/index.ts";
 /**
  * A sink that paints only while `on()`: two sessions, one panel (the
  * editor's and a compare's), the one not shown keeping its pages warm.
@@ -262,7 +262,7 @@ export class Compare<V> {
     if (gone()) return [];
     const neu = to === null ? null : await this.h.files(to, say);
     if (gone()) return [];
-    say("Comparing…");
+    say(tr("compare.comparing"));
     const d = await this.diffOf(old, neu);
     if (gone()) return [];
     // (the session kept from the last compare, its marked-up text synced: no new transport, no new start)
@@ -316,7 +316,7 @@ export class Compare<V> {
     // (typeset out of view: the opening when it first comes into view)
     this.unopened = this.want ? null : () => mapped.opening?.();
     if (this.want) mapped.opening?.();
-    say("Typesetting the diff…");
+    say(tr("compare.typesetting_diff"));
     await s.start();
     // (stopped meanwhile: its transport closed, nothing more asked of it (a main set would open the document again))
     if (this.c?.session !== s) return [];
@@ -486,7 +486,7 @@ export class Compare<V> {
     if (w === "tex") return this.h.save(c.d.tex, "application/x-tex", `${await this.base()} (changes).tex`);
     const pdf = await c.session.pdf();
     if (pdf?.length) this.h.save(pdf as BlobPart, "application/pdf", `${await this.base()} (changes).pdf`);
-    else this.h.msg("No diff PDF yet. The marked-up document's build stopped. See ⓘ diagnostics for details.", false, true);
+    else this.h.msg(tr("compare.no_diff_pdf_yet"), false, true);
   }
 
   stop(): void {

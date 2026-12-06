@@ -6,6 +6,8 @@
 // viewer's Files panel (crates/cli/viewer/cli.ts) both show it.
 
 /** A document's session, for one opened in this run. */
+
+import { lang, locale, tr } from "./i18n/index.ts";
 export interface DocState {
   /** "none" (not built yet), "building", "waiting" (for another document's build), "ok", "errors". */
   build: "none" | "building" | "waiting" | "ok" | "errors";
@@ -99,27 +101,27 @@ export type Tone = "none" | "busy" | "ok" | "bad" | "idle";
 /** How long until `at` (ms since 1970), as the strip says it: "4 min", "20 s". */
 export function untilWords(at: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((at - now) / 1000));
-  return s >= 60 ? `${Math.ceil(s / 60)} min` : `${s} s`;
+  return s >= 60 ? tr("folders.min", { n: Math.ceil(s / 60) }) : `${s} s`;
 }
 
 /** A document's state as the list says it: its words, its tone, and a longer line for its title. */
 export function stateOf(d: DocState | undefined, now = Date.now()): { text: string; tone: Tone; title: string } | null {
   if (!d) return null;
-  const where = d.tabs > 1 ? `Open in ${d.tabs} tabs` : d.tabs === 1 ? "Open in a tab" : d.live ? "Not open in any tab. It stays ready and builds again when you open it." : "Stopped. Opening it starts a new build.";
+  const where = d.tabs > 1 ? tr("folders.open_tabs", { n: d.tabs }) : d.tabs === 1 ? tr("folders.open_tab") : d.live ? tr("folders.not_open_any_tab") : tr("folders.stopped_opening_starts_new");
   const s = (text: string, tone: Tone, more = "") => ({ text, tone, title: [more, where].filter(Boolean).join(" · ") });
-  if (!d.live) return s("Stopped", "none", d.message ?? "");
-  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`Not open · stops in ${untilWords(d.stops_at, now)}`, "idle", "It stops on its own to free memory unless you open it first");
+  if (!d.live) return s(tr("folders.stopped"), "none", d.message ?? "");
+  if (d.tabs === 0 && typeof d.stops_at === "number") return s(tr("folders.not_open_stops", { when: untilWords(d.stops_at, now) }), "idle", tr("folders.stops_on_its_own"));
   switch (d.build) {
     case "building":
-      return s("Building…", "busy");
+      return s(tr("folders.building"), "busy");
     case "waiting":
-      return s("Waiting…", "busy", "Waiting for another document's build");
+      return s(tr("folders.waiting"), "busy", tr("folders.waiting_for_another_document"));
     case "ok":
-      return s(d.pages === 1 ? "Built · 1 page" : `Built · ${d.pages} pages`, "ok");
+      return s(tr("folders.built_pages", { n: d.pages }), "ok");
     case "errors":
-      return d.errors <= 1 && d.message ? s("Failed", "bad", d.message) : s(d.errors === 1 ? "1 error" : `${d.errors} errors`, "bad", d.message ?? "");
+      return d.errors <= 1 && d.message ? s(tr("folders.failed"), "bad", d.message) : s(tr("folders.n_errors", { n: d.errors }), "bad", d.message ?? "");
     default:
-      return s("Not built", "none", d.live ? "Starting" : "");
+      return s(tr("folders.not_built"), "none", d.live ? tr("folders.starting") : "");
   }
 }
 
@@ -133,8 +135,8 @@ export function when(mtime: number | null, now = Date.now()): string {
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(n) - day(t)) / 86400000);
   if (days === 0) return `${two(t.getHours())}:${two(t.getMinutes())}`;
-  if (days === 1) return "Yesterday";
-  if (t.getFullYear() === n.getFullYear()) return `${MONTHS[t.getMonth()]} ${t.getDate()}`;
+  if (days === 1) return tr("folders.yesterday");
+  if (t.getFullYear() === n.getFullYear()) return lang() === "en" ? `${MONTHS[t.getMonth()]} ${t.getDate()}` : t.toLocaleDateString(locale(), { month: "short", day: "numeric" });
   return `${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())}`;
 }
 
@@ -157,8 +159,7 @@ export function sizeOf(bytes: number): string {
 /** What a folder holds, for the foot: "3 folders · 5 files". */
 export function counts(entries: readonly FileEntry[]): string {
   const dirs = entries.filter((e) => e.kind === "dir").length, files = entries.length - dirs;
-  const p = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  return [dirs ? p(dirs, "folder") : "", files ? p(files, "file") : ""].filter(Boolean).join(" · ") || "Empty";
+  return [dirs ? tr("folders.n_folders", { n: dirs }) : "", files ? tr("folders.n_files", { n: files }) : ""].filter(Boolean).join(" · ") || tr("folders.empty");
 }
 
 /** A match of quick open's query in a path: its score (higher better) and the characters matched. */

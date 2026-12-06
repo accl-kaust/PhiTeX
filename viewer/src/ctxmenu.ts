@@ -4,7 +4,7 @@
 // time; nothing of it runs till it is opened.
 
 import { html } from "./html.ts";
-
+import { tr } from "./i18n/index.ts";
 export const MENU_CSS = `
 .phx-ctx { position: fixed; z-index: 32; min-width: 170px; padding: 4px; background: var(--ph-menu, var(--ph-bar)); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: 8px; box-shadow: 0 8px 24px rgb(15 25 40 / 22%); font: 13px/1.4 var(--ph-font, "Noto Sans", system-ui, sans-serif); text-align: left; }
 .phx-ctx button { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 5px 10px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
@@ -36,7 +36,7 @@ export function menuOpen(): boolean {
 }
 
 /** A menu of `items` at (x, y) (the viewport's), in `host` (the panel's window: its tokens colour it). */
-export function contextMenu(host: HTMLElement, x: number, y: number, items: MenuItem[], label = "Actions"): void {
+export function contextMenu(host: HTMLElement, x: number, y: number, items: MenuItem[], label = tr("ctxmenu.actions")): void {
   closeMenu();
   const el = html`<div class="phx-ctx" role="menu" aria-label="${label}">${items.map((it, i) => html`${it.sep ? html`<hr>` : ""}<button type="button" role="menuitem" class="${it.cls ?? null}" data-i="${String(i)}" tabindex="-1">${it.label}</button>`)}</div>`.firstElementChild as HTMLElement;
   host.append(el);

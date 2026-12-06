@@ -31,7 +31,7 @@
 
 import { html } from "./html.ts";
 import type { Glyph } from "./sync.ts";
-
+import { tr } from "./i18n/index.ts";
 /** A commit (Overleaf: a version) a blame names. `time`: seconds since the epoch. */
 export interface BlameCommit {
   id: string;
@@ -136,11 +136,11 @@ export interface BlameHost {
 export const UNCOMMITTED = "#9AA0A6";
 /** The age steps, newest strongest; light pages' bar, dark pages', the tint's weight. Older than six months: none. */
 export const AGE: { name: string; days: number; bar: [string, string] | null; tint: number }[] = [
-  { name: "Under a day", days: 1, bar: ["#5B2A86", "#C7A6F0"], tint: 0.22 },
-  { name: "Under a week", days: 7, bar: ["#7B4FAE", "#AE8AD8"], tint: 0.16 },
-  { name: "Under a month", days: 31, bar: ["#A07CC9", "#8E6CB8"], tint: 0.1 },
-  { name: "Under 6 months", days: 183, bar: ["#C9B5E2", "#6B5390"], tint: 0.05 },
-  { name: "Older", days: Infinity, bar: null, tint: 0 },
+  { name: tr("blame.under_day"), days: 1, bar: ["#5B2A86", "#C7A6F0"], tint: 0.22 },
+  { name: tr("blame.under_week"), days: 7, bar: ["#7B4FAE", "#AE8AD8"], tint: 0.16 },
+  { name: tr("blame.under_month"), days: 31, bar: ["#A07CC9", "#8E6CB8"], tint: 0.1 },
+  { name: tr("blame.under_6_months"), days: 183, bar: ["#C9B5E2", "#6B5390"], tint: 0.05 },
+  { name: tr("blame.older"), days: Infinity, bar: null, tint: 0 },
 ];
 /** Okabe–Ito without its yellow (unreadable on white): one an author, by a hash of the email. */
 export const AUTHOR_COLORS = ["#E69F00", "#56B4E9", "#009E73", "#CC79A7", "#0072B2", "#D55E00"];
@@ -851,9 +851,9 @@ export function agoWords(t: number, now: number): string {
   for (const [n, u] of units)
     if (s >= n) {
       const k = Math.floor(s / n);
-      return `${k} ${u}${k === 1 ? "" : "s"} ago`;
+      return tr("blame.ago", { n: k, unit: u });
     }
-  return "just now";
+  return tr("blame.just_now");
 }
 
 /** Blame's look, the popover's settings (kept as the viewer's other settings are). */
@@ -878,9 +878,9 @@ export const BLAME_LOOK: BlameLook = { color: "author", detail: "word", ws: "ign
 
 /** The age ramps, newest first, light pages' and dark pages' (Under a day, a week, a month, six months; older: none). */
 export const AGE_RAMPS: Record<BlameLook["ages"], { name: string; light: string[]; dark: string[] }> = {
-  violet: { name: "Violet", light: ["#5B2A86", "#7B4FAE", "#A07CC9", "#C9B5E2"], dark: ["#C7A6F0", "#AE8AD8", "#8E6CB8", "#6B5390"] },
-  warm: { name: "Warm", light: ["#b91c1c", "#ea580c", "#f59e0b", "#fde68a"], dark: ["#fca5a5", "#fdba74", "#fcd34d", "#a16207"] },
-  grey: { name: "Grey", light: ["#222222", "#555555", "#888888", "#bbbbbb"], dark: ["#eeeeee", "#bbbbbb", "#888888", "#555555"] },
+  violet: { name: tr("blame.violet"), light: ["#5B2A86", "#7B4FAE", "#A07CC9", "#C9B5E2"], dark: ["#C7A6F0", "#AE8AD8", "#8E6CB8", "#6B5390"] },
+  warm: { name: tr("blame.warm"), light: ["#b91c1c", "#ea580c", "#f59e0b", "#fde68a"], dark: ["#fca5a5", "#fdba74", "#fcd34d", "#a16207"] },
+  grey: { name: tr("blame.grey"), light: ["#222222", "#555555", "#888888", "#bbbbbb"], dark: ["#eeeeee", "#bbbbbb", "#888888", "#555555"] },
 };
 /** Overleaf's collaborator colours, as a fixed palette (by the hash of the email) where the host has none of its own. */
 export const OVERLEAF_COLORS = ["#3e9cdb", "#e26a6a", "#43b581", "#a776d9", "#e0a030", "#2bb3b1"];
@@ -1102,7 +1102,7 @@ export class Blame {
     this.card.className = "blcard";
     this.card.hidden = true;
     this.card.setAttribute("role", "dialog");
-    this.card.setAttribute("aria-label", "Who wrote this");
+    this.card.setAttribute("aria-label", tr("blame.who_wrote_this"));
     // (in the panel's window, so the host's tokens (--ph-*) colour it)
     (p.stage.closest(".win") ?? p.root).append(this.card);
     p.stage.addEventListener("pointermove", (e) => this.move(e));
@@ -1364,7 +1364,7 @@ export class Blame {
     const turn = ++this.turn;
     this.abort?.abort();
     const abort = (this.abort = new AbortController());
-    let doing: [string, [number, number] | undefined] = ["Reading the history…", undefined];
+    let doing: [string, [number, number] | undefined] = [tr("blame.reading_history"), undefined];
     const say = (text: string, progress?: [number, number]) => {
       if (quiet || turn !== this.turn) return;
       this.busy = text;
@@ -1383,7 +1383,7 @@ export class Blame {
     const key = this.workKey();
     const fresh = !only || !this.m || this.worked !== key;
     const unit = this.look.detail === "line" ? "line" : this.look.detail === "word" ? "word" : "character";
-    say("Reading the history…");
+    say(tr("blame.reading_history"));
     try {
       const m = fresh ? new Model() : this.m!;
       if (fresh) {
@@ -1408,7 +1408,7 @@ export class Blame {
       if (turn !== this.turn) return;
       if (files === null) {
         // (the host picks the sources: asked with none)
-        say(`Working out who wrote each ${unit}…`);
+        say(tr("blame.working_out_who_wrote", { unit }));
         const d = await this.host.blame([], opts);
         if (turn !== this.turn) return;
         if (typeof d === "string") throw new Error(d);
@@ -1424,7 +1424,7 @@ export class Blame {
         for (const file of files) {
           // (the history read, what is happening now: the files matched to it, one by one)
           const left = files.length - i;
-          doing = [`Matching ${left === 1 ? file : `${left.toLocaleString()} files`} to the history…`, files.length > 1 ? [i, files.length] : undefined];
+          doing = [left === 1 ? tr("blame.matching_file", { file }) : tr("blame.matching_n_files", { n: left }), files.length > 1 ? [i, files.length] : undefined];
           say(...doing);
           const d = await this.host.blame([file], opts);
           if (turn !== this.turn) return;
@@ -1441,7 +1441,7 @@ export class Blame {
       }
       const more = m.wanted();
       if (more.length) {
-        say("Reading the history of figures and the bibliography…");
+        say(tr("blame.reading_history_figures_bibliography"));
         const d2 = await this.host.blame(more, opts);
         if (turn !== this.turn) return;
         if (typeof d2 !== "string" && !(await take(d2))) return;
@@ -1560,7 +1560,7 @@ export class Blame {
     const now = m?.now ?? Date.now() / 1000;
     const out: { v: string; label: string }[] = [];
     for (const r of [...(m?.refs ?? [])].filter((r) => r.kind === "tag").sort((a, b) => b.time - a.time).slice(0, 6)) out.push({ v: `${r.time}:${r.name}`, label: r.name });
-    for (const [d, w] of [[1, "Yesterday"], [7, "A week ago"], [30, "A month ago"]] as [number, string][]) out.push({ v: `${Math.round(now - d * 86400)}:${w}`, label: w });
+    for (const [d, w] of [[1, tr("blame.yesterday")], [7, tr("blame.week_ago")], [30, tr("blame.month_ago")]] as [number, string][]) out.push({ v: `${Math.round(now - d * 86400)}:${w}`, label: w });
     return out;
   }
 
@@ -1595,7 +1595,7 @@ export class Blame {
         total += n;
         const c = k >= 0 ? m.commits[k] : null;
         const key = c ? authorKey(c) : "";
-        const p = people.get(key) ?? { key, name: c ? c.author || c.email : this.words.commit === "version" ? "Not saved yet" : "Not committed", color: c ? this.colorOf(c) : UNCOMMITTED, n: 0 };
+        const p = people.get(key) ?? { key, name: c ? c.author || c.email : this.words.commit === "version" ? tr("blame.not_saved_yet") : tr("blame.not_committed"), color: c ? this.colorOf(c) : UNCOMMITTED, n: 0 };
         p.n += n;
         people.set(key, p);
         commits.set(k, { c: k, commit: c, n, color: lookOf(m, k, this.look, dark, this.colors)?.color ?? "transparent", via: c ? (this.host.via?.(c) ?? null) : null });
@@ -1900,7 +1900,7 @@ export class Blame {
       const color = c ? this.colorOf(c) : UNCOMMITTED;
       const via = c ? (this.host.via?.(c) ?? null) : null;
       this.card.replaceChildren(
-        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : "You"}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : `now · ${word === "version" ? "not saved to the history yet" : "not committed"}`}</div><div class="sub">${c ? c.subject || "(no subject)" : word === "version" ? "Typed since the last version" : "Typed since the last commit"}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${`Compare this ${word} with the one before it`}">${`What this ${word} changed`}</button>` : ""}<button type="button" data-a="src" title="Open this line in the editor">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy" title="Copy the full hash">Copy hash</button>` : ""}</div>`,
+        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : tr("blame.you")}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : tr("blame.now_not_saved", { word })}</div><div class="sub">${c ? c.subject || tr("blame.no_subject") : word === "version" ? tr("blame.typed_since_last_version") : tr("blame.typed_since_last_commit")}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${tr("blame.compare_this_with_one", { word })}">${tr("blame.what_this_changed", { word })}</button>` : ""}<button type="button" data-a="src" title="${tr("blame.open_this_line_editor")}">${tr("blame.show_editor")}</button>${c && hashes ? html`<button type="button" data-a="copy" title="${tr("blame.copy_full_hash")}">${tr("blame.copy_hash")}</button>` : ""}</div>`,
       );
       this.card.hidden = false;
       this.cardSize = [this.card.offsetWidth || 300, this.card.offsetHeight || 120];
@@ -1955,8 +1955,8 @@ export class Blame {
     if (a === "src") return this.host.goto(cur.s.fig && !cur.s.fig.includes(":") ? cur.s.fig : cur.s.file.replace(/:.*$/, ""), cur.s.fig ? 1 : cur.s.l0 + 1);
     if (a === "copy" && c)
       void navigator.clipboard?.writeText(c.id).then(
-        () => this.p.msg(`Copied ${c.short}`),
-        () => this.p.msg(`Hash: ${c.id}`),
+        () => this.p.msg(tr("blame.copied", { short: c.short })),
+        () => this.p.msg(tr("blame.hash", { id: c.id })),
       );
   }
 }

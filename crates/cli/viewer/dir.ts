@@ -5,6 +5,7 @@
 //
 // Bundled by scripts/viewer-bundle.sh into dir.js.
 
+import "../../../viewer/src/i18n/boot.ts";
 import { FILES_CSS, FileList, FolderLink, QuickOpen, type FilesHost } from "../../../viewer/src/files.ts";
 import { WATCH, WATCH_DARK } from "../../../viewer/src/print.ts";
 import { typing } from "../../../viewer/src/keys.ts";

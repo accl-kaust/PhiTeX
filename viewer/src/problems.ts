@@ -6,7 +6,7 @@
 // the `diagnostics` event's) and what opening a place does.
 
 import { html } from "./html.ts";
-
+import { tr } from "./i18n/index.ts";
 /** One diagnostic, as `snippet::json` writes it. */
 export interface Problem {
   severity: "fatal" | "error" | "warning" | "note";
@@ -53,7 +53,7 @@ export class Problems {
     this.el.className = "phx-problems";
     this.el.hidden = true;
     this.el.setAttribute("role", "dialog");
-    this.el.setAttribute("aria-label", "Build problems");
+    this.el.setAttribute("aria-label", tr("problems.build_problems"));
     root.append(this.el);
     this.el.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
@@ -104,11 +104,11 @@ export class Problems {
 
   private render(): void {
     const { errors, warnings } = counts(this.items);
-    const head = html`<header><b>${errors ? `${errors} error${errors === 1 ? "" : "s"}` : "No errors"}</b>${warnings ? ` · ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}<button type="button" class="phx-close" aria-label="Close">Esc</button></header>`;
+    const head = html`<header><b>${errors ? tr("problems.n_errors", { n: errors }) : tr("problems.no_errors")}</b>${warnings ? ` · ${tr("problems.n_warnings", { n: warnings })}` : ""}<button type="button" class="phx-close" aria-label="${tr("problems.close")}">Esc</button></header>`;
     // (errors first, then warnings, then notes: each in the order TeX met them)
     const rank = { fatal: 0, error: 0, warning: 1, note: 2 } as const;
     const sorted = [...this.items].sort((a, b) => rank[a.severity] - rank[b.severity]);
-    this.el.replaceChildren(html`<div class="phx-card">${head}<ol>${sorted.map((p) => item(p))}</ol><footer>Click a location to open it in the editor. Press Esc or click outside to close. This list opens again when the errors change.</footer></div>`);
+    this.el.replaceChildren(html`<div class="phx-card">${head}<ol>${sorted.map((p) => item(p))}</ol><footer>${tr("problems.click_location_open_editor")}</footer></div>`);
   }
 }
 
@@ -143,7 +143,7 @@ function item(p: Problem): DocumentFragment {
   const ctx = p.context.length
     ? html`<details class="phx-ctx"><summary>in ${p.context.map((m, i) => [i ? " ← " : "", html`<code>${m.name}</code>`])}</summary>${p.context.map((m) => html`<pre><b>${m.name}</b> ${m.before}<mark>‸</mark>${m.after}</pre>`)}</details>`
     : "";
-  const inc = p.included.length ? html`<div class="phx-inc">included from ${p.included.map((i, k) => [k ? ", " : "", place(i.file, i.line, 1)])}</div>` : "";
+  const inc = p.included.length ? html`<div class="phx-inc">${tr("problems.included_from")} ${p.included.map((i, k) => [k ? tr("problems.list_sep") : "", place(i.file, i.line, 1)])}</div>` : "";
   const box = p.box ? html`<pre class="phx-excerpt">${p.box.excerpt}</pre>` : "";
   const list = (cls: string, xs: string[]) => (xs.length ? html`<ul class="${cls}">${xs.map((x) => html`<li>${x}</li>`)}</ul>` : "");
   return html`<li class="phx-${sev}"><div class="phx-msg"><span class="phx-sev">${String(p.severity)}</span>${p.code ? html`<code class="phx-code">${p.code}</code>` : ""}<span>${p.message}</span></div>${p.file ? html`<div class="phx-where">${place(p.file, p.line, p.col)}</div>` : ""}${ex}${box}${list("phx-notes", p.notes)}${ctx}${inc}${list("phx-help", [...(p.help.length ? [p.help.join(" ").replace(/\s+/g, " ").trim()] : []), ...p.suggestions])}</li>`;

@@ -16,6 +16,7 @@
 //
 // Bundled by scripts/viewer-bundle.sh into viewer.js.
 
+import "../../../viewer/src/i18n/boot.ts";
 import { Panel } from "../../../viewer/src/panel.ts";
 import { FILES_CSS, FileList, FolderLink, QuickOpen, fileIcon, type FilesHost } from "../../../viewer/src/files.ts";
 import { typing } from "../../../viewer/src/keys.ts";
@@ -31,7 +32,7 @@ import { diffStyle } from "../../../viewer/src/compare.ts";
 import type { ReviewHost, ReviewState } from "../../../viewer/src/review.ts";
 import type { BlameData, BlameHost } from "../../../viewer/src/blame.ts";
 
-
+import { AUTO, LANG_KEY, tr } from "../../../viewer/src/i18n/index.ts";
 /** The watch's core, over a WebSocket: requests answered in order, events pushed; joined again when it drops. */
 class Socket implements CoreTransport {
   ws?: WebSocket;
@@ -119,7 +120,7 @@ class Socket implements CoreTransport {
     return new Promise((ok) => {
       this.waiting.set(id, ok);
       if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ ...op, id }));
-      else (this.waiting.delete(id), ok({ ok: false, error: "not connected" } as CoreRes));
+      else (this.waiting.delete(id), ok({ ok: false, error: tr("watch.not_connected") } as CoreRes));
     });
   }
 
@@ -162,18 +163,18 @@ function timing(s: Settled, drawn?: number): [string, string] {
   const total = since === null ? null : since + (drawn ?? 0);
   const parts: [string, string | null][] = [
     [
-      drawn === undefined ? "save to build" : "keystroke→page",
-      total === null ? null : `${total.toFixed(1)} ms = ${sum([["queued", wait], ["build", ms], ["files and viewer", after], ...(drawn === undefined ? [] : [["paint", drawn] as [string, number]])])}`,
+      drawn === undefined ? tr("watch.save_build") : "keystroke→page",
+      total === null ? null : `${total.toFixed(1)} ms = ${sum([["queued", wait], ["build", ms], [tr("watch.files_viewer"), after], ...(drawn === undefined ? [] : [["paint", drawn] as [string, number]])])}`,
     ],
-    ["before the build", wait >= 1 ? `${wait.toFixed(1)} ms = ${sum(waited)}` : null],
-    [s.cold ? "first build" : "build", `${dur(ms)}${s.cold ? " (includes the format, the packages and the whole document)" : ""}`],
-    ["LaTeX runs", s.passes === undefined ? null : String(s.passes)],
-    ["steps", s.ran === undefined ? null : `${s.ran} rerun, ${s.kept ?? 0} reused from the last build`],
-    ["packages fetched", s.fetched ? String(s.fetched) : null],
+    [tr("watch.before_build"), wait >= 1 ? tr("watch.ms", { wait: wait.toFixed(1), sum: sum(waited) }) : null],
+    [s.cold ? tr("watch.first_build") : "build", `${dur(ms)}${s.cold ? tr("watch.includes_format_packages_whole") : ""}`],
+    [tr("watch.latex_runs"), s.passes === undefined ? null : String(s.passes)],
+    ["steps", s.ran === undefined ? null : tr("watch.rerun_reused_from_last", { ran: s.ran, kept: s.kept ?? 0 })],
+    [tr("watch.packages_fetched"), s.fetched ? String(s.fetched) : null],
     ["threads", s.threads === undefined ? null : String(s.threads)],
   ];
   return [
-    s.cold ? `First build in ${dur(ms)}` : `Built in ${dur(ms)}`,
+    s.cold ? tr("watch.first_build_2", { dur: dur(ms) }) : tr("watch.built", { dur: dur(ms) }),
     parts
       .filter((p): p is [string, string] => p[1] !== null)
       .map(([k, v]) => `${k.padEnd(17)}  ${v}`)
@@ -201,10 +202,10 @@ let lastStats: Stats | undefined;
 function statsIn(s: Stats): void {
   lastStats = s;
   const ph = s.phases_ms ?? {};
-  const names: [string, string][] = [["typesetting", "Typesetting"], ["output", "Writing the PDF"], ["writing files", "Writing files"]];
+  const names: [string, string][] = [["typesetting", tr("watch.typesetting")], ["output", tr("watch.writing_pdf")], [tr("watch.writing_files"), tr("watch.writing_files_2")]];
   const known = new Set([...names.map(([k]) => k), "viewer"]);
   const parts: [string, number][] = [...names.filter(([k]) => typeof ph[k] === "number").map(([k, n]): [string, number] => [n, ph[k]]), ...Object.entries(ph).filter(([k]) => !known.has(k))];
-  panel.buildParts(parts, typeof ph.viewer === "number" ? [["pages for the viewer", ph.viewer]] : []);
+  panel.buildParts(parts, typeof ph.viewer === "number" ? [[tr("watch.pages_for_viewer"), ph.viewer]] : []);
 }
 
 /** `stats` as lines of plain text, the CLI's `s` stats' words. */
@@ -259,7 +260,7 @@ class Pages implements CoreTransport {
       // (a link's window zoomed in: its own scale and part of the page, not the pages' zoom, and no repaint to time)
       const zoom = typeof o.scale === "number" && o.scale > 0;
       const p = await strips.page(o.page ?? 0, zoom ? o.scale! : panel.pixelsPerPoint(), zoom ? (o.view ?? null) : panel.pageView(o.page ?? 0)).catch(() => null);
-      if (!p) return { ok: false, json: { error: "no such page" } };
+      if (!p) return { ok: false, json: { error: tr("watch.no_such_page") } };
       if (!zoom) this.painted();
       return { ok: true, canvas: p.el, size: [p.w, p.h], links: p.links, ...(p.hash !== undefined && p.hash !== null ? { json: { hash: p.hash } } : {}) };
     }
@@ -346,11 +347,11 @@ const pages = new Pages(sock);
 async function clearCache(): Promise<void> {
   const mb = (b: number) => `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
   const now = await sock.request({ op: "cache" });
-  if (!now.ok) return void panel.msg(`Couldn't clear the cache: ${now.error ?? "not available"}`, true, true);
+  if (!now.ok) return void panel.msg(tr("watch.couldn_t_clear_cache", { error: now.error ?? tr("watch.not_available") }), true, true);
   const bytes = Number(now.json?.bytes ?? 0);
-  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats will be downloaded again when a build needs them.`)) return;
+  if (!confirm(tr("watch.clear_cache_confirm", { size: mb(bytes), dir: now.json?.dir ?? tr("watch.its_cache_folder") }))) return;
   const r = await sock.request({ op: "cache", clear: true });
-  panel.msg(r.ok ? `Cache cleared. Freed ${mb(Number(r.json?.freed ?? 0))}.` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
+  panel.msg(r.ok ? tr("watch.cache_cleared_freed", { mb: mb(Number(r.json?.freed ?? 0)) }) : tr("watch.couldn_t_clear_cache", { error: r.error ?? tr("watch.not_cleared") }), !r.ok, true);
 }
 
 const source = (file: string, line: number, col = 1) => void sock.request({ op: "source", file, line, col });
@@ -375,8 +376,8 @@ const review: ReviewHost = {
   goto: (file, line) => source(file, line),
   showChanges(on, git, proposal) {
     if (!on) return panel.changes?.off();
-    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your current files", to: `Proposal ${proposal}` });
-    panel.changes?.show({ from: git ? "staged" : "baseline", to: null }, { from: git ? "What git has staged" : "The accepted text" });
+    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: tr("watch.your_current_files"), to: tr("watch.proposal", { proposal }) });
+    panel.changes?.show({ from: git ? "staged" : "baseline", to: null }, { from: git ? tr("watch.what_git_has_staged") : tr("watch.accepted_text") });
   },
 };
 
@@ -389,7 +390,7 @@ const review: ReviewHost = {
 const blame: BlameHost = {
   async blame(files, o) {
     const r = await sock.request({ op: "blame", files, ...(o ? { detail: o.detail, ws: o.ws, moved: o.moved, skip: o.skip } : {}) });
-    return r.ok ? (r.json as unknown as BlameData) : (r.error ?? "No history here");
+    return r.ok ? (r.json as unknown as BlameData) : (r.error ?? tr("watch.no_history_here"));
   },
   glyphs: (k) => session.pageGlyphs(k),
   // (a build done: a file blamed again only once its text on disk changed, every file once HEAD moved)
@@ -419,7 +420,7 @@ let diffSaid = "";
 let counted: ((c: DiffChange[]) => void) | undefined;
 const ask = async (op: object) => {
   const r = await sock.request(op);
-  if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
+  if (!r.ok) throw new Error(r.error ?? tr("watch.phitex_watch_refused_request"));
 };
 /**
  * A file the watch serves (doc.pdf, the diff's PDF or .tex), saved by the browser under the
@@ -428,7 +429,7 @@ const ask = async (op: object) => {
  */
 const save = async (path: string) => {
   const r = await fetch(new URL(path, location.href), { cache: "no-store" }).catch(() => undefined);
-  if (!r?.ok) return panel.msg(path === "doc.pdf" ? "No PDF yet" : "No diff yet", false, true);
+  if (!r?.ok) return panel.msg(path === "doc.pdf" ? tr("watch.no_pdf_yet") : tr("watch.no_diff_yet"), false, true);
   const cd = r.headers.get("content-disposition") ?? "";
   const named = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="([^"]*)"/i.exec(cd)?.[1];
   let name = path;
@@ -466,7 +467,7 @@ const gotoChange = async (k: number) => {
   // (the diff still being typeset: its changes known, their places not yet; gone to when they are)
   if (typeof c.page !== "number" && diffState.built === false) {
     wanted = k;
-    return void panel.msg(`Change ${k}: the diff is still being typeset. Its page will show once it's ready.`, false, true);
+    return void panel.msg(tr("watch.change_diff_still_being", { k }), false, true);
   }
   const q = words(c.new_text || "") || words(c.old_text || "");
   const hits = q ? await pages.find(q) : [];
@@ -478,17 +479,17 @@ const gotoChange = async (k: number) => {
       .sort((a, b) => Math.abs(a.boxes[0][1] + a.boxes[0][3] - y) - Math.abs(b.boxes[0][1] + b.boxes[0][3] - y))[0];
     return panel.reveal([near ?? { k: c.page, boxes: [[18, Math.max(0, y - 10), 14, 12]] }]);
   }
-  if (!hits.length) return void panel.msg(`Change ${k} isn't on the pages`, false, true);
+  if (!hits.length) return void panel.msg(tr("watch.change_isn_t_on", { k }), false, true);
   panel.reveal(hits.slice(0, 1));
 };
 
 const runner: ChangesRunner = {
   async start(p, look, hide, say, count) {
     counted = count;
-    say("Diffing…");
+    say(tr("watch.diffing"));
     const got = new Promise<DiffState>((ok) => (diffWait = ok));
     await ask({ op: "diff_start", rev: p.from, ...(p.to ? { to: p.to } : {}), ...lookFields(look, hide) });
-    say("Typesetting the diff…");
+    say(tr("watch.typesetting_diff"));
     const d = await got;
     if (d.error) throw new Error(d.error);
     return d.changes ?? [];
@@ -534,10 +535,10 @@ const noteVisit = (head: string) => {
 const changes: ChangesHost = {
   async log(skip, limit) {
     const r = await sock.request({ op: "diff_log", skip, limit });
-    if (!r.ok) return r.error ?? "No git repository here";
+    if (!r.ok) return r.error ?? tr("watch.no_git_repository_here");
     const cs = (r.json?.commits ?? []) as Commit[];
     if (!skip && cs[0]) noteVisit(cs[0].id);
-    for (const c of cs) if (visit && c.id === visit) c.mark = "your last visit";
+    for (const c of cs) if (visit && c.id === visit) c.mark = tr("watch.your_last_visit");
     return cs;
   },
   lastVisit: () => visit,
@@ -605,7 +606,25 @@ const panel = new Panel(
     onOpenAt: (k, top) => void window.open(`${location.pathname}${location.search}#at=${k + 1},${Math.round(top ?? 0)}`, "_blank"),
     onPref: async (key, value) => {
       const r = await sock.request({ op: "prefs", set: { [key]: value } });
-      return r.ok ? undefined : `Not saved: ${r.error ?? "the watch did not answer"}`;
+      return r.ok ? undefined : tr("watch.not_saved_error", { error: r.error ?? tr("watch.watch_did_not_answer") });
+    },
+    // (the Language setting: this browser's, as its languages are (i18n/boot.ts reads it); the page loads again in it)
+    language: {
+      value: (() => {
+        try {
+          return localStorage.getItem(LANG_KEY) ?? AUTO;
+        } catch {
+          return AUTO;
+        }
+      })(),
+      set: (v) => {
+        try {
+          localStorage.setItem(LANG_KEY, v);
+        } catch {
+          return tr("watch.not_saved_error", { error: "localStorage" });
+        }
+        location.reload();
+      },
     },
     // (a project file's text, for Copy for an AI assistant)
     onSource: async (file) => {
@@ -616,7 +635,7 @@ const panel = new Panel(
     onNews: () =>
       void sock.request({ op: "info", what: "news" }).then((r) => {
         if (r.ok) panel.news(String(r.json?.version ?? ""), String(r.json?.text ?? ""));
-        else panel.msg("No news for this version", false, true);
+        else panel.msg(tr("watch.no_news_for_this"), false, true);
       }),
     // (the timing popover's "Copy debug info": the last build's stats, the CLI's `s` stats; before any, the version, the news op's)
     onDebugInfo: async () => {
@@ -656,18 +675,17 @@ const panel = new Panel(
     footer: false,
     words: {
       badge: "watch",
-      badgeTitle: "phitex watch builds the document from the files on disk each time you save",
+      badgeTitle: tr("watch.phitex_watch_builds_document"),
       byline: "phitex watch",
-      about: html`<b>phitex watch</b> builds the document from the files on disk each time you save and shows the pages here as
-        they are ready. Nothing leaves this machine.
-        <div class="about-foot">Free software (AGPL-3.0-only), provided as is, without any warranty.</div>`,
-      openFailed: "Restart phitex watch, then reload this page.",
-      reading: "Reading the document from phitex watch.",
-      keptIn: "this machine",
+      about: html`<b>phitex watch</b> ${tr("watch.builds_document_from_files")}
+        <div class="about-foot">${tr("watch.free_software_agpl_3")}</div>`,
+      openFailed: tr("watch.restart_phitex_watch_then"),
+      reading: tr("watch.reading_document_from_phitex"),
+      keptIn: tr("watch.this_machine"),
       preparing: "",
-      stopped: "The build stopped. Press e to go to the problems listed above.",
+      stopped: tr("watch.build_stopped_press_e"),
       notReady: "",
-      steps: ["Connecting to phitex watch", "Preparing the format", "Typesetting"],
+      steps: [tr("watch.connecting_phitex_watch"), tr("watch.preparing_format"), tr("watch.typesetting")],
       realPdf: "",
     },
   },
@@ -704,10 +722,10 @@ function staleBar(): void {
     background: "#1d3e72", color: "#ffffff", boxShadow: "0 2px 8px rgba(0,0,0,.25)",
   });
   const text = document.createElement("span");
-  text.textContent = "phitex was updated: reload this tab to use the new viewer.";
+  text.textContent = tr("watch.phitex_was_updated_reload");
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Reload";
+  button.textContent = tr("watch.reload");
   Object.assign(button.style, { font: "inherit", padding: "4px 14px", borderRadius: "6px", border: "0", background: "#ffffff", color: "#1d3e72", cursor: "pointer" });
   button.onclick = () => location.reload();
   bar.append(text, button);
@@ -754,7 +772,7 @@ sock.onEvent((e: any) => {
   diffState = e.diff ?? (e.error ? { error: String(e.error) } : {});
   // (the changes along the scrollbar while the diff is shown: where the watch placed them)
   const placed = (diffState.changes ?? [])
-    .map((c, i) => (typeof c.page === "number" ? { k: c.page, y: c.y ?? 0, title: `Change ${i + 1}: ${words(c.new_text || "") || words(c.old_text || "")}` } : null))
+    .map((c, i) => (typeof c.page === "number" ? { k: c.page, y: c.y ?? 0, title: tr("watch.change_n_words", { n: i + 1, words: words(c.new_text || "") || words(c.old_text || "") }) } : null))
     .filter((c): c is { k: number; y: number; title: string } => !!c);
   panel.diffMarks(diffState.shown === false ? [] : placed);
   if (diffState.error && diffWait) return void (diffWait(diffState), (diffWait = undefined));
@@ -764,7 +782,7 @@ sock.onEvent((e: any) => {
   // (a change gone to while the diff was typeset: there now, placed)
   if (diffState.built && wanted !== undefined) void gotoChange(wanted);
   // (the marked-up document stopped on an error: said, once a build, not left as a page that never comes)
-  const stopped = diffState.built && diffState.errors ? `The diff document's build stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
+  const stopped = diffState.built && diffState.errors ? tr("watch.diff_build_stopped", { why: diffState.error_text ?? tr("watch.n_errors", { n: diffState.errors }) }) : "";
   if (stopped && stopped !== diffSaid) panel.msg(stopped, true, true);
   diffSaid = stopped;
 });
@@ -777,7 +795,7 @@ sock.onEvent((e: any) => {
 let printFrame: HTMLIFrameElement | undefined;
 const printPdf = async () => {
   const r = await fetch(new URL("doc.pdf", location.href), { cache: "no-store" }).catch(() => undefined);
-  if (!r?.ok) return void panel.msg("There's no PDF to print yet", true, true);
+  if (!r?.ok) return void panel.msg(tr("watch.there_s_no_pdf"), true, true);
   const url = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: "application/pdf" }));
   if (printFrame) (URL.revokeObjectURL(printFrame.src), printFrame.remove());
   const f = (printFrame = document.createElement("iframe"));
@@ -790,7 +808,7 @@ const printPdf = async () => {
       f.contentWindow!.print();
     } catch {
       window.open(url, "_blank");
-      panel.msg("The PDF opened in a new tab. Print it from there.", false, true);
+      panel.msg(tr("watch.pdf_opened_new_tab"), false, true);
     }
   };
   f.src = url;
@@ -815,7 +833,7 @@ addEventListener("keydown", (e) => {
     const b = pdf.cloneNode(true) as HTMLElement;
     b.id = "x-print";
     b.querySelector("path")?.setAttribute("d", PRINT_ICON);
-    for (const sp of b.querySelectorAll("span")) if (sp.textContent === "Download PDF") sp.textContent = "Print PDF";
+    for (const sp of b.querySelectorAll("span")) if (sp.textContent === "Download PDF") sp.textContent = tr("watch.print_pdf");
     b.onclick = () => {
       // (the menu closed as its own button closes it)
       root.querySelector<HTMLElement>("#b-more")?.click();
@@ -836,9 +854,9 @@ let folderDoc: string | undefined;
   // (the watch's own keys in the keys' help, `?`: a folder's document has its Files and quick open)
   panel.addKeys([
     ...(m
-      ? ([["b", "Show or hide the Files column"], ["Ctrl+P", "Find a document by name. To print, use Print PDF in the … menu."], ["x (terminal)", "Stop the highlighted document (also: Stop in the folder's Running list)"]] as [string, string][])
-      : ([["Ctrl+P", "Print the PDF"]] as [string, string][])),
-    ["`", "Show the terminal"],
+      ? ([["b", tr("watch.show_or_hide_files")], ["Ctrl+P", tr("watch.find_document_by_name")], ["x (terminal)", tr("watch.stop_highlighted_document_also")]] as [string, string][])
+      : ([["Ctrl+P", tr("watch.print_pdf_2")]] as [string, string][])),
+    ["`", tr("watch.show_terminal")],
   ]);
 }
 function folderMode(id: string): void {
@@ -857,16 +875,16 @@ function folderMode(id: string): void {
   };
   const col = document.createElement("aside");
   col.className = "fcol";
-  col.setAttribute("aria-label", "Files");
+  col.setAttribute("aria-label", tr("watch.files"));
   const head = document.createElement("div");
   head.className = "fcol-head";
   const title = document.createElement("span");
-  title.textContent = "Files";
+  title.textContent = tr("watch.files");
   const close = document.createElement("button");
   close.type = "button";
   close.className = "fm-ib";
-  close.title = "Hide files (b)";
-  close.setAttribute("aria-label", "Hide files");
+  close.title = tr("watch.hide_files_b");
+  close.setAttribute("aria-label", tr("watch.hide_files"));
   close.append(fileIcon("close", 16));
   head.append(title, Object.assign(document.createElement("span"), { className: "fm-grow" }), close);
   col.append(head);
@@ -874,8 +892,8 @@ function folderMode(id: string): void {
   button.type = "button";
   button.className = "ib";
   button.id = "b-files";
-  button.title = "Files (b)";
-  button.setAttribute("aria-label", "Files");
+  button.title = tr("watch.files_b");
+  button.setAttribute("aria-label", tr("watch.files"));
   button.append(fileIcon("folder", 18));
   const shown = panel.hostColumn(filesColumnCss() + FILES_CSS, col, button);
   let on = innerWidth >= 900;
@@ -900,7 +918,7 @@ function folderMode(id: string): void {
   button.onclick = () => show(!on);
   close.onclick = () => show(false);
   const root = col.getRootNode() as ShadowRoot;
-  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host, link, "To print, use the … menu");
+  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host, link, tr("watch.print_use_menu"));
   let files: FileList | undefined;
   link.onHello = (h) => {
     if (!h.doc) return;
@@ -929,7 +947,7 @@ function folderMode(id: string): void {
 
 let started = false;
 sock.onOpen = () => {
-  panel.msg("Connected to phitex watch");
+  panel.msg(tr("watch.connected_phitex_watch"));
   panel.connection(true);
   if (started) return void session.resync();
   started = true;
@@ -961,10 +979,10 @@ const unreached = async () => {
 };
 sock.onClose = () => {
   if (!started) return void unreached();
-  panel.msg("Not connected to phitex watch. Retrying…", true);
-  panel.connection(false, "phitex watch stopped or the connection dropped. Reconnecting…");
+  panel.msg(tr("watch.not_connected_phitex_watch"), true);
+  panel.connection(false, tr("watch.phitex_watch_stopped_or"));
   // (the watch's last status line, its viewer count with it, no longer holds)
-  status = { kind: "status", text: "Not connected to phitex watch" };
+  status = { kind: "status", text: tr("watch.not_connected_phitex_watch_2") };
   busy = "";
   showBar();
 };
@@ -1020,7 +1038,7 @@ document.head.append(Object.assign(document.createElement("style"), {
 pane.style.bottom = "24px";
 const bar = document.createElement("div");
 bar.id = "phx-bar";
-bar.title = "phitex watch status. Click (or press `) to see everything it printed.";
+bar.title = tr("watch.phitex_watch_status_click");
 bar.innerHTML = `<span class="dot"></span><span class="text">phitex watch</span><span class="new" hidden></span><span class="hint">Terminal (\`)</span>`;
 const con = document.createElement("div");
 con.id = "phx-con";
@@ -1054,15 +1072,15 @@ const showTitle = () => {
   const connected = !/not connected/.test(status.text ?? "");
   const errs = /(\d+) errors?/.exec(status.text ?? "")?.[1];
   const [what, colour] = !connected
-    ? ["Not connected", "#8a93a3"]
+    ? [tr("watch.not_connected_2"), "#8a93a3"]
     : busy
-      ? ["Building…", "#f58f2d"]
+      ? [tr("watch.building"), "#f58f2d"]
       : status.ok === false
-        ? [errs ? `${errs} error${errs === "1" ? "" : "s"}` : "Failed", "#d1453b"]
+        ? [errs ? tr("watch.n_errors", { n: Number(errs) }) : tr("watch.failed"), "#d1453b"]
         : status.ok === true
-          ? ["Built", "#2e9d63"]
-          : ["Loading…", "#8a93a3"];
-  document.title = connected && file !== "phitex watch" ? `${file} · ${what}` : `${what} · phitex watch`;
+          ? [tr("watch.built_2"), "#2e9d63"]
+          : [tr("watch.loading"), "#8a93a3"];
+  document.title = connected && file !== "phitex watch" ? `${file} · ${what}` : tr("watch.phitex_watch", { what });
   // (the openings that show it: a prompt's, a title bar's)
   if (/\.(tex|ltx)$/.test(said)) panel.docName(said);
   favicon(colour);
@@ -1075,7 +1093,7 @@ const showBar = () => {
   const n = unseen.errors + unseen.warnings;
   badge.hidden = n === 0 || !con.hidden;
   badge.className = "new" + (unseen.errors ? "" : " warn");
-  badge.textContent = unseen.errors ? `${unseen.errors} error${unseen.errors > 1 ? "s" : ""}` : `${n} warning${n > 1 ? "s" : ""}`;
+  badge.textContent = unseen.errors ? tr("watch.n_errors", { n: unseen.errors }) : tr("watch.n_warnings", { n });
 };
 /** The class a line is shown in: its kind, or what it begins with. */
 const look = (s: Said): string => {
@@ -1101,9 +1119,9 @@ const said = (s: Said, live: boolean) => {
     const timed = (p?: string) => /^\d+(\.\d+)? s$/.test(p ?? "");
     if (parts.length >= 3 && !timed(parts[1])) {
       const [phase, time] = [parts[1], parts[2]];
-      if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) · ${time}`);
-      else if (phase === "format") panel.loadStep(1, `Loading the format · ${time}`);
-      else panel.loadStep(2, `Preparing the live preview · ${time}`);
+      if (phase.startsWith("making")) panel.loadStep(1, tr("watch.preparing_format_once_per", { time }));
+      else if (phase === "format") panel.loadStep(1, tr("watch.loading_format", { time }));
+      else panel.loadStep(2, tr("watch.preparing_live_preview", { time }));
     }
     return void showBar();
   }
@@ -1162,17 +1180,17 @@ let follow = "cursor";
 /** A setting of the user's phitex.toml set (`prefs`): the watch's error, if any. */
 const setPref = async (k: string, v: unknown): Promise<string | undefined> => {
   const r = await sock.request({ op: "prefs", set: { [k]: v } });
-  return r.ok ? undefined : (r.error ?? "Not saved");
+  return r.ok ? undefined : (r.error ?? tr("watch.not_saved"));
 };
 
 /** The watch's rows of the Settings dialog: the user's file's (set here) and the project's (shown: its phitex.toml's, or the command line's). */
 async function watchSettings(): Promise<SettingsGroup[]> {
   const [r, info, cache, rv] = await Promise.all([sock.request({ op: "prefs" }), sock.request({ op: "info", what: "settings" }), sock.request({ op: "cache" }), sock.request({ op: "review_state" })]);
-  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read your settings: ${r.error ?? "not available"}` }] }];
+  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: tr("watch.your_settings"), kind: "info", value: "", disabled: tr("watch.couldn_t_read_settings", { error: r.error ?? tr("watch.not_available") }) }] }];
   const p = r.json ?? {}, at = info.ok ? (info.json ?? {}) : {};
   const file = String(p.file ?? "phitex.toml");
-  const project = "Set in the project's phitex.toml or on the command line. This page never changes project files.";
-  const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+  const project = tr("watch.set_project_s_phitex");
+  const mb = (b: number) => (b >= 1e9 ? tr("watch.gb", { n: (b / 1e9).toFixed(1) }) : tr("watch.mb", { n: Math.round(b / 1e6) }));
   const toggle = (id: string, label: string, help: string): SettingRow => ({ id, label, help, kind: "toggle", value: !!p[id], set: (v) => setPref(id, v) });
   const cores = Number(p.cores ?? 1);
   return [
@@ -1181,10 +1199,10 @@ async function watchSettings(): Promise<SettingsGroup[]> {
       rows: [
         {
           id: "follow",
-          label: "Highlight follows",
-          help: "When the page highlights your editor's position: as the cursor moves, when you select text, or only when you double-click",
+          label: tr("watch.highlight_follows"),
+          help: tr("watch.when_page_highlights_your"),
           kind: "choice",
-          options: [["cursor", "Cursor"], ["selection", "Selection"], ["dblclick", "Double-click"]],
+          options: [["cursor", tr("watch.cursor")], ["selection", tr("watch.selection")], ["dblclick", tr("watch.double_click")]],
           value: String(p.follow ?? "cursor"),
           set: async (v) => (await setPref("follow", v)) ?? void (follow = String(v)),
         },
@@ -1193,36 +1211,36 @@ async function watchSettings(): Promise<SettingsGroup[]> {
     {
       title: "Project",
       rows: [
-        { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
-        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml or add a `% !TEX program` line", kind: "info", value: String(at.engine ?? "") },
+        { id: "w-main", label: tr("watch.main_file"), help: project, kind: "info", value: String(at.main ?? "") },
+        { id: "w-engine", label: tr("watch.engine"), help: tr("watch.set_engine_project_s"), kind: "info", value: String(at.engine ?? "") },
       ],
     },
     {
       title: "Builds",
       rows: [
-        toggle("watch-write", "Write the PDF to the folder", "After each build, write the PDF and its .synctex.gz to the folder, like phitex build does. Takes effect the next time you start phitex watch."),
-        toggle("watch-ask-write", "Ask to write the PDF when quitting", "If no PDF was written while watching, ask whether to write one when you quit. When off, nothing is written and nothing is asked."),
-        toggle("synctex", "Write a SyncTeX file with the PDF", "Writes JOB.synctex.gz next to the PDF so PDF viewers can jump to the source."),
+        toggle("watch-write", tr("watch.write_pdf_folder"), tr("watch.after_each_build_write")),
+        toggle("watch-ask-write", tr("watch.ask_write_pdf_when"), tr("watch.if_no_pdf_was")),
+        toggle("synctex", tr("watch.write_synctex_file_with"), tr("watch.writes_job_synctex_gz")),
         {
           id: "threads",
-          label: "Threads",
-          help: at.jobs ? `This watch was started with -j ${at.jobs}, which overrides this setting. Takes effect after you restart phitex watch.` : "Takes effect after you restart phitex watch. The output is the same with any number of threads.",
+          label: tr("watch.threads"),
+          help: at.jobs ? tr("watch.this_watch_was_started", { jobs: at.jobs }) : tr("watch.takes_effect_after_you"),
           kind: "select",
-          options: [["0", `One per core (${cores})`], ...Array.from({ length: cores }, (_, i): [string, string] => [String(i + 1), String(i + 1)])],
+          options: [["0", tr("watch.one_per_core", { cores })], ...Array.from({ length: cores }, (_, i): [string, string] => [String(i + 1), String(i + 1)])],
           value: String(p.threads ?? 0),
           set: (v) => setPref("threads", Number(v)),
         },
-        { id: "w-files", label: "TeX files", help: "Where TeX files come from: TeX Live or Shelf. Set `files` in your phitex.toml or the project's, or use --shelf.", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" },
+        { id: "w-files", label: tr("watch.tex_files"), help: tr("watch.where_tex_files_come"), kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" },
       ],
     },
     {
       title: "Packages",
       rows: [
-        { id: "cache", label: "Cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} of packages and formats in ${cache.json?.dir ?? "the cache folder"}. They are downloaded again when a build needs them.` : "Size not available", kind: "action", button: "Clear", set: () => void clearCache() },
+        { id: "cache", label: tr("watch.cache"), help: cache.ok ? tr("watch.cache_help", { size: mb(Number(cache.json?.bytes ?? 0)), dir: cache.json?.dir ?? tr("watch.cache_folder") }) : tr("watch.size_not_available"), kind: "action", button: tr("watch.clear"), set: () => void clearCache() },
         {
           id: "cache-limit",
-          label: "Cache size limit",
-          help: "When the cache grows past this, the least recently used files are removed first",
+          label: tr("watch.cache_size_limit"),
+          help: tr("watch.when_cache_grows_past"),
           kind: "choice",
           options: [["500MB", "500 MB"], ["1GB", "1 GB"], ["4GB", "4 GB"], ["16GB", "16 GB"]],
           value: { 5e8: "500MB", 1e9: "1GB", 4e9: "4GB", 16e9: "16GB" }[Number(p["cache-limit"] ?? 4e9)] ?? "",
@@ -1235,33 +1253,33 @@ async function watchSettings(): Promise<SettingsGroup[]> {
       rows: [
         {
           id: "experimental-review",
-          label: "Review your agent's edits",
-          help: "Show your agent's edits change by change so you can accept, reject or comment on them in the Changes tab next to the pages. When off, nothing is shown or kept. Applies now and to future watches.",
+          label: tr("watch.review_your_agent_s"),
+          help: tr("watch.show_your_agent_s"),
           kind: "toggle",
           value: !!p["experimental-review"],
           set: async (v) => {
             const r = await sock.request({ op: "review_changes", on: !!v });
-            if (!r.ok) return r.error ?? "Not changed";
+            if (!r.ok) return r.error ?? tr("watch.not_changed");
             return (await setPref("experimental-review", !!v)) ?? undefined;
           },
         },
         {
           id: "review-mode",
-          label: "Your agent's changes",
-          help: "Edits: your agent edits the files directly, and its changes show on the pages and wait for your review. Proposes: your agent writes to .phitex/work/ and its changes are kept separate until you accept them. Applies now and becomes your default for future watches.",
+          label: tr("watch.your_agent_s_changes"),
+          help: tr("watch.edits_your_agent_edits"),
           kind: "choice",
-          options: [["direct", "Edits"], ["propose", "Proposes"]],
+          options: [["direct", tr("watch.edits")], ["propose", tr("watch.proposes")]],
           value: String(rv.json?.mode ?? p["review-mode"] ?? "direct"),
           set: async (v) => {
             const r = await sock.request({ op: "review_mode", mode: v });
-            if (!r.ok) return r.error ?? "Not changed";
+            if (!r.ok) return r.error ?? tr("watch.not_changed");
             return (await setPref("review-mode", v)) ?? undefined;
           },
         },
       ],
     },
-    { title: "Updates and tips", rows: [toggle("update-check", "Tell me when a new PhiTeX version is out", "Checks once a day and tells you in the terminal.")] },
-    { title: "Settings file", rows: [{ id: "w-file", label: "Your settings", help: "Used for every document and port. Run `phitex config` to list them all.", kind: "info", value: file }] },
+    { title: "Updates and tips", rows: [toggle("update-check", tr("watch.tell_me_when_new"), tr("watch.checks_once_day_tells"))] },
+    { title: "Settings file", rows: [{ id: "w-file", label: tr("watch.your_settings"), help: tr("watch.used_for_every_document"), kind: "info", value: file }] },
   ];
 }
 

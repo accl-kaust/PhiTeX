@@ -5,7 +5,7 @@
 // preview looks as it does, at the line to look at. Pure: no DOM.
 
 import type { Problem } from "./problems.ts";
-
+import { tr } from "./i18n/index.ts";
 export type Severity = "error" | "warning" | "info";
 
 export interface Diagnostic {
@@ -29,12 +29,12 @@ export type Kind = "error" | "overfull" | "underfull" | "reference" | "font" | "
 
 /** The kinds, in the filters' order, with their names. */
 export const KINDS: [Kind, string][] = [
-  ["error", "Errors"],
-  ["overfull", "Overfull"],
-  ["underfull", "Underfull"],
-  ["reference", "References"],
-  ["font", "Fonts"],
-  ["other", "Other"],
+  ["error", tr("diagnostics.errors")],
+  ["overfull", tr("diagnostics.overfull")],
+  ["underfull", tr("diagnostics.underfull")],
+  ["reference", tr("diagnostics.references")],
+  ["font", tr("diagnostics.fonts")],
+  ["other", tr("diagnostics.other")],
 ];
 
 /** What `d` is about: its `kind` when the build gave it (phitex-live's problems::kind_of: one rule for the viewer and the editor), else read here the same way: an error; an overfull or underfull box (TeX's "Overfull \hbox", "Underfull \vbox", "Tight", "Loose"); an undefined reference or citation (LaTeX's, BibTeX's); a font (a missing character, a substitution); else other. */
@@ -130,27 +130,27 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       out.push({
         severity: "warning",
         code: "unclosed-brace",
-        message: `${s.openBraces.length > 1 ? `${s.openBraces.length} { are` : "A { is"} never closed, so the group runs to the end of the file`,
+        message: tr("diagnostics.braces_never_closed", { n: s.openBraces.length }),
         file,
         line: lineAt(text, at),
       });
     }
     for (const at of s.strayBraces.slice(0, 3))
-      out.push({ severity: "warning", code: "stray-brace", message: "Extra } with no matching {", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "stray-brace", message: tr("diagnostics.extra_with_no_matching"), file, line: lineAt(text, at) });
     for (const at of s.openDollars.slice(0, 3))
-      out.push({ severity: "warning", code: "unclosed-math", message: "A $ is not closed in this paragraph", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "unclosed-math", message: tr("diagnostics.not_closed_this_paragraph"), file, line: lineAt(text, at) });
     // (\def\x with no { on its line: the body is whatever comes next)
     for (const m of text.matchAll(/(^|[^\\])\\[gex]?def\s*\\([A-Za-z@]+)([^{\n%]*)$/gm))
-      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined without a { body } on the same line`, file, line: lineAt(text, m.index! + m[1].length) });
+      out.push({ severity: "warning", code: "def-no-body", message: tr("diagnostics.defined_without_on_same", { name: m[2] }), file, line: lineAt(text, m.index! + m[1].length) });
     const ifs = [...text.matchAll(/\\if[a-z]*\b/g)];
     const fis = (text.match(/\\fi\b/g) ?? []).length;
     // (only where no macro could be closing them: files without \def)
     if (ifs.length > fis && !/\\[gex]?def/.test(text))
-      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if… without a matching \\fi`, file, line: lineAt(text, ifs.at(-1)!.index!) });
+      out.push({ severity: "info", code: "unclosed-if", message: tr("diagnostics.if_without_matching_fi", { n: ifs.length - fis }), file, line: lineAt(text, ifs.at(-1)!.index!) });
     for (const m of text.matchAll(/\\input\s*\{?([^\s}\\%]+)/g)) {
       const n = m[1];
       if (!(n in files) && !(`${n}.tex` in files) && !/\.(aux|bbl|ind|toc)$/.test(n) && !n.startsWith("\\"))
-        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: file not found in the project`, file, line: lineAt(text, m.index!) });
+        out.push({ severity: "warning", code: "missing-file", message: tr("diagnostics.input_file_not_found", { name: n }), file, line: lineAt(text, m.index!) });
     }
     const latex = build?.latex ? [] : [...new Set(text.match(LATEX) ?? [])];
     if (latex.length) {
@@ -158,7 +158,7 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       out.push({
         severity: "error",
         code: "latex",
-        message: `LaTeX commands are not supported here yet and were skipped: ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " …" : ""}`,
+        message: tr("diagnostics.latex_not_supported_skipped", { names: `${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " …" : ""}` }),
         file,
         line: lineAt(text, first),
       });
@@ -171,12 +171,12 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
         if (firstNon < 0) firstNon = i;
       }
     if (nonAscii && !build?.latex)
-      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters that PhiTeX's fonts may not support`, file, line: lineAt(text, firstNon) });
+      out.push({ severity: "info", code: "non-ascii", message: tr("diagnostics.non_ascii_characters_that", { n: nonAscii }), file, line: lineAt(text, firstNon) });
   }
   if (main && files[main] !== undefined && !/\\(bye|end|enddocument)\b/.test(files[main]))
-    out.push({ severity: "info", code: "no-end", message: "No \\bye at the end of the file. The last page is output anyway.", file: main });
+    out.push({ severity: "info", code: "no-end", message: tr("diagnostics.no_bye_at_end"), file: main });
   for (const f of build?.packageErrors ?? [])
-    out.push({ severity: "error", code: "package-download", message: `Couldn't download ${f.name}: ${f.error}` });
+    out.push({ severity: "error", code: "package-download", message: tr("diagnostics.couldn_t_download", { name: f.name, error: f.error }) });
   if (build?.texError) {
     const e = build.texError;
     const stuck = e.missing && build.unavailable?.includes(e.missing);
@@ -185,7 +185,9 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
       severity: "error",
       code: e.missing ? "tex-missing-file" : "tex-error",
       message: e.missing
-        ? `${e.missing} was not found${stuck ? ` in the project or in ${build.packageSource ?? "the package source"}` : failed ? " because its download failed (see above)" : " (it may still be downloading)"}, so the build stopped here`
+        ? stuck
+          ? tr("diagnostics.not_found_in_source_stopped", { name: e.missing, source: build.packageSource ?? tr("diagnostics.package_source") })
+          : tr(failed ? "diagnostics.not_found_download_failed_stopped" : "diagnostics.not_found_downloading_stopped", { name: e.missing })
         : e.message,
       file: e.file ?? undefined,
       line: e.line ?? undefined,
@@ -194,8 +196,8 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
   }
   if (build) {
     if (build.pending)
-      out.push({ severity: "warning", code: "pending", message: `${build.pending} part${build.pending === 1 ? "" : "s"} could not be read. ${build.pending === 1 ? "It may be" : "They may be"} unsupported or stuck in a loop.` });
-    if (build.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `Undefined: ${build.undefinedNames.join(" ")}` });
+      out.push({ severity: "warning", code: "pending", message: tr("diagnostics.parts_not_read", { n: build.pending }) });
+    if (build.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: tr("diagnostics.undefined_names", { names: build.undefinedNames.join(" ") }) });
     // (most are optional files LaTeX only looks for: .cfg, hooks; the one a
     // build stopped at is the error above)
     // (`x.tex` is TeX's first try at `x`: one name, as the source says it)
@@ -206,11 +208,11 @@ export function diagnose(files: Record<string, string>, main: string | null, bui
         severity: "info",
         code: "package-unavailable",
         message: build.packageSource
-          ? `Not found in ${build.packageSource} (these are usually optional): ${names}`
-          : `Packages not downloaded yet: ${names}`,
+          ? tr("diagnostics.not_found_these_are", { source: build.packageSource, names })
+          : tr("diagnostics.packages_not_downloaded_yet", { names }),
       });
     }
-    if (build.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "No pages yet" });
+    if (build.pages === 0) out.push({ severity: "warning", code: "no-pages", message: tr("diagnostics.no_pages_yet") });
   }
   const rank = { error: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
@@ -241,13 +243,13 @@ export function plainDiagnostics<D extends Diagnostic>(ds: readonly D[]): D[] {
   }
   const cause = out.find((d) => d.severity === "error");
   if (stops.length && cause) {
-    const note = `Then TeX stopped: ${stops[0]}.`;
+    const note = tr("diagnostics.then_tex_stopped", { why: stops[0] });
     if (cause.problem) cause.problem = { ...cause.problem, notes: [...cause.problem.notes, note] };
     else cause.detail = cause.detail ? `${cause.detail}\n${note}` : note;
   } else if (stops.length) {
     // (no cause told: the stop said in plain words, still an error)
     const first = ds.find((d) => d.severity === "error" && STOP.test(d.message))!;
-    out.unshift(plainError({ ...first, message: `TeX stopped: ${stops[0]}` }));
+    out.unshift(plainError({ ...first, message: tr("diagnostics.tex_stopped", { why: stops[0] }) }));
   }
   return out;
 }
@@ -256,9 +258,9 @@ export function plainDiagnostics<D extends Diagnostic>(ds: readonly D[]): D[] {
 const STOP = /^\*\*\* \(job aborted|^Emergency stop|^==> Fatal error|Fatal error occurred|^\*\*\* \(cannot \\read/;
 
 function stopWords(m: string): string {
-  if (/no legal \\end found/.test(m)) return "the file ended without \\end{document}";
-  if (/^Emergency stop/.test(m)) return "it could not continue";
-  return "it could not continue";
+  if (/no legal \\end found/.test(m)) return tr("diagnostics.file_ended_without_end");
+  if (/^Emergency stop/.test(m)) return tr("diagnostics.could_not_continue");
+  return tr("diagnostics.could_not_continue");
 }
 
 /** LaTeX's internal macros (\@sect, \@xdblarg) said as what they are. */
@@ -273,14 +275,14 @@ function plainError<D extends Diagnostic>(d: D): D {
   let message = d.message, hint: string | null = null, mark: [number, number] | null = null;
   if (/^Undefined control sequence/.test(message)) {
     const cmd = ex ? commandAt(ex.text, ex.start, ex.len) : null;
-    if (cmd) (message = `Undefined command ${cmd.name}`), (mark = [cmd.at, cmd.name.length]);
-    else message = "Undefined command";
-    hint = "Check its spelling, or load the package that defines it.";
+    if (cmd) (message = tr("diagnostics.undefined_command", { name: cmd.name })), (mark = [cmd.at, cmd.name.length]);
+    else message = tr("diagnostics.undefined_command_2");
+    hint = tr("diagnostics.check_its_spelling_or");
   } else if (/^File ended while scanning use of|^Runaway argument|^Paragraph ended before .* was complete/.test(message)) {
     const open = ex ? openBrace(ex.text) : null;
-    message = open ? `Missing } after ${open.text}` : "Missing }: a brace was opened but never closed";
+    message = open ? tr("diagnostics.missing_after", { text: open.text }) : tr("diagnostics.missing_brace_was_opened");
     if (open) mark = [open.at, [...open.text].length];
-    hint = "Close the brace where the argument ends.";
+    hint = tr("diagnostics.close_brace_where_argument");
   } else message = internal(message);
   const r = { ...d, message } as D;
   if (d.detail && TEX_HELP.test(d.detail)) r.detail = hint ?? undefined;
