@@ -115,7 +115,7 @@ Compare and Blame are now one thing: **± Changes** :)
   deleted while the folder is read no longer stops VS Code's preview or
   `phitex watch`: it is skipped and named once, and the rest loads.
 
-Thanks to vancleve, mocenigo, mateoinc, niv-l and yzr278892 for your
+Thanks to vancleve, mocenigo, mateoinc, niv-l, yzr278892 and Sam-Fic for your
 reports, and to faris0x for a pull request!
 
 ## 1.0.4 (2026-11-17)
