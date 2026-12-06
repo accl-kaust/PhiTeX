@@ -90,6 +90,10 @@ pub struct Em<'a> {
     /// The added tokens in the buffer not written yet: where in `new`,
     /// where in the buffer.
     pending: Vec<(usize, usize)>,
+    /// The last text commented out ([`Em::comment_out`]): where `out`
+    /// ended after it, and whether a space stands before it or was given
+    /// for it (text commented out next to it is in the same place).
+    cmt: (usize, bool),
     /// Whether the look shows deleted text ([`crate::Markup::shows_deleted`]):
     /// if not, a deleted float, display or picture is commented out, not
     /// shown as a unit.
@@ -122,6 +126,7 @@ impl<'a> Em<'a> {
             spans: Vec::new(),
             adds: Vec::new(),
             pending: Vec::new(),
+            cmt: (usize::MAX, false),
             show_del: true,
             fig: crate::FigStyle::Side,
             doc: None,
@@ -1185,11 +1190,34 @@ impl<'a> Em<'a> {
 
     /// Deleted text that cannot be shown, commented out (as latexdiff's
     /// `%DIFDELCMD <` lines).
+    ///
+    /// The white space after it is a space the old version typesets
+    /// (`draft\fi{} switch`: not one a control word takes, nor a
+    /// paragraph's end), and the comment would take it: it is given back
+    /// where no space stands already, before the comment where the text
+    /// written last allows (`\DIFdel{draft} %DIFDELCMD < \fi{}`), else as
+    /// `{}` and a line end after it (after a comment or a control word).
     fn comment_out(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
         let body = text.trim_end();
+        let space = body.len() < text.len()
+            && !body.is_empty()
+            && !ends_in_control_word(body)
+            && text[body.len()..].matches('\n').count() < 2;
+        // (next to the last text commented out: the space before that)
+        let chained = self.nl && self.out.len() == self.cmt.0;
+        let mut spaced = if chained {
+            self.cmt.1
+        } else {
+            self.out.is_empty() || self.out.ends_with(char::is_whitespace)
+        };
+        let before = !chained && !self.nl && !ends_in_control_word(&self.out);
+        if space && !spaced && before {
+            self.push(" ");
+            spaced = true;
+        }
         for line in body.split('\n') {
             self.push("%DIFDELCMD < ");
             self.push(line);
@@ -1197,6 +1225,12 @@ impl<'a> Em<'a> {
         }
         self.push("%DIFDELCMD < %%%");
         self.nl = true;
+        if space && !spaced {
+            self.push("{}");
+            self.nl = true;
+            spaced = true;
+        }
+        self.cmt = (self.out.len(), spaced);
     }
 
     /// Deleted text without the labels the new version defines too (it
@@ -2094,6 +2128,16 @@ fn math_rows(body: &str) -> Vec<(&str, &str)> {
     }
     rows.push((&body[from..], ""));
     rows
+}
+
+/// Whether `text` ends in a control word (`\ifdraft`), which takes the
+/// white space after it.
+fn ends_in_control_word(text: &str) -> bool {
+    let letters = text.len()
+        - text
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .len();
+    letters > 0 && escapes_next(&text[..text.len() - letters])
 }
 
 /// Whether `text` ends in an escape still waiting for its character (an

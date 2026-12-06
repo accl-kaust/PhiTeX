@@ -1457,6 +1457,21 @@ mod tests {
         );
     }
 
+    /// The space after deleted text commented out is the old version's
+    /// still (`draft\fi{} switch` read as `draftswitch`): before the
+    /// comment, or as `{}` and a line end after text commented out next
+    /// to it; not the white space a control word takes.
+    #[test]
+    fn deleted_commented_keeps_its_space() {
+        let d = run("A a\\foo{} b\\zap{}\\zip{} c\\qux d B.\n", "A B.\n");
+        let b = body(&d);
+        assert!(b.contains("\\DIFdel{a} %DIFDELCMD < \\foo{}\n"), "{b}");
+        assert!(
+            b.contains("\\DIFdel{b}%DIFDELCMD < \\zap{}\n%DIFDELCMD < %%%\n%DIFDELCMD < \\zip{}\n%DIFDELCMD < %%%\n{}\n\\DIFdel{c}%DIFDELCMD < \\qux\n"),
+            "{b}"
+        );
+    }
+
     #[test]
     fn deleted_section_counter() {
         let d = run(

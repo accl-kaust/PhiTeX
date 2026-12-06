@@ -178,12 +178,12 @@ fn help_for_a_person_first() {
             "The engine's threads (default: PHITEX_THREADS",
         ),
         (
-            "More detail: each pass, each warning, the cache",
-            "More detail: each pass over the document",
+            "Show more detail (-vv: the engine's counters too)",
+            "Show more detail: each pass over the document",
         ),
         (
-            "open the viewer in the browser (the default where",
-            "open the viewer in the browser, or start",
+            "open the viewer in the browser (default when",
+            "open the viewer in the browser, or open the output",
         ),
     ] {
         assert!(all.contains(long_help), "{long_help}:\n{all}");

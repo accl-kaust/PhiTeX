@@ -7381,11 +7381,19 @@ fn compare_markup_typesets_cleanly() {
         let unshown: &[&str] = if name == "macros" { &["old"] } else { &[] };
         // (what the markup writes itself: a deleted equation's `(deleted)`
         // where its number would be; a deleted image whose file is gone,
-        // `image NAME`; and what it leaves out: a deleted item of a
+        // `image NAME`, in the line or in a deleted float or alignment
+        // (#64); a deleted switch's text, `\ifdraft draft\fi`, shown as
+        // the conditional is commented out (#64: a switch only the old
+        // preamble makes); and what it leaves out: a deleted item of a
         // numbered list takes no label, the new version's keep theirs)
         let own: &[&str] = match name.as_str() {
             "look_images" => &["deleted", "image", "old"],
             "look_lists" => &["deleted", "b"],
+            "deleted_old_only" => &["deleted", "image"],
+            "deleted_old_only_more" => &[
+                "deleted", "image", "figures", "gone", "too", "cell", "draft",
+            ],
+            "deleted_image_graphicspath" => &["deleted", "image", "gone"],
             _ => &["deleted"],
         };
         for w in old.words.keys().chain(new.words.keys()) {
@@ -9524,25 +9532,27 @@ fn session_study_bugs() {
 }
 
 /// `session start` where a watch cannot be had (its sessions folder
-/// read-only, as in Codex's sandbox) says so at once, and `phitex build`;
-/// a watch it started that is gone without `session stop` (ended with
-/// the sandboxed command that started it) is said so by the next verb.
+/// cannot be made, as in Codex's sandbox) says so at once, and `phitex
+/// build`; a watch it started that is gone without `session stop` (ended
+/// with the sandboxed command that started it) is said so by the next
+/// verb.
 #[test]
 fn session_start_where_it_cannot_run_and_a_watch_gone() {
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = one();
     let dir = study_project("session-sandbox");
+    // (a file where the runtime folder would be: no folder can be made in
+    // it, by root either, as the gate's container runs the tests; root
+    // writes into a mode-0500 folder)
     let ro = dir.with_extension("ro");
     let _ = std::fs::remove_dir_all(&ro);
-    std::fs::create_dir_all(&ro).expect("a folder");
-    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).expect("read-only");
+    let _ = std::fs::remove_file(&ro);
+    std::fs::write(&ro, "").expect("a file");
     let t0 = Instant::now();
     let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
         .args(["session", "start", "main.tex"])
         .env("XDG_RUNTIME_DIR", &ro)
         .output()
         .expect("it runs");
-    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700));
     let e = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(4), "{e}");
     assert!(t0.elapsed() < Duration::from_secs(20), "{e}");
@@ -9639,12 +9649,13 @@ fn session_idle_watch_ends_itself() {
 /// cold).
 #[test]
 fn a_read_only_cache_falls_back_to_the_projects() {
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = one();
     let dir = scratch("cache-read-only");
+    // (a file where the cache's folder would be: nothing can be written
+    // under it, by root either, as the gate's container runs the tests;
+    // root writes into a mode-0500 folder)
     let home = dir.join("home-cache");
-    std::fs::create_dir_all(&home).expect("a folder");
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o500)).expect("read-only");
+    std::fs::write(&home, "").expect("a file");
     std::fs::write(
         dir.join("doc.tex"),
         "\\catcode`\\{=1 \\catcode`\\}=2 \\shipout\\hbox{A}\\end\n",
@@ -9656,7 +9667,6 @@ fn a_read_only_cache_falls_back_to_the_projects() {
         .env("XDG_CACHE_HOME", &home)
         .output()
         .expect("it runs");
-    let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700));
     let e = String::from_utf8_lossy(&out.stderr);
     assert!(dir.join(".phitex/cache").is_dir(), "{e}");
     assert!(!e.contains("built again every run"), "{e}");
