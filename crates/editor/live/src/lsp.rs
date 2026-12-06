@@ -2023,6 +2023,7 @@ mod tests {
             pack: (phase == Phase::Fetching).then(|| "amsmath-1".to_owned()),
             done: (phase == Phase::Fetching).then_some(1),
             total: (phase == Phase::Fetching).then_some(4),
+            downloaded: false,
         }
     }
 

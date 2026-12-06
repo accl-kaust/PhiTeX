@@ -166,7 +166,7 @@ type FetchRecord = Extract<WatchEvent, { event: "progress" }>;
 export type WatchEvent =
   | { event: "page"; k: number; hash: string; pages?: number; exact?: boolean }
   | { event: "withdrawn"; k: number; pages: number }
-  | { event: "progress"; pass?: number; pages?: number; phase?: string; ms?: number; name?: string; pack?: string; done?: number; total?: number }
+  | { event: "progress"; pass?: number; pages?: number; phase?: string; ms?: number; name?: string; pack?: string; done?: number; total?: number; downloaded?: boolean }
   | { event: "diagnostics"; items: Problem[] }
   | { event: "settled"; settling?: boolean; pass?: number; ms?: number; since_ms?: number | null; cold?: boolean; passes?: number; ran?: number; kept?: number; threads?: number; fetched?: number }
   | { event: "superseded" }
@@ -397,8 +397,18 @@ export class PreviewSession {
   readonly trace: { t: number; k: string; d?: unknown }[] = [];
   /** The core fetches what it lacks from Shelf itself (its open reply says so). */
   private coreFetches = false;
-  /** Shelf packs the core fetched in the build under way (shown as loading until it ends). */
+  /** Shelf packs the core asked for in the build under way, by its records (shown as loading until they are in). */
   private inBuild: string[] = [];
+  /**
+   * The packs the records asked for, out of loading, none counted: in or not
+   * (the build ended, or typesetting began, with no arrival told), a record is
+   * no download. The packages fetched are the downloads only (the host's pack
+   * events, a record's `downloaded`).
+   */
+  private settleRecords(): void {
+    this.pkg.loading = this.pkg.loading.filter((n) => !this.inBuild.includes(n));
+    this.inBuild = [];
+  }
   private tellPackages(): void {
     const shown = (n: string) => this.packFiles.get(n) ?? n;
     this.sink.packages?.({ ...this.pkg, loading: this.pkg.loading.map(shown), unavailable: [...this.pkg.unavailable], done: (this.pkg.done ?? []).map(shown), failed: [...(this.pkg.failed ?? [])] });
@@ -416,7 +426,7 @@ export class PreviewSession {
    * progress says (`phase: "fetching"`): the view says which. (A pack it
    * could not get is the build's trouble, said by the host, not here.)
    */
-  private onFetching(e: { pack: string; name: string; done?: number; total?: number }): void {
+  private onFetching(e: { pack: string; name: string; done?: number; total?: number; downloaded?: boolean }): void {
     this.tr("package: core fetches", e);
     this.pkg.source ||= this.source.label;
     if (!this.packFiles.has(e.pack)) this.packFiles.set(e.pack, e.name);
@@ -429,10 +439,15 @@ export class PreviewSession {
     const done = e.done ?? 0, total = e.total ?? 0;
     const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
     this.fetchSeen = { done, total };
+    // (in: fetched only if it was downloaded. A record is told for every pack the build reads,
+    // kept on this machine or not (Files asks the host's pack source, which reads its cache
+    // first): counted as fetched, a reload's packs read from the browser's store were "2
+    // packages fetched" (ci-reload's budget of none). A download is the host's pack events (a
+    // wasm core's host, onPack) or the record's `downloaded` (phitex's own Shelf, native))
     if (arrived) {
       this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
       this.inBuild = this.inBuild.filter((n) => n !== e.pack);
-      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...(this.pkg.done ?? []), e.pack];
+      if (e.downloaded && !this.pkg.done?.includes(e.pack)) this.pkg.done = [...(this.pkg.done ?? []), e.pack];
     } else if (!this.pkg.loading.includes(e.pack)) {
       this.inBuild.push(e.pack);
       this.pkg.loading = [...this.pkg.loading, e.pack];
@@ -442,7 +457,7 @@ export class PreviewSession {
   /** A record of the build's progress that is a pack's (`phase: "fetching"`), taken: true. */
   private fetchRecord(e: FetchRecord): boolean {
     if (e.phase !== "fetching" || !e.pack) return false;
-    this.onFetching({ pack: e.pack, name: e.name ?? e.pack, done: e.done, total: e.total });
+    this.onFetching({ pack: e.pack, name: e.name ?? e.pack, done: e.done, total: e.total, downloaded: e.downloaded === true });
     return true;
   }
   /** The last fetch record's packs done and asked in its build (a new build counts from none). */
@@ -554,11 +569,9 @@ export class PreviewSession {
         const res = await core.request(r).finally(() => {
           this.inflight--;
           if (builds && --this.building === 0) this.sink.busy?.(false);
-          // (the build that fetched them is done: the packs are in)
+          // (the build that asked for them is done: the packs are in, a download counted as it came)
           if (builds && this.inBuild.length) {
-            this.pkg.done = [...(this.pkg.done ?? []), ...this.inBuild.filter((n) => this.pkg.loading.includes(n))];
-            this.pkg.loading = this.pkg.loading.filter((n) => !this.inBuild.includes(n));
-            this.inBuild = [];
+            this.settleRecords();
             this.tellPackages();
           }
         });
@@ -1878,9 +1891,10 @@ export class PreviewSession {
       case "progress":
         // (a pack's record: the session's own, before this; typesetting before a page is in: what was fetched is in, the loading card at its last step)
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
+          // (the records' packs read, not fetched: out of loading, uncounted; the host's own fetches in)
+          this.settleRecords();
           this.pkg.done = [...(this.pkg.done ?? []), ...this.pkg.loading];
           this.pkg.loading = [];
-          this.inBuild = [];
           this.pkg.building = true;
           this.tellPackages();
         }

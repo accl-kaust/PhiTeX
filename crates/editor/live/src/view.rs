@@ -2181,6 +2181,7 @@ mod tests {
             pack: Some("pdflatex-1".into()),
             done: Some(0),
             total: Some(1),
+            downloaded: false,
         };
         v.progress(&fetch);
         let s = status(&v);

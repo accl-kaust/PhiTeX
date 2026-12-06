@@ -99,7 +99,8 @@ Progress = {phase: "fetching" | "typesetting",
             pages: n,         // pages shipped so far in this pass (0: none yet)
             name?: string,    // fetching: the file whose pack is fetched ("amsmath.sty")
             pack?: string,    // fetching: Shelf's pack id ("amsmath-3f9a2c41b0de")
-            done?: n, total?: n}  // fetching: packs fetched / asked so far in this build
+            done?: n, total?: n,  // fetching: packs in / asked so far in this build
+            downloaded?: true}    // fetching, an arrival: the pack was downloaded, not read from the cache
 ```
 
 - `typesetting` records come as the engine reaches a new page, at most
@@ -110,6 +111,13 @@ Progress = {phase: "fetching" | "typesetting",
   (`done` one more). Native: the Shelf source (§5); wasm: the host's
   `phitex.fetch`, through the same `phitex-shelf` files. With
   `files = "texlive"` there are none.
+- A record is told for every pack the build reads, kept on this machine
+  or not: it is the build's step ("Fetching packages"), not a download.
+  Only a download is a package fetched (the viewer's count, `settled`'s
+  and `status`'s `fetched`): native, the arrival's `downloaded: true`
+  (the Shelf source fetched it, not its cache); wasm, the host's own
+  `pack` events (the core cannot tell its host's cache from the network,
+  and never says `downloaded`).
 
 ### 2.1 The viewer event
 

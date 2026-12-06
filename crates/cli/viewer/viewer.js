@@ -16007,8 +16007,18 @@ var PreviewSession = class {
   trace = [];
   /** The core fetches what it lacks from Shelf itself (its open reply says so). */
   coreFetches = false;
-  /** Shelf packs the core fetched in the build under way (shown as loading until it ends). */
+  /** Shelf packs the core asked for in the build under way, by its records (shown as loading until they are in). */
   inBuild = [];
+  /**
+   * The packs the records asked for, out of loading, none counted: in or not
+   * (the build ended, or typesetting began, with no arrival told), a record is
+   * no download. The packages fetched are the downloads only (the host's pack
+   * events, a record's `downloaded`).
+   */
+  settleRecords() {
+    this.pkg.loading = this.pkg.loading.filter((n) => !this.inBuild.includes(n));
+    this.inBuild = [];
+  }
   tellPackages() {
     const shown = (n) => this.packFiles.get(n) ?? n;
     this.sink.packages?.({ ...this.pkg, loading: this.pkg.loading.map(shown), unavailable: [...this.pkg.unavailable], done: (this.pkg.done ?? []).map(shown), failed: [...this.pkg.failed ?? []] });
@@ -16036,7 +16046,7 @@ var PreviewSession = class {
     if (arrived) {
       this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
       this.inBuild = this.inBuild.filter((n) => n !== e.pack);
-      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...this.pkg.done ?? [], e.pack];
+      if (e.downloaded && !this.pkg.done?.includes(e.pack)) this.pkg.done = [...this.pkg.done ?? [], e.pack];
     } else if (!this.pkg.loading.includes(e.pack)) {
       this.inBuild.push(e.pack);
       this.pkg.loading = [...this.pkg.loading, e.pack];
@@ -16046,7 +16056,7 @@ var PreviewSession = class {
   /** A record of the build's progress that is a pack's (`phase: "fetching"`), taken: true. */
   fetchRecord(e) {
     if (e.phase !== "fetching" || !e.pack) return false;
-    this.onFetching({ pack: e.pack, name: e.name ?? e.pack, done: e.done, total: e.total });
+    this.onFetching({ pack: e.pack, name: e.name ?? e.pack, done: e.done, total: e.total, downloaded: e.downloaded === true });
     return true;
   }
   /** The last fetch record's packs done and asked in its build (a new build counts from none). */
@@ -16127,9 +16137,7 @@ var PreviewSession = class {
           this.inflight--;
           if (builds && --this.building === 0) this.sink.busy?.(false);
           if (builds && this.inBuild.length) {
-            this.pkg.done = [...this.pkg.done ?? [], ...this.inBuild.filter((n) => this.pkg.loading.includes(n))];
-            this.pkg.loading = this.pkg.loading.filter((n) => !this.inBuild.includes(n));
-            this.inBuild = [];
+            this.settleRecords();
             this.tellPackages();
           }
         });
@@ -17257,9 +17265,9 @@ var PreviewSession = class {
         return;
       case "progress":
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
+          this.settleRecords();
           this.pkg.done = [...this.pkg.done ?? [], ...this.pkg.loading];
           this.pkg.loading = [];
-          this.inBuild = [];
           this.pkg.building = true;
           this.tellPackages();
         }

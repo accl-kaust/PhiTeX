@@ -12,7 +12,10 @@
 //!   only when the engine moves.
 //! - **Fetching**: the host's files (Shelf's packs, `phitex-shelf`) say
 //!   when a pack is asked for and when it is in ([`Meter::fetch`]), with
-//!   the packs done and asked so far in this build.
+//!   the packs done and asked so far in this build: every pack the build
+//!   reads, kept on this machine or not. One downloaded says so
+//!   ([`Meter::downloaded`], its record's `downloaded`): only those are
+//!   the packages fetched ([`Meter::fetched`]).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -57,6 +60,9 @@ pub struct Progress {
     /// Fetching: the packs fetched, and asked, so far in this build.
     pub done: Option<u64>,
     pub total: Option<u64>,
+    /// Fetching: the pack is in, downloaded (not read from this
+    /// machine's cache); told only when true.
+    pub downloaded: bool,
 }
 
 impl Progress {
@@ -82,6 +88,9 @@ impl Progress {
             if let Some(t) = self.total {
                 o.insert("total".into(), json!(t));
             }
+            if self.downloaded {
+                o.insert("downloaded".into(), json!(true));
+            }
         }
         v
     }
@@ -105,6 +114,8 @@ struct State {
     told: Option<Instant>,
     done: u64,
     total: u64,
+    /// Of the packs in, those downloaded ([`Meter::downloaded`]).
+    downloaded: u64,
     /// The format is being made ([`Meter::format`]).
     making: bool,
 }
@@ -212,6 +223,7 @@ impl Meter {
             pack: None,
             done: None,
             total: None,
+            downloaded: false,
         };
         drop(s);
         self.tell(&p);
@@ -260,21 +272,37 @@ impl Meter {
             pack: None,
             done: None,
             total: None,
+            downloaded: false,
         });
     }
 
-    /// The packs fetched so far in this build.
+    /// The packs fetched (downloaded, [`Meter::downloaded`]) so far in
+    /// this build: a pack read from this machine's cache is none.
     pub fn fetched(&self) -> u64 {
-        lock(&self.state).done
+        lock(&self.state).downloaded
     }
 
     /// Pack `pack` is asked for, for file `name` (`arrived`: false), or
     /// is in (true; it could not be had counts as in): told, with the
-    /// packs done and asked so far in this build.
+    /// packs done and asked so far in this build. In, not said to be
+    /// downloaded: read from this machine, or by a host that tells its
+    /// downloads itself (a wasm core's, its pack events).
     pub fn fetch(&self, name: &str, pack: &str, arrived: bool) {
+        self.told(name, pack, arrived, false);
+    }
+
+    /// Pack `pack`, asked for file `name`, is in, downloaded: told as
+    /// [`Meter::fetch`]'s arrival, its record saying `downloaded`, and
+    /// counted in [`Meter::fetched`].
+    pub fn downloaded(&self, name: &str, pack: &str) {
+        self.told(name, pack, true, true);
+    }
+
+    fn told(&self, name: &str, pack: &str, arrived: bool, downloaded: bool) {
         let mut s = lock(&self.state);
         if arrived {
             s.done += 1;
+            s.downloaded += u64::from(downloaded);
         } else {
             s.total += 1;
         }
@@ -286,6 +314,7 @@ impl Meter {
             pack: Some(pack.to_owned()),
             done: Some(s.done.min(s.total)),
             total: Some(s.total),
+            downloaded,
         };
         drop(s);
         self.tell(&p);
@@ -405,5 +434,31 @@ mod tests {
         m.build_begins(1);
         m.fetch("x.sty", "x-1", false);
         assert_eq!(lock(&got).last().unwrap().total, Some(1));
+    }
+
+    /// A pack read from this machine is in, not fetched; one downloaded
+    /// says so in its record and is counted (the packages fetched: a
+    /// reload's packs read from the cache are none).
+    #[test]
+    fn only_downloads_are_fetched() {
+        let m = Meter::default();
+        let got = collect(&m);
+        m.build_begins(0);
+        m.fetch("latex.ltx", "latex-1", false);
+        m.fetch("latex.ltx", "latex-1", true);
+        assert_eq!(m.fetched(), 0);
+        m.fetch("tikz.sty", "pgf-1", false);
+        m.downloaded("tikz.sty", "pgf-1");
+        assert_eq!(m.fetched(), 1);
+        let g = lock(&got).clone();
+        assert_eq!(g[1].event().get("downloaded"), None);
+        assert_eq!(
+            g[3].event(),
+            json!({"event": "progress", "phase": "fetching", "pass": 1, "pages": 0,
+                   "name": "tikz.sty", "pack": "pgf-1", "done": 2, "total": 2,
+                   "downloaded": true})
+        );
+        m.build_begins(1);
+        assert_eq!(m.fetched(), 0);
     }
 }

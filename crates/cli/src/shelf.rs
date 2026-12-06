@@ -31,7 +31,8 @@
 //!   packs as a name finds them. Fetched and kept with the release's
 //!   packs: one a release, no fontconfig here.
 //! - **Told**: each pack asked and in, the session's progress records
-//!   (`Meter::fetch`); a pack that could not be had (unreachable,
+//!   (`Meter::fetch`; one in that was downloaded, not read from the
+//!   cache, `Meter::downloaded`: the packages fetched); a pack that could not be had (unreachable,
 //!   refused), the terminal's warning and the editor's message
 //!   (`Meter::unreachable`).
 
@@ -289,6 +290,19 @@ impl Drop for Fetching {
 /// checked by the files before use, kept only once checked.
 struct Packs {
     index: Arc<Index>,
+    /// The packs downloaded and not yet told in ([`Packs::took`]).
+    downloaded: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl Packs {
+    /// Whether pack `id`, now in, was downloaded (not read from the
+    /// cache): asked once, as its arrival is told once.
+    fn took(&self, id: &str) -> bool {
+        self.downloaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id)
+    }
 }
 
 impl PackSource for Packs {
@@ -308,6 +322,10 @@ impl PackSource for Packs {
         // never kept)
         self.index.check(id, &b)?;
         keep(&p, &b)?;
+        self.downloaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_owned());
         Ok(b)
     }
 
@@ -341,14 +359,23 @@ pub fn files(
     let index = index()?;
     let source = Arc::new(Packs {
         index: index.clone(),
+        downloaded: std::sync::Mutex::default(),
     });
-    let files = Arc::new(Files::new(index, source, phitex_shelf::engine(engine)));
+    let files = Arc::new(Files::new(
+        index,
+        source.clone(),
+        phitex_shelf::engine(engine),
+    ));
     let m = meter.clone();
     files.on_fetch(Box::new(move |f| match *f {
         Fetch::Asked { name, pack } => m.fetch(name, pack, false),
+        // (read from the cache, or downloaded: only a download is fetched,
+        // the packages' count and the viewer's "fetched")
+        Fetch::Arrived { name, pack } if source.took(pack) => m.downloaded(name, pack),
         Fetch::Arrived { name, pack } => m.fetch(name, pack, true),
         // (said: the terminal's warning, the editor's message)
         Fetch::Failed { name, pack, why } => {
+            source.took(pack);
             m.fetch(name, pack, true);
             m.unreachable(&format!("{name}: {why}"));
         }

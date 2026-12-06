@@ -169,10 +169,12 @@ test("the host's pack events are the packages fetched", () => {
 // status bar says, "Fetching amsmath.sty (3 of 4)") are the packages' state in every session,
 // a watch's (remote) or a core's: a core's had read them as typesetting's progress, and its
 // host had dropped them, so the sheet said "Starting the engine" under the status bar's
-// "Fetching". A pack told by both the record and the host's download (a wasm core's) counts
-// once, shown by its file.
+// "Fetching". They say a pack is being read (loading); only a download is fetched: the host's
+// pack events (a wasm core's) or the record's `downloaded` (phitex's own Shelf). A pack kept
+// on this machine is told by records alone and is no download (a reload's latex and l3kernel
+// counted as fetched, ci-reload's budget of none). A pack told by both counts once, shown by its file.
 for (const remote of [false, true]) {
-  test(`a pack's records are the packages fetched, once with the host's download (${remote ? "a watch" : "a core"})`, () => {
+  test(`a pack's records say it is read; only downloads are fetched, once with the host's (${remote ? "a watch" : "a core"})`, () => {
     const host: EditorHost = { loadProject: async () => ({}), onOpen: () => undefined, onChanges: () => undefined };
     let emit!: (e: unknown) => void;
     const core = { request: async () => ({ ok: false }), onEvent: (cb: (e: unknown) => void) => (emit = cb) };
@@ -189,7 +191,7 @@ for (const remote of [false, true]) {
     assert.deepEqual(told.at(-1)!.loading, ["latex.ltx"]);
     rec("latex.ltx", "latex-1", 1, 1);
     assert.deepEqual(told.at(-1)!.loading, []);
-    assert.deepEqual(told.at(-1)!.done, ["latex.ltx"]);
+    assert.deepEqual(told.at(-1)!.done, []);
     // (downloaded: the record and the host's pack events, the same pack)
     rec("amsmath.sty", "amsmath-1", 1, 2);
     emit({ event: "pack", id: "amsmath-1", state: "fetching" });
@@ -198,10 +200,23 @@ for (const remote of [false, true]) {
     rec("amsmath.sty", "amsmath-1", 2, 2);
     const last = told.at(-1)!;
     assert.deepEqual(last.loading, []);
-    assert.deepEqual(last.done, ["latex.ltx", "amsmath.sty"]);
+    assert.deepEqual(last.done, ["amsmath.sty"]);
     assert.equal(last.bytes, 5000);
+    // (downloaded by phitex's own Shelf: its record says so, no host's events)
+    rec("tikz.sty", "pgf-1", 2, 3);
+    assert.deepEqual(told.at(-1)!.loading, ["tikz.sty"]);
+    emit({ event: "progress", phase: "fetching", pass: 1, pages: 0, name: "tikz.sty", pack: "pgf-1", done: 3, total: 3, downloaded: true });
+    assert.deepEqual(told.at(-1)!.loading, []);
+    assert.deepEqual(told.at(-1)!.done, ["amsmath.sty", "tikz.sty"]);
     // (never a page's progress)
     assert.deepEqual(streamed, []);
+    // (asked, its arrival never told, typesetting begun (a watch's step): read, not fetched)
+    if (remote) {
+      rec("calc.sty", "tools-1", 3, 4);
+      emit({ event: "progress", phase: "typesetting", pass: 1, pages: 0 });
+      assert.deepEqual(told.at(-1)!.loading, []);
+      assert.deepEqual(told.at(-1)!.done, ["amsmath.sty", "tikz.sty"]);
+    }
   });
 }
 
@@ -462,12 +477,13 @@ test("the watch's fetches: each pack's ask, then its arrival, none left loading"
   const w = s as unknown as { opened: boolean; hashes: string[]; chain: Promise<unknown> };
   w.opened = true;
   w.hashes = ["p0"];
-  const fetch = (name: string, pack: string, done: number, total: number) => emit({ event: "progress", phase: "fetching", pass: 1, pages: 0, name, pack, done, total });
+  // (a cold build's: each arrival a download, as the watch's record says)
+  const fetch = (name: string, pack: string, done: number, total: number, downloaded = false) => emit({ event: "progress", phase: "fetching", pass: 1, pages: 0, name, pack, done, total, ...(downloaded ? { downloaded } : {}) });
   // (build 5 of the watch test, as the watch sent it)
   emit({ event: "building", on: true });
   fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 0, 1);
   assert.deepEqual(told.at(-1)!.loading, ["cmbx10.pfb"]);
-  fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 1, 1);
+  fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 1, 1, true);
   assert.deepEqual(told.at(-1)!.loading, []);
   assert.deepEqual(told.at(-1)!.done, ["cmbx10.pfb"]);
   emit({ event: "settled", since_ms: null, ms: 10 });
@@ -476,15 +492,15 @@ test("the watch's fetches: each pack's ask, then its arrival, none left loading"
   fetch("a.sty", "a-1", 0, 1);
   fetch("b.sty", "b-1", 0, 2);
   assert.deepEqual(told.at(-1)!.loading, ["a.sty", "b.sty"]);
-  fetch("b.sty", "b-1", 1, 2);
+  fetch("b.sty", "b-1", 1, 2, true);
   assert.deepEqual(told.at(-1)!.loading, ["a.sty"]);
-  fetch("a.sty", "a-1", 2, 2);
+  fetch("a.sty", "a-1", 2, 2, true);
   assert.deepEqual(told.at(-1)!.loading, []);
   assert.deepEqual(told.at(-1)!.done, ["cmbx10.pfb", "b.sty", "a.sty"]);
   // (a build after one of a single pack: its ask, done back to none, is an ask)
   fetch("c.sty", "c-1", 0, 1);
   assert.deepEqual(told.at(-1)!.loading, ["c.sty"]);
-  fetch("c.sty", "c-1", 1, 1);
+  fetch("c.sty", "c-1", 1, 1, true);
   assert.deepEqual(told.at(-1)!.loading, []);
   await w.chain;
 });
