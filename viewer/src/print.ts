@@ -60,6 +60,11 @@ export const DARK_PDF_FILTER = "invert(1) hue-rotate(180deg) contrast(.7) bright
 export const PAGE_CSS = "";
 
 export const PRINT_CSS = `
+/* (right to left, i18n: code, keys, file names and TeX's own words keep their direction; a message takes its own; arrows that point the way through a list turn round) */
+pre, code, kbd, .phx-excerpt, .phx-place, .phx-code, .where, .k { unicode-bidi: isolate; }
+pre, .phx-excerpt { direction: ltr; text-align: left; }
+.phx-msg > span:last-child, .diag .text, .ctip .txt { unicode-bidi: plaintext; text-align: start; }
+.diffbar:dir(rtl) [data-a="prev"], .diffbar:dir(rtl) [data-a="next"], .pback:dir(rtl) .ar { display: inline-block; transform: scaleX(-1); }
 :host { all: initial; }
 * { box-sizing: border-box; }
 .win { ${OVERLEAF} }

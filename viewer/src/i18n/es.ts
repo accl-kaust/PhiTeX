@@ -1686,7 +1686,7 @@ export const es: Messages = {
   "vscode.reading_project": "Leyendo el proyecto.",
   "vscode.this_machine": "este equipo",
   "vscode.starting_phitex_watch": "Iniciando phitex watch",
-  "vscode.starting_engine": "PhiTeX: Iniciando ({engine})",
+  "vscode.starting_engine": "Iniciando el motor",
   "vscode.fetching_packages": "Descargando paquetes",
   "vscode.typesetting": "Componiendo",
   "vscode.not_saved_2": "No guardado",
@@ -1881,4 +1881,5 @@ export const es: Messages = {
   "commits.merge": "fusión:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> es el compilador de Overleaf, como siempre. <b>⚡ Instant</b> es la vista previa en vivo de la extensión no oficial PhiTeX, que no forma parte de Overleaf. Cambia cuando quieras, o pulsa <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.",
   "olfolders.overleaf_tag_name": "una etiqueta de Overleaf (#nombre)",
+  "vscode.status_starting_engine": "PhiTeX: Iniciando ({engine})",
 };

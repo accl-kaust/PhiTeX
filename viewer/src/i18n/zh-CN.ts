@@ -1686,7 +1686,7 @@ export const zhCN: Messages = {
   "vscode.reading_project": "正在读取项目。",
   "vscode.this_machine": "这台机器",
   "vscode.starting_phitex_watch": "正在启动 phitex watch",
-  "vscode.starting_engine": "PhiTeX：正在启动（{engine}）",
+  "vscode.starting_engine": "正在启动引擎",
   "vscode.fetching_packages": "正在获取宏包",
   "vscode.typesetting": "正在排版",
   "vscode.not_saved_2": "未保存",
@@ -1881,4 +1881,5 @@ export const zhCN: Messages = {
   "commits.merge": "合并：",
   "overleaf.tour_two_previews_body": "<b>PDF</b> 和以往一样是 Overleaf 的编译器。<b>⚡ Instant</b> 是来自非官方 PhiTeX 扩展的实时预览，不属于 Overleaf。随时切换，或按 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>。",
   "olfolders.overleaf_tag_name": "一个 Overleaf 标签（#name）",
+  "vscode.status_starting_engine": "PhiTeX：正在启动（{engine}）",
 };

@@ -7,7 +7,7 @@
 
 /** A document's session, for one opened in this run. */
 
-import { lang, locale, tr } from "./i18n/index.ts";
+import { lang, locale, tr, ltr } from "./i18n/index.ts";
 export interface DocState {
   /** "none" (not built yet), "building", "waiting" (for another document's build), "ok", "errors". */
   build: "none" | "building" | "waiting" | "ok" | "errors";
@@ -101,7 +101,7 @@ export type Tone = "none" | "busy" | "ok" | "bad" | "idle";
 /** How long until `at` (ms since 1970), as the strip says it: "4 min", "20 s". */
 export function untilWords(at: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((at - now) / 1000));
-  return s >= 60 ? tr("folders.min", { n: Math.ceil(s / 60) }) : `${s} s`;
+  return s >= 60 ? tr("folders.min", { n: Math.ceil(s / 60) }) : ltr(`${s} s`);
 }
 
 /** A document's state as the list says it: its words, its tone, and a longer line for its title. */

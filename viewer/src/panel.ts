@@ -40,7 +40,7 @@ import { ScrollBars } from "./scrollbars.ts";
 import type { PageSel } from "./sync.ts";
 import { machineLine } from "./machine.ts";
 
-import { AUTO, LANGS, LANG_NAMES, localize, tr, type Key } from "./i18n/index.ts";
+import { AUTO, LANGS, LANG_NAMES, localize, tr, type Key, ltr } from "./i18n/index.ts";
 /** What the status says while the engine makes the format (not cached: once per PhiTeX update). */
 const MAKING = tr("panel.preparing_format_once_per");
 /** A burst of packages after the first page ends once none is asked for in this long (ms): the next asked for as the last arrives is the same burst, its note kept up. */
@@ -524,7 +524,7 @@ const ZOOMS: [string, string][] = [["fit", tr("panel.page_width")], ["page", tr(
 /** Bytes fetched so far, as the sheet says them (" · 3.8 MB"; nothing before any). */
 
 /** A duration as it reads best: 0.7 ms, 42 ms, 2.6 s, 14 s. */
-const dur = (ms: number) => (ms < 10 ? `${ms.toFixed(1)} ms` : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
+const dur = (ms: number) => ltr(ms < 10 ? `${ms.toFixed(1)} ms` : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
 
 /** A time's parts as the popover draws them: a bar of them, and their names and times under it (`cycle`: colours used again past it). */
 const bars = (parts: [string, number][], cycle = Infinity) =>
@@ -1326,7 +1326,7 @@ export class Panel {
       const s = ((now - (this.buildSince || this.prepSince)) / 1000) | 0;
       // (what the core says it does: the format, the pages it ships, else typesetting; nothing guessed from earlier builds)
       const what = this.making ? `${MAKING}…` : this.streamed ? tr("panel.typesetting_page", { page: this.streamed + 1 }) : tr("panel.typesetting_2");
-      this.toast("build", { title: what, detail: s >= 2 ? `${s} s` : "", pct: null, icon: "refresh" });
+      this.toast("build", { title: what, detail: s >= 2 ? ltr(`${s} s`) : "", pct: null, icon: "refresh" });
     } else if (this.toastKind === "build") this.toast("build", null);
   }
 
@@ -1345,8 +1345,8 @@ export class Panel {
     else if (running) {
       const s = (now - (this.buildSince || this.prepSince)) / 1000;
       t = this.making ? `${MAKING}…` : this.streamed ? tr("panel.typesetting_page", { page: this.streamed + 1 }) : tr("panel.typesetting_2");
-      m = s >= 1 ? `${s < 10 ? s.toFixed(1) : Math.round(s)} s` : "";
-    } else if (this.warm) (t = tr("panel.preparing_instant_typing")), (m = `${Math.round((Date.now() - this.warm.since) / 1000)} s`);
+      m = s >= 1 ? ltr(`${s < 10 ? s.toFixed(1) : Math.round(s)} s`) : "";
+    } else if (this.warm) (t = tr("panel.preparing_instant_typing")), (m = ltr(`${Math.round((Date.now() - this.warm.since) / 1000)} s`));
     else if (!this.last && this.viewer.pages === 0 && !this.$("#empty").hidden) (t = errs ? tr("panel.stopped_with_errors", { n: errs }) : tr("panel.no_page_yet")), (err = !!errs);
     // (an opening up, a rebuild's too: its step, not the last build's status)
     else if (this.reopen || (!this.last && this.viewer.pages === 0)) t = this.stepNow || tr("panel.opening");

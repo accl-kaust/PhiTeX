@@ -1684,7 +1684,7 @@ export const en = {
   "vscode.reading_project": "Reading the project.",
   "vscode.this_machine": "this machine",
   "vscode.starting_phitex_watch": "Starting phitex watch",
-  "vscode.starting_engine": "PhiTeX: Starting ({engine})",
+  "vscode.starting_engine": "Starting the engine",
   "vscode.fetching_packages": "Fetching packages",
   "vscode.typesetting": "Typesetting",
   "vscode.not_saved_2": "Not saved",
@@ -1879,4 +1879,5 @@ export const en = {
   "commits.merge": "merge:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> is Overleaf's compiler, as always. <b>⚡ Instant</b> is the live preview from the unofficial PhiTeX extension, which is not part of Overleaf. Switch at any time, or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.",
   "olfolders.overleaf_tag_name": "an Overleaf tag (#name)",
+  "vscode.status_starting_engine": "PhiTeX: Starting ({engine})",
 } as const;

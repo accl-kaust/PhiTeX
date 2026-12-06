@@ -77,6 +77,11 @@ export function dir(l: Lang = current): "rtl" | "ltr" {
   return l === "ar" ? "rtl" : "ltr";
 }
 
+/** `s` (a number with its unit, a file's name, code) kept left to right inside right-to-left words (an isolate, U+2066…U+2069); as it is in a left-to-right language. */
+export function ltr(s: string): string {
+  return current === "ar" && s ? `\u2066${s}\u2069` : s;
+}
+
 /** `el` marked with the language and its direction (a root of ours: a panel, a menu, a dialog, a popover). */
 export function localize<E extends Element>(el: E): E {
   el.setAttribute("lang", current);

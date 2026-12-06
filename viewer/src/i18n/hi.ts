@@ -1686,7 +1686,7 @@ export const hi: Messages = {
   "vscode.reading_project": "प्रोजेक्ट पढ़ा जा रहा है।",
   "vscode.this_machine": "यह मशीन",
   "vscode.starting_phitex_watch": "phitex watch शुरू हो रहा है",
-  "vscode.starting_engine": "PhiTeX: शुरू हो रहा है ({engine})",
+  "vscode.starting_engine": "इंजन शुरू हो रहा है",
   "vscode.fetching_packages": "पैकेज लाए जा रहे हैं",
   "vscode.typesetting": "टाइपसेट हो रहा है",
   "vscode.not_saved_2": "सहेजा नहीं गया",
@@ -1881,4 +1881,5 @@ export const hi: Messages = {
   "commits.merge": "मर्ज:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> हमेशा की तरह Overleaf का कंपाइलर है। <b>⚡ Instant</b> अनौपचारिक PhiTeX एक्सटेंशन का लाइव प्रीव्यू है, जो Overleaf का हिस्सा नहीं है। कभी भी बदलें, या <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> दबाएँ।",
   "olfolders.overleaf_tag_name": "एक Overleaf टैग (#name)",
+  "vscode.status_starting_engine": "PhiTeX: शुरू हो रहा है ({engine})",
 };

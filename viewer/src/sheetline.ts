@@ -16,7 +16,7 @@
 
 /** The least time between two drawings of the line (ms): four a second at most. */
 
-import { tr } from "./i18n/index.ts";
+import { tr, ltr } from "./i18n/index.ts";
 export const LINE_GAP = 250;
 
 /** What the line says: the step, how far (undefined: not known), the detail. */
@@ -145,7 +145,7 @@ export class SheetLine {
 
 /** A size: "36 KB", "4.2 MB" (none: ""). */
 export function size(b?: number): string {
-  return b ? (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`) : "";
+  return b ? ltr(b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`) : "";
 }
 
 /** A package as the writer knows it: a Shelf pack's id without its hash ("pdfescape-e885d9813aea": "pdfescape"), a file's name as it is. */

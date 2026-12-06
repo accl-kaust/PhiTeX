@@ -32,7 +32,7 @@ import { diffStyle } from "../../../viewer/src/compare.ts";
 import type { ReviewHost, ReviewState } from "../../../viewer/src/review.ts";
 import type { BlameData, BlameHost } from "../../../viewer/src/blame.ts";
 
-import { AUTO, LANG_KEY, tr } from "../../../viewer/src/i18n/index.ts";
+import { AUTO, LANG_KEY, ltr, tr } from "../../../viewer/src/i18n/index.ts";
 /** The watch's core, over a WebSocket: requests answered in order, events pushed; joined again when it drops. */
 class Socket implements CoreTransport {
   ws?: WebSocket;
@@ -141,7 +141,7 @@ type Settled = {
   waited?: [string, number][];
 };
 
-const dur = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
+const dur = (ms: number) => ltr(ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
 
 /** A sum's parts as the popover's bars read them ("= waiting 5.2 + build 0.6"): names of letters and spaces, then ms. */
 const sum = (parts: [string, number][]) => parts.filter(([, ms]) => ms >= 0.05).map(([k, ms]) => `${k.replace(/[^a-z ]/gi, "")} ${ms.toFixed(1)}`).join(" + ");
@@ -345,7 +345,7 @@ const pages = new Pages(sock);
 /** A place in a file (1-based line and column): the watch opens it in the editor (`--editor`). */
 /** The watch's cache (TeX Live's packs, the formats): its size asked first, emptied on a yes, as `phitex clean --all`. */
 async function clearCache(): Promise<void> {
-  const mb = (b: number) => `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`;
+  const mb = (b: number) => ltr(`${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
   const now = await sock.request({ op: "cache" });
   if (!now.ok) return void panel.msg(tr("watch.couldn_t_clear_cache", { error: now.error ?? tr("watch.not_available") }), true, true);
   const bytes = Number(now.json?.bytes ?? 0);

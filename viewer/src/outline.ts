@@ -114,6 +114,8 @@ export class Outline {
 /** The sidebar's CSS, in the host's tokens where it has them (--ink, --dim, --bar). */
 export const OUTLINE_CSS = `
 .phx-outline { overflow: auto; font: inherit; color: var(--ph-fg, #333); padding: 6px 0 24px; text-align: start; }
+/* (a heading is the document's words: its own direction, right to left or not, whatever the panel's) */
+.phx-outline .phx-t { unicode-bidi: plaintext; }
 .phx-outline ul { list-style: none; margin: 0; padding: 0; }
 .phx-outline li.folded > ul { display: none; }
 .phx-row { display: flex; align-items: baseline; gap: 6px; padding: 3px 10px 3px calc(10px + var(--d) * 14px); border-radius: var(--ph-radius, 4px); margin: 0 6px; }

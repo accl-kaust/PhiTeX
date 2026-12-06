@@ -206,6 +206,11 @@ export interface ChangesPanel {
 const LOOK_MARK_MS = 1100;
 
 export const CHANGES_CSS = `
+/* (right to left, i18n: code, keys, file names and TeX's own words keep their direction; a message takes its own; arrows that point the way through a list turn round) */
+pre, code, kbd, .phx-excerpt, .phx-place, .phx-code, .where, .k { unicode-bidi: isolate; }
+pre, .phx-excerpt { direction: ltr; text-align: left; }
+.phx-msg > span:last-child, .diag .text, .ctip .txt { unicode-bidi: plaintext; text-align: start; }
+.chg-pop:dir(rtl) .ends .arrow, .chg-pop:dir(rtl) .nav button { display: inline-block; transform: scaleX(-1); }
 ${COMMITS_CSS}
 .chg-pop { --phc-bg: var(--ph-menu, var(--ph-bar)); --phc-fg: var(--ph-fg); --phc-muted: var(--ph-fg2); --phc-line: var(--ph-border);
   --phc-chip: var(--ph-hover); --phc-chip2: color-mix(in srgb, var(--ph-fg) 12%, var(--phc-bg)); --phc-focus: var(--ph-link, var(--ph-accent));
@@ -265,8 +270,8 @@ ${COMMITS_CSS}
 /* (an error stays in the flow: it waits for Try again, its words never over the rows) */
 .chg-pop .prog.err { color: var(--phc-danger); position: static; order: 0; margin: 8px 8px 0; box-shadow: none; }
 .chg-pop .prog .again { justify-self: start; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 1px 10px; cursor: pointer; font-size: 12px; color: var(--phc-fg); }
-.chg-pop .foot { border-top: 1px solid var(--phc-line); padding: 6px 10px; height: 42px; box-sizing: border-box; display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; font-size: 12px; color: var(--phc-muted); }
-.chg-pop .foot .count { min-width: 76px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chg-pop .foot { border-top: 1px solid var(--phc-line); padding: 6px 10px; height: 42px; box-sizing: border-box; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr); gap: 8px; align-items: center; font-size: 12px; color: var(--phc-muted); }
+.chg-pop .foot .count { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chg-pop .seg.tiny { justify-self: start; }
 .chg-pop .seg.tiny button { font-size: 11.5px; font-weight: 500; padding: 3px 8px; }
 .chg-pop .seg button:disabled { opacity: .45; cursor: default; }
@@ -1027,7 +1032,7 @@ export class Changes {
 
   /** The words of a version: its subject (a tag's name) and its short hash. */
   private name(id: string | null): { b: string; k: string } {
-    if (id === null) return { b: this.host.tree?.title ?? tr("changes.working_tree"), k: "now" };
+    if (id === null) return { b: this.host.tree?.title ?? tr("changes.working_tree"), k: tr("review.ago_now") };
     const g = this.graph;
     const i = g ? g.find(id) : -1;
     const c = i >= 0 ? g!.commits[i] : null;

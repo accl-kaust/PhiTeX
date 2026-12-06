@@ -1684,7 +1684,7 @@ var en = {
   "vscode.reading_project": "Reading the project.",
   "vscode.this_machine": "this machine",
   "vscode.starting_phitex_watch": "Starting phitex watch",
-  "vscode.starting_engine": "PhiTeX: Starting ({engine})",
+  "vscode.starting_engine": "Starting the engine",
   "vscode.fetching_packages": "Fetching packages",
   "vscode.typesetting": "Typesetting",
   "vscode.not_saved_2": "Not saved",
@@ -1878,7 +1878,8 @@ var en = {
   "outline.no_contents": "No contents. The document has no sections.",
   "commits.merge": "merge:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> is Overleaf's compiler, as always. <b>⚡ Instant</b> is the live preview from the unofficial PhiTeX extension, which is not part of Overleaf. Switch at any time, or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.",
-  "olfolders.overleaf_tag_name": "an Overleaf tag (#name)"
+  "olfolders.overleaf_tag_name": "an Overleaf tag (#name)",
+  "vscode.status_starting_engine": "PhiTeX: Starting ({engine})"
 };
 
 // viewer/src/i18n/ar.ts
@@ -2121,8 +2122,8 @@ var ar = {
   "panel.after_you_follow_link": "بعد أن تتبع رابطًا، يظهر زر رجوع في الزاوية يسرد الأماكن التي جئت منها. يعمل زرّا الرجوع والتقدّم في الفأرة أيضًا.",
   "panel.highlight_link_targets": "تمييز وجهات الروابط",
   "panel.briefly_highlights_place_link": "يميّز لفترة وجيزة المكان الذي يأخذك إليه الرابط",
-  "panel.ctrl_click_opens_new": "Ctrl+نقرة تفتح تبويبًا جديدًا",
-  "panel.ctrl_click_click_on": "Ctrl+نقرة (⌘+نقرة على Mac) أو النقر بالزر الأوسط على رابط لفتح وجهته في تبويب جديد",
+  "panel.ctrl_click_opens_new": "النقر مع Ctrl يفتح تبويبًا جديدًا",
+  "panel.ctrl_click_click_on": "النقر مع Ctrl (أو ⌘ على Mac) أو النقر بالزر الأوسط على رابط لفتح وجهته في تبويب جديد",
   "panel.skip": "تخطٍّ",
   "panel.new": "جديد",
   "panel.next": "التالي",
@@ -2328,7 +2329,7 @@ var ar = {
   "changes.compared_with_now": "مقارنة بالوضع الحالي.",
   "changes.click_another": "انقر واحدة أخرى",
   "changes.pick_range_then_click": "لاختيار نطاق، ثم انقر «تم».",
-  "changes.click_second_or_drag": "انقر {word, select, version {نسخة ثانية} other {إيداعًا ثانيًا}} أو اسحب لاختيار نطاق. Shift+نقرة تحدد «إلى». النقر المزدوج يعرض تغييرات {word, select, version {تلك النسخة} other {ذلك الإيداع}} فقط.",
+  "changes.click_second_or_drag": "انقر {word, select, version {نسخة ثانية} other {إيداعًا ثانيًا}} أو اسحب لاختيار نطاق. النقر مع Shift تحدد «إلى». النقر المزدوج يعرض تغييرات {word, select, version {تلك النسخة} other {ذلك الإيداع}} فقط.",
   "changes.compare_selected_versions_esc": "مقارنة النسخ المحددة (Esc للإلغاء)",
   "changes.done": "تم",
   "changes.compare_from": "المقارنة من…",
@@ -2622,7 +2623,7 @@ var ar = {
   "review.highlight_h": "تمييز (h)",
   "review.add_note_for_you": "إضافة ملاحظة لك ولوكيلك (n)",
   "review.ask_your_agent_do": "اطلب من وكيلك فعل شيء (c)",
-  "review.that_text_doesn_t": "هذا النص لا يأتي من ملف في المشروع. قد يكون ترويسة أو رقمًا أضافته فئة المستند. استخدم Alt+نقرة لإضافة ملاحظة على تلك البقعة بدلًا من ذلك.",
+  "review.that_text_doesn_t": "هذا النص لا يأتي من ملف في المشروع. قد يكون ترويسة أو رقمًا أضافته فئة المستند. استخدم النقر مع Alt لإضافة ملاحظة على تلك البقعة بدلًا من ذلك.",
   "review.highlighted": "تم التمييز",
   "review.text": "النص",
   "review.ctrl_enter_saves": "Ctrl+Enter للحفظ",
@@ -2674,7 +2675,7 @@ var ar = {
   "review.kind_deleted": "{kind, select, highlight {حُذف التمييز} comment {حُذف التعليق} other {حُذفت الملاحظة}}",
   "review.n_replies": " ({n, plural, zero {لا ردود} one {رد واحد} two {ردّان} few {# ردود} many {# ردًا} other {# رد}})",
   "review.review_sent": "أُرسلت المراجعة: {verdict, select, approve {معتمدة} request_changes {طُلبت تغييرات} reject {مرفوضة} other {مع تعليقات}}",
-  "review.alt_click_add_note": "<b>Alt+نقرة</b> لإضافة ملاحظة حيث لا يوجد نص، كأن تكون على شكل.",
+  "review.alt_click_add_note": "<b>النقر مع Alt</b> لإضافة ملاحظة حيث لا يوجد نص، كأن تكون على شكل.",
   "review.agent_reads_notes": "يقرؤها وكيلك باستخدام <code>phitex session notes</code>.",
   "review.agent_writes_proposals": 'يكتب وكيلك تغييراته في <code>.phitex/work/</code> ويرسلها باستخدام <code>phitex session propose -m "why"</code>. تبقى ملفاتك وصفحاتك دون تغيير حتى تقبلها هنا.',
   "review.accept_at_once_show_diff": "اقبل كل شيء دفعة واحدة أو تغييرًا تغييرًا. <b>عرض الفروق</b> ينضّد الاقتراح مقابل نصّك.",
@@ -2866,7 +2867,7 @@ var ar = {
   "files.sorted_by_date_modified": "مفروز بحسب تاريخ التعديل، الأحدث أولًا. انقر للفرز بحسب الاسم.",
   "files.phitex_watch_has_stopped": "توقف phitex watch. شغّله مجددًا في هذا المجلد وستعيد هذه الصفحة الاتصال تلقائيًا.",
   "files.joining_phitex_watch": "جارٍ الانضمام إلى phitex watch…",
-  "files.open_click_open_new": "فتح {path} ({mod}+نقرة للفتح في تبويب جديد)",
+  "files.open_click_open_new": "فتح {path} (النقر مع {mod} للفتح في تبويب جديد)",
   "files.stop": "إيقاف",
   "files.stop_free_its_memory": "إيقاف {path} وتحرير ذاكرته. افتحه مجددًا لإعادة تشغيله.",
   "files.loading": "جارٍ التحميل…",
@@ -2918,8 +2919,8 @@ var ar = {
   "blame.now_not_saved": "الآن · {word, select, version {لم يُحفظ في السجل بعد} other {غير مُودَع}}",
   "files.find_document_by_name": "البحث عن مستند باسمه ({mod}+P)",
   "files.n_tabs": "{n, plural, =0 {لا تبويبات} one {تبويب واحد} two {تبويبان} few {# تبويبات} many {# تبويبًا} other {# تبويب}}",
-  "files.click_open": "{name}: انقر للفتح ({mod}+نقرة للفتح في تبويب جديد)",
-  "files.click_open_folder": "{name}: انقر لفتح المجلد ({mod}+نقرة للفتح في تبويب جديد)",
+  "files.click_open": "{name}: انقر للفتح (النقر مع {mod} للفتح في تبويب جديد)",
+  "files.click_open_folder": "{name}: انقر لفتح المجلد (النقر مع {mod} للفتح في تبويب جديد)",
   "files.no_document_matches": "لا يوجد مستند يطابق «{query}»",
   "viewer.list_sep": "، ",
   "viewer.names_and_others": "{names} و{n} آخرون",
@@ -3029,7 +3030,7 @@ var ar = {
   "folders.n_errors": "{n, plural, zero {لا أخطاء} one {خطأ واحد} two {خطآن} few {# أخطاء} many {# خطأً} other {# خطأ}}",
   "commits.from_tag": "من",
   "commits.to_tag": "إلى",
-  "commits.click_set_end": "انقر لتحديد طرف · Shift+نقرة لتحديد «إلى» · نقرة مزدوجة للمقارنة مع الأصل",
+  "commits.click_set_end": "انقر لتحديد طرف · النقر مع Shift لتحديد «إلى» · نقرة مزدوجة للمقارنة مع الأصل",
   "commits.older": "{word, select, version {نسخ} other {إيداعات}} أقدم…",
   "problems.included_from": "مُضمَّن من",
   "problems.list_sep": "، ",
@@ -3267,7 +3268,7 @@ var ar = {
   "news.fixed_double_click_selection": "أُصلح: يصيب النقر المزدوج والتحديد النص الصحيح في العناصر العائمة في الصفحات اللاحقة.",
   "news.if_instant_can_t": "إذا تعذّر بدء ⚡ Instant، فإنه يخبرك أين توقف ولماذا بدلًا من الانتظار عند «جارٍ قراءة المشروع»، ويبقى «نسخ معلومات التصحيح» يعمل.",
   "news.zoom_colour_lines": "التكبير والأسطر الملوّنة",
-  "news.zoom_into_link_preview": "كبّر معاينة الرابط باستخدام Ctrl+التمرير أو بالقرص أو بأزرار العدسة. تحتفظ المعاينة المثبّتة بتكبيرها، ويمكنك السحب للتنقل فيها.",
+  "news.zoom_into_link_preview": "كبّر معاينة الرابط باستخدام التمرير مع Ctrl أو بالقرص أو بأزرار العدسة. تحتفظ المعاينة المثبّتة بتكبيرها، ويمكنك السحب للتنقل فيها.",
   "news.colour_lines_reading_aid": "الأسطر الملوّنة: مساعدة على القراءة تظلّل كل سطر بلونه الخاص كي لا تفقد عيناك موضعهما. لها تبويبها الخاص في الإعدادات وتتعامل مع تخطيطات العمودين.",
   "news.holding_j_or_k": "الضغط المستمر على j أو k يمرّر بسلاسة، وJ وK يكبّران بسلاسة مثل عجلة الفأرة.",
   "news.bug_fixes": "إصلاحات للأخطاء.",
@@ -3565,7 +3566,7 @@ var ar = {
   "vscode.reading_project": "جارٍ قراءة المشروع.",
   "vscode.this_machine": "هذا الجهاز",
   "vscode.starting_phitex_watch": "جارٍ بدء phitex watch",
-  "vscode.starting_engine": "PhiTeX: جارٍ البدء ({engine})",
+  "vscode.starting_engine": "بدء المحرك",
   "vscode.fetching_packages": "جارٍ جلب الحزم",
   "vscode.typesetting": "جارٍ التنضيد",
   "vscode.not_saved_2": "لم يُحفظ",
@@ -3743,10 +3744,10 @@ var ar = {
   "viewer.go_to_it": "الانتقال إليه",
   "viewer.works_cited_here": "{n} عملًا مُستشهدًا به هنا",
   "viewer.copy_all_bibtex": "نسخ كل BibTeX ‏({n})",
-  "viewer.zoom_out_pinch": "تصغير (Ctrl+التمرير، أو القرص)",
+  "viewer.zoom_out_pinch": "تصغير (التمرير مع Ctrl، أو القرص)",
   "viewer.zoom_out": "تصغير",
   "viewer.back_to_width": "العودة إلى عرض الصفحة",
-  "viewer.zoom_in_pinch": "تكبير (Ctrl+التمرير، أو القرص)",
+  "viewer.zoom_in_pinch": "تكبير (التمرير مع Ctrl، أو القرص)",
   "viewer.zoom_in": "تكبير",
   "viewer.keep_open_title": "إبقاؤها مفتوحة (نافذة مستقلة، تُحرَّك من شريطها)",
   "viewer.keep_open": "إبقاؤها مفتوحة",
@@ -3759,7 +3760,8 @@ var ar = {
   "outline.no_contents": "لا محتويات. لا يحتوي المستند على أقسام.",
   "commits.merge": "دمج:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> هو مترجم Overleaf، كما هو دائمًا. <b>⚡ Instant</b> هو المعاينة الحية من إضافة PhiTeX غير الرسمية، وليس جزءًا من Overleaf. بدّل في أي وقت، أو اضغط <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.",
-  "olfolders.overleaf_tag_name": "وسم في Overleaf (#name)"
+  "olfolders.overleaf_tag_name": "وسم في Overleaf (#name)",
+  "vscode.status_starting_engine": "PhiTeX: جارٍ البدء ({engine})"
 };
 
 // viewer/src/i18n/es.ts
@@ -5446,7 +5448,7 @@ var es = {
   "vscode.reading_project": "Leyendo el proyecto.",
   "vscode.this_machine": "este equipo",
   "vscode.starting_phitex_watch": "Iniciando phitex watch",
-  "vscode.starting_engine": "PhiTeX: Iniciando ({engine})",
+  "vscode.starting_engine": "Iniciando el motor",
   "vscode.fetching_packages": "Descargando paquetes",
   "vscode.typesetting": "Componiendo",
   "vscode.not_saved_2": "No guardado",
@@ -5640,7 +5642,8 @@ var es = {
   "outline.no_contents": "Sin índice. El documento no tiene secciones.",
   "commits.merge": "fusión:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> es el compilador de Overleaf, como siempre. <b>⚡ Instant</b> es la vista previa en vivo de la extensión no oficial PhiTeX, que no forma parte de Overleaf. Cambia cuando quieras, o pulsa <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.",
-  "olfolders.overleaf_tag_name": "una etiqueta de Overleaf (#nombre)"
+  "olfolders.overleaf_tag_name": "una etiqueta de Overleaf (#nombre)",
+  "vscode.status_starting_engine": "PhiTeX: Iniciando ({engine})"
 };
 
 // viewer/src/i18n/hi.ts
@@ -7327,7 +7330,7 @@ var hi = {
   "vscode.reading_project": "प्रोजेक्ट पढ़ा जा रहा है।",
   "vscode.this_machine": "यह मशीन",
   "vscode.starting_phitex_watch": "phitex watch शुरू हो रहा है",
-  "vscode.starting_engine": "PhiTeX: शुरू हो रहा है ({engine})",
+  "vscode.starting_engine": "इंजन शुरू हो रहा है",
   "vscode.fetching_packages": "पैकेज लाए जा रहे हैं",
   "vscode.typesetting": "टाइपसेट हो रहा है",
   "vscode.not_saved_2": "सहेजा नहीं गया",
@@ -7521,7 +7524,8 @@ var hi = {
   "outline.no_contents": "कोई विषय-सूची नहीं। दस्तावेज़ में कोई अनुभाग नहीं है।",
   "commits.merge": "मर्ज:",
   "overleaf.tour_two_previews_body": "<b>PDF</b> हमेशा की तरह Overleaf का कंपाइलर है। <b>⚡ Instant</b> अनौपचारिक PhiTeX एक्सटेंशन का लाइव प्रीव्यू है, जो Overleaf का हिस्सा नहीं है। कभी भी बदलें, या <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> दबाएँ।",
-  "olfolders.overleaf_tag_name": "एक Overleaf टैग (#name)"
+  "olfolders.overleaf_tag_name": "एक Overleaf टैग (#name)",
+  "vscode.status_starting_engine": "PhiTeX: शुरू हो रहा है ({engine})"
 };
 
 // viewer/src/i18n/zh-CN.ts
@@ -9208,7 +9212,7 @@ var zhCN = {
   "vscode.reading_project": "正在读取项目。",
   "vscode.this_machine": "这台机器",
   "vscode.starting_phitex_watch": "正在启动 phitex watch",
-  "vscode.starting_engine": "PhiTeX：正在启动（{engine}）",
+  "vscode.starting_engine": "正在启动引擎",
   "vscode.fetching_packages": "正在获取宏包",
   "vscode.typesetting": "正在排版",
   "vscode.not_saved_2": "未保存",
@@ -9402,7 +9406,8 @@ var zhCN = {
   "outline.no_contents": "没有目录。文档没有章节。",
   "commits.merge": "合并：",
   "overleaf.tour_two_previews_body": "<b>PDF</b> 和以往一样是 Overleaf 的编译器。<b>⚡ Instant</b> 是来自非官方 PhiTeX 扩展的实时预览，不属于 Overleaf。随时切换，或按 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>。",
-  "olfolders.overleaf_tag_name": "一个 Overleaf 标签（#name）"
+  "olfolders.overleaf_tag_name": "一个 Overleaf 标签（#name）",
+  "vscode.status_starting_engine": "PhiTeX：正在启动（{engine}）"
 };
 
 // viewer/src/i18n/index.ts
@@ -9438,6 +9443,9 @@ function locale(l = current) {
 }
 function dir(l = current) {
   return l === "ar" ? "rtl" : "ltr";
+}
+function ltr(s) {
+  return current === "ar" && s ? `⁦${s}⁩` : s;
 }
 function tr(key, params) {
   const msg = TABLES[current][key] ?? en[key] ?? key;
@@ -9607,7 +9615,7 @@ function filterEntries(entries, q) {
 }
 function untilWords(at, now = Date.now()) {
   const s = Math.max(0, Math.round((at - now) / 1e3));
-  return s >= 60 ? tr("folders.min", { n: Math.ceil(s / 60) }) : `${s} s`;
+  return s >= 60 ? tr("folders.min", { n: Math.ceil(s / 60) }) : ltr(`${s} s`);
 }
 function stateOf(d, now = Date.now()) {
   if (!d) return null;
@@ -10599,6 +10607,11 @@ var WATCH_DARK = `
 var DARK_PAGE = "#2c2e33";
 var DARK_PDF_FILTER = "invert(1) hue-rotate(180deg) contrast(.7) brightness(1.04)";
 var PRINT_CSS = `
+/* (right to left, i18n: code, keys, file names and TeX's own words keep their direction; a message takes its own; arrows that point the way through a list turn round) */
+pre, code, kbd, .phx-excerpt, .phx-place, .phx-code, .where, .k { unicode-bidi: isolate; }
+pre, .phx-excerpt { direction: ltr; text-align: left; }
+.phx-msg > span:last-child, .diag .text, .ctip .txt { unicode-bidi: plaintext; text-align: start; }
+.diffbar:dir(rtl) [data-a="prev"], .diffbar:dir(rtl) [data-a="next"], .pback:dir(rtl) .ar { display: inline-block; transform: scaleX(-1); }
 :host { all: initial; }
 * { box-sizing: border-box; }
 .win { ${OVERLEAF} }
