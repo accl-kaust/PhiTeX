@@ -7627,6 +7627,17 @@ impl<'c, 'a> Run<'c, 'a> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0 = Some(self.cx.node());
+        } else if self.claim_rest && self.cut.is_none() && self.close_cont.is_none() {
+            // (`\end` run to the job's end here, §1054: no text after it
+            // is read, wherever it stands. Not only the text siblings
+            // up to the first that is not text ([`Run::claim_count`]): a
+            // page an earlier piece of the run's chain shipped, placed
+            // after this piece, stood between it and the document's last
+            // line, which ran on, found the text's end with no `\end`
+            // and aborted the job, §360 (leaflet's manual: a group closed
+            // in `\enddocument`'s expansion cut the run, its page after
+            // the piece that read `\@@end`))
+            self.cx.claim_rest();
         } else {
             self.cx.claim(n);
         }
