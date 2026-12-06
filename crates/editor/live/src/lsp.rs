@@ -661,6 +661,18 @@ impl Server {
     pub fn accept(&self, root: &Path, main: &str) {
         {
             let mut st = lock(&self.st);
+            // (in the editor's spelling: `root` is the host's canonical
+            // path, and an editor whose folder is reached by a link names
+            // its files by the link; a place shown by the canonical one
+            // would open the file again in a second tab)
+            let spelt = (st.root.file)
+                .then(|| Path::new(&st.root.base).to_path_buf())
+                .filter(|c| !c.as_os_str().is_empty())
+                .and_then(|c| {
+                    let real = self.host.canonical(&c)?;
+                    Some(c.join(root.strip_prefix(&real).ok()?))
+                });
+            let root = spelt.as_deref().unwrap_or(root);
             st.root = Root {
                 base: root.to_string_lossy().trim_end_matches('/').to_owned(),
                 file: true,

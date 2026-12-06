@@ -1297,4 +1297,34 @@ mod tests {
         assert_eq!(main, Path::new("/nowhere/paper.tex"));
         assert_eq!(pending.len(), 3);
     }
+
+    /// An editor whose folder is reached by a link: a place shown on
+    /// it (a double-click on the pages) is named by the link, as the
+    /// editor names its files, never by the canonical path the watch
+    /// runs in, which the editor would open again in a second tab.
+    #[test]
+    fn places_shown_by_the_editors_link() {
+        let tmp = std::env::temp_dir().join(format!("phitex-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let real = tmp.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.tex"), "x\n").unwrap();
+        let link = tmp.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (s, sent) = server();
+        s.initialize(&json!({"id": 1, "params": {
+            "rootUri": phitex_live::lsp::uri_of(&link),
+            "capabilities": {"window": {"showDocument": {"support": true}}}}}));
+        s.accept(&real.canonicalize().unwrap(), "a.tex");
+        assert!(s.show("a.tex", 1, 1));
+        let shown = lock(&sent)
+            .iter()
+            .find(|m| m["method"] == "window/showDocument")
+            .map(|m| m["params"]["uri"].clone());
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(
+            shown,
+            Some(json!(phitex_live::lsp::uri_of(&link.join("a.tex"))))
+        );
+    }
 }
