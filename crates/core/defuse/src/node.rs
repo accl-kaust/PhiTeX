@@ -718,6 +718,37 @@ pub(crate) struct RunRecord {
 }
 
 impl RunRecord {
+    /// The values it holds, each given to `keep` (a collection's roots,
+    /// `Engine::roots`): its output, the state a resumed run goes on from
+    /// (`Ctx::park`), its definitions (an append's items with them: what
+    /// the value is made from where the list it grows moves), its
+    /// contributions, the fields it read and what it saw, and the text it
+    /// was made from.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        keep(self.output);
+        self.state.into_iter().for_each(&mut *keep);
+        for d in &self.defs {
+            keep(d.f.0);
+            keep(d.value);
+            if let Some(Rel::Append(x)) = d.rel {
+                keep(x);
+            }
+        }
+        for &(f, x) in &self.contribs {
+            keep(f.0);
+            keep(x);
+        }
+        for rd in self.reads.iter() {
+            if let Some(f) = rd.kind().field() {
+                keep(f.0);
+            }
+            rd.seen().into_iter().for_each(&mut *keep);
+        }
+        if let Some((_, args)) = &self.text {
+            args.iter().for_each(|&x| keep(x));
+        }
+    }
+
     /// Whether its run began with `text`: one made before an edit of the
     /// node (`Engine::replace`) is not the run of its text now, whatever
     /// its reads give.
