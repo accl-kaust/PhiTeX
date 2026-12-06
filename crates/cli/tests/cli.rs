@@ -7381,11 +7381,19 @@ fn compare_markup_typesets_cleanly() {
         let unshown: &[&str] = if name == "macros" { &["old"] } else { &[] };
         // (what the markup writes itself: a deleted equation's `(deleted)`
         // where its number would be; a deleted image whose file is gone,
-        // `image NAME`; and what it leaves out: a deleted item of a
+        // `image NAME`, in the line or in a deleted float or alignment
+        // (#64); a deleted switch's text, `\ifdraft draft\fi`, shown as
+        // the conditional is commented out (#64: a switch only the old
+        // preamble makes); and what it leaves out: a deleted item of a
         // numbered list takes no label, the new version's keep theirs)
         let own: &[&str] = match name.as_str() {
             "look_images" => &["deleted", "image", "old"],
             "look_lists" => &["deleted", "b"],
+            "deleted_old_only" => &["deleted", "image"],
+            "deleted_old_only_more" => &[
+                "deleted", "image", "figures", "gone", "too", "cell", "draft",
+            ],
+            "deleted_image_graphicspath" => &["deleted", "image", "gone"],
             _ => &["deleted"],
         };
         for w in old.words.keys().chain(new.words.keys()) {
