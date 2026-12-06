@@ -592,7 +592,7 @@ const panel = new Panel(
     // (the watch builds again from the files on disk, as `r` in its terminal)
     onRebuild: () => void sock.request({ op: "rebuild" }),
     onLog: (): Promise<string | null> => session.log(),
-    onBoxes: (file, start, end): Promise<{ k: number; boxes: [number, number, number, number][] }[]> => session.boxesOf(file, start, end),
+    onBoxes: (file, start, end): Promise<{ k: number; boxes: [number, number, number, number][] }[] | null> => session.placesOf(file, start, end),
     onClearCache: () => void clearCache(),
     onGoto: (file, line, col) => source(file, line, col ?? 1),
     onSyncSource: (k, x, y) => void session.toSource(k, x, y),

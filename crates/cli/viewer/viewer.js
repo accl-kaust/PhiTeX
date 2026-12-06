@@ -11872,6 +11872,8 @@ var Panel = class {
   culpritsOn = true;
   culpritDiags = [];
   culpritsDrawn = [];
+  /** Their places as drawn (by data-i): each one's boxes on the pages. */
+  culpritsFound = [];
   /** What the underlines drawn (or being looked up) are of: the problems and the pages' hashes. A build's every status repeats them. */
   culpritsOf = "";
   /** The pages' hashes as last laid out. */
@@ -11879,7 +11881,7 @@ var Panel = class {
   async underline(diags) {
     if (!this.ev.onBoxes) return;
     this.culpritDiags = diags;
-    if (!this.culpritsOn) return void (++this.culpritsSeq, this.culpritsOf = "", this.viewer.culprits([]), this.$("#ctip").hidden = true, this.problemMarks = [], this.drawScrollMarks());
+    if (!this.culpritsOn) return void (++this.culpritsSeq, this.culpritsOf = "", this.culpritsFound = [], this.viewer.culprits([]), this.$("#ctip").hidden = true, this.problemMarks = [], this.drawScrollMarks());
     const want = diags.filter((d) => !!d.problem?.file && !!d.problem.range && d.problem.severity !== "note").filter((d) => !this.hiddenKinds.has(kindOf(d))).map((d) => {
       const k = kindOf(d);
       const amount = Number(/\(([\d.]+)pt too (?:wide|high)\)/.exec(d.message)?.[1]) || void 0;
@@ -11892,8 +11894,11 @@ var Panel = class {
     let looked = () => {
     };
     this.placesLooked = new Promise((ok) => looked = ok);
-    const found = await Promise.all(want.map((w, i) => this.ev.onBoxes(w.file, w.range[0], w.range[1]).then((hits) => hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
+    const asked = await Promise.all(want.map((w, i) => this.ev.onBoxes(w.file, w.range[0], w.range[1]).then((hits) => hits && hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
     if (seq !== this.culpritsSeq) return looked();
+    const was = new Map(this.culpritsDrawn.map((w, i) => [JSON.stringify(w), this.culpritsFound[i] ?? []]));
+    const found = asked.map((f, i) => f ?? (was.get(JSON.stringify(want[i])) ?? []).map((h) => ({ ...h, i })));
+    this.culpritsFound = found;
     this.culpritsDrawn = want;
     this.viewer.culprits(found.flat());
     this.culpritPlaces = new Map(want.map((w, i) => [`${w.file}\0${w.range[0]}`, found[i][0] ? { k: found[i][0].k, box: found[i][0].boxes[0] } : null]));
@@ -16685,6 +16690,10 @@ var PreviewSession = class {
   }
   glyphGen = 0;
   glyphsOf(k) {
+    return this.glyphsMade(k).then((gs) => gs ?? []);
+  }
+  /** Page `k`'s glyphs, or null while its origins are not made (asked again later: a page streaming, a diff's before its build is in). */
+  glyphsMade(k) {
     const key = `${k}:${this.hashes[k] ?? ""}`;
     const have = this.glyphCache.get(key);
     if (have) return Promise.resolve(have);
@@ -16734,8 +16743,8 @@ var PreviewSession = class {
     const seen = this.originsSeen;
     const gen = this.originsGen;
     const r = await this.untilMade({ op: "origins", page: k }, () => gen !== this.originsGen);
-    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsOf(k) : [];
-    if (!r || !r.ok || !r.json || r.json.pending) return [];
+    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsMade(k) : [];
+    if (!r || !r.ok || !r.json || r.json.pending) return null;
     const path = (n) => {
       n = n.replace(/^\.\//, "");
       if (this.o.remote) return n;
@@ -17036,15 +17045,29 @@ var PreviewSession = class {
    * none of it is typeset.
    */
   async boxesOf(file, start, end) {
+    return await this.placesOf(file, start, end) ?? [];
+  }
+  /**
+   * As [`boxesOf`], but null while the place is not known: not on the
+   * pages whose origins are made, and a page's not made yet (a build's pages
+   * streaming, a diff's before its build is in). A problem's place, which
+   * is not "nowhere" till every page has said so.
+   */
+  async placesOf(file, start, end) {
     if (!this.opened) return [];
     file = file.replace(/^\.\//, "");
     const n = Math.max(this.hashes.length, this.pages, 1);
     const order = [this.page, ...Array.from({ length: n }, (_, i) => i).filter((i) => i !== this.page)];
     const out = [];
     let near = null;
+    let unmade = false;
     for (const k of order) {
       if (k >= this.hashes.length) continue;
-      const all = this.cached(k) ?? await this.glyphsOf(k);
+      const all = this.cached(k) ?? await this.glyphsMade(k);
+      if (!all) {
+        unmade = true;
+        continue;
+      }
       const memo = this.culprits.get(all) ?? this.culprits.set(all, /* @__PURE__ */ new Map()).get(all);
       const id = `${file}\0${start}\0${end}`;
       let m = memo.get(id);
@@ -17063,6 +17086,7 @@ var PreviewSession = class {
       if (m.boxes) out.push({ k, boxes: m.boxes });
       if (m.g && (!near || m.d < near.d)) near = { k, g: m.g, d: m.d, all };
     }
+    if (!out.length && unmade) return null;
     if (!out.length && near && near.d <= NEAR_CULPRIT) {
       const mine = near.all.filter((x) => x.file === file && !x.synth).sort((x, y) => x.start - y.start);
       let i = mine.indexOf(near.g), j = i;
@@ -18038,7 +18062,7 @@ var panel = new Panel(
     // (the watch builds again from the files on disk, as `r` in its terminal)
     onRebuild: () => void sock.request({ op: "rebuild" }),
     onLog: () => session.log(),
-    onBoxes: (file, start, end) => session.boxesOf(file, start, end),
+    onBoxes: (file, start, end) => session.placesOf(file, start, end),
     onClearCache: () => void clearCache(),
     onGoto: (file, line, col) => source(file, line, col ?? 1),
     onSyncSource: (k, x, y) => void session.toSource(k, x, y),
