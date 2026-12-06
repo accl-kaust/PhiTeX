@@ -259,3 +259,98 @@ fn a_record_that_told_the_client_is_not_taken_again() {
     assert_eq!(e.output(r), Some(v.int(1)), "{rep:?}");
     assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
 }
+
+/// `[]`: reads `x`, defines `ys` := the list `[x, x + 1, ..]` (64 long),
+/// contributes it to `seqs`, outputs it.
+struct ListReader(AtomicU64);
+
+impl Operation for ListReader {
+    fn name(&self) -> &'static str {
+        "list_reader"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let v = cx.values();
+        let x = cx.read(v.field("x"))?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        let ys = v.list((0..64).map(|i| v.int(x + i)).collect());
+        cx.define(v.field("ys"), ys);
+        cx.contribute(v.field("seqs"), v.seq_unit(ys));
+        Ok(ys)
+    }
+}
+
+/// `[]`: reads `ys` and the fold of `seqs`, `[ys, seqs as a list]`.
+struct ListTail;
+
+impl Operation for ListTail {
+    fn name(&self) -> &'static str {
+        "list_tail"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let v = cx.values();
+        let ys = cx.read(v.field("ys"))?.unwrap_or(ValueId::UNIT);
+        let s = cx.fold(v.field("seqs"), None, Some(cx.node()))?;
+        Ok(v.list(vec![ys, v.list(v.seq_to_vec(s))]))
+    }
+}
+
+/// The record a commit replaced (`Node::prior`) is a collection's root:
+/// what it alone holds is what a run that takes it again makes the
+/// node's (its output, definitions and contributions). Collected, the
+/// run put freed ids on the line: the biblatex manual at -j4 (value
+/// collections at their 1 GB mark during the build, a value moved and
+/// moved back under the threads' runs) wrote no output file, hung, or
+/// in an observe build stopped on a value "used after its collection".
+#[test]
+fn the_record_before_the_last_outlives_a_collection() {
+    for threads in [1, 4] {
+        let e = Engine::new();
+        let v = e.values();
+        e.declare_accumulator(v.field("seqs"), Arc::new(phitex_defuse::SeqMonoid));
+        let def = e.register(Arc::new(Def));
+        let op = Arc::new(ListReader(AtomicU64::new(0)));
+        let reader = e.register(op.clone());
+        let tail = e.register(Arc::new(ListTail));
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![v.int(1)]);
+        let r = e.push(u, reader, vec![]);
+        let t = e.push(u, tail, vec![]);
+        let want = |x: i64| (0..64).map(|i| v.int(x + i)).collect::<Vec<_>>();
+        e.evaluate(threads).unwrap();
+        e.replace(d, def, vec![v.int(2)]);
+        e.evaluate(threads).unwrap();
+        let runs = op.0.load(Ordering::SeqCst);
+        // (the list of x = 1 held by the record before the last alone)
+        let _ = e.collect();
+        e.replace(d, def, vec![v.int(1)]);
+        let rep = e.evaluate(threads).unwrap();
+        assert_eq!(
+            op.0.load(Ordering::SeqCst),
+            runs,
+            "threads {threads}: the record before stands: {rep:?}"
+        );
+        let out = e.output(r).expect("an output");
+        assert_eq!(
+            v.with_list(out, <[ValueId]>::to_vec),
+            Some(want(1)),
+            "threads {threads}: its output is a live value: {rep:?}"
+        );
+        let tail_out = e.output(t).expect("tail ran");
+        let parts = v.with_list(tail_out, <[ValueId]>::to_vec).expect("a list");
+        assert_eq!(
+            v.with_list(parts[0], <[ValueId]>::to_vec),
+            Some(want(1)),
+            "threads {threads}: ys"
+        );
+        let seqs = v.with_list(parts[1], <[ValueId]>::to_vec).expect("the fold's items");
+        assert_eq!(seqs.len(), 1, "threads {threads}");
+        assert_eq!(
+            v.with_list(seqs[0], <[ValueId]>::to_vec),
+            Some(want(1)),
+            "threads {threads}: seqs"
+        );
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}
