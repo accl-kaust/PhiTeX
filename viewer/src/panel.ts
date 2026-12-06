@@ -217,8 +217,8 @@ export interface PanelEvents {
   onCompare?(): void;
   /** Clear the packages and formats kept (the host's cache): absent, not offered. */
   onClearCache?(): void;
-  /** The boxes of [start, end) (bytes) of `file` on the pages (the session's boxesOf): a problem's culprit, underlined. */
-  onBoxes?(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[]>;
+  /** The boxes of [start, end) (bytes) of `file` on the pages (the session's placesOf): a problem's culprit, underlined; null while its place is not known (a page's origins not made yet). */
+  onBoxes?(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[] | null>;
   /** The last build's log (the job's .log), or null: absent, no "View log". */
   onLog?(): Promise<string | null>;
   /** To `line` of `file` in the editor, at column `col` (1-based; absent: the line's start). */
@@ -1462,6 +1462,8 @@ export class Panel {
   private culpritsOn = true;
   private culpritDiags: Diagnostic[] = [];
   private culpritsDrawn: { file: string; range: [number, number]; severity: "error" | "warning"; message: string; line: number | null; excerpt: Problem["excerpt"] }[] = [];
+  /** Their places as drawn (by data-i): each one's boxes on the pages. */
+  private culpritsFound: { k: number; boxes: [number, number, number, number][]; severity: "error" | "warning"; i: number; rule?: "overfull" | "underfull"; amount?: number }[][] = [];
   /** What the underlines drawn (or being looked up) are of: the problems and the pages' hashes. A build's every status repeats them. */
   private culpritsOf = "";
   /** The pages' hashes as last laid out. */
@@ -1470,7 +1472,7 @@ export class Panel {
     if (!this.ev.onBoxes) return;
     this.culpritDiags = diags;
     // (off: nothing of them on the pages, neither the lines nor their marks beside the scrollbar)
-    if (!this.culpritsOn) return void (++this.culpritsSeq, (this.culpritsOf = ""), this.viewer.culprits([]), (this.$("#ctip").hidden = true), (this.problemMarks = []), this.drawScrollMarks());
+    if (!this.culpritsOn) return void (++this.culpritsSeq, (this.culpritsOf = ""), (this.culpritsFound = []), this.viewer.culprits([]), (this.$("#ctip").hidden = true), (this.problemMarks = []), this.drawScrollMarks());
     const want = diags
       .filter((d): d is Diagnostic & { problem: { severity: string; file: string; range: [number, number] } } => !!d.problem?.file && !!d.problem.range && d.problem.severity !== "note")
       .filter((d) => !this.hiddenKinds.has(kindOf(d)))
@@ -1488,9 +1490,17 @@ export class Panel {
     const seq = ++this.culpritsSeq;
     let looked = () => {};
     this.placesLooked = new Promise((ok) => (looked = ok));
-    const found = await Promise.all(want.map((w, i) => this.ev.onBoxes!(w.file, w.range[0], w.range[1]).then((hits) => hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
+    const asked = await Promise.all(want.map((w, i) => this.ev.onBoxes!(w.file, w.range[0], w.range[1]).then((hits) => hits && hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
     // (a newer status came while these were looked up: its own call draws them)
     if (seq !== this.culpritsSeq) return looked();
+    // (a place not known yet (null: a page's origins not made, a build's pages
+    // streaming or a diff's before its build is in) is not "nowhere": the
+    // same problem keeps the place it was drawn at till the origins come and
+    // origins() looks again. Taken for none, its marks went while a diff was
+    // typeset, and Stop comparing meanwhile left the problems none)
+    const was = new Map(this.culpritsDrawn.map((w, i) => [JSON.stringify(w), this.culpritsFound[i] ?? []]));
+    const found = asked.map((f, i) => f ?? (was.get(JSON.stringify(want[i])) ?? []).map((h) => ({ ...h, i })));
+    this.culpritsFound = found;
     this.culpritsDrawn = want;
     this.viewer.culprits(found.flat());
     // (each problem's place on the pages, for its card's link and the scrollbar)

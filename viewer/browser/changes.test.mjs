@@ -722,6 +722,11 @@ test("the pages' scrollbar is drawn, the browser's hidden: the marks in its trac
   await skip();
   await t.click("#chg-start");
   await t.until(`$$(".phx-commits .row[data-i]").length >= 1`, "the commits");
+  // (the problems' marks never leave the track from the diff's marks on, through Stop comparing: the
+  // diff's pages are typeset before their origins are made, and the error's place there is not known
+  // yet, not gone. Taken for gone, its mark left for the 0.3 s till they were, and a stop meanwhile
+  // left none until the current pages' places came back: "the problems' marks stay" red, 1 run in N)
+  await t.q(`(window.__marksGone = null, window.__marksOn = false, window.__marksWatch = setInterval(() => { if ($$("#smarks i.change").length >= 3) window.__marksOn = true; if (window.__marksOn && !$$("#smarks i.error").length) window.__marksGone ??= $$("#smarks i").map((i) => i.className).join(" ") || "none"; }, 1), 1)`);
   await t.click(`.phx-commits .row[data-i="0"]`);
   await t.until(`/^\\d+ changes?$/.test($(".chg-pop .foot .count")?.textContent ?? "") && $$("#smarks i.change").length >= 3`, "the diff and its marks", 120000);
   await t.click("#chg-done").catch(() => {});
@@ -765,6 +770,7 @@ test("the pages' scrollbar is drawn, the browser's hidden: the marks in its trac
   await t.click(".chg-chip-x");
   await t.until(`$(".chg-chip").hidden && !$$("#smarks i.change").length && !$("#chg-n").textContent && !$("#b-changes").classList.contains("chg-comparing")`, "the chip's ✕: comparing stopped, the chip gone", 10000);
   assert.ok((await t.q(`$$("#smarks i.error").length`)) >= 1, "the problems' marks stay");
+  assert.equal(await t.q(`(clearInterval(window.__marksWatch), window.__marksGone)`), null, "the error's mark in the track all the while the diff was shown, and after");
   // (zoomed in past the stage's width: the horizontal bar, ours too, the two apart at the corner)
   await t.click("#b-zoom");
   await t.click(`#m-zoom [data-zoom="3"]`);
