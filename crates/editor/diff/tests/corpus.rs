@@ -508,6 +508,8 @@ fn old_only_registers_are_commented_out() {
         }
     }
     assert!(d.tex.contains("%DIFDELCMD < \\hspace{\\gap}"));
+    // (the space after `\fi{}` the old version's still: not `draftswitch`)
+    assert!(d.tex.contains("\\DIFdel{draft} %DIFDELCMD < \\fi{}\n"));
 }
 
 /// Deleted display math has no blank line (a `\par`, "Missing $
