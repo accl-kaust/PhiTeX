@@ -1094,8 +1094,12 @@ const said = (s: Said, live: boolean) => {
     // (before the first page: the card's steps follow the build's phases,
     // `xelatex d.tex: build 1 (cold) · typesetting · 4.7 s · …`, said for
     // the writer: what is made and for how long, not the engine's cores)
+    // (a line with no phase yet, `d.tex: build 1 (cold) · 0.9 s · …`, the build's packages
+    // fetched first, says no step: it had said "Typesetting", and the step goes forward
+    // only, so the fetches' and the format's steps after it never showed)
     const parts = busy.split(" · ");
-    if (parts.length >= 3) {
+    const timed = (p?: string) => /^\d+(\.\d+)? s$/.test(p ?? "");
+    if (parts.length >= 3 && !timed(parts[1])) {
       const [phase, time] = [parts[1], parts[2]];
       if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) · ${time}`);
       else if (phase === "format") panel.loadStep(1, `Loading the format · ${time}`);

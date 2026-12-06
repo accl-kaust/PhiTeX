@@ -16010,8 +16010,17 @@ var PreviewSession = class {
   /** Shelf packs the core fetched in the build under way (shown as loading until it ends). */
   inBuild = [];
   tellPackages() {
-    this.sink.packages?.({ ...this.pkg, loading: [...this.pkg.loading], unavailable: [...this.pkg.unavailable], done: [...this.pkg.done ?? []], failed: [...this.pkg.failed ?? []] });
+    const shown = (n) => this.packFiles.get(n) ?? n;
+    this.sink.packages?.({ ...this.pkg, loading: this.pkg.loading.map(shown), unavailable: [...this.pkg.unavailable], done: (this.pkg.done ?? []).map(shown), failed: [...this.pkg.failed ?? []] });
   }
+  /**
+   * A pack's first file asked for, by the pack's id: the packages are kept by
+   * their packs' ids, the one key of both the core's records and the host's
+   * pack events (a wasm core's packs are told by both: kept by the file in one
+   * and the id in the other, each pack had counted twice), and shown by the
+   * file ("amsmath.sty", as $/progress's "Fetching amsmath.sty (12 of 40)" says it).
+   */
+  packFiles = /* @__PURE__ */ new Map();
   /**
    * The core fetches a pack mid-build (the job goes on with it), as its
    * progress says (`phase: "fetching"`): the view says which. (A pack it
@@ -16019,7 +16028,8 @@ var PreviewSession = class {
    */
   onFetching(e) {
     this.tr("package: core fetches", e);
-    this.pkg.source = this.source.label;
+    this.pkg.source ||= this.source.label;
+    if (!this.packFiles.has(e.pack)) this.packFiles.set(e.pack, e.name);
     const done = e.done ?? 0, total = e.total ?? 0;
     const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
     this.fetchSeen = { done, total };
@@ -16032,6 +16042,12 @@ var PreviewSession = class {
       this.pkg.loading = [...this.pkg.loading, e.pack];
     }
     this.tellPackages();
+  }
+  /** A record of the build's progress that is a pack's (`phase: "fetching"`), taken: true. */
+  fetchRecord(e) {
+    if (e.phase !== "fetching" || !e.pack) return false;
+    this.onFetching({ pack: e.pack, name: e.name ?? e.pack, done: e.done, total: e.total });
+    return true;
   }
   /** The last fetch record's packs done and asked in its build (a new build counts from none). */
   fetchSeen = { done: 0, total: 0 };
@@ -16075,6 +16091,7 @@ var PreviewSession = class {
       if (e.event === "select") return void this.selectBytes(e.file, e.from, e.to);
       if (e.event === "origins") this.originsGen++;
       if (this.o.remote && e.event === "origins") return void (this.originsSeen++, this.glyphsAsked.clear(), this.glyphCache.clear(), this.culprits.clear(), this.sink.origins?.());
+      if (e.event === "progress" && this.fetchRecord(e)) return;
       if (this.o.remote && "event" in e && WATCH2.has(e.event)) return this.onWatch(e);
       if (e.event === "building" || e.event === "preparing") return this.sink.preparing?.(e.on);
       if (e.event === "switched") {
@@ -17195,6 +17212,8 @@ var PreviewSession = class {
   async watchJoined() {
     const s = await this.core.request({ op: "status" });
     if (s.ok && typeof s.json?.building === "boolean") this.watchBusy(s.json.building);
+    const now = s.ok && s.json?.building ? s.json.progress : void 0;
+    if (now?.event === "progress" && !this.fetchRecord(now)) this.onWatch(now);
     await this.layout();
     this.status();
     void this.watchOutline();
@@ -17237,7 +17256,6 @@ var PreviewSession = class {
         this.chain = this.chain.then(() => this.layout());
         return;
       case "progress":
-        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack, done: e.done, total: e.total });
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
           this.pkg.done = [...this.pkg.done ?? [], ...this.pkg.loading];
           this.pkg.loading = [];
@@ -18438,7 +18456,8 @@ var said = (s, live) => {
   if (s.kind === "busy") {
     busy = s.text ?? "";
     const parts = busy.split(" \xB7 ");
-    if (parts.length >= 3) {
+    const timed = (p) => /^\d+(\.\d+)? s$/.test(p ?? "");
+    if (parts.length >= 3 && !timed(parts[1])) {
       const [phase, time] = [parts[1], parts[2]];
       if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) \xB7 ${time}`);
       else if (phase === "format") panel.loadStep(1, `Loading the format \xB7 ${time}`);

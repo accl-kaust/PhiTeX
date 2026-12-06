@@ -350,6 +350,11 @@ pub struct Viewer {
     asks: Mutex<Vec<Ask>>,
     wake: Mutex<Option<Box<dyn Fn() + Send>>>,
     building: AtomicBool,
+    /// The build under way's last progress record, as sent (none between
+    /// builds): a tab that joins mid-build is given it with `status`, the
+    /// step it missed (a pack being fetched), not the first one until the
+    /// next record.
+    progress: Mutex<Option<Value>>,
     /// The host's messages so far (the last [`CONSOLE`]), and its status
     /// line: what a viewer that joins shows first.
     console: Mutex<(std::collections::VecDeque<Value>, Value)>,
@@ -528,6 +533,7 @@ impl Default for Viewer {
             asks: Mutex::new(Vec::new()),
             wake: Mutex::new(None),
             building: AtomicBool::new(false),
+            progress: Mutex::new(None),
             console: Mutex::new((std::collections::VecDeque::new(), Value::Null)),
             diff: Mutex::new(Diff::default()),
             transcript: Mutex::new((Arc::from(""), u64::MAX)),
@@ -1391,12 +1397,15 @@ impl Viewer {
     /// A progress record of the build under way (the session's
     /// [`crate::progress::Meter`]): `{"event":"progress", ...}`.
     pub fn progress(&self, p: &crate::progress::Progress) {
-        self.emit(&p.event().to_string());
+        let e = p.event();
+        self.emit(&e.to_string());
+        *lock(&self.progress) = Some(e);
     }
 
-    /// A build began (`true`) or ended.
+    /// A build began (`true`) or ended: its progress records forgotten.
     pub fn building(&self, on: bool) {
         self.building.store(on, Ordering::Relaxed);
+        *lock(&self.progress) = None;
         self.emit(&json!({"event": "building", "on": on}).to_string());
     }
 
@@ -1671,6 +1680,11 @@ impl Viewer {
                     // (a build running now: a tab that joins mid-build
                     // missed its `building` event)
                     "building": s.building.load(Ordering::Relaxed),
+                    // (and the step it is at, its last progress record: a
+                    // tab that joined while the build fetched said its first
+                    // step until the next record, the editor's status bar
+                    // "Fetching …" all the while)
+                    "progress": lock(&s.progress).clone(),
                 }))
             }
             "pages" => {
@@ -2141,6 +2155,39 @@ mod tests {
         let j = built(&v);
         assert_eq!(j["json"]["stats"]["event"], "stats");
         assert_eq!(j["json"]["stats"]["build"], 3);
+    }
+
+    /// A tab that joins while a build fetches a pack (a first build's
+    /// format, seconds on a slow line) is told that step with `status`: it
+    /// had said its first step ("Starting phitex watch") until the next
+    /// record, the editor's status bar "Fetching …" meanwhile. Between
+    /// builds there is none.
+    #[test]
+    fn a_tab_that_joins_mid_build_is_given_the_builds_last_progress() {
+        use crate::progress::{Phase, Progress};
+        let v = Viewer::default();
+        let status = |v: &Viewer| -> Value {
+            serde_json::from_str::<Value>(&v.answer(&json!({"id": 1, "op": "status"}))).unwrap()
+                ["json"]
+                .clone()
+        };
+        assert_eq!(status(&v)["progress"], Value::Null);
+        v.building(true);
+        let fetch = Progress {
+            phase: Phase::Fetching,
+            pass: 1,
+            pages: 0,
+            name: Some("pdflatex.fmt".into()),
+            pack: Some("pdflatex-1".into()),
+            done: Some(0),
+            total: Some(1),
+        };
+        v.progress(&fetch);
+        let s = status(&v);
+        assert_eq!(s["building"], true);
+        assert_eq!(s["progress"], fetch.event());
+        v.building(false);
+        assert_eq!(status(&v)["progress"], Value::Null);
     }
 
     #[test]

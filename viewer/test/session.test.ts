@@ -165,6 +165,63 @@ test("the host's pack events are the packages fetched", () => {
   assert.deepEqual(last.failed?.map((f) => f.name), ["amsmath-1"]);
 });
 
+// The engine's own records of a pack (`progress`, `phase: "fetching"`: what the editor's
+// status bar says, "Fetching amsmath.sty (3 of 4)") are the packages' state in every session,
+// a watch's (remote) or a core's: a core's had read them as typesetting's progress, and its
+// host had dropped them, so the sheet said "Starting the engine" under the status bar's
+// "Fetching". A pack told by both the record and the host's download (a wasm core's) counts
+// once, shown by its file.
+for (const remote of [false, true]) {
+  test(`a pack's records are the packages fetched, once with the host's download (${remote ? "a watch" : "a core"})`, () => {
+    const host: EditorHost = { loadProject: async () => ({}), onOpen: () => undefined, onChanges: () => undefined };
+    let emit!: (e: unknown) => void;
+    const core = { request: async () => ({ ok: false }), onEvent: (cb: (e: unknown) => void) => (emit = cb) };
+    const told: { loading: string[]; done?: string[]; bytes?: number }[] = [];
+    const streamed: string[] = [];
+    const sink = new Proxy(
+      { packages: (p: (typeof told)[number]) => told.push(p), streaming: (s: { phase: string } | null) => s && streamed.push(s.phase) },
+      { get: (t, p) => (t as Record<string | symbol, unknown>)[p] ?? (() => undefined) },
+    );
+    new PreviewSession(host, core as never, sink as never, { schedule: () => undefined, ...(remote ? { remote: { source: () => undefined } } : {}) });
+    const rec = (name: string, pack: string, done: number, total: number) => emit({ event: "progress", phase: "fetching", pass: 1, pages: 0, name, pack, done, total });
+    // (kept on this machine: the records alone)
+    rec("latex.ltx", "latex-1", 0, 1);
+    assert.deepEqual(told.at(-1)!.loading, ["latex.ltx"]);
+    rec("latex.ltx", "latex-1", 1, 1);
+    assert.deepEqual(told.at(-1)!.loading, []);
+    assert.deepEqual(told.at(-1)!.done, ["latex.ltx"]);
+    // (downloaded: the record and the host's pack events, the same pack)
+    rec("amsmath.sty", "amsmath-1", 1, 2);
+    emit({ event: "pack", id: "amsmath-1", state: "fetching" });
+    assert.deepEqual(told.at(-1)!.loading, ["amsmath.sty"]);
+    emit({ event: "pack", id: "amsmath-1", state: "done", bytes: 5000 });
+    rec("amsmath.sty", "amsmath-1", 2, 2);
+    const last = told.at(-1)!;
+    assert.deepEqual(last.loading, []);
+    assert.deepEqual(last.done, ["latex.ltx", "amsmath.sty"]);
+    assert.equal(last.bytes, 5000);
+    // (never a page's progress)
+    assert.deepEqual(streamed, []);
+  });
+}
+
+// A tab that joins `phitex watch` while its build fetches (a first build's format pack,
+// seconds on a slow line) is told the build's last record with `status`: it had said
+// "Starting phitex watch" until the next record, the status bar "Fetching …" meanwhile.
+test("a tab that joins mid-fetch is given the build's step", async () => {
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: () => undefined, onChanges: () => undefined };
+  const fetching = { event: "progress", phase: "fetching", pass: 1, pages: 0, name: "pdflatex.fmt", pack: "pdflatex-1", done: 0, total: 1 };
+  const core = {
+    request: async (r: { op: string }) => (r.op === "status" ? { ok: true, json: { pages: 0, building: true, progress: fetching } } : r.op === "pages" ? { ok: true, json: { pages: [], inexact: [] } } : { ok: false }),
+    onEvent: () => undefined,
+  };
+  const told: { loading: string[] }[] = [];
+  const sink = new Proxy({ packages: (p: (typeof told)[number]) => told.push(p) }, { get: (t, p) => (t as Record<string | symbol, unknown>)[p] ?? (() => undefined) });
+  const s = new PreviewSession(host, core as never, sink as never, { schedule: () => undefined, remote: { source: () => undefined } });
+  await s.start();
+  assert.deepEqual(told.at(-1)?.loading, ["pdflatex.fmt"]);
+});
+
 // A core that queues an edit (phitex-live's view: the build comes later,
 // with `settled`): the keystroke is timed then, with that build's own time
 // and parts, never the last build's (a reopen's 7.8 s said as a letter's).
