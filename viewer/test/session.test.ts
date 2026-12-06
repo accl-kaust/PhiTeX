@@ -142,6 +142,35 @@ test("a range's boxes on the pages", async () => {
   assert.deepEqual(near[0].boxes, (await s.boxesOf("main.tex", 12, 14))[0].boxes);
 });
 
+// A problem's place while a page's origins are not made yet (a build's
+// pages streaming, a diff's before its build is in): not known (null), not
+// "nowhere"; found on a page that is made, it is known. Taken for none, the
+// problems' marks went from the scrollbar while a diff was typeset, and
+// Stop comparing then left none (the browser suite's scrollbar test).
+test("a range's place is not known while a page's origins are not made", async () => {
+  let open!: (f: string, t: string) => void;
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: (cb) => (open = cb), onChanges: () => undefined };
+  let made = false;
+  const none = { files: ["main.tex"], files_from: 0, n: 0, file: "", start: "", end: "", synth: "", x: "", y: "" };
+  const core = { request: async (r: { op: string }) => (r.op === "origins" && made ? { ok: true, json: none } : { ok: false, error: "page 1's origins are not made yet" }) };
+  const sink = new Proxy({}, { get: () => () => undefined });
+  const s = new PreviewSession(host, core as never, sink as never, { schedule: () => undefined });
+  open("main.tex", "hello world, and more words after it\n");
+  const w = s as unknown as { opened: boolean; hashes: string[]; glyphCache: Map<string, unknown[]> };
+  w.opened = true;
+  w.hashes = ["a", "b"];
+  const g = (i: number) => ({ x: 72 + 6 * i, y: 100, file: "main.tex", start: i, end: i + 1, synth: false });
+  w.glyphCache.set("0:a", [0, 1, 2, 3, 4].map(g));
+  // (on page 0, made: found, page 1 not made or not)
+  assert.equal((await s.placesOf("main.tex", 1, 3))?.[0].k, 0);
+  // (far from any glyph of page 0, page 1 still to come: not known; boxesOf, none found)
+  assert.equal(await s.placesOf("main.tex", 300, 304), null);
+  assert.deepEqual(await s.boxesOf("main.tex", 300, 304), []);
+  // (page 1 made, with none of it nor near it: nowhere)
+  made = true;
+  assert.deepEqual(await s.placesOf("main.tex", 300, 304), []);
+});
+
 // A core that fetches its own packs (Shelf, through the host): the host's
 // pack events are the panel's package state, loading then done with their
 // bytes, or failed (it said "0 package files" all through the downloads).

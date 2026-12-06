@@ -1181,6 +1181,11 @@ export class PreviewSession {
   private glyphGen = 0;
 
   private glyphsOf(k: number): Promise<Glyph[]> {
+    return this.glyphsMade(k).then((gs) => gs ?? []);
+  }
+
+  /** Page `k`'s glyphs, or null while its origins are not made (asked again later: a page streaming, a diff's before its build is in). */
+  private glyphsMade(k: number): Promise<Glyph[] | null> {
     // (by the page's hash: an unchanged page keeps its glyphs, mapped through edits)
     const key = `${k}:${this.hashes[k] ?? ""}`;
     const have = this.glyphCache.get(key);
@@ -1189,12 +1194,12 @@ export class PreviewSession {
     // collaborators all ask for a page an edit changed, at once)
     let p = this.glyphsAsked.get(key);
     if (!p) {
-      const mine: Promise<Glyph[]> = this.glyphsFetch(k, key).finally(() => this.glyphsAsked.get(key) === mine && this.glyphsAsked.delete(key));
+      const mine: Promise<Glyph[] | null> = this.glyphsFetch(k, key).finally(() => this.glyphsAsked.get(key) === mine && this.glyphsAsked.delete(key));
       this.glyphsAsked.set(key, (p = mine));
     }
     return p;
   }
-  private glyphsAsked = new Map<string, Promise<Glyph[]>>();
+  private glyphsAsked = new Map<string, Promise<Glyph[] | null>>();
   /** The watch's `origins` events seen: a page's answer asked before the latest is of the origins before it. */
   private originsSeen = 0;
 
@@ -1233,7 +1238,7 @@ export class PreviewSession {
     return r;
   }
 
-  private async glyphsFetch(k: number, key: string): Promise<Glyph[]> {
+  private async glyphsFetch(k: number, key: string): Promise<Glyph[] | null> {
     const seen = this.originsSeen;
     const gen = this.originsGen;
     // (a page's origins are made when asked, that page alone: asked again
@@ -1242,8 +1247,9 @@ export class PreviewSession {
     // (the origins came while this was asked, the answer made before
     // them: the page asked again, as the event's lookups do, if it is
     // still there)
-    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsOf(k) : [];
-    if (!r || !r.ok || !r.json || r.json.pending) return [];
+    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsMade(k) : [];
+    // (not made: not "no glyphs")
+    if (!r || !r.ok || !r.json || r.json.pending) return null;
     // (the job's names: "main" for main.tex, "ch/intro.tex", "article.cls")
     const path = (n: string) => {
       n = n.replace(/^\.\//, "");
@@ -1578,6 +1584,16 @@ export class PreviewSession {
    * none of it is typeset.
    */
   async boxesOf(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[]> {
+    return (await this.placesOf(file, start, end)) ?? [];
+  }
+
+  /**
+   * As [`boxesOf`], but null while the place is not known: not on the
+   * pages whose origins are made, and a page's not made yet (a build's pages
+   * streaming, a diff's before its build is in). A problem's place, which
+   * is not "nowhere" till every page has said so.
+   */
+  async placesOf(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[] | null> {
     if (!this.opened) return [];
     // (a problem names its file as TeX opened it: "./main.tex" is main.tex)
     file = file.replace(/^\.\//, "");
@@ -1587,9 +1603,14 @@ export class PreviewSession {
     // (the nearest typeset glyph to it, for a culprit that is not typeset:
     // an undefined command's name, a missing brace)
     let near: { k: number; g: Glyph; d: number; all: Glyph[] } | null = null;
+    let unmade = false;
     for (const k of order) {
       if (k >= this.hashes.length) continue;
-      const all = this.cached(k) ?? (await this.glyphsOf(k));
+      const all = this.cached(k) ?? (await this.glyphsMade(k));
+      if (!all) {
+        unmade = true;
+        continue;
+      }
       // (a page looked up for this range before, unchanged since: as it was)
       const memo = this.culprits.get(all) ?? this.culprits.set(all, new Map()).get(all)!;
       const id = `${file}\0${start}\0${end}`;
@@ -1610,6 +1631,8 @@ export class PreviewSession {
       if (m.boxes) out.push({ k, boxes: m.boxes });
       if (m.g && (!near || m.d < near.d)) near = { k, g: m.g, d: m.d, all };
     }
+    // (not on the pages made, nor its nearest glyph sure: it may be on one to come)
+    if (!out.length && unmade) return null;
     if (!out.length && near && near.d <= NEAR_CULPRIT) {
       // (its word: the glyphs next to it with no gap between their bytes)
       const mine = near.all.filter((x) => x.file === file && !x.synth).sort((x, y) => x.start - y.start);
