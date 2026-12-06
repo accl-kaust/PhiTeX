@@ -24,37 +24,24 @@ export type Key = keyof typeof en;
 export type Messages = Record<Key, string>;
 export type Params = Record<string, string | number>;
 
-/** The interface's languages, English first (the source and the fallback). */
-export const LANGS = ["en", "ar", "zh-CN", "hi", "es"] as const;
-export type Lang = (typeof LANGS)[number];
-/** Each language's own name (the Language setting's choices). */
-export const LANG_NAMES: Record<Lang, string> = { en: "English", ar: "العربية", "zh-CN": "中文", hi: "हिन्दी", es: "Español" };
-/** The setting's value for "Automatic": the host's language. */
-export const AUTO = "auto";
-/** Where a person's choice is kept in a page's storage (the watch; the extensions keep theirs in their settings). */
-export const LANG_KEY = "phitex.lang";
+export { AUTO, LANGS, LANG_NAMES, autoLang, chooseLang, pick, type Lang } from "./langs.ts";
+import { AUTO, LANGS, autoLang, pick, type Lang } from "./langs.ts";
 
 const TABLES: Record<Lang, Messages> = { en, ar, "zh-CN": zhCN, hi, es };
-/** Each language's locale for Intl: Arabic with Latin digits (as page numbers and the PDF write them). */
-const LOCALES: Record<Lang, string> = { en: "en", ar: "ar-u-nu-latn", "zh-CN": "zh-CN", hi: "hi", es: "es" };
+/**
+ * Arabic's digits: "latn" (0123, as page numbers and the PDF write them) or
+ * "arab" (٠١٢٣). The one switch for all of Arabic's numbers (Intl's numbers,
+ * plurals' `#`, dates).
+ */
+export const ARABIC_DIGITS: "latn" | "arab" = "latn";
+/** Each language's locale for Intl. */
+const LOCALES: Record<Lang, string> = { en: "en", ar: `ar-u-nu-${ARABIC_DIGITS}`, "zh-CN": "zh-CN", hi: "hi", es: "es" };
 
-let current: Lang = pick([(globalThis as { __PHITEX_LANG__?: string }).__PHITEX_LANG__ ?? "en"]);
-
-/** The first of `tags` (BCP 47: "es-MX", "zh-Hans-CN", "ar") that is one of LANGS; else English. Chinese is Simplified's unless it says Traditional (zh-TW, zh-HK, zh-Hant: English). */
-export function pick(tags: readonly (string | null | undefined)[]): Lang {
-  for (const raw of tags) {
-    if (!raw) continue;
-    const tag = raw.trim().replace(/_/g, "-").toLowerCase();
-    const base = tag.split("-")[0];
-    if (base === "zh") {
-      if (/-(hant|tw|hk|mo)\b/.test(tag)) continue;
-      return "zh-CN";
-    }
-    const hit = LANGS.find((l) => l.toLowerCase() === base);
-    if (hit) return hit;
-  }
-  return "en";
-}
+// (a host sets __PHITEX_LANG__ before this loads: a language, or "auto" with
+// __PHITEX_LANG_HOST__ its own interface language, Overleaf's, the browser's
+// languages after it: autoLang. Unset (tests, a host that calls setLang): English)
+const boot = globalThis as { __PHITEX_LANG__?: string; __PHITEX_LANG_HOST__?: string; navigator?: { languages?: readonly string[] } };
+let current: Lang = boot.__PHITEX_LANG__ !== AUTO ? pick([boot.__PHITEX_LANG__]) : autoLang(boot.__PHITEX_LANG_HOST__, boot.navigator?.languages ?? []);
 
 /** Choose the language: `pref` (a Language setting: one of LANGS, or "auto"/empty) over `auto` (the host's languages, best first). */
 export function setLang(pref: string | null | undefined, auto: readonly (string | null | undefined)[] = []): Lang {

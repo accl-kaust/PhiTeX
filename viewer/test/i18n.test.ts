@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { LANGS, format, pick, setLang, table, tr, trIn, type Key } from "../src/i18n/index.ts";
+import { ARABIC_DIGITS, LANGS, autoLang, chooseLang, format, locale, pick, setLang, table, tr, trIn, type Key } from "../src/i18n/index.ts";
 import { lint } from "../tools/i18n-lint.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -132,6 +132,27 @@ test("a language is chosen from a setting or a host's languages, else English", 
   assert.equal(setLang("ar", ["es"]), "ar");
   assert.equal(setLang("en", ["es"]), "en");
   assert.equal(tr("panel.rebuild"), "Rebuild");
+});
+
+test("Automatic on Overleaf: its language when it is one of ours but English, else the browser's", () => {
+  // (Overleaf has no Arabic or Hindi interface: its English says nothing of the person's)
+  assert.equal(autoLang("en", ["ar-SA", "en"]), "ar");
+  assert.equal(autoLang("en-GB", ["hi-IN"]), "hi");
+  assert.equal(autoLang("es", ["ar"]), "es");
+  assert.equal(autoLang("zh-CN", ["hi"]), "zh-CN");
+  assert.equal(autoLang("fr", ["hi", "fr"]), "hi");
+  assert.equal(autoLang("en", ["fr", "de"]), "en");
+  assert.equal(autoLang(null, ["es-AR"]), "es");
+  assert.equal(chooseLang("auto", "en", ["ar"]), "ar");
+  assert.equal(chooseLang(undefined, "en", ["ar"]), "ar");
+  assert.equal(chooseLang("en", "es", ["ar"]), "en");
+  assert.equal(chooseLang("hi", "en", []), "hi");
+});
+
+test("Arabic's digits are one switch, Latin by default", () => {
+  assert.equal(ARABIC_DIGITS, "latn");
+  assert.equal(locale("ar"), `ar-u-nu-${ARABIC_DIGITS}`);
+  assert.equal(new Intl.NumberFormat(locale("ar")).format(1234), "1,234");
 });
 
 /** The viewer's sources: what uses the viewer's keys. */

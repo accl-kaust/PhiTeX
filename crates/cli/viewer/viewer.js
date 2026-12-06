@@ -927,6 +927,7 @@ var en = {
   "watch.couldn_t_clear_cache": "Couldn't clear the cache: {error}",
   "watch.clear_cache_confirm": "Clear PhiTeX's cache ({size} in {dir})? Packages and formats will be downloaded again when a build needs them.",
   "watch.not_saved_error": "Not saved: {error}",
+  "watch.language_help": "The language of PhiTeX's buttons, menus and messages, kept in your phitex.toml (language). Automatic follows your browser's languages. The terminal stays in English. Takes effect after a reload.",
   "watch.change_n_words": "Change {n}: {words}",
   "watch.diff_build_stopped": "The diff document's build stopped: {why}",
   "watch.couldn_t_read_settings": "Couldn't read your settings: {error}",
@@ -1365,73 +1366,6 @@ var en = {
   "overleaf.n_files_others": "{n, plural, one {# file} other {# files}}, {others}",
   "overleaf.and_others_in_s": "and {others} in {s} s",
   "overleaf.in_s": "in {s} s",
-  "news.changes": "± Changes",
-  "news.compare_blame_are_now": "Compare and Blame are now one button, ± Changes. Close its popover and the diff or Blame's colours stay on the pages until you stop them. Pick any two versions, step through the changes with ] and [, and choose how they look.",
-  "news.blame_shows_who_typed": "Blame shows who typed every character, read straight from the project's history.",
-  "news.projects_open_faster_phitex": "Projects open faster: PhiTeX reads your files one by one and keeps them in your browser, so reopening a project fetches only what changed.",
-  "news.double_click_works_while": "Double-click works while the first build is still running.",
-  "news.page_colours_settings_sepia": "Page colours in Settings: Sepia, Dark, High contrast or your own.",
-  "news.download_pdf_names_file": "Download PDF names the file after your document's title, or the project's name.",
-  "news.fixed_switching_files_no": "Fixed: switching files no longer rebuilds the document, and Compare builds pages where removed text used colours, counters or equations.",
-  "news.compare_rethought": "Compare, rethought",
-  "news.compare_follows_your_document": "Compare follows your document's structure. Figures, tables, pictures and equations are compared as whole pieces or row by row, a replaced image appears next to the old one, and citations show only the references that changed.",
-  "news.blame_next_compare_shows": "Blame, next to Compare, shows who last changed each line right on the pages, coloured by author or age, or since a version you pick.",
-  "news.fixed_projects_open_firefox": "Fixed: projects open in Firefox again.",
-  "news.reopening_instant": "Reopening in an instant",
-  "news.reopening_project_fast_instant": "Reopening a project is fast. ⚡ Instant keeps what it built and continues from there, often in well under a second instead of several.",
-  "news.your_recent_projects_appear": "Your recent projects appear first in the folder view, along with the folder each one is in.",
-  "news.fixed_compare_works_firefox": "Fixed: Compare works in Firefox again.",
-  "news.citation_cards_link_doi": "Citation cards link to the DOI, so you can click it to open the paper.",
-  "news.contents_panel_shows_page": "The contents panel shows the page numbers your document prints, like iv or A-3.",
-  "news.fixed_double_click_selection": "Fixed: double-click and selection land on the right text in floats on later pages.",
-  "news.if_instant_can_t": "If ⚡ Instant can't start, it tells you where it stopped and why instead of waiting on “Reading the project”, and Copy debug info still works.",
-  "news.zoom_colour_lines": "Zoom and Colour lines",
-  "news.zoom_into_link_preview": "Zoom into a link preview with Ctrl+scroll, a pinch or its magnifier buttons. A pinned preview keeps its zoom, and you can drag to look around.",
-  "news.colour_lines_reading_aid": "Colour lines: a reading aid that shades each line in its own colour so your eyes don't lose their place. It has its own Settings tab and handles two-column layouts.",
-  "news.holding_j_or_k": "Holding j or k scrolls smoothly, and J and K zoom smoothly like the mouse wheel.",
-  "news.bug_fixes": "Bug fixes.",
-  "news.fixes": "Fixes",
-  "news.fixed_citation_s_card": "Fixed: a citation's card shows the work it cites, not the entry before it.",
-  "news.fixed_after_keystroke_status": "Fixed: after a keystroke, the status shows how long that page took (“Built · 35 ms”), not an older, longer wait.",
-  "news.fixed_bad_apple_plays": "Fixed: Bad Apple plays from its first frame, and a newly picked loading animation plays the next time you open a document.",
-  "news.phitex_1_0": "PhiTeX 1.0",
-  "news.engine_s_first_stable": "The engine's first stable release. For a pdfLaTeX document, its PDF is byte for byte what pdfTeX makes, from the first build and after every edit.",
-  "news.firefox_extension_runs_there": "Firefox: the extension runs there too.",
-  "news.code_listings_with_code": "Code listings with <code>minted</code> work: Pygments runs in your browser.",
-  "news.typing_faster_keystroke_s": "Typing is faster: a keystroke's page comes sooner, most of all in long documents.",
-  "news.code_latexmkrc_code_at": "A <code>latexmkrc</code> at the project's root is read: the folders its <code>TEXINPUTS</code> adds are searched.",
-  "news.project_made_or_copied": "A project made or copied inside a folder on Overleaf's dashboard stays in that folder.",
-  "news.png_jpeg_figures_show": "PNG and JPEG figures show on the ⚡ page.",
-  "news.loading_animation_while_first": "A loading animation while the first page is typeset, a different one each time. Pick one, or none, in Settings › Appearance.",
-  "news.new_package_server_clean": "A new package server, and a clean recompile",
-  "news.tex_live_packages_now": "TeX Live packages now come from Shelf's new server (TeX Live 2026, release 7), and every package is checked against the release's list of fingerprints before it is used or kept.",
-  "news.instant_has_its_own": `⚡ Instant has its own clean recompile button beside Recompile; Overleaf's "Recompile from scratch" also starts ⚡ Instant from scratch.`,
-  "news.restoring_file_from_overleaf": "Restoring a file from Overleaf's history now updates the ⚡ preview; before, the old text could stay in it.",
-  "news.while_you_type_preview": "While you type, the preview marks the word you are in, no longer flickering to the whole line.",
-  "news.smaller_download": "A smaller download",
-  "news.extension_about_half_size": "The extension is about half the size: the TeX Live packages it used to include now download in the background after install, with the others most papers use.",
-  "news.edits_files_inside_folders": "Edits in files inside folders show again",
-  "news.editing_file_inside_folder": "Editing a file inside a folder (sections/intro.tex, …) updates the ⚡ preview again; before, the edit was built but the page never changed.",
-  "news.clicking_folder_file_tree": "Clicking a folder in the file tree no longer stops the open file's edits from reaching the preview.",
-  "news.jumping_from_preview_file": "Jumping from the preview to a file in a closed folder opens the folder first.",
-  "news.faster_start_packages_kept": "Faster start, packages kept in your browser",
-  "news.after_install_tex_live": "After install, the TeX Live packages and fonts most arXiv papers use (about 60 MB) download in the background, so opening a project rarely waits on downloads.",
-  "news.packages_already_downloaded_are": "Packages already downloaded are reused straight from your browser on every start, without downloading them again.",
-  "news.package_cache_has_size": "The package cache has a size limit (300 MB by default; 100 MB or 1 GB in the toolbar popup). Past it, the least recently used packages are removed first. The background download can be turned off there too.",
-  "news.startup_does_less_work": "Startup does less work: the package index loads about four times faster, and the typesetter starts its steps in parallel.",
-  "news.this_update_clears_old": "This update clears the old package cache once: packages download again the first time they're needed.",
-  "news.firefox_projects_with_figures": "Firefox: projects with figures open again",
-  "news.firefox_project_with_figures": 'In Firefox, a project with figures or other binary files no longer stops at "Unpacking the project".',
-  "news.if_project_can_t": "If a project can't be opened, the panel now says why instead of waiting.",
-  "news.xelatex_figures_faster_clearer": "XeLaTeX, figures, and a faster, clearer preview",
-  "news.projects_using_b_fontspec": "Projects using <b>fontspec</b>, <b>unicode-math</b> or <b>polyglossia</b> now typeset with real XeLaTeX, in your browser: TeX Live's OpenType fonts by name or your own uploaded ones, Arabic, Hebrew, Chinese (xeCJK, ctex).",
-  "news.half_typed_command_no": "A half-typed command no longer turns references into <b>??</b>: the last good pages stay until it is fixed.",
-  "news.pages_drawn_as_b": "Pages drawn as <b>Vector</b> (instant, selectable) or with <b>PDF.js</b>; a highlight that follows your cursor, chosen in the tour.",
-  "news.opening_project_shows_what": "Opening a project shows what it is doing, step by step; an idle tab no longer uses any CPU.",
-  "news.instant_arrives": "⚡ Instant arrives",
-  "news.live_phitex_preview_overleaf": "A live PhiTeX preview in Overleaf's PDF pane: switch between <b>PDF</b> and <b>⚡ Instant</b> (Alt+Shift+P).",
-  "news.page_repaints_as_you": "The page repaints as you type, usually in a few milliseconds, entirely in your browser.",
-  "news.diagnostics_with_jump_line": "Diagnostics with jump-to-line, selectable text, and PhiTeX's PDF from the download menu.",
   "popup.instant_will_ask_you": "⚡ Instant will ask you to accept its terms in Overleaf first.",
   "popup.use_this_setting_for": "Use this setting for all projects",
   "popup.you_accepted_that_this": "You accepted that this extension is unofficial, experimental and provided as is, without warranty, at your own risk.",
@@ -1794,7 +1728,7 @@ var en = {
   "overleaf.download_toast": "This is the <b>⚡ Instant</b> preview's PDF (PhiTeX, experimental), named after the document's title or the project. Overleaf's compiled PDF is in the <b>▾</b> menu and on the PDF tab.",
   "popup.header_sub": "Unofficial · experimental · not part of Overleaf",
   "popup.enable_help": "When off, Overleaf looks exactly as usual",
-  "popup.language_help": "PhiTeX's buttons, menus and messages. Automatic follows Overleaf's language. Takes effect when Overleaf's page is reloaded.",
+  "popup.language_help": "PhiTeX's buttons, menus and messages. Automatic follows Overleaf's language, or your browser's when Overleaf's is English. Takes effect when Overleaf's page is reloaded.",
   "popup.engine_help": "Auto picks the engine the project's preamble needs. LuaLaTeX support is coming.",
   "popup.pdf_highlight": "PDF highlight",
   "popup.pdf_highlight_help": "Highlights your position in yellow. Cursor: the word at your cursor. Selection: the text you select. Double-click: only when you double-click.",
@@ -1814,7 +1748,7 @@ var en = {
   "popup.footer_name": "PhiTeX Instant for Overleaf (unofficial)",
   "popup.footer_license": "Free software under the GNU AGPL, version 3 only ({link}), provided as is, without any warranty.",
   "popup.footer_rest": "Not made, endorsed or supported by Overleaf. Runs locally: your documents are not sent anywhere.",
-  "overleaf.language_help": "The language of ⚡ Instant's buttons, menus and messages. Automatic follows Overleaf's language. Overleaf's page reloads to apply it.",
+  "overleaf.language_help": "The language of ⚡ Instant's buttons, menus and messages. Automatic follows Overleaf's language, or your browser's when Overleaf's is English. Overleaf's page reloads to apply it.",
   "vscodepkg.display_name": "PhiTeX ⚡ Instant LaTeX Preview",
   "vscodepkg.description": "Instant LaTeX preview: pages update as you type, built by PhiTeX right inside VS Code.",
   "vscodepkg.cmd.preview": "Open preview",
@@ -2809,6 +2743,7 @@ var ar = {
   "watch.couldn_t_clear_cache": "تعذّر مسح الذاكرة المؤقتة: {error}",
   "watch.clear_cache_confirm": "مسح ذاكرة PhiTeX المؤقتة ({size} في {dir})؟ ستُنزَّل الحزم والصيغ مجددًا عندما يحتاج إليها بناء.",
   "watch.not_saved_error": "لم يُحفظ: {error}",
+  "watch.language_help": "لغة أزرار PhiTeX وقوائمه ورسائله، محفوظة في ملف phitex.toml الخاص بك (language). «تلقائي» تتبع لغات متصفحك. تبقى الطرفية بالإنجليزية. تسري بعد إعادة التحميل.",
   "watch.change_n_words": "التغيير {n}: {words}",
   "watch.diff_build_stopped": "توقف بناء مستند الفروق: {why}",
   "watch.couldn_t_read_settings": "تعذّرت قراءة إعداداتك: {error}",
@@ -3247,73 +3182,6 @@ var ar = {
   "overleaf.n_files_others": "{n, plural, zero {لا ملفات} one {ملف واحد} two {ملفان} few {# ملفات} many {# ملفًا} other {# ملف}}، {others}",
   "overleaf.and_others_in_s": "و{others} في {s} ث",
   "overleaf.in_s": "في {s} ث",
-  "news.changes": "± التغييرات",
-  "news.compare_blame_are_now": "أصبحت المقارنة والتأليف زرًا واحدًا: ± التغييرات. أغلق نافذته المنبثقة وتبقى الفروق أو ألوان التأليف على الصفحات حتى توقفها. اختر أي نسختين، وتنقّل بين التغييرات بـ ] و[، واختر مظهرها.",
-  "news.blame_shows_who_typed": "يُظهر التأليف من كتب كل محرف، مقروءًا مباشرة من سجل المشروع.",
-  "news.projects_open_faster_phitex": "تُفتح المشاريع أسرع: يقرأ PhiTeX ملفاتك واحدًا تلو الآخر ويحفظها في متصفحك، فلا تجلب إعادة فتح المشروع إلا ما تغيّر.",
-  "news.double_click_works_while": "النقر المزدوج يعمل أثناء استمرار البناء الأول.",
-  "news.page_colours_settings_sepia": "ألوان الصفحة في الإعدادات: بني داكن، أو داكن، أو تباين عالٍ، أو ألوانك الخاصة.",
-  "news.download_pdf_names_file": "يسمّي «تنزيل PDF» الملف بعنوان مستندك، أو باسم المشروع.",
-  "news.fixed_switching_files_no": "أُصلح: لم يعد التبديل بين الملفات يعيد بناء المستند، وتبني المقارنة الصفحات التي استخدم فيها النص المحذوف ألوانًا أو عدّادات أو معادلات.",
-  "news.compare_rethought": "المقارنة، بتصميم جديد",
-  "news.compare_follows_your_document": "تتبع المقارنة بنية مستندك. تُقارن الأشكال والجداول والرسوم والمعادلات قطعًا كاملة أو صفًا صفًا، وتظهر الصورة المستبدلة بجانب القديمة، ولا تعرض الاستشهادات إلا المراجع التي تغيّرت.",
-  "news.blame_next_compare_shows": "يعرض التأليف، بجانب المقارنة، من غيّر كل سطر آخر مرة على الصفحات مباشرة، ملوّنًا بحسب المؤلف أو العمر، أو منذ نسخة تختارها.",
-  "news.fixed_projects_open_firefox": "أُصلح: تُفتح المشاريع في Firefox مجددًا.",
-  "news.reopening_instant": "إعادة الفتح في لحظة",
-  "news.reopening_project_fast_instant": "إعادة فتح مشروع سريعة. يحتفظ ⚡ Instant بما بناه ويكمل من هناك، غالبًا في أقل من ثانية بكثير بدلًا من عدة ثوانٍ.",
-  "news.your_recent_projects_appear": "تظهر مشاريعك الأخيرة أولًا في عرض المجلدات، مع المجلد الذي يوجد فيه كل منها.",
-  "news.fixed_compare_works_firefox": "أُصلح: تعمل المقارنة في Firefox مجددًا.",
-  "news.citation_cards_link_doi": "ترتبط بطاقات الاستشهاد بالمعرّف DOI، فيمكنك النقر لفتح الورقة.",
-  "news.contents_panel_shows_page": "تعرض لوحة المحتويات أرقام الصفحات كما يطبعها مستندك، مثل iv أو A-3.",
-  "news.fixed_double_click_selection": "أُصلح: يصيب النقر المزدوج والتحديد النص الصحيح في العناصر العائمة في الصفحات اللاحقة.",
-  "news.if_instant_can_t": "إذا تعذّر بدء ⚡ Instant، فإنه يخبرك أين توقف ولماذا بدلًا من الانتظار عند «جارٍ قراءة المشروع»، ويبقى «نسخ معلومات التصحيح» يعمل.",
-  "news.zoom_colour_lines": "التكبير والأسطر الملوّنة",
-  "news.zoom_into_link_preview": "كبّر معاينة الرابط باستخدام التمرير مع Ctrl أو بالقرص أو بأزرار العدسة. تحتفظ المعاينة المثبّتة بتكبيرها، ويمكنك السحب للتنقل فيها.",
-  "news.colour_lines_reading_aid": "الأسطر الملوّنة: مساعدة على القراءة تظلّل كل سطر بلونه الخاص كي لا تفقد عيناك موضعهما. لها تبويبها الخاص في الإعدادات وتتعامل مع تخطيطات العمودين.",
-  "news.holding_j_or_k": "الضغط المستمر على j أو k يمرّر بسلاسة، وJ وK يكبّران بسلاسة مثل عجلة الفأرة.",
-  "news.bug_fixes": "إصلاحات للأخطاء.",
-  "news.fixes": "إصلاحات",
-  "news.fixed_citation_s_card": "أُصلح: تعرض بطاقة الاستشهاد العمل الذي يستشهد به، لا المدخل الذي قبله.",
-  "news.fixed_after_keystroke_status": "أُصلح: بعد ضغطة مفتاح، تعرض الحالة كم استغرقت تلك الصفحة («تم البناء · 35 ms»)، لا انتظارًا أقدم وأطول.",
-  "news.fixed_bad_apple_plays": "أُصلح: يُعرض Bad Apple من إطاره الأول، ويُعرض الرسم المتحرك للتحميل المختار حديثًا في المرة التالية التي تفتح فيها مستندًا.",
-  "news.phitex_1_0": "PhiTeX 1.0",
-  "news.engine_s_first_stable": "أول إصدار مستقر للمحرك. لمستند pdfLaTeX، يطابق ملف PDF الذي ينتجه ما يصنعه pdfTeX بايتًا ببايت، من البناء الأول وبعد كل تعديل.",
-  "news.firefox_extension_runs_there": "Firefox: تعمل الإضافة هناك أيضًا.",
-  "news.code_listings_with_code": "تعمل قوائم الشيفرة باستخدام <code>minted</code>: يعمل Pygments في متصفحك.",
-  "news.typing_faster_keystroke_s": "الكتابة أسرع: تصل صفحة ضغطة المفتاح أسرع، خاصةً في المستندات الطويلة.",
-  "news.code_latexmkrc_code_at": "يُقرأ ملف <code>latexmkrc</code> في جذر المشروع: يُبحث في المجلدات التي يضيفها <code>TEXINPUTS</code> الخاص به.",
-  "news.project_made_or_copied": "يبقى المشروع المُنشأ أو المنسوخ داخل مجلد في لوحة Overleaf في ذلك المجلد.",
-  "news.png_jpeg_figures_show": "تظهر أشكال PNG وJPEG على صفحة ⚡.",
-  "news.loading_animation_while_first": "رسم متحرك للتحميل أثناء تنضيد الصفحة الأولى، مختلف في كل مرة. اختر واحدًا، أو لا شيء، من الإعدادات › المظهر.",
-  "news.new_package_server_clean": "خادم حزم جديد، وإعادة ترجمة نظيفة",
-  "news.tex_live_packages_now": "تأتي حزم TeX Live الآن من خادم Shelf الجديد (TeX Live 2026، الإصدار 7)، وتُطابَق كل حزمة مع قائمة بصمات الإصدار قبل استخدامها أو حفظها.",
-  "news.instant_has_its_own": "لـ ⚡ Instant زر إعادة ترجمة نظيفة خاص به بجانب «إعادة الترجمة»؛ كما أن «إعادة الترجمة من الصفر» في Overleaf تبدأ ⚡ Instant من الصفر أيضًا.",
-  "news.restoring_file_from_overleaf": "استعادة ملف من سجل Overleaf تحدّث الآن معاينة ⚡؛ في السابق، كان النص القديم قد يبقى فيها.",
-  "news.while_you_type_preview": "أثناء الكتابة، تميّز المعاينة الكلمة التي أنت فيها، دون أن تومض إلى السطر كله.",
-  "news.smaller_download": "تنزيل أصغر",
-  "news.extension_about_half_size": "حجم الإضافة نحو النصف: حزم TeX Live التي كانت تتضمنها تُنزَّل الآن في الخلفية بعد التثبيت، مع الحزم الأخرى التي تستخدمها معظم الأوراق.",
-  "news.edits_files_inside_folders": "تعديلات الملفات داخل المجلدات تظهر مجددًا",
-  "news.editing_file_inside_folder": "تحرير ملف داخل مجلد (sections/intro.tex، …) يحدّث معاينة ⚡ مجددًا؛ في السابق، كان التعديل يُبنى لكن الصفحة لا تتغيّر أبدًا.",
-  "news.clicking_folder_file_tree": "لم يعد النقر على مجلد في شجرة الملفات يمنع وصول تعديلات الملف المفتوح إلى المعاينة.",
-  "news.jumping_from_preview_file": "الانتقال من المعاينة إلى ملف في مجلد مطوي يفتح المجلد أولًا.",
-  "news.faster_start_packages_kept": "بدء أسرع، والحزم محفوظة في متصفحك",
-  "news.after_install_tex_live": "بعد التثبيت، تُنزَّل حزم TeX Live وخطوطه التي تستخدمها معظم أوراق arXiv ‏(نحو 60 MB) في الخلفية، فنادرًا ما ينتظر فتح مشروع أي تنزيل.",
-  "news.packages_already_downloaded_are": "تُستخدم الحزم المُنزّلة مسبقًا مباشرة من متصفحك عند كل بدء، دون تنزيلها مجددًا.",
-  "news.package_cache_has_size": "لذاكرة الحزم المؤقتة حد أقصى للحجم (300 MB افتراضيًا؛ 100 MB أو 1 GB من النافذة المنبثقة في شريط الأدوات). عند تجاوزه، تُحذف الحزم الأقل استخدامًا مؤخرًا أولًا. ويمكن إيقاف التنزيل في الخلفية من هناك أيضًا.",
-  "news.startup_does_less_work": "يقوم البدء بعمل أقل: يُحمَّل فهرس الحزم أسرع بنحو أربع مرات، ويبدأ المنضّد خطواته بالتوازي.",
-  "news.this_update_clears_old": "يمسح هذا التحديث ذاكرة الحزم القديمة مرة واحدة: تُنزَّل الحزم مجددًا عند أول حاجة إليها.",
-  "news.firefox_projects_with_figures": "Firefox: المشاريع التي فيها أشكال تُفتح مجددًا",
-  "news.firefox_project_with_figures": "في Firefox، لم يعد المشروع الذي فيه أشكال أو ملفات ثنائية أخرى يتوقف عند «جارٍ فك ضغط المشروع».",
-  "news.if_project_can_t": "إذا تعذّر فتح مشروع، تقول اللوحة الآن السبب بدلًا من الانتظار.",
-  "news.xelatex_figures_faster_clearer": "XeLaTeX، والأشكال، ومعاينة أسرع وأوضح",
-  "news.projects_using_b_fontspec": "المشاريع التي تستخدم <b>fontspec</b> أو <b>unicode-math</b> أو <b>polyglossia</b> تُنضَّد الآن باستخدام XeLaTeX حقيقي، في متصفحك: خطوط OpenType من TeX Live بأسمائها أو خطوطك المرفوعة، والعربية والعبرية والصينية (xeCJK، ctex).",
-  "news.half_typed_command_no": "لم يعد الأمر المكتوب نصفه يحوّل المراجع إلى <b>??</b>: تبقى آخر صفحات سليمة حتى يُصلَح.",
-  "news.pages_drawn_as_b": "صفحات مرسومة <b>متجهيًا</b> (فوري، قابل للتحديد) أو باستخدام <b>PDF.js</b>؛ وتمييز يتبع مؤشرك، يُختار في الجولة.",
-  "news.opening_project_shows_what": "يعرض فتح المشروع ما يفعله، خطوة بخطوة؛ ولم يعد التبويب الخامل يستهلك أي قدر من المعالج.",
-  "news.instant_arrives": "وصل ⚡ Instant",
-  "news.live_phitex_preview_overleaf": "معاينة PhiTeX حية في لوحة PDF في Overleaf: بدّل بين <b>PDF</b> و<b>⚡ Instant</b> ‏(Alt+Shift+P).",
-  "news.page_repaints_as_you": "تُعاد رسم الصفحة أثناء كتابتك، عادةً في بضعة أجزاء من الثانية، بالكامل في متصفحك.",
-  "news.diagnostics_with_jump_line": "تشخيص مع الانتقال إلى السطر، ونص قابل للتحديد، وملف PDF من PhiTeX في قائمة التنزيل.",
   "popup.instant_will_ask_you": "سيطلب منك ⚡ Instant قبول شروطه في Overleaf أولًا.",
   "popup.use_this_setting_for": "استخدام هذا الإعداد لكل المشاريع",
   "popup.you_accepted_that_this": "قبلتَ أن هذه الإضافة غير رسمية وتجريبية وتُقدَّم كما هي، دون ضمان، وعلى مسؤوليتك.",
@@ -3676,7 +3544,7 @@ var ar = {
   "overleaf.download_toast": "هذا ملف PDF الخاص بمعاينة <b>⚡ Instant</b> ‏(PhiTeX، تجريبي)، مسمّى بعنوان المستند أو باسم المشروع. ملف PDF المترجم من Overleaf موجود في القائمة <b>▾</b> وفي تبويب PDF.",
   "popup.header_sub": "غير رسمي · تجريبي · ليس جزءًا من Overleaf",
   "popup.enable_help": "عند الإيقاف، يبدو Overleaf كما هو تمامًا",
-  "popup.language_help": "أزرار PhiTeX وقوائمه ورسائله. «تلقائي» تتبع لغة Overleaf. تسري عند إعادة تحميل صفحة Overleaf.",
+  "popup.language_help": "أزرار PhiTeX وقوائمه ورسائله. «تلقائي» تتبع لغة Overleaf، أو لغة متصفحك إذا كانت لغة Overleaf الإنجليزية. تسري عند إعادة تحميل صفحة Overleaf.",
   "popup.engine_help": "«تلقائي» يختار المحرك الذي تحتاجه ديباجة المشروع. دعم LuaLaTeX قادم.",
   "popup.pdf_highlight": "التمييز في PDF",
   "popup.pdf_highlight_help": "يميّز موضعك باللون الأصفر. المؤشر: الكلمة عند مؤشرك. التحديد: النص الذي تحدده. النقر المزدوج: عند النقر المزدوج فقط.",
@@ -3696,7 +3564,7 @@ var ar = {
   "popup.footer_name": "PhiTeX Instant لـ Overleaf (غير رسمي)",
   "popup.footer_license": "برنامج حر بموجب رخصة GNU AGPL، الإصدار 3 فقط ({link})، يُقدَّم كما هو دون أي ضمان.",
   "popup.footer_rest": "لم تصنعه Overleaf ولا تؤيده ولا تدعمه. يعمل محليًا: لا تُرسَل مستنداتك إلى أي مكان.",
-  "overleaf.language_help": "لغة أزرار ⚡ Instant وقوائمه ورسائله. «تلقائي» تتبع لغة Overleaf. تُعاد تحميل صفحة Overleaf لتطبيقها.",
+  "overleaf.language_help": "لغة أزرار ⚡ Instant وقوائمه ورسائله. «تلقائي» تتبع لغة Overleaf، أو لغة متصفحك إذا كانت لغة Overleaf الإنجليزية. تُعاد تحميل صفحة Overleaf لتطبيقها.",
   "vscodepkg.display_name": "PhiTeX ⚡ معاينة LaTeX فورية",
   "vscodepkg.description": "معاينة LaTeX فورية: تتحدّث الصفحات أثناء كتابتك، يبنيها PhiTeX داخل VS Code مباشرة.",
   "vscodepkg.cmd.preview": "فتح المعاينة",
@@ -4691,6 +4559,7 @@ var es = {
   "watch.couldn_t_clear_cache": "No se pudo vaciar la caché: {error}",
   "watch.clear_cache_confirm": "¿Vaciar la caché de PhiTeX ({size} en {dir})? Los paquetes y formatos se volverán a descargar cuando una generación los necesite.",
   "watch.not_saved_error": "No guardado: {error}",
+  "watch.language_help": "El idioma de los botones, menús y mensajes de PhiTeX, guardado en tu phitex.toml (language). Automático sigue los idiomas de tu navegador. La terminal sigue en inglés. Se aplica tras recargar.",
   "watch.change_n_words": "Cambio {n}: {words}",
   "watch.diff_build_stopped": "La generación del documento de diferencias se detuvo: {why}",
   "watch.couldn_t_read_settings": "No se pudieron leer tus ajustes: {error}",
@@ -5129,73 +4998,6 @@ var es = {
   "overleaf.n_files_others": "{n, plural, one {# archivo} other {# archivos}}, {others}",
   "overleaf.and_others_in_s": "y {others} en {s} s",
   "overleaf.in_s": "en {s} s",
-  "news.changes": "± Cambios",
-  "news.compare_blame_are_now": "Comparar y Autoría son ahora un solo botón, ± Cambios. Cierra su ventana y las diferencias o los colores de Autoría siguen en las páginas hasta que los detengas. Elige dos versiones cualesquiera, recorre los cambios con ] y [, y decide cómo se ven.",
-  "news.blame_shows_who_typed": "Autoría muestra quién escribió cada carácter, leído directamente del historial del proyecto.",
-  "news.projects_open_faster_phitex": "Los proyectos se abren más rápido: PhiTeX lee tus archivos uno a uno y los guarda en tu navegador, así que al volver a abrir un proyecto solo descarga lo que cambió.",
-  "news.double_click_works_while": "El doble clic funciona mientras la primera generación sigue en marcha.",
-  "news.page_colours_settings_sepia": "Colores de página en Ajustes: sepia, oscuro, alto contraste o los tuyos.",
-  "news.download_pdf_names_file": "Descargar PDF pone al archivo el título de tu documento o el nombre del proyecto.",
-  "news.fixed_switching_files_no": "Corregido: cambiar de archivo ya no vuelve a generar el documento, y Comparar genera las páginas donde el texto eliminado usaba colores, contadores o ecuaciones.",
-  "news.compare_rethought": "Comparar, repensado",
-  "news.compare_follows_your_document": "Comparar sigue la estructura de tu documento. Las figuras, tablas, dibujos y ecuaciones se comparan como piezas completas o fila a fila, una imagen sustituida aparece junto a la anterior, y las citas muestran solo las referencias que cambiaron.",
-  "news.blame_next_compare_shows": "Autoría, junto a Comparar, muestra en las propias páginas quién cambió cada línea por última vez, coloreado por autor o antigüedad, o desde una versión que elijas.",
-  "news.fixed_projects_open_firefox": "Corregido: los proyectos vuelven a abrirse en Firefox.",
-  "news.reopening_instant": "Reabrir en un instante",
-  "news.reopening_project_fast_instant": "Reabrir un proyecto es rápido. ⚡ Instant guarda lo que generó y continúa desde ahí, a menudo en mucho menos de un segundo en lugar de varios.",
-  "news.your_recent_projects_appear": "Tus proyectos recientes aparecen primero en la vista de carpetas, junto con la carpeta en la que está cada uno.",
-  "news.fixed_compare_works_firefox": "Corregido: Comparar vuelve a funcionar en Firefox.",
-  "news.citation_cards_link_doi": "Las tarjetas de citas enlazan al DOI, así que puedes hacer clic para abrir el artículo.",
-  "news.contents_panel_shows_page": "El panel del índice muestra los números de página que imprime tu documento, como iv o A-3.",
-  "news.fixed_double_click_selection": "Corregido: el doble clic y la selección caen en el texto correcto de los flotantes de páginas posteriores.",
-  "news.if_instant_can_t": "Si ⚡ Instant no puede iniciarse, te dice dónde se detuvo y por qué en lugar de quedarse en «Leyendo el proyecto», y Copiar información de depuración sigue funcionando.",
-  "news.zoom_colour_lines": "Zoom y Líneas de color",
-  "news.zoom_into_link_preview": "Acerca la vista previa de un enlace con Ctrl+rueda, pellizcando o con sus botones de lupa. Una vista previa fijada conserva su zoom y puedes arrastrar para moverte.",
-  "news.colour_lines_reading_aid": "Líneas de color: una ayuda de lectura que tiñe cada línea con su propio color para que tus ojos no pierdan el sitio. Tiene su propia pestaña en Ajustes y funciona con diseños a dos columnas.",
-  "news.holding_j_or_k": "Mantener pulsada j o k desplaza con suavidad, y J y K hacen zoom con suavidad, como la rueda del ratón.",
-  "news.bug_fixes": "Correcciones de errores.",
-  "news.fixes": "Correcciones",
-  "news.fixed_citation_s_card": "Corregido: la tarjeta de una cita muestra la obra que cita, no la entrada anterior.",
-  "news.fixed_after_keystroke_status": "Corregido: tras una pulsación, el estado muestra cuánto tardó esa página («Generado · 35 ms»), no una espera anterior y más larga.",
-  "news.fixed_bad_apple_plays": "Corregido: Bad Apple se reproduce desde su primer fotograma, y una animación de carga recién elegida se reproduce la próxima vez que abras un documento.",
-  "news.phitex_1_0": "PhiTeX 1.0",
-  "news.engine_s_first_stable": "La primera versión estable del motor. Para un documento de pdfLaTeX, su PDF es byte a byte el que produce pdfTeX, desde la primera generación y tras cada edición.",
-  "news.firefox_extension_runs_there": "Firefox: la extensión también funciona allí.",
-  "news.code_listings_with_code": "Los listados de código con <code>minted</code> funcionan: Pygments se ejecuta en tu navegador.",
-  "news.typing_faster_keystroke_s": "Escribir es más rápido: la página de cada pulsación llega antes, sobre todo en documentos largos.",
-  "news.code_latexmkrc_code_at": "Se lee un <code>latexmkrc</code> en la raíz del proyecto: se buscan las carpetas que añade su <code>TEXINPUTS</code>.",
-  "news.project_made_or_copied": "Un proyecto creado o copiado dentro de una carpeta del panel de Overleaf se queda en esa carpeta.",
-  "news.png_jpeg_figures_show": "Las figuras PNG y JPEG se ven en la página ⚡.",
-  "news.loading_animation_while_first": "Una animación de carga mientras se compone la primera página, distinta cada vez. Elige una, o ninguna, en Ajustes › Apariencia.",
-  "news.new_package_server_clean": "Un nuevo servidor de paquetes, y una recompilación limpia",
-  "news.tex_live_packages_now": "Los paquetes de TeX Live llegan ahora del nuevo servidor de Shelf (TeX Live 2026, versión 7), y cada paquete se comprueba con la lista de huellas de la versión antes de usarlo o guardarlo.",
-  "news.instant_has_its_own": "⚡ Instant tiene su propio botón de recompilación limpia junto a Recompilar; «Recompilar desde cero» de Overleaf también reinicia ⚡ Instant desde cero.",
-  "news.restoring_file_from_overleaf": "Restaurar un archivo desde el historial de Overleaf ahora actualiza la vista previa ⚡; antes, el texto antiguo podía quedarse en ella.",
-  "news.while_you_type_preview": "Mientras escribes, la vista previa marca la palabra en la que estás, sin parpadear ya a la línea entera.",
-  "news.smaller_download": "Una descarga más pequeña",
-  "news.extension_about_half_size": "La extensión ocupa la mitad: los paquetes de TeX Live que solía incluir se descargan ahora en segundo plano tras instalarla, junto con los demás que usan la mayoría de los artículos.",
-  "news.edits_files_inside_folders": "Las ediciones en archivos dentro de carpetas vuelven a verse",
-  "news.editing_file_inside_folder": "Editar un archivo dentro de una carpeta (sections/intro.tex, …) vuelve a actualizar la vista previa ⚡; antes, la edición se generaba pero la página nunca cambiaba.",
-  "news.clicking_folder_file_tree": "Hacer clic en una carpeta del árbol de archivos ya no impide que las ediciones del archivo abierto lleguen a la vista previa.",
-  "news.jumping_from_preview_file": "Saltar desde la vista previa a un archivo de una carpeta cerrada abre primero la carpeta.",
-  "news.faster_start_packages_kept": "Inicio más rápido, paquetes guardados en tu navegador",
-  "news.after_install_tex_live": "Tras instalarla, los paquetes y fuentes de TeX Live que usan la mayoría de los artículos de arXiv (unos 60 MB) se descargan en segundo plano, así que abrir un proyecto rara vez espera a descargas.",
-  "news.packages_already_downloaded_are": "Los paquetes ya descargados se reutilizan directamente desde tu navegador en cada inicio, sin volver a descargarlos.",
-  "news.package_cache_has_size": "La caché de paquetes tiene un límite de tamaño (300 MB por defecto; 100 MB o 1 GB en la ventana de la barra de herramientas). Al superarlo, se eliminan primero los paquetes usados hace más tiempo. Allí también se puede desactivar la descarga en segundo plano.",
-  "news.startup_does_less_work": "El inicio trabaja menos: el índice de paquetes carga unas cuatro veces más rápido y el compositor empieza sus pasos en paralelo.",
-  "news.this_update_clears_old": "Esta actualización vacía una vez la antigua caché de paquetes: los paquetes se vuelven a descargar la primera vez que hacen falta.",
-  "news.firefox_projects_with_figures": "Firefox: los proyectos con figuras vuelven a abrirse",
-  "news.firefox_project_with_figures": "En Firefox, un proyecto con figuras u otros archivos binarios ya no se detiene en «Descomprimiendo el proyecto».",
-  "news.if_project_can_t": "Si un proyecto no se puede abrir, el panel ahora dice por qué en lugar de esperar.",
-  "news.xelatex_figures_faster_clearer": "XeLaTeX, figuras y una vista previa más rápida y clara",
-  "news.projects_using_b_fontspec": "Los proyectos que usan <b>fontspec</b>, <b>unicode-math</b> o <b>polyglossia</b> se componen ahora con XeLaTeX de verdad, en tu navegador: las fuentes OpenType de TeX Live por su nombre o las tuyas subidas, árabe, hebreo, chino (xeCJK, ctex).",
-  "news.half_typed_command_no": "Un comando a medio escribir ya no convierte las referencias en <b>??</b>: las últimas páginas correctas se quedan hasta que se arregla.",
-  "news.pages_drawn_as_b": "Páginas dibujadas como <b>Vector</b> (instantáneo, seleccionable) o con <b>PDF.js</b>; un resaltado que sigue a tu cursor, elegido en el recorrido.",
-  "news.opening_project_shows_what": "Al abrir un proyecto se muestra lo que está haciendo, paso a paso; una pestaña inactiva ya no usa CPU.",
-  "news.instant_arrives": "Llega ⚡ Instant",
-  "news.live_phitex_preview_overleaf": "Una vista previa en vivo de PhiTeX en el panel PDF de Overleaf: cambia entre <b>PDF</b> y <b>⚡ Instant</b> (Alt+Shift+P).",
-  "news.page_repaints_as_you": "La página se redibuja mientras escribes, normalmente en pocos milisegundos, por completo en tu navegador.",
-  "news.diagnostics_with_jump_line": "Diagnóstico con salto a la línea, texto seleccionable y el PDF de PhiTeX desde el menú de descarga.",
   "popup.instant_will_ask_you": "⚡ Instant te pedirá primero que aceptes sus condiciones en Overleaf.",
   "popup.use_this_setting_for": "Usar este ajuste en todos los proyectos",
   "popup.you_accepted_that_this": "Aceptaste que esta extensión es no oficial, experimental y se ofrece tal cual, sin garantía, bajo tu propia responsabilidad.",
@@ -5558,7 +5360,7 @@ var es = {
   "overleaf.download_toast": "Este es el PDF de la vista previa <b>⚡ Instant</b> (PhiTeX, experimental), con el nombre del título del documento o del proyecto. El PDF compilado de Overleaf está en el menú <b>▾</b> y en la pestaña PDF.",
   "popup.header_sub": "No oficial · experimental · no forma parte de Overleaf",
   "popup.enable_help": "Si está desactivado, Overleaf se ve exactamente como siempre",
-  "popup.language_help": "Los botones, menús y mensajes de PhiTeX. Automático sigue el idioma de Overleaf. Se aplica al recargar la página de Overleaf.",
+  "popup.language_help": "Los botones, menús y mensajes de PhiTeX. Automático sigue el idioma de Overleaf, o el de tu navegador si Overleaf está en inglés. Se aplica al recargar la página de Overleaf.",
   "popup.engine_help": "Automático elige el motor que necesita el preámbulo del proyecto. El soporte de LuaLaTeX está en camino.",
   "popup.pdf_highlight": "Resaltado en el PDF",
   "popup.pdf_highlight_help": "Resalta tu posición en amarillo. Cursor: la palabra donde está el cursor. Selección: el texto que seleccionas. Doble clic: solo al hacer doble clic.",
@@ -5578,7 +5380,7 @@ var es = {
   "popup.footer_name": "PhiTeX Instant para Overleaf (no oficial)",
   "popup.footer_license": "Software libre bajo la GNU AGPL, solo versión 3 ({link}), se ofrece tal cual, sin ninguna garantía.",
   "popup.footer_rest": "Overleaf no lo desarrolla, respalda ni da soporte. Funciona en local: tus documentos no se envían a ninguna parte.",
-  "overleaf.language_help": "El idioma de los botones, menús y mensajes de ⚡ Instant. Automático sigue el idioma de Overleaf. La página de Overleaf se recarga para aplicarlo.",
+  "overleaf.language_help": "El idioma de los botones, menús y mensajes de ⚡ Instant. Automático sigue el idioma de Overleaf, o el de tu navegador si Overleaf está en inglés. La página de Overleaf se recarga para aplicarlo.",
   "vscodepkg.display_name": "PhiTeX ⚡ Vista previa instantánea de LaTeX",
   "vscodepkg.description": "Vista previa instantánea de LaTeX: las páginas se actualizan mientras escribes, generadas por PhiTeX dentro de VS Code.",
   "vscodepkg.cmd.preview": "Abrir vista previa",
@@ -6573,6 +6375,7 @@ var hi = {
   "watch.couldn_t_clear_cache": "कैश साफ़ नहीं हो सका: {error}",
   "watch.clear_cache_confirm": "PhiTeX का कैश ({dir} में {size}) साफ़ करें? किसी बिल्ड को ज़रूरत होने पर पैकेज और फ़ॉर्मेट फिर से डाउनलोड होंगे।",
   "watch.not_saved_error": "सहेजा नहीं गया: {error}",
+  "watch.language_help": "PhiTeX के बटन, मेनू और संदेशों की भाषा, आपकी phitex.toml में रखी जाती है (language)। स्वचालित आपके ब्राउज़र की भाषाएँ अपनाता है। टर्मिनल अंग्रेज़ी में ही रहता है। रीलोड करने पर लागू होता है।",
   "watch.change_n_words": "बदलाव {n}: {words}",
   "watch.diff_build_stopped": "अंतर वाले दस्तावेज़ का बिल्ड रुक गया: {why}",
   "watch.couldn_t_read_settings": "आपकी सेटिंग्स पढ़ी नहीं जा सकीं: {error}",
@@ -7011,73 +6814,6 @@ var hi = {
   "overleaf.n_files_others": "{n, plural, one {# फ़ाइल} other {# फ़ाइलें}}, {others}",
   "overleaf.and_others_in_s": "और {others}, {s} सेकंड में",
   "overleaf.in_s": "{s} सेकंड में",
-  "news.changes": "± बदलाव",
-  "news.compare_blame_are_now": "तुलना और लेखक अब एक ही बटन हैं, ± बदलाव। इसका पॉपओवर बंद करने पर भी अंतर या लेखक के रंग पेजों पर तब तक रहते हैं जब तक आप उन्हें रोकें नहीं। कोई भी दो संस्करण चुनें, ] और [ से बदलावों में आगे-पीछे जाएँ, और चुनें कि वे कैसे दिखें।",
-  "news.blame_shows_who_typed": "लेखक दिखाता है कि हर अक्षर किसने टाइप किया, सीधे प्रोजेक्ट के इतिहास से पढ़कर।",
-  "news.projects_open_faster_phitex": "प्रोजेक्ट तेज़ी से खुलते हैं: PhiTeX आपकी फ़ाइलें एक-एक करके पढ़ता है और आपके ब्राउज़र में रखता है, इसलिए प्रोजेक्ट दोबारा खोलने पर सिर्फ़ बदला हुआ हिस्सा लाया जाता है।",
-  "news.double_click_works_while": "पहला बिल्ड चलते हुए भी डबल-क्लिक काम करता है।",
-  "news.page_colours_settings_sepia": "सेटिंग्स में पेज के रंग: सीपिया, डार्क, उच्च कंट्रास्ट या आपके अपने।",
-  "news.download_pdf_names_file": "PDF डाउनलोड करें फ़ाइल का नाम आपके दस्तावेज़ के शीर्षक या प्रोजेक्ट के नाम पर रखता है।",
-  "news.fixed_switching_files_no": "ठीक किया: फ़ाइलें बदलने पर अब दस्तावेज़ फिर से बिल्ड नहीं होता, और तुलना उन पेजों को भी बनाती है जहाँ हटाए गए टेक्स्ट में रंग, काउंटर या समीकरण थे।",
-  "news.compare_rethought": "तुलना, नए सिरे से",
-  "news.compare_follows_your_document": "तुलना आपके दस्तावेज़ की संरचना के हिसाब से चलती है। चित्र, तालिकाएँ, ड्रॉइंग और समीकरण पूरे टुकड़ों में या पंक्ति-दर-पंक्ति तुलना होते हैं, बदला गया चित्र पुराने के बगल में दिखता है, और उद्धरणों में सिर्फ़ बदले हुए संदर्भ दिखते हैं।",
-  "news.blame_next_compare_shows": "तुलना के बगल में लेखक, सीधे पेजों पर दिखाता है कि हर पंक्ति आख़िरी बार किसने बदली, लेखक या उम्र के अनुसार रंगकर, या आपके चुने संस्करण के बाद से।",
-  "news.fixed_projects_open_firefox": "ठीक किया: प्रोजेक्ट फिर से Firefox में खुलते हैं।",
-  "news.reopening_instant": "पल भर में दोबारा खोलें",
-  "news.reopening_project_fast_instant": "प्रोजेक्ट दोबारा खोलना तेज़ है। ⚡ Instant जो बना चुका है उसे रखता है और वहीं से आगे बढ़ता है, अक्सर कई सेकंड की जगह एक सेकंड से भी काफ़ी कम में।",
-  "news.your_recent_projects_appear": "आपके हाल के प्रोजेक्ट फ़ोल्डर व्यू में सबसे पहले दिखते हैं, साथ में यह भी कि हर एक किस फ़ोल्डर में है।",
-  "news.fixed_compare_works_firefox": "ठीक किया: तुलना फिर से Firefox में काम करती है।",
-  "news.citation_cards_link_doi": "उद्धरण कार्ड DOI से लिंक होते हैं, ताकि आप क्लिक करके पेपर खोल सकें।",
-  "news.contents_panel_shows_page": "विषय-सूची पैनल वही पेज नंबर दिखाता है जो आपका दस्तावेज़ छापता है, जैसे iv या A-3।",
-  "news.fixed_double_click_selection": "ठीक किया: बाद के पेजों के फ़्लोट में डबल-क्लिक और चयन सही टेक्स्ट पर पड़ते हैं।",
-  "news.if_instant_can_t": "अगर ⚡ Instant शुरू नहीं हो पाता, तो “प्रोजेक्ट पढ़ा जा रहा है” पर अटकने की बजाय बताता है कि वह कहाँ और क्यों रुका, और डिबग जानकारी कॉपी करें फिर भी काम करता है।",
-  "news.zoom_colour_lines": "ज़ूम और रंगीन पंक्तियाँ",
-  "news.zoom_into_link_preview": "Ctrl+स्क्रॉल, पिंच या उसके मैग्निफ़ायर बटनों से लिंक प्रीव्यू में ज़ूम करें। पिन किया प्रीव्यू अपना ज़ूम रखता है, और आप खींचकर चारों ओर देख सकते हैं।",
-  "news.colour_lines_reading_aid": "रंगीन पंक्तियाँ: पढ़ने में एक मदद जो हर पंक्ति को उसके अपने रंग में रंगती है ताकि आपकी आँखें जगह न खोएँ। सेटिंग्स में इसका अपना टैब है और यह दो-कॉलम लेआउट भी संभालती है।",
-  "news.holding_j_or_k": "j या k दबाए रखने से आसानी से स्क्रॉल होता है, और J और K माउस व्हील की तरह आसानी से ज़ूम करते हैं।",
-  "news.bug_fixes": "बग सुधार।",
-  "news.fixes": "सुधार",
-  "news.fixed_citation_s_card": "ठीक किया: उद्धरण का कार्ड वही रचना दिखाता है जिसका वह उद्धरण देता है, उससे पहले वाली प्रविष्टि नहीं।",
-  "news.fixed_after_keystroke_status": "ठीक किया: किसी कीस्ट्रोक के बाद, स्टेटस बताता है कि उस पेज में कितना समय लगा (“बिल्ड हो गया · 35 ms”), कोई पुराना, लंबा इंतज़ार नहीं।",
-  "news.fixed_bad_apple_plays": "ठीक किया: Bad Apple अपने पहले फ़्रेम से चलता है, और नया चुना लोडिंग एनिमेशन अगली बार दस्तावेज़ खोलने पर चलता है।",
-  "news.phitex_1_0": "PhiTeX 1.0",
-  "news.engine_s_first_stable": "इंजन की पहली स्थिर रिलीज़। pdfLaTeX दस्तावेज़ के लिए, इसका PDF बाइट-दर-बाइट वही है जो pdfTeX बनाता है, पहले बिल्ड से और हर संपादन के बाद।",
-  "news.firefox_extension_runs_there": "Firefox: एक्सटेंशन वहाँ भी चलता है।",
-  "news.code_listings_with_code": "<code>minted</code> वाली कोड लिस्टिंग काम करती हैं: Pygments आपके ब्राउज़र में चलता है।",
-  "news.typing_faster_keystroke_s": "टाइपिंग तेज़ है: कीस्ट्रोक का पेज जल्दी आता है, ख़ासकर लंबे दस्तावेज़ों में।",
-  "news.code_latexmkrc_code_at": "प्रोजेक्ट की रूट में रखी <code>latexmkrc</code> पढ़ी जाती है: उसके <code>TEXINPUTS</code> में जोड़े गए फ़ोल्डर खोजे जाते हैं।",
-  "news.project_made_or_copied": "Overleaf के डैशबोर्ड पर किसी फ़ोल्डर के अंदर बनाया या कॉपी किया गया प्रोजेक्ट उसी फ़ोल्डर में रहता है।",
-  "news.png_jpeg_figures_show": "PNG और JPEG चित्र ⚡ पेज पर दिखते हैं।",
-  "news.loading_animation_while_first": "पहला पेज टाइपसेट होते समय एक लोडिंग एनिमेशन, हर बार अलग। सेटिंग्स › रूप में कोई एक चुनें, या कोई नहीं।",
-  "news.new_package_server_clean": "नया पैकेज सर्वर, और क्लीन रीकंपाइल",
-  "news.tex_live_packages_now": "TeX Live पैकेज अब Shelf के नए सर्वर (TeX Live 2026, रिलीज़ 7) से आते हैं, और हर पैकेज को इस्तेमाल करने या रखने से पहले रिलीज़ की फ़िंगरप्रिंट सूची से जाँचा जाता है।",
-  "news.instant_has_its_own": "⚡ Instant का Recompile के बगल में अपना क्लीन रीकंपाइल बटन है; Overleaf का “Recompile from scratch” भी ⚡ Instant को शुरू से चलाता है।",
-  "news.restoring_file_from_overleaf": "Overleaf के इतिहास से कोई फ़ाइल लौटाने पर अब ⚡ प्रीव्यू अपडेट होता है; पहले पुराना टेक्स्ट उसमें रह सकता था।",
-  "news.while_you_type_preview": "लिखते समय प्रीव्यू उस शब्द को चिह्नित करता है जिसमें आप हैं, अब पूरी पंक्ति पर नहीं टिमटिमाता।",
-  "news.smaller_download": "छोटा डाउनलोड",
-  "news.extension_about_half_size": "एक्सटेंशन लगभग आधे आकार का है: पहले शामिल TeX Live पैकेज अब इंस्टॉल के बाद बैकग्राउंड में डाउनलोड होते हैं, साथ में वे बाकी पैकेज भी जो ज़्यादातर पेपर इस्तेमाल करते हैं।",
-  "news.edits_files_inside_folders": "फ़ोल्डरों के अंदर की फ़ाइलों के संपादन फिर दिखते हैं",
-  "news.editing_file_inside_folder": "किसी फ़ोल्डर के अंदर की फ़ाइल (sections/intro.tex, …) संपादित करने पर ⚡ प्रीव्यू फिर अपडेट होता है; पहले संपादन बिल्ड होता था पर पेज कभी नहीं बदलता था।",
-  "news.clicking_folder_file_tree": "फ़ाइल ट्री में किसी फ़ोल्डर पर क्लिक करने से अब खुली फ़ाइल के संपादन प्रीव्यू तक पहुँचने से नहीं रुकते।",
-  "news.jumping_from_preview_file": "प्रीव्यू से किसी बंद फ़ोल्डर की फ़ाइल पर जाने पर पहले फ़ोल्डर खुलता है।",
-  "news.faster_start_packages_kept": "तेज़ शुरुआत, पैकेज आपके ब्राउज़र में रखे",
-  "news.after_install_tex_live": "इंस्टॉल के बाद, ज़्यादातर arXiv पेपर जो TeX Live पैकेज और फ़ॉन्ट इस्तेमाल करते हैं (लगभग 60 MB), वे बैकग्राउंड में डाउनलोड होते हैं, इसलिए प्रोजेक्ट खोलते समय शायद ही कभी डाउनलोड का इंतज़ार होता है।",
-  "news.packages_already_downloaded_are": "पहले से डाउनलोड पैकेज हर शुरुआत में सीधे आपके ब्राउज़र से दोबारा इस्तेमाल होते हैं, बिना फिर डाउनलोड किए।",
-  "news.package_cache_has_size": "पैकेज कैश की एक आकार सीमा है (डिफ़ॉल्ट 300 MB; टूलबार पॉपअप में 100 MB या 1 GB)। इससे ज़्यादा होने पर सबसे कम हाल में इस्तेमाल हुए पैकेज पहले हटाए जाते हैं। बैकग्राउंड डाउनलोड भी वहीं बंद किया जा सकता है।",
-  "news.startup_does_less_work": "शुरुआत में कम काम होता है: पैकेज इंडेक्स लगभग चार गुना तेज़ लोड होता है, और टाइपसेटर अपने चरण साथ-साथ शुरू करता है।",
-  "news.this_update_clears_old": "यह अपडेट पुराना पैकेज कैश एक बार साफ़ करता है: पैकेज पहली बार ज़रूरत पड़ने पर फिर से डाउनलोड होते हैं।",
-  "news.firefox_projects_with_figures": "Firefox: चित्रों वाले प्रोजेक्ट फिर खुलते हैं",
-  "news.firefox_project_with_figures": "Firefox में, चित्रों या दूसरी बाइनरी फ़ाइलों वाला प्रोजेक्ट अब “प्रोजेक्ट खोला जा रहा है” पर नहीं रुकता।",
-  "news.if_project_can_t": "अगर कोई प्रोजेक्ट नहीं खुल पाता, तो पैनल अब इंतज़ार करने की बजाय कारण बताता है।",
-  "news.xelatex_figures_faster_clearer": "XeLaTeX, चित्र, और तेज़, साफ़ प्रीव्यू",
-  "news.projects_using_b_fontspec": "<b>fontspec</b>, <b>unicode-math</b> या <b>polyglossia</b> इस्तेमाल करने वाले प्रोजेक्ट अब असली XeLaTeX से आपके ब्राउज़र में टाइपसेट होते हैं: TeX Live के OpenType फ़ॉन्ट नाम से या आपके अपलोड किए फ़ॉन्ट, अरबी, हिब्रू, चीनी (xeCJK, ctex)।",
-  "news.half_typed_command_no": "आधा टाइप किया कमांड अब संदर्भों को <b>??</b> में नहीं बदलता: ठीक होने तक पिछले सही पेज बने रहते हैं।",
-  "news.pages_drawn_as_b": "पेज <b>Vector</b> (तुरंत, चुनने योग्य) के रूप में या <b>PDF.js</b> से बनते हैं; आपके कर्सर के साथ चलने वाला हाइलाइट, टूर में चुना गया।",
-  "news.opening_project_shows_what": "प्रोजेक्ट खोलते समय चरण-दर-चरण दिखता है कि क्या हो रहा है; खाली पड़ा टैब अब बिल्कुल CPU नहीं लेता।",
-  "news.instant_arrives": "⚡ Instant आ गया",
-  "news.live_phitex_preview_overleaf": "Overleaf के PDF पैनल में PhiTeX का लाइव प्रीव्यू: <b>PDF</b> और <b>⚡ Instant</b> के बीच बदलें (Alt+Shift+P)।",
-  "news.page_repaints_as_you": "पेज आपके लिखते ही दोबारा बनता है, आमतौर पर कुछ मिलीसेकंड में, पूरी तरह आपके ब्राउज़र में।",
-  "news.diagnostics_with_jump_line": "पंक्ति पर जाने वाले डायग्नोस्टिक्स, चुनने योग्य टेक्स्ट, और डाउनलोड मेनू से PhiTeX का PDF।",
   "popup.instant_will_ask_you": "⚡ Instant पहले आपसे Overleaf में अपनी शर्तें स्वीकार करने को कहेगा।",
   "popup.use_this_setting_for": "यह सेटिंग सभी प्रोजेक्ट के लिए इस्तेमाल करें",
   "popup.you_accepted_that_this": "आपने स्वीकार किया कि यह एक्सटेंशन अनौपचारिक, प्रायोगिक है और जैसा है वैसा, बिना वारंटी के, आपके अपने जोखिम पर दिया जाता है।",
@@ -7440,7 +7176,7 @@ var hi = {
   "overleaf.download_toast": "यह <b>⚡ Instant</b> प्रीव्यू का PDF है (PhiTeX, प्रायोगिक), जिसका नाम दस्तावेज़ के शीर्षक या प्रोजेक्ट पर है। Overleaf का कंपाइल किया PDF <b>▾</b> मेनू में और PDF टैब पर है।",
   "popup.header_sub": "अनौपचारिक · प्रायोगिक · Overleaf का हिस्सा नहीं",
   "popup.enable_help": "बंद होने पर Overleaf बिल्कुल पहले जैसा दिखता है",
-  "popup.language_help": "PhiTeX के बटन, मेनू और संदेश। स्वचालित, Overleaf की भाषा अपनाता है। Overleaf का पेज रीलोड करने पर लागू होता है।",
+  "popup.language_help": "PhiTeX के बटन, मेनू और संदेश। स्वचालित, Overleaf की भाषा अपनाता है, और Overleaf अंग्रेज़ी में हो तो आपके ब्राउज़र की। Overleaf का पेज रीलोड करने पर लागू होता है।",
   "popup.engine_help": "स्वचालित वही इंजन चुनता है जो प्रोजेक्ट के प्रीएम्बल को चाहिए। LuaLaTeX का समर्थन आ रहा है।",
   "popup.pdf_highlight": "PDF हाइलाइट",
   "popup.pdf_highlight_help": "आपकी जगह पीले रंग में हाइलाइट करता है। कर्सर: आपके कर्सर वाला शब्द। चयन: आपका चुना टेक्स्ट। डबल-क्लिक: सिर्फ़ डबल-क्लिक करने पर।",
@@ -7460,7 +7196,7 @@ var hi = {
   "popup.footer_name": "Overleaf के लिए PhiTeX Instant (अनौपचारिक)",
   "popup.footer_license": "GNU AGPL, सिर्फ़ संस्करण 3 के तहत मुक्त सॉफ़्टवेयर ({link}), जैसा है वैसा, बिना किसी वारंटी के दिया जाता है।",
   "popup.footer_rest": "Overleaf ने इसे न बनाया है, न इसका समर्थन या अनुमोदन करता है। लोकल चलता है: आपके दस्तावेज़ कहीं नहीं भेजे जाते।",
-  "overleaf.language_help": "⚡ Instant के बटन, मेनू और संदेशों की भाषा। स्वचालित, Overleaf की भाषा अपनाता है। लागू करने के लिए Overleaf का पेज रीलोड होता है।",
+  "overleaf.language_help": "⚡ Instant के बटन, मेनू और संदेशों की भाषा। स्वचालित, Overleaf की भाषा अपनाता है, और Overleaf अंग्रेज़ी में हो तो आपके ब्राउज़र की। लागू करने के लिए Overleaf का पेज रीलोड होता है।",
   "vscodepkg.display_name": "PhiTeX ⚡ तुरंत LaTeX प्रीव्यू",
   "vscodepkg.description": "तुरंत LaTeX प्रीव्यू: आपके लिखते ही पेज अपडेट होते हैं, PhiTeX सीधे VS Code के अंदर बिल्ड करता है।",
   "vscodepkg.cmd.preview": "प्रीव्यू खोलें",
@@ -8455,6 +8191,7 @@ var zhCN = {
   "watch.couldn_t_clear_cache": "无法清除缓存：{error}",
   "watch.clear_cache_confirm": "清除 PhiTeX 的缓存（{dir} 中的 {size}）？构建需要时会重新下载宏包和格式文件。",
   "watch.not_saved_error": "未保存：{error}",
+  "watch.language_help": "PhiTeX 的按钮、菜单和消息所用的语言，保存在你的 phitex.toml 中（language）。“自动”跟随浏览器的语言。终端始终为英文。重新加载后生效。",
   "watch.change_n_words": "更改 {n}：{words}",
   "watch.diff_build_stopped": "差异文档的构建已停止：{why}",
   "watch.couldn_t_read_settings": "无法读取你的设置：{error}",
@@ -8893,73 +8630,6 @@ var zhCN = {
   "overleaf.n_files_others": "{n, plural, other {# 个文件}}，{others}",
   "overleaf.and_others_in_s": "以及 {others}，用时 {s} 秒",
   "overleaf.in_s": "用时 {s} 秒",
-  "news.changes": "± 更改",
-  "news.compare_blame_are_now": "比较和溯源现在合为一个按钮：± 更改。关闭它的弹出框后，差异或溯源颜色仍会留在页面上，直到你停止。可以选任意两个版本，用 ] 和 [ 逐处浏览更改，并选择它们的外观。",
-  "news.blame_shows_who_typed": "溯源会显示每个字符是谁输入的，直接从项目历史中读取。",
-  "news.projects_open_faster_phitex": "项目打开得更快：PhiTeX 逐个读取你的文件并保存在浏览器中，因此重新打开项目时只获取变化的部分。",
-  "news.double_click_works_while": "首次构建仍在运行时，双击也能用。",
-  "news.page_colours_settings_sepia": "设置中的页面颜色：棕褐、深色、高对比度或你自己的颜色。",
-  "news.download_pdf_names_file": "“下载 PDF”会以文档标题或项目名称命名文件。",
-  "news.fixed_switching_files_no": "已修复：切换文件不再重新构建文档；比较会构建被删除文字使用了颜色、计数器或公式的页面。",
-  "news.compare_rethought": "比较，重新设计",
-  "news.compare_follows_your_document": "比较会遵循文档的结构。图片、表格、绘图和公式会整体或逐行比较，被替换的图片会显示在旧图旁边，文献引用只显示有变化的条目。",
-  "news.blame_next_compare_shows": "比较旁边的溯源会直接在页面上显示每一行最后是谁改的，可按作者或时间着色，或从你选择的版本起算。",
-  "news.fixed_projects_open_firefox": "已修复：项目又能在 Firefox 中打开了。",
-  "news.reopening_instant": "瞬间重新打开",
-  "news.reopening_project_fast_instant": "重新打开项目很快。⚡ Instant 会保留已构建的内容并从那里继续，通常远不到一秒，而不是好几秒。",
-  "news.your_recent_projects_appear": "你最近的项目会最先显示在文件夹视图中，并附上各自所在的文件夹。",
-  "news.fixed_compare_works_firefox": "已修复：比较又能在 Firefox 中使用了。",
-  "news.citation_cards_link_doi": "文献引用卡片链接到 DOI，点击即可打开论文。",
-  "news.contents_panel_shows_page": "目录面板显示文档实际印出的页码，如 iv 或 A-3。",
-  "news.fixed_double_click_selection": "已修复：在后续页面的浮动体中，双击和选择会落在正确的文字上。",
-  "news.if_instant_can_t": "如果 ⚡ Instant 无法启动，它会告诉你停在哪里以及原因，而不是一直停在“正在读取项目”，并且“复制调试信息”仍然可用。",
-  "news.zoom_colour_lines": "缩放和彩色行",
-  "news.zoom_into_link_preview": "用 Ctrl+滚轮、双指缩放或放大镜按钮放大链接预览。固定的预览会保持缩放，你可以拖动查看。",
-  "news.colour_lines_reading_aid": "彩色行：一种阅读辅助，为每一行着上自己的颜色，让你的视线不会跟丢。它在设置中有自己的标签页，也支持双栏版面。",
-  "news.holding_j_or_k": "按住 j 或 k 可平滑滚动，J 和 K 可像鼠标滚轮一样平滑缩放。",
-  "news.bug_fixes": "错误修复。",
-  "news.fixes": "修复",
-  "news.fixed_citation_s_card": "已修复：文献引用卡片显示它引用的文献，而不是前一条。",
-  "news.fixed_after_keystroke_status": "已修复：按键后，状态显示那一页的耗时（“已构建 · 35 ms”），而不是更早、更长的等待。",
-  "news.fixed_bad_apple_plays": "已修复：Bad Apple 从第一帧开始播放；新选的加载动画会在你下次打开文档时播放。",
-  "news.phitex_1_0": "PhiTeX 1.0",
-  "news.engine_s_first_stable": "引擎的第一个稳定版本。对于 pdfLaTeX 文档，它的 PDF 与 pdfTeX 生成的逐字节一致，从首次构建到每次编辑之后都是如此。",
-  "news.firefox_extension_runs_there": "Firefox：扩展也能在那里运行。",
-  "news.code_listings_with_code": "使用 <code>minted</code> 的代码清单可以工作：Pygments 在你的浏览器中运行。",
-  "news.typing_faster_keystroke_s": "输入更快了：按键对应的页面来得更早，长文档尤其明显。",
-  "news.code_latexmkrc_code_at": "会读取项目根目录下的 <code>latexmkrc</code>：会搜索它的 <code>TEXINPUTS</code> 添加的文件夹。",
-  "news.project_made_or_copied": "在 Overleaf 项目列表的文件夹中新建或复制的项目会留在该文件夹中。",
-  "news.png_jpeg_figures_show": "PNG 和 JPEG 图片会显示在 ⚡ 页面上。",
-  "news.loading_animation_while_first": "排版第一页时播放加载动画，每次不同。可在 设置 › 外观 中选择一个，或不选。",
-  "news.new_package_server_clean": "新的宏包服务器，以及完整重新编译",
-  "news.tex_live_packages_now": "TeX Live 宏包现在来自 Shelf 的新服务器（TeX Live 2026，第 7 版），每个宏包在使用或保存前都会与该版本的指纹列表核对。",
-  "news.instant_has_its_own": "⚡ Instant 在“重新编译”旁有了自己的完整重新编译按钮；Overleaf 的“从头重新编译”也会让 ⚡ Instant 从头开始。",
-  "news.restoring_file_from_overleaf": "从 Overleaf 历史中恢复文件现在会更新 ⚡ 预览；以前旧文字可能还留在其中。",
-  "news.while_you_type_preview": "输入时，预览会标出你所在的词，不再闪烁到整行。",
-  "news.smaller_download": "更小的下载",
-  "news.extension_about_half_size": "扩展的大小约减半：以前内置的 TeX Live 宏包现在会在安装后于后台下载，连同大多数论文使用的其他宏包。",
-  "news.edits_files_inside_folders": "文件夹中文件的编辑又能显示了",
-  "news.editing_file_inside_folder": "编辑文件夹中的文件（sections/intro.tex、…）会再次更新 ⚡ 预览；以前编辑会被构建，但页面从不变化。",
-  "news.clicking_folder_file_tree": "在文件树中点击文件夹，不再阻止已打开文件的编辑传到预览。",
-  "news.jumping_from_preview_file": "从预览跳转到已折叠文件夹中的文件时，会先展开该文件夹。",
-  "news.faster_start_packages_kept": "启动更快，宏包保存在你的浏览器中",
-  "news.after_install_tex_live": "安装后，大多数 arXiv 论文使用的 TeX Live 宏包和字体（约 60 MB）会在后台下载，因此打开项目很少需要等待下载。",
-  "news.packages_already_downloaded_are": "已下载的宏包在每次启动时都直接从你的浏览器复用，无需重新下载。",
-  "news.package_cache_has_size": "宏包缓存有大小上限（默认 300 MB；可在工具栏弹出窗口中选 100 MB 或 1 GB）。超过后，最久未使用的宏包会先被删除。后台下载也可以在那里关闭。",
-  "news.startup_does_less_work": "启动时做的工作更少：宏包索引的加载速度约快四倍，排版器会并行开始各个步骤。",
-  "news.this_update_clears_old": "此次更新会清除一次旧的宏包缓存：宏包会在首次需要时重新下载。",
-  "news.firefox_projects_with_figures": "Firefox：含图片的项目又能打开了",
-  "news.firefox_project_with_figures": "在 Firefox 中，含图片或其他二进制文件的项目不再停在“正在解压项目”。",
-  "news.if_project_can_t": "如果项目无法打开，面板现在会说明原因，而不是一直等待。",
-  "news.xelatex_figures_faster_clearer": "XeLaTeX、图片，以及更快、更清晰的预览",
-  "news.projects_using_b_fontspec": "使用 <b>fontspec</b>、<b>unicode-math</b> 或 <b>polyglossia</b> 的项目现在用真正的 XeLaTeX 在你的浏览器中排版：可按名称使用 TeX Live 的 OpenType 字体或你上传的字体，支持阿拉伯文、希伯来文、中文（xeCJK、ctex）。",
-  "news.half_typed_command_no": "输入到一半的命令不再把引用变成 <b>??</b>：在修好之前，会保留上一次正确的页面。",
-  "news.pages_drawn_as_b": "页面以<b>矢量</b>（即时、可选择）或 <b>PDF.js</b> 绘制；跟随光标的高亮，在导览中选择。",
-  "news.opening_project_shows_what": "打开项目时会逐步显示正在做什么；空闲的标签页不再占用 CPU。",
-  "news.instant_arrives": "⚡ Instant 来了",
-  "news.live_phitex_preview_overleaf": "在 Overleaf 的 PDF 窗格中实时预览 PhiTeX：在 <b>PDF</b> 和 <b>⚡ Instant</b> 之间切换（Alt+Shift+P）。",
-  "news.page_repaints_as_you": "页面随你输入重绘，通常只需几毫秒，完全在你的浏览器中。",
-  "news.diagnostics_with_jump_line": "带跳转到行的诊断、可选择的文字，以及下载菜单中的 PhiTeX PDF。",
   "popup.instant_will_ask_you": "⚡ Instant 会先请你在 Overleaf 中接受它的条款。",
   "popup.use_this_setting_for": "所有项目都使用此设置",
   "popup.you_accepted_that_this": "你已同意：此扩展是非官方的、实验性的，按原样提供，不附带担保，风险自负。",
@@ -9322,7 +8992,7 @@ var zhCN = {
   "overleaf.download_toast": "这是 <b>⚡ Instant</b> 预览的 PDF（PhiTeX，实验性），以文档标题或项目名称命名。Overleaf 编译的 PDF 在 <b>▾</b> 菜单和 PDF 标签页中。",
   "popup.header_sub": "非官方 · 实验性 · 不属于 Overleaf",
   "popup.enable_help": "关闭后，Overleaf 与平常完全一样",
-  "popup.language_help": "PhiTeX 的按钮、菜单和消息。“自动”跟随 Overleaf 的语言。重新加载 Overleaf 页面后生效。",
+  "popup.language_help": "PhiTeX 的按钮、菜单和消息。“自动”跟随 Overleaf 的语言；Overleaf 为英文时跟随你的浏览器。重新加载 Overleaf 页面后生效。",
   "popup.engine_help": "“自动”会选择项目导言区需要的引擎。LuaLaTeX 支持即将推出。",
   "popup.pdf_highlight": "PDF 高亮",
   "popup.pdf_highlight_help": "用黄色高亮你的位置。光标：光标所在的词。选区：你选中的文字。双击：仅在双击时。",
@@ -9342,7 +9012,7 @@ var zhCN = {
   "popup.footer_name": "PhiTeX Instant for Overleaf（非官方）",
   "popup.footer_license": "依据 GNU AGPL（仅第 3 版）发布的自由软件（{link}），按原样提供，不附带任何担保。",
   "popup.footer_rest": "并非由 Overleaf 制作、认可或支持。在本地运行：你的文档不会被发送到任何地方。",
-  "overleaf.language_help": "⚡ Instant 的按钮、菜单和消息所用的语言。“自动”跟随 Overleaf 的语言。Overleaf 页面会重新加载以应用它。",
+  "overleaf.language_help": "⚡ Instant 的按钮、菜单和消息所用的语言。“自动”跟随 Overleaf 的语言；Overleaf 为英文时跟随你的浏览器。Overleaf 页面会重新加载以应用它。",
   "vscodepkg.display_name": "PhiTeX ⚡ 即时 LaTeX 预览",
   "vscodepkg.description": "即时 LaTeX 预览：随你输入更新页面，由 PhiTeX 直接在 VS Code 中构建。",
   "vscodepkg.cmd.preview": "打开预览",
@@ -9410,15 +9080,14 @@ var zhCN = {
   "vscode.status_starting_engine": "PhiTeX：正在启动（{engine}）"
 };
 
-// viewer/src/i18n/index.ts
+// viewer/src/i18n/langs.ts
 var LANGS = ["en", "ar", "zh-CN", "hi", "es"];
 var LANG_NAMES = { en: "English", ar: "العربية", "zh-CN": "中文", hi: "हिन्दी", es: "Español" };
 var AUTO = "auto";
-var LANG_KEY = "phitex.lang";
-var TABLES = { en, ar, "zh-CN": zhCN, hi, es };
-var LOCALES = { en: "en", ar: "ar-u-nu-latn", "zh-CN": "zh-CN", hi: "hi", es: "es" };
-var current = pick([globalThis.__PHITEX_LANG__ ?? "en"]);
 function pick(tags) {
+  return found(tags) ?? "en";
+}
+function found(tags) {
   for (const raw of tags) {
     if (!raw) continue;
     const tag = raw.trim().replace(/_/g, "-").toLowerCase();
@@ -9430,8 +9099,19 @@ function pick(tags) {
     const hit = LANGS.find((l) => l.toLowerCase() === base);
     if (hit) return hit;
   }
-  return "en";
+  return null;
 }
+function autoLang(host2, browser = []) {
+  const h = found([host2]);
+  return h && h !== "en" ? h : pick(browser);
+}
+
+// viewer/src/i18n/index.ts
+var TABLES = { en, ar, "zh-CN": zhCN, hi, es };
+var ARABIC_DIGITS = "latn";
+var LOCALES = { en: "en", ar: `ar-u-nu-${ARABIC_DIGITS}`, "zh-CN": "zh-CN", hi: "hi", es: "es" };
+var boot = globalThis;
+var current = boot.__PHITEX_LANG__ !== AUTO ? pick([boot.__PHITEX_LANG__]) : autoLang(boot.__PHITEX_LANG_HOST__, boot.navigator?.languages ?? []);
 function setLang(pref2, auto = []) {
   current = pref2 && pref2 !== AUTO ? pick([pref2]) : pick(auto);
   return current;
@@ -9520,10 +9200,10 @@ function numIn(l, n) {
 // viewer/src/i18n/boot.ts
 var pref = null;
 try {
-  pref = localStorage.getItem(LANG_KEY);
+  pref = JSON.parse(document.getElementById("phitex-prefs")?.textContent ?? "null")?.language;
 } catch {
 }
-setLang(pref, navigator.languages?.length ? navigator.languages : [navigator.language]);
+setLang(typeof pref === "string" ? pref : null, navigator.languages?.length ? navigator.languages : [navigator.language]);
 document.documentElement.lang = lang();
 document.documentElement.dir = dir();
 
@@ -18316,15 +17996,15 @@ function mergedVia(cs, id) {
     if (!main.has(m.id) || m.parents.length < 2) continue;
     const seen = /* @__PURE__ */ new Set();
     const todo = m.parents.slice(1);
-    let found = false;
-    while (todo.length && !found) {
+    let found2 = false;
+    while (todo.length && !found2) {
       const h = todo.pop();
       if (seen.has(h) || main.has(h) || !by.has(h)) continue;
       seen.add(h);
-      if (h === id) found = true;
+      if (h === id) found2 = true;
       todo.push(...by.get(h).parents);
     }
-    if (!found) continue;
+    if (!found2) continue;
     const named = /Merge (?:remote-tracking )?branch '([^']+)'/.exec(m.subject)?.[1] ?? /Merge pull request #\d+ from (\S+)/.exec(m.subject)?.[1];
     const ref = [...seen].flatMap((h) => by.get(h).refs).find((r) => r.kind === "branch" || r.kind === "remote")?.name;
     return { merge: m, branch: named ?? ref ?? tr("commits.branch") };
@@ -21463,13 +21143,13 @@ var Panel = class {
     const asked = await Promise.all(want.map((w, i) => this.ev.onBoxes(w.file, w.range[0], w.range[1]).then((hits) => hits && hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
     if (seq !== this.culpritsSeq) return looked();
     const was = new Map(this.culpritsDrawn.map((w, i) => [JSON.stringify(w), this.culpritsFound[i] ?? []]));
-    const found = asked.map((f, i) => f ?? (was.get(JSON.stringify(want[i])) ?? []).map((h) => ({ ...h, i })));
-    this.culpritsFound = found;
+    const found2 = asked.map((f, i) => f ?? (was.get(JSON.stringify(want[i])) ?? []).map((h) => ({ ...h, i })));
+    this.culpritsFound = found2;
     this.culpritsDrawn = want;
-    this.viewer.culprits(found.flat());
-    this.culpritPlaces = new Map(want.map((w, i) => [`${w.file}\0${w.range[0]}`, found[i][0] ? { k: found[i][0].k, box: found[i][0].boxes[0] } : null]));
+    this.viewer.culprits(found2.flat());
+    this.culpritPlaces = new Map(want.map((w, i) => [`${w.file}\0${w.range[0]}`, found2[i][0] ? { k: found2[i][0].k, box: found2[i][0].boxes[0] } : null]));
     looked();
-    this.problemMarks = want.flatMap((w, i) => found[i][0]?.boxes[0] ? [{ k: found[i][0].k, y: found[i][0].boxes[0][1], cls: w.severity, title: w.message, p: w, box: found[i][0].boxes[0] }] : []);
+    this.problemMarks = want.flatMap((w, i) => found2[i][0]?.boxes[0] ? [{ k: found2[i][0].k, y: found2[i][0].boxes[0][1], cls: w.severity, title: w.message, p: w, box: found2[i][0].boxes[0] }] : []);
     this.drawScrollMarks();
   }
   /** The latest lookup of the problems' places, done (a newer one replaces it while it runs). */
@@ -27654,21 +27334,16 @@ var panel = new Panel(
       const r = await sock.request({ op: "prefs", set: { [key]: value } });
       return r.ok ? void 0 : tr("watch.not_saved_error", { error: r.error ?? tr("watch.watch_did_not_answer") });
     },
-    // (the Language setting: this browser's, as its languages are (i18n/boot.ts reads it); the page loads again in it)
+    // (the Language setting: `language` in the user's phitex.toml, as the page
+    // was served with it (i18n/boot.ts reads it); the page loads again in it)
     language: {
-      value: (() => {
-        try {
-          return localStorage.getItem(LANG_KEY) ?? AUTO;
-        } catch {
-          return AUTO;
-        }
-      })(),
-      set: (v) => {
-        try {
-          localStorage.setItem(LANG_KEY, v);
-        } catch {
-          return tr("watch.not_saved_error", { error: "localStorage" });
-        }
+      help: tr("watch.language_help"),
+      get value() {
+        return typeof PAGE_PREFS?.language === "string" ? PAGE_PREFS.language : AUTO;
+      },
+      set: async (v) => {
+        const error = await setPref("language", v);
+        if (error) return error;
         location.reload();
       }
     },

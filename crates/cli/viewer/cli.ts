@@ -32,7 +32,7 @@ import { diffStyle } from "../../../viewer/src/compare.ts";
 import type { ReviewHost, ReviewState } from "../../../viewer/src/review.ts";
 import type { BlameData, BlameHost } from "../../../viewer/src/blame.ts";
 
-import { AUTO, LANG_KEY, ltr, tr } from "../../../viewer/src/i18n/index.ts";
+import { AUTO, ltr, tr } from "../../../viewer/src/i18n/index.ts";
 /** The watch's core, over a WebSocket: requests answered in order, events pushed; joined again when it drops. */
 class Socket implements CoreTransport {
   ws?: WebSocket;
@@ -608,21 +608,16 @@ const panel = new Panel(
       const r = await sock.request({ op: "prefs", set: { [key]: value } });
       return r.ok ? undefined : tr("watch.not_saved_error", { error: r.error ?? tr("watch.watch_did_not_answer") });
     },
-    // (the Language setting: this browser's, as its languages are (i18n/boot.ts reads it); the page loads again in it)
+    // (the Language setting: `language` in the user's phitex.toml, as the page
+    // was served with it (i18n/boot.ts reads it); the page loads again in it)
     language: {
-      value: (() => {
-        try {
-          return localStorage.getItem(LANG_KEY) ?? AUTO;
-        } catch {
-          return AUTO;
-        }
-      })(),
-      set: (v) => {
-        try {
-          localStorage.setItem(LANG_KEY, v);
-        } catch {
-          return tr("watch.not_saved_error", { error: "localStorage" });
-        }
+      help: tr("watch.language_help"),
+      get value(): string {
+        return typeof PAGE_PREFS?.language === "string" ? PAGE_PREFS.language : AUTO;
+      },
+      set: async (v) => {
+        const error = await setPref("language", v);
+        if (error) return error;
         location.reload();
       },
     },
