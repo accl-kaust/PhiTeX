@@ -8759,28 +8759,49 @@ fn watch_compare_streams_its_pages() {
     // (its events until its build is in: the `settled` after its pages)
     let mut events: Vec<serde_json::Value> = Vec::new();
     let mut first: Option<(u64, Duration)> = None;
-    // (each page streamed as it is told, drawn then: the pages a build
+    // (each page streamed drawn as it is taken: the pages a build
     // changes stream in the order they are made, at -j4 not the document's)
     let mut streamed: Vec<(u64, String)> = Vec::new();
+    // (the events in the order told, those told while an ask waited for
+    // its answer (the Compare's, a page's frame) among them: kept by the
+    // ask, taken before the socket's next, a page among them drawn too)
+    let mut told: std::collections::VecDeque<serde_json::Value> =
+        std::mem::take(&mut viewer.events).into();
     loop {
-        let e = viewer.until(|v| v.get("event").is_some() && v.get("id").is_none());
+        let e = told
+            .pop_front()
+            .unwrap_or_else(|| viewer.until(|v| v.get("event").is_some() && v.get("id").is_none()));
         if e["event"] == "page" {
             let k = e["k"].as_u64().expect("k");
             let f = viewer.ask(&json!({"id": 3, "op": "frame", "page": k, "scale": 1.0}));
-            assert_eq!(f["ok"], true, "page {k} streamed, its frame: {f}");
             first.get_or_insert((k, t0.elapsed()));
-            streamed.push((k, f["json"]["text"].to_string()));
             events.push(e);
-            events.append(&mut viewer.events);
+            if f["ok"] == true {
+                streamed.push((k, f["json"]["text"].to_string()));
+            } else {
+                // (no file to draw it from: withdrawn since it was told, its
+                // run refuted (`withdrawn`, told then or soon after), the
+                // build not in yet)
+                assert_eq!(
+                    f["error"], "no such page",
+                    "page {k} streamed, its frame: {f}"
+                );
+                let gone = |v: &serde_json::Value| v["event"] == "withdrawn" && v["k"] == k;
+                if !told.iter().chain(&viewer.events).any(gone) {
+                    let w = viewer.until(gone);
+                    viewer.events.push(w);
+                }
+            }
+            told.extend(viewer.events.drain(..));
             continue;
         }
-        events.append(&mut viewer.events);
         let done = e["event"] == "settled" && events.iter().any(|v| v["event"] == "page");
         events.push(e);
         if done {
             break;
         }
     }
+    events.extend(told);
     let settled_at = t0.elapsed();
     let kinds: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
     let at = |what: &str| kinds.iter().position(|k| *k == what);
