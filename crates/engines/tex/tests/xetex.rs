@@ -231,6 +231,49 @@ fn ini_interchar() {
     run_owned(&ini_cases(&["interchar"]));
 }
 
+/// `\XeTeXinterchartoks` whose tokens begin with a character of the
+/// class they go before: read from the inserted list, not the backed-up
+/// one, that character has the tokens inserted before it again, without
+/// end. XeTeX ends it where its input stack is full (§321): "TeX capacity
+/// exceeded, sorry [input stack size=10000]", no page. The inserts made
+/// no such check, nor any check of the run's reads: the build went on
+/// for good, 100 MB a second (zhlineskip at -j4, its resume on a guess of
+/// the tokens before an `=`, every other worker idle).
+#[test]
+fn interchar_tokens_inserted_without_end_fill_the_input_stack() {
+    const SRC: &str = "\\catcode`\\{=1 \\catcode`\\}=2\n\
+\\hsize=300pt \\vsize=300pt \\parindent=0pt \\tolerance=10000\n\
+\\font\\x=\"[lmroman10-regular]\" at 10pt \\x\n\
+\\XeTeXinterchartokenstate=1 \\XeTeXcharclass`\\==1\n\
+\\XeTeXinterchartoks 4095 1 {=}\n\
+a =b\\par\n\
+\\end\n";
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("interchar-loop-{threads}"));
+        let opts = Options {
+            epoch: Some(0),
+            threads: Some(threads),
+            xetex: Some(xetex()),
+            // (past this the build ends stuck: the inserts never ended)
+            stuck_after: Some(std::time::Duration::from_secs(60)),
+            ..common::options("./icloop.tex", "icloop", "", &dir)
+        };
+        let t = std::time::Instant::now();
+        let b = common::build(opts, None, SRC);
+        let took = t.elapsed();
+        let (_, log) = b.output();
+        assert!(
+            log.contains("! TeX capacity exceeded, sorry [input stack size=10000]."),
+            "-j{threads}: {log}"
+        );
+        assert!(b.fatal(), "-j{threads}: the job ended on the error");
+        assert!(
+            took < std::time::Duration::from_secs(30),
+            "-j{threads}: {took:?}"
+        );
+    }
+}
+
 /// Right-to-left and mixed text: the bidi runs of a word.
 #[test]
 fn ini_bidi() {

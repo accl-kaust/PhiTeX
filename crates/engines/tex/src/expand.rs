@@ -376,6 +376,20 @@ impl Run<'_, '_> {
             .collect()
     }
 
+    /// §321 `push_input`'s check, made before any level goes on the
+    /// input stack (a macro's body, inserted or backed-up tokens,
+    /// XeTeX's inter-character tokens): on a full stack TeX's capacity
+    /// is exceeded ([`Run::overflow_raise`]) and nothing is pushed. True
+    /// where it was full.
+    #[inline]
+    pub(crate) fn input_full(&mut self) -> bool {
+        if self.input.levels.len() < crate::input::STACK_SIZE {
+            return false;
+        }
+        self.overflow_raise("input stack size", crate::input::STACK_SIZE);
+        true
+    }
+
     /// `overflow` (§94): TeX's capacity `what` (`n`) exceeded; the job
     /// ends there, the halt raised.
     #[cold]
@@ -462,8 +476,8 @@ impl Run<'_, '_> {
         }
         // (§321 `push_input`'s and §120 `get_avail`'s overflows: a
         // command whose expansion never ends fills them)
-        if self.input.levels.len() >= crate::input::STACK_SIZE {
-            return self.overflow_raise("input stack size", crate::input::STACK_SIZE);
+        if self.input_full() {
+            return;
         }
         if self.input.arena.len() >= crate::input::ARENA_MAX {
             return self.overflow_raise("main memory size", crate::input::MAIN_MEMORY);
