@@ -2121,6 +2121,18 @@ impl<'a> Ctx<'a> {
         if !self.own_reads_hold() {
             return Err(stop());
         }
+        // (and I still stand: a node removed or re-asked meanwhile, its
+        // placer's commit placing another or none, has no place, and the
+        // scan above finds nothing before a node with none
+        // (`read::unsettled_before`): checked after it, as the state moves
+        // before the node leaves its segment, a node still standing here
+        // stood through the scan. A removed shell child passed, and called
+        // the host on the view a refuted run of its placer had handed it,
+        // after its placer's later child had made the call on the settled
+        // one: shell's a_command_met_before_the_text_settles_runs_once_and_
+        // its_output_is_read at -j8, `fakecmd up` called on no `ina.txt`,
+        // 37 of 3200 loaded on n11)
+        self.check()?;
         Ok(())
     }
 
@@ -2136,6 +2148,8 @@ impl<'a> Ctx<'a> {
         read::on_one_layout(eng, || read::unsettled_before(eng, self.me)).is_none()
             && !crate::sched::past_frontier(eng, self.me, eng.frontier.load(Acquire))
             && self.own_reads_hold()
+            // (and I still stand, checked last: `wait_settled`'s)
+            && self.check().is_ok()
     }
 
     /// Narrows what I may define, for prediction. Accepted, not used by

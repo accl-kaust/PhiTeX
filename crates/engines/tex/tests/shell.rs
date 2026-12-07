@@ -754,7 +754,20 @@ Between them.
 /// the command wrote nothing, and once the child has called it, reads what
 /// it wrote. The gate (the first paragraph's command, held until the
 /// second paragraph has handed its command over) makes that order at -j8
-/// in every build. The output is -j1's, and each command is called once.
+/// in every build. The output is -j1's, and each command is called once,
+/// `up` on the `ina.txt` TeX's order has there.
+///
+/// Who makes that call is not the test's: the hand-over the gate waits
+/// for is on no `ina.txt` (no run of the `up` line saw it before the
+/// gate's call returned, 0 of 3200 builds on n11), and the run of the `up`
+/// line on the settled text calls the command itself where the text
+/// before it has settled by then (`Run::shell_child`: a child would only
+/// add a run), its earlier child no longer placed; else it hands it to a
+/// child of that view. Both, loaded on n11: the run itself in 1963 of
+/// 3200 builds. A `shell` run counted (`runs_of`) was no witness of the
+/// child's call: the child that stops in its wait for the settled text
+/// is counted, the one removed before it began is not (the 1.0.5 gate's
+/// red, 'the command's child ran').
 #[test]
 fn a_command_met_before_the_text_settles_runs_once_and_its_output_is_read() {
     let doc = format!(
@@ -796,10 +809,13 @@ Second paragraph: \made.
         "-j8: {handed:?}"
     );
     let calls = fake.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 2, "-j8: each command called once: {calls:?}");
-    assert!(
-        common::runs_of(&b, "shell") >= 1,
-        "-j8: the command's child ran"
+    assert_eq!(
+        calls,
+        [
+            "fakecmd 'gate' <- None",
+            "fakecmd 'up' 'ina.txt' 'outa.tex' <- Some(\"alpha\")"
+        ],
+        "-j8: each command called once, on the settled view"
     );
     assert_eq!(
         common::first_difference(&dvi, &dvi1),
