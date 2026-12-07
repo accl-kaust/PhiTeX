@@ -7288,29 +7288,10 @@ fn typeset(dir: &Path) -> Typeset {
     }
 }
 
-/// Compare's markup typesets as the text does, for every pair of the
-/// diff's corpus (`crates/editor/diff/tests/corpus`: tables deleted, added
-/// and changed, long citations changed, math, floats, verbatim, lists,
-/// sections, footnotes, passages across pages, two columns): the marked-up
-/// document builds without an error; the markup makes no line overfull
-/// (one unbreakable run would, a long citation's in one box); its words
-/// are the old version's and the new one's, every word of each there and
-/// none from elsewhere (a column spec or an argument typeset as text would
-/// be); and no glyph of it sits on another (a float's cells loose in the
-/// text, set over the other column, would).
-#[test]
-fn compare_markup_typesets_cleanly() {
-    let _one = one();
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../editor/diff/tests/corpus");
-    let mut cases: Vec<PathBuf> = std::fs::read_dir(&corpus)
-        .expect("the corpus")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join("old").is_dir() && p.join("new").is_dir())
-        .collect();
-    cases.sort();
+/// Each case's old, new and marked-up versions typeset, by name.
+fn typeset_cases(cases: &[PathBuf]) -> Vec<(String, Vec<Typeset>)> {
     // (each case's three builds at once, a few cases at a time)
-    let results: Vec<(String, Vec<Typeset>)> = std::thread::scope(|sc| {
+    std::thread::scope(|sc| {
         let mut out = Vec::new();
         for chunk in cases.chunks(4) {
             let handles: Vec<_> = chunk
@@ -7354,7 +7335,31 @@ fn compare_markup_typesets_cleanly() {
             out.extend(handles.into_iter().map(|h| h.join().expect("a case")));
         }
         out
-    });
+    })
+}
+
+/// Compare's markup typesets as the text does, for every pair of the
+/// diff's corpus (`crates/editor/diff/tests/corpus`: tables deleted, added
+/// and changed, long citations changed, math, floats, verbatim, lists,
+/// sections, footnotes, passages across pages, two columns): the marked-up
+/// document builds without an error; the markup makes no line overfull
+/// (one unbreakable run would, a long citation's in one box); its words
+/// are the old version's and the new one's, every word of each there and
+/// none from elsewhere (a column spec or an argument typeset as text would
+/// be); and no glyph of it sits on another (a float's cells loose in the
+/// text, set over the other column, would).
+#[test]
+fn compare_markup_typesets_cleanly() {
+    let _one = one();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../editor/diff/tests/corpus");
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(&corpus)
+        .expect("the corpus")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("old").is_dir() && p.join("new").is_dir())
+        .collect();
+    cases.sort();
+    let results = typeset_cases(&cases);
     let mut bad = Vec::new();
     for (name, sides) in &results {
         let [old, new, diff] = &sides[..] else {
