@@ -8788,8 +8788,8 @@ fn watch_compare_streams_its_pages() {
                 );
                 let gone = |v: &serde_json::Value| v["event"] == "withdrawn" && v["k"] == k;
                 if !told.iter().chain(&viewer.events).any(gone) {
-                    let w = viewer.until(gone);
-                    viewer.events.push(w);
+                    let withdrawn = viewer.until(gone);
+                    viewer.events.push(withdrawn);
                 }
             }
             told.extend(viewer.events.drain(..));
