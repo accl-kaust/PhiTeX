@@ -71,6 +71,10 @@ pub(crate) struct CommitStats {
     pub(crate) commit_allocs: u64,
     pub(crate) commit_frees: u64,
     pub(crate) reask_ns: u64,
+    /// Nothing was committed: the run kept the record it began on
+    /// (`Product::unchanged`), and that is the node's record no more
+    /// (a claim took the node and withdrew it). The node runs again.
+    pub(crate) void: bool,
 }
 
 impl CommitStats {
@@ -945,6 +949,15 @@ fn covers(eng: &Engine, r: &RangeReader, by: NodeId, at: Pos, fixed: bool) -> bo
     })
 }
 
+/// Whether two records are the same one (or both none).
+fn same_record(a: Option<&Arc<RunRecord>>, b: Option<&Arc<RunRecord>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 /// The node's label under `inner` if it is there, else its last known.
 fn pos_in(inner: &Inner, node: &Node) -> Pos {
     let p = node.pos_hint();
@@ -958,6 +971,22 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     let _filing = Filing::begin();
     let mut st = CommitStats::default();
     let t0 = Instant::now();
+    // (a run that publishes nothing new keeps the record it began on, and
+    // only that one: taken by a claim meanwhile, the node's products were
+    // withdrawn (`retract`, its record none), and given back, its run
+    // ended here with nothing of its own. Committed, the record took the
+    // run's reads and no definitions, contributions or output, and the
+    // node's next run stood on it (`Ctx::last_run_stands`: every read
+    // holds), so the node made nothing for good: SerbianDateLat at -j4,
+    // the paragraph after a verbatim block left out, 2 builds in 3000 on
+    // 4 loaded cores, a stood run of it ending after the verbatim's
+    // `\begin` claimed it and its next run gave it back. Void: it runs
+    // again on what is there now)
+    let base = p.base.take();
+    if p.unchanged && !same_record(node.record().as_ref(), base.as_ref()) {
+        st.void = true;
+        return st;
+    }
     // (a run whose last run stood that `commit_stood` left to a full
     // commit: that run's reads are this one's)
     if let Some(r) = p.stood.take() {
@@ -1388,11 +1417,16 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // it is withdrawn, so the diff is against that record)
         {
             let now = node.last.lock();
-            let same = match (&*now, &last) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            };
+            // (what an unchanged run keeps, read before the lock from the
+            // record it began on: that record withdrawn or replaced since,
+            // the commit is void, as above)
+            if p.unchanged && !same_record(now.as_ref(), base.as_ref()) {
+                drop(now);
+                drop(inner);
+                st.void = true;
+                return st;
+            }
+            let same = same_record(now.as_ref(), last.as_ref());
             if !same {
                 last = now.clone();
                 drop(now);
@@ -8127,6 +8161,77 @@ mod tests {
             assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
             e.replace(d, def, vec![f.0, v.int(1)]);
         }
+    }
+
+    /// The claimer (raw id + 1; 0: none) whose claim takes a
+    /// `KeepTaken` node while it runs and gives it back, once.
+    static TAKE_BY: AtomicU64 = AtomicU64::new(0);
+
+    /// `[f, h, x]`: reads f and defines h = x; where f is 2 and `TAKE_BY`
+    /// names a claimer, that claimer takes it and gives it back while it
+    /// runs, and it publishes nothing new (`Ctx::unchanged`), as a run
+    /// whose reads stood does (`Ctx::last_run_stands`).
+    struct KeepTaken;
+
+    impl Operation for KeepTaken {
+        fn name(&self) -> &'static str {
+            "keep_taken"
+        }
+
+        fn text(&self) -> bool {
+            true
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let v = cx.values();
+            let f = cx.read(crate::values::Field(cx.args()[0]))?.and_then(|x| v.as_int(x));
+            let by = TAKE_BY.swap(0, Ordering::AcqRel);
+            if f == Some(2) && by != 0 {
+                let c = cx.eng.node(NodeId::from_raw(by - 1)).clone();
+                super::apply_claim(cx.eng, None, &c, 1);
+                assert!(cx.me.taken(), "taken by the claim");
+                super::apply_claim(cx.eng, None, &c, 0);
+                cx.unchanged();
+                return Ok(ValueId::UNIT);
+            }
+            cx.define(crate::values::Field(cx.args()[1]), cx.args()[2]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    #[test]
+    fn a_run_that_keeps_its_record_commits_nothing_where_a_claim_took_that_record() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // T defines h. Run again (f = 2), it publishes nothing new
+        // (`Ctx::unchanged`, as a run whose reads stood), and meanwhile
+        // the claim of C takes it, withdrawing its record, and gives it
+        // back. Its commit kept the node's record as it was then, none:
+        // T's record had this run's reads and no definition, and its next
+        // run, woken as this one was, stood on it, every read holding.
+        // T defined nothing for good (SerbianDateLat at -j4: the
+        // paragraph after a verbatim block left out of the PDF, its
+        // stood run ending after the verbatim's `\begin` claimed it and
+        // gave it back).
+        let e = Engine::new();
+        let keep = e.register(Arc::new(KeepTaken));
+        let claimer = e.register(Arc::new(Claimer));
+        let def = e.register(Arc::new(Def));
+        let v = e.values();
+        let (f, h) = (v.field("f"), v.field("h"));
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![f.0, v.int(1)]);
+        let c = e.push(u, claimer, vec![v.int(0)]);
+        let t = e.push(u, keep, vec![f.0, h.0, v.int(7)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.defined_by_live(h), vec![(t, v.int(7))]);
+        TAKE_BY.store(c.raw() + 1, Ordering::Release);
+        e.replace(d, def, vec![f.0, v.int(2)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(TAKE_BY.load(Ordering::Acquire), 0, "the claim took T in its run");
+        let i = e.node_info(t).unwrap();
+        assert_eq!((i.state, i.claimer), (NodeState::Done, None), "given back");
+        assert_eq!(e.defined_by_live(h), vec![(t, v.int(7))], "T's definition, run again");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
     }
 
     /// `[f, x]`: defines f = x.
