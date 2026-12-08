@@ -503,6 +503,11 @@ stays the viewer's `outline` op: it has pages, not source places.)
   nowhere, Shelf's copy of the name too), as the answer to
   `phitex.want` or before it is asked. Each giving is the file's key (a
   Rebuild reads a file again when it was given again).
+  A host can instead call `ph_declare(name, name_len)` with a path
+  relative to the workspace root. Local lookup uses the job directory
+  and the same case rules as for a provided file. The first lookup or
+  graph stamp requests its contents through `phitex.want`. Declaring a
+  path again invalidates the previous contents.
   `ph_withdraw(name, name_len)` takes a name back (a file deleted from
   the project): looked up from then on as a name never given, by Shelf's
   index where there is one (a class the project had a copy of, its
