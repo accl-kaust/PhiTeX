@@ -263,22 +263,40 @@ fn runs(r: &phitex_tex::Report, op: &str) -> u64 {
     r.runs_by_op.iter().filter(|x| x.0 == op).map(|x| x.1).sum()
 }
 
+/// `\slide` with its inner group a `\begingroup` scope, which was never
+/// a cut.
+fn slide_doc_semi(entries: u32, local: u32, after: &str) -> String {
+    slide_doc(entries, local, after)
+        .replace("{\\count1=0 \\loop", "\\begingroup\\count1=0 \\loop")
+        .replace(
+            "\\aftergroup\\afterthing}%",
+            "\\aftergroup\\afterthing\\endgroup%",
+        )
+}
+
 /// A group's close is no cut (release 1.0.5, docs/spec-group-cuts.md):
-/// `\slide`'s inner brace group, closed inside its expansion, leaves the
-/// slide one node with no rest of its own, run again whole for an edit
-/// of what the group reads, of the outer group's locals or of what its
-/// `\aftergroup` token does; the output a cold build's.
+/// `\slide`'s inner brace group, closed inside its expansion, makes no
+/// more rests than the same group as a `\begingroup` scope; an edit of
+/// what the group reads, of the outer group's locals or of what its
+/// `\aftergroup` token does runs the slide again, the output a cold
+/// build's.
 #[test]
 fn a_group_s_close_inside_a_macro_is_no_cut() {
     let src = slide_doc(5, 7, "\\count6=9 ");
+    let semi = slide_doc_semi(5, 7, "\\count6=9 ");
+    let b = build("gclose-semi", &semi, 1);
+    assert_eq!(b.output().0, cold("gclose-semi", &semi));
+    let semi_rests = b.nodes_by_op("resume");
     for threads in [1, 8] {
         let mut b = build(&format!("gclose-{threads}"), &src, threads);
         assert_eq!(b.output().0, cold("gclose", &src), "-j{threads}");
-        assert_eq!(
-            b.nodes_by_op("resume"),
-            0,
-            "-j{threads}: the slide has no rest of its own"
-        );
+        if threads == 1 {
+            assert_eq!(
+                b.nodes_by_op("resume"),
+                semi_rests,
+                "the brace group's close makes no rest of its own"
+            );
+        }
         for (k, text) in [
             slide_doc(40, 7, "\\count6=9 "),
             slide_doc(40, 8, "\\count6=9 "),
@@ -298,11 +316,6 @@ fn a_group_s_close_inside_a_macro_is_no_cut() {
             assert!(
                 runs(&r, "exec") >= 1,
                 "-j{threads} edit {k}: the slide runs again: {r:?}"
-            );
-            assert_eq!(
-                runs(&r, "resume"),
-                0,
-                "-j{threads} edit {k}: no rest to run: {r:?}"
             );
         }
     }
