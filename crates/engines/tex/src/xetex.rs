@@ -1341,13 +1341,27 @@ impl Run<'_, '_> {
 
     /// `back_input` of character `ch` as `backed_up_char` (a letter's
     /// category kept, anything else other), then the tokens `t` ahead
-    /// of it (`inter_char_text`).
-    fn ic_insert(&mut self, ch: u32, letter: bool, t: &[Tok]) {
+    /// of it (`inter_char_text`): two pushes, each with §321's check
+    /// ([`Run::input_full`]). Tokens that put a character of the same
+    /// classes first are inserted before it again, without end: TeX's
+    /// input stack ends that, and a run on a guess of the classes or
+    /// the tokens (zhlineskip at -j4, a resume reading the boundary's
+    /// tokens before its `=`) reaches no check of its reads in the
+    /// character loop, which pushed two levels a turn for minutes, 100 MB
+    /// a second, every other worker idle.
+    fn ic_insert(&mut self, ch: u32, letter: bool, t: &[Tok]) -> R<()> {
         let c = Tok::ch(if letter { 11 } else { 12 }, ch);
+        if self.input_full() {
+            return self.ck();
+        }
         let r = self.input.arena.alloc(&[c]);
         self.input.push_toks(r, crate::input::ty::BACKED_UP_CHAR);
+        if self.input_full() {
+            return self.ck();
+        }
         let r = self.input.arena.alloc(t);
         self.input.push_toks(r, crate::input::ty::INTER_CHAR);
+        Ok(())
     }
 
     /// `check_for_inter_char_toks` (xetex.web) for character `ch`, just
@@ -1370,11 +1384,11 @@ impl Run<'_, '_> {
                 l.kind == crate::input::kind::TOKS && l.ty == crate::input::ty::BACKED_UP_CHAR
             });
             if !backed && let Some(t) = self.ic_toks(CLASS_BOUNDARY, class)? {
-                self.ic_insert(ch, letter, &t);
+                self.ic_insert(ch, letter, &t)?;
                 return Ok(true);
             }
         } else if let Some(t) = self.ic_toks(self.ic_prev, class)? {
-            self.ic_insert(ch, letter, &t);
+            self.ic_insert(ch, letter, &t)?;
             self.ic_prev = CLASS_BOUNDARY;
             return Ok(true);
         }
@@ -1398,6 +1412,9 @@ impl Run<'_, '_> {
             return Ok(false);
         };
         self.back_cur();
+        if self.input_full() {
+            self.ck()?;
+        }
         let r = self.input.arena.alloc(&t);
         self.input.push_toks(r, crate::input::ty::INTER_CHAR);
         Ok(true)

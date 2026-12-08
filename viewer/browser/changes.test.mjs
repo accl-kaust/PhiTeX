@@ -662,6 +662,16 @@ test("the pages' scrollbar is drawn, the browser's hidden: the marks in its trac
   await skip();
   await t.until(`$$("#smarks i.error").length >= 1 && $$("#smarks i.warning").length >= 1`, "the problems' marks in the track", 60000);
   const frame = () => t.js(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))`);
+  // (the bars are read on the stage as it settles, then a frame: they are measured at a frame's
+  // ResizeObserver step, so read since a change and before that frame they are the last layout's.
+  // Two changes land after the pages and the marks, each when it lands: the opening's sheet goes
+  // (the bars are not drawn while it is up), and the contents' column comes in with the build's
+  // outline (asked once the build settles, its .toc made when asked), the stage 240 px narrower)
+  const settled = async () => {
+    await t.until(`!$(".win").classList.contains("sheet-up") && $("#side").offsetWidth > 100 && /Scroll/.test($("#side").textContent)`, "the opening gone, the contents beside the pages", 60000);
+    await frame();
+  };
+  await settled();
   // (the browser's own vertical bar hidden: the stage's whole width is its content's; ours shown, aria-hidden)
   assert.deepEqual(await t.q(`(() => { const s = $("#stage"); return [s.offsetWidth - s.clientWidth, getComputedStyle(s).scrollbarWidth, $("#vbar").hidden, $("#vbar").getAttribute("aria-hidden"), s.scrollHeight > s.clientHeight]; })()`), [0, "none", false, "true", true], "the native bar hidden, ours shown");
   /** The geometry: the track, the thumb, the stage's scroll, each mark's centre and share. */
@@ -771,10 +781,17 @@ test("the pages' scrollbar is drawn, the browser's hidden: the marks in its trac
   await t.until(`$(".chg-chip").hidden && !$$("#smarks i.change").length && !$("#chg-n").textContent && !$("#b-changes").classList.contains("chg-comparing")`, "the chip's ✕: comparing stopped, the chip gone", 10000);
   assert.ok((await t.q(`$$("#smarks i.error").length`)) >= 1, "the problems' marks stay");
   assert.equal(await t.q(`(clearInterval(window.__marksWatch), window.__marksGone)`), null, "the error's mark in the track all the while the diff was shown, and after");
-  // (zoomed in past the stage's width: the horizontal bar, ours too, the two apart at the corner)
+  // (zoomed in past the stage's width: the horizontal bar, ours too, the two apart at the corner. The
+  // diff's pages have no outline of their own (no bookmarks; the session's .toc is the document's), so
+  // the column was empty and gone while they were shown: it comes back with the current pages' outline,
+  // asked when the diff stops. Zoomed before it was in, the bar was measured at the stage's whole
+  // width and read in the same frame the column came back in, before the bars' next measure:
+  // "the horizontal thumb, the view's share" red, 1 run in N, tw 1186 × 1200 / 2382)
+  await settled();
   await t.click("#b-zoom");
   await t.click(`#m-zoom [data-zoom="3"]`);
   await t.until(`!$("#hbar").hidden`, "the horizontal bar", 10000);
+  await frame();
   const c = await t.q(`(() => { const s = $("#stage"), v = $("#vbar").getBoundingClientRect(), h = $("#hbar").getBoundingClientRect(), th = $("#hbar .sthumb").getBoundingClientRect(); return { nh: s.offsetHeight - s.clientHeight, vb: v.bottom, ht: h.top, hr: h.right, vl: v.left, tw: th.width, hw: h.width, cw: s.clientWidth, sw: s.scrollWidth }; })()`);
   assert.equal(c.nh, 0, "the browser's horizontal bar hidden too");
   assert.ok(c.vb <= c.ht + 0.5 && c.hr <= c.vl + 0.5, `apart at the corner: ${JSON.stringify(c)}`);

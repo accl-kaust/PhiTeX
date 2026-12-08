@@ -1137,6 +1137,10 @@ pub(crate) struct Product {
     /// `Ctx::last_run_stands`: the last run's record, every read of which
     /// still holds; nothing ran ([`crate::commit::commit_stood`]).
     pub(crate) stood: Option<Arc<RunRecord>>,
+    /// The node's record when the run began: what an `unchanged` run
+    /// keeps, and the commit's only if it is the node's record still
+    /// ([`crate::commit::commit`]).
+    pub(crate) base: Option<Arc<RunRecord>>,
     /// The operation and arguments the run began with: what its record
     /// was made from (`RunRecord::text`).
     pub(crate) text: (OpId, Arc<[ValueId]>),

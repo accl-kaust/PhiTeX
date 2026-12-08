@@ -425,6 +425,9 @@ impl Run<'_, '_> {
     /// `ins_list` (§323): `t` pushed as inserted text (§307), shown so in
     /// an error's context.
     pub(crate) fn push_inserted(&mut self, t: Tok) {
+        if self.input_full() {
+            return;
+        }
         let r = self.input.arena.alloc(&[t]);
         self.input.push_toks(r, ty::INSERTED);
     }
@@ -855,6 +858,9 @@ impl Run<'_, '_> {
     /// Pushes a token list on top (§323).
     #[inline]
     pub(crate) fn push_range(&mut self, r: Range, t: u8) {
+        if self.input_full() {
+            return;
+        }
         self.input.push_toks(r, t);
     }
 
@@ -862,7 +868,7 @@ impl Run<'_, '_> {
     #[inline]
     pub(crate) fn push_toks<T: AsRef<[Tok]>>(&mut self, toks: T) {
         let toks = toks.as_ref();
-        if !toks.is_empty() {
+        if !toks.is_empty() && !self.input_full() {
             let r = self.input.arena.alloc(toks);
             self.input.push_toks(r, ty::OTHER);
         }
@@ -899,6 +905,11 @@ impl Run<'_, '_> {
         // end sets `align_state` to 0, before the brace below counts)
         if self.aopen != 0 {
             self.end_spent_lists();
+        }
+        // (§325's `push_input`, whether or not the list on top steps
+        // back instead)
+        if self.input_full() {
+            return;
         }
         self.uncount_brace(t);
         self.input.back(t);

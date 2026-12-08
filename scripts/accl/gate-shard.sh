@@ -388,11 +388,15 @@ case $shard in
     cache_off
     ;;
   build)
-    # build [PARTS]: main (the CLIs and phitex-tex's suites and latex
-    # test binaries), tests (the tests shard's binaries), both unless
-    # named: GitHub builds them in two jobs at once; cli: the users' CLI
-    # alone (research-shelf.yml's)
-    parts=" ${*:-main tests} "
+    # build [PARTS]: main (the checks' and the timings' CLIs and
+    # phitex-tex's suites and latex test binaries), tests (the tests
+    # shard's binaries), cli (the users' CLI, the corpus shards' and
+    # research-shelf.yml's), all three unless named: GitHub builds them in
+    # three jobs at once. (main once built the users' CLI too, a third
+    # fat-LTO link beside its two and the test binaries on GitHub's 4 CPUs
+    # and 16 GB, which no shard of its job reads: the runner starved and
+    # lost the server, an hour in, twice on e353a839c, gate run 47852441977)
+    parts=" ${*:-main tests cli} "
     # (each in its own target directory, side by side: one cargo would
     # hold the other's lock)
     cache_on
@@ -408,9 +412,8 @@ case $shard in
       # the engine's recorder) and the users' (no feature))
       ( CARGO_TARGET_DIR=$PWD/target-cli cargo build -q --release -p phitex-cli --features phitex-tex/profile,phitex-tex/observe > "$r/build.txt" 2>&1; echo "EXIT $?" >> "$r/build.txt" ) &
       ( CARGO_TARGET_DIR=$PWD/target-cli-prof cargo build -q --release -p phitex-cli --features phitex-tex/profile > "$r/build-prof.txt" 2>&1; echo "EXIT $?" >> "$r/build-prof.txt" ) &
-      ( CARGO_TARGET_DIR=$PWD/target-cli-rel cargo build -q --release -p phitex-cli > "$r/build-rel.txt" 2>&1; echo "EXIT $?" >> "$r/build-rel.txt" ) &
     fi
-    if [[ $parts == *" cli "* ]] && [[ $parts != *" main "* ]]; then
+    if [[ $parts == *" cli "* ]]; then
       ( CARGO_TARGET_DIR=$PWD/target-cli-rel cargo build -q --release -p phitex-cli > "$r/build-rel.txt" 2>&1; echo "EXIT $?" >> "$r/build-rel.txt" ) &
     fi
     if [[ $parts == *" tests "* ]]; then
@@ -428,12 +431,11 @@ case $shard in
       grep -q '^EXIT 0$' "$r/build-tests.txt" || red "build (tests): $(grep -m1 '^error' "$r/build-tests.txt")"
       grep -q '^EXIT 0$' "$r/build.txt" || red "build (cli): $(grep -m1 '^error' "$r/build.txt")"
       grep -q '^EXIT 0$' "$r/build-prof.txt" || red "build (cli, profile): $(grep -m1 '^error' "$r/build-prof.txt")"
-      grep -q '^EXIT 0$' "$r/build-rel.txt" || red "build (cli, release): $(grep -m1 '^error' "$r/build-rel.txt")"
     fi
     if [[ $parts == *" tests "* ]]; then
       grep -q '^EXIT 0$' "$r/build-wtests.txt" || red "build (the tests shard's): $(grep -m1 '^error' "$r/build-wtests.txt")"
     fi
-    if [[ $parts == *" cli "* ]] && [[ $parts != *" main "* ]]; then
+    if [[ $parts == *" cli "* ]]; then
       grep -q '^EXIT 0$' "$r/build-rel.txt" || red "build (cli, release): $(grep -m1 '^error' "$r/build-rel.txt")"
     fi
     if [ $status = green ]; then
@@ -452,15 +454,14 @@ for l in open(sys.argv[1]):
         cp target-cli/release/phitex "$r/store.tmp/cli/phitex"
         # (each under the name `phitex`: the CLI is a TeX-compatible
         # command line under any other name)
-        mkdir -p "$r/store.tmp/cli/prof" "$r/store.tmp/cli/rel"
+        mkdir -p "$r/store.tmp/cli/prof"
         cp target-cli-prof/release/phitex "$r/store.tmp/cli/prof/phitex"
-        cp target-cli-rel/release/phitex "$r/store.tmp/cli/rel/phitex"
         sed -n 's/^build_s //p' "$r/times.txt" | tee "$r/store.tmp/tests/build_s" > "$r/store.tmp/cli/build_s"
       fi
-      if [[ $parts == *" cli "* ]] && [[ $parts != *" main "* ]]; then
+      if [[ $parts == *" cli "* ]]; then
         mkdir -p "$r/store.tmp/cli/rel"
         cp target-cli-rel/release/phitex "$r/store.tmp/cli/rel/phitex"
-        sed -n 's/^build_s //p' "$r/times.txt" > "$r/store.tmp/cli/build_s"
+        [[ $parts == *" main "* ]] || sed -n 's/^build_s //p' "$r/times.txt" > "$r/store.tmp/cli/build_s"
       fi
       if [[ $parts == *" tests "* ]]; then
         mkdir -p "$r/store.tmp/wtests/bin"
