@@ -1935,16 +1935,20 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     let hub = crate::review::hub().clone();
     // (each build's record made on a thread of its own, in order: the
     // files followed read and diffed against the accepted text, 5 ms of
-    // each Grail keystroke on this loop, ahead of the next one)
+    // each Grail keystroke on this loop, ahead of the next one. What the
+    // hub is told of a build after it, its diagnostics made later, goes
+    // the same way, after its record: told at once, it could come first,
+    // given to the build before, and the record, landing after, left
+    // pending for ever, `session status`'s diagnostics_pending true)
     let (hub_tx, hub_rx) =
-        std::sync::mpsc::channel::<Box<dyn FnOnce() -> crate::review::BuildFacts + Send>>();
+        std::sync::mpsc::channel::<Box<dyn FnOnce(&crate::review::Hub) + Send>>();
     {
         let hub = hub.clone();
         let _ = std::thread::Builder::new()
             .name("review".into())
             .spawn(move || {
                 for f in hub_rx {
-                    hub.built(f());
+                    f(&hub);
                 }
             });
     }
@@ -2970,7 +2974,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             let pdf = written.as_ref().map(|p| p.display().to_string());
             let why_built = why.to_owned();
             let changed = r.out.pages_changed.clone();
-            let _ = hub_tx.send(Box::new(move || {
+            let _ = hub_tx.send(Box::new(move |hub| {
                 let found: HashSet<String> = w
                     .paths
                     .iter()
@@ -2989,7 +2993,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         std::iter::once(n).chain(tex)
                     })
                     .collect();
-                crate::review::BuildFacts {
+                hub.built(crate::review::BuildFacts {
                     n,
                     ok,
                     pages,
@@ -3008,7 +3012,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                     pdf,
                     why: why_built,
                     changed,
-                }
+                });
             }));
             status.set("");
             phitex_tex::timeline::lap("watch: the review given the build");
@@ -3557,7 +3561,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             if let Some(l) = &lsp {
                 l.diagnostics(&d);
             }
-            hub.diagnostics(last.borrow().builds, &d);
+            // (after the build's record, on the review's thread)
+            let (n, given) = (last.borrow().builds, d.clone());
+            let _ = hub_tx.send(Box::new(move |hub| hub.diagnostics(n, &given)));
             *last_diags.borrow_mut() = key.map(|k| (k, d));
         }
         let builds = {
