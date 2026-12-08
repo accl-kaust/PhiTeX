@@ -71,6 +71,10 @@ pub(crate) struct CommitStats {
     pub(crate) commit_allocs: u64,
     pub(crate) commit_frees: u64,
     pub(crate) reask_ns: u64,
+    /// Nothing was committed: the run kept the record it began on
+    /// (`Product::unchanged`), and that is the node's record no more
+    /// (a claim took the node and withdrew it). The node runs again.
+    pub(crate) void: bool,
 }
 
 impl CommitStats {
@@ -945,6 +949,15 @@ fn covers(eng: &Engine, r: &RangeReader, by: NodeId, at: Pos, fixed: bool) -> bo
     })
 }
 
+/// Whether two records are the same one (or both none).
+fn same_record(a: Option<&Arc<RunRecord>>, b: Option<&Arc<RunRecord>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 /// The node's label under `inner` if it is there, else its last known.
 fn pos_in(inner: &Inner, node: &Node) -> Pos {
     let p = node.pos_hint();
@@ -958,6 +971,22 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     let _filing = Filing::begin();
     let mut st = CommitStats::default();
     let t0 = Instant::now();
+    // (a run that publishes nothing new keeps the record it began on, and
+    // only that one: taken by a claim meanwhile, the node's products were
+    // withdrawn (`retract`, its record none), and given back, its run
+    // ended here with nothing of its own. Committed, the record took the
+    // run's reads and no definitions, contributions or output, and the
+    // node's next run stood on it (`Ctx::last_run_stands`: every read
+    // holds), so the node made nothing for good: SerbianDateLat at -j4,
+    // the paragraph after a verbatim block left out, 2 builds in 3000 on
+    // 4 loaded cores, a stood run of it ending after the verbatim's
+    // `\begin` claimed it and its next run gave it back. Void: it runs
+    // again on what is there now)
+    let base = p.base.take();
+    if p.unchanged && !same_record(node.record().as_ref(), base.as_ref()) {
+        st.void = true;
+        return st;
+    }
     // (a run whose last run stood that `commit_stood` left to a full
     // commit: that run's reads are this one's)
     if let Some(r) = p.stood.take() {
@@ -1388,11 +1417,16 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // it is withdrawn, so the diff is against that record)
         {
             let now = node.last.lock();
-            let same = match (&*now, &last) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            };
+            // (what an unchanged run keeps, read before the lock from the
+            // record it began on: that record withdrawn or replaced since,
+            // the commit is void, as above)
+            if p.unchanged && !same_record(now.as_ref(), base.as_ref()) {
+                drop(now);
+                drop(inner);
+                st.void = true;
+                return st;
+            }
+            let same = same_record(now.as_ref(), last.as_ref());
             if !same {
                 last = now.clone();
                 drop(now);
@@ -1659,7 +1693,30 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                         }
                     }
                     made_now[i] = false;
+                    if place_log() && slot == 1 {
+                        eprintln!(
+                            "place-log: kept {} by {} anchor {} floor {} at {} before {:?}",
+                            k.raw(),
+                            node.id.raw(),
+                            anchor.raw(),
+                            floor.0,
+                            kpos.0,
+                            ceiling.map(|c| c.0)
+                        );
+                    }
                     continue;
+                }
+                if place_log() && slot == 1 {
+                    eprintln!(
+                        "place-log: not kept {} by {} anchor {} floor {} at {} before {:?} rank {} of {rank}",
+                        k.raw(),
+                        node.id.raw(),
+                        anchor.raw(),
+                        floor.0,
+                        kpos.0,
+                        ceiling.map(|c| c.0),
+                        kn.rank()
+                    );
                 }
                 move_k = Some(k);
             }
@@ -3619,15 +3676,28 @@ fn waited_holds(eng: &Engine, child: NodeId, looked: Option<u32>) -> bool {
 }
 
 /// Whether a placement of `parent` other than `child` that its last run
-/// read or waits for is to run again (asked, not run since).
+/// read or waits for is to run again (asked, not run since), or is in a
+/// run that has not begun its commit (`Node::committing`, set at the
+/// commit's start and cleared only once the run has ended): that commit
+/// is still to come, and it pays the debt ([`settle_owed`]). Taken as run,
+/// a picture's child in its run let a sibling's commit ask the paragraph,
+/// and its own commit asked again: one paragraph run per picture
+/// (`latex_pictures_pending_while_their_paragraph_runs_ask_it_once`,
+/// `latex_pictures_that_all_change_take_one_run` at -j8).
 fn placements_pending(eng: &Engine, parent: &Node, child: NodeId) -> bool {
     let Some(r) = parent.run_record() else {
         return false;
     };
     let pending = |j: usize| {
-        r.placed
-            .get(j)
-            .is_some_and(|&c| c != child && matches!(eng.node(c).state(), State::Dirty | State::RunningDirty))
+        r.placed.get(j).is_some_and(|&c| {
+            let cn = eng.node(c);
+            c != child
+                && match cn.state() {
+                    State::Dirty | State::RunningDirty => true,
+                    State::Running => !cn.committing.load(Ordering::SeqCst),
+                    _ => false,
+                }
+        })
     };
     r.waits.iter().any(|&j| pending(j))
         || r.reads.of_no_field().any(|rd| match *rd.kind() {
@@ -3664,7 +3734,9 @@ fn ask_placer(eng: &Engine, w: Option<&Worker>, parent: &Arc<Node>, child: NodeI
         //   next run's X and D come after L, and D sees S). Not pending,
         //   this commit takes the debt back (`swap`) and asks now.
         // Both: one `swap` or `store(false)` takes the debt, and an ask
-        // made twice merges (`mark_stale`).)
+        // made twice merges (`mark_stale`). A placement in its run is
+        // pending until its commit begins: X is then the SeqCst store of
+        // its `committing` at that start, before its own `settle_owed`.)
         parent.owed_ask.store(true, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
         if placements_pending(eng, parent, child) || !parent.owed_ask.swap(false, Ordering::SeqCst) {
@@ -5770,6 +5842,20 @@ pub(crate) fn place(
 /// (`PHITEX_WAKE_LOG`, profile) A placement: the node, its placer, anchor
 /// and slot, its label, and the node it went after or before.
 fn log_placed(eng: &Engine, node: &Node, how: &str, rel: NodeId) {
+    if place_log() {
+        eprintln!(
+            "place-log: placed {} op {:?} parent {:?} anchor {:?} slot {} rank {} at {} {how} {} (at {:?})",
+            node.id.raw(),
+            node.op(),
+            node.parent.map(NodeId::raw),
+            node.anchor().map(NodeId::raw),
+            node.slot(),
+            node.rank(),
+            node.pos_hint().0,
+            rel.raw(),
+            eng.placed_node(rel).map(|r| r.pos_hint().0)
+        );
+    }
     if crate::obs::enabled() && crate::sched::wake_log() {
         elog!(
             "placed: node {} op {:?} parent {:?} anchor {:?} slot {} at {:?} {how} {} (at {:?})",
@@ -5783,6 +5869,16 @@ fn log_placed(eng: &Engine, node: &Node, how: &str, rel: NodeId) {
             eng.placed_node(rel).map(|r| r.pos_hint().0)
         );
     }
+}
+
+/// `DEFUSE_PLACE_LOG=1`: every placement, every check of a kept placement
+/// after another node, and every relocation printed to stderr, in any
+/// build (`place-log:` lines): where a node stands and who put it there,
+/// for a wrong order that shows only at many threads, where the observe
+/// build's timing hides it.
+pub(crate) fn place_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFUSE_PLACE_LOG").is_some())
 }
 
 /// A placement made outside its placer's segment, after the lock: its
@@ -6088,6 +6184,18 @@ struct Left {
 /// sibling that would stand before it gives its claim back first: its run
 /// takes it again from the new place. False when it stayed (its place
 /// gone with its placer, or the place inside its own subtree).
+///
+/// A node others placed under `k` goes only while it still stands under
+/// `k` when it is lifted, read under its segment's lock: its own placer
+/// may have placed it under another node since the subtree was listed,
+/// storing its new anchor before it moved it, and its place is that
+/// placer's. Taken along, it stood under `k` again with an anchor
+/// elsewhere, and nothing asked its placer again: deck2 at -j8, 1 build
+/// in 4, a frame's continuation moved by its placer took a page's
+/// finisher the page loop had just moved back to the piece its page
+/// ends at, and the finisher stood past that frame's later pieces, its
+/// slides out of order in the PDF
+/// (`relocate::a_node_its_placer_moved_while_another_move_listed_it_stays_where_its_placer_put_it`).
 pub(crate) fn relocate(
     eng: &Engine,
     w: Option<&Worker>,
@@ -6123,6 +6231,9 @@ pub(crate) fn relocate(
     // (and what others placed after it or under it: the nodes after it
     // whose anchor chain reaches it, as they stand in its segment, but
     // for those about to move)
+    // (each goes only while it still stands under it when lifted: its
+    // placer may place it elsewhere meanwhile, `lift`)
+    let mut under_k: FxHashSet<NodeId> = FxHashSet::default();
     if let Some(seg) = eng.seg_for_pos(k.pos_hint()) {
         let inner = seg.inner.read();
         for (_, &x) in inner.nodes.range((Excluded(k.pos_hint()), Unbounded)) {
@@ -6137,6 +6248,7 @@ pub(crate) fn relocate(
             }
             if skip.insert(x) {
                 sub.push(x);
+                under_k.insert(x);
             }
         }
     }
@@ -6176,7 +6288,12 @@ pub(crate) fn relocate(
         // (what it holds, where it stands now: moved past a reader, each
         // is held before that reader or no more, `Node::held_before`)
         let held = held_by(eng, &m);
-        let Some(left) = lift(eng, &m) else {
+        if m.id != k.id
+            && let Some(h) = eng.move_hook.get()
+        {
+            h("lift", placer, m.id);
+        }
+        let Some(left) = lift(eng, &m, under_k.contains(&m.id).then_some(k.id)) else {
             continue;
         };
         hi = hi.max(left.pos);
@@ -6245,6 +6362,9 @@ pub(crate) fn relocate(
         hi = hi.max(npos);
         landed.push(m);
     }
+    if let Some(h) = eng.move_hook.get() {
+        h("done", placer, k.id);
+    }
     if landed.is_empty() {
         return false;
     }
@@ -6283,6 +6403,17 @@ pub(crate) fn relocate(
                 crate::sched::requeue(eng, w, m);
             }
         }
+    }
+    if place_log() {
+        eprintln!(
+            "place-log: relocated {} op {:?} by {} with {} of its subtree, after {} (at {})",
+            k.id.raw(),
+            k.op(),
+            placer.raw(),
+            landed.len() - 1,
+            end.raw(),
+            k.pos_hint().0
+        );
     }
     if crate::obs::enabled() && crate::sched::wake_log() {
         elog!(
@@ -6381,9 +6512,15 @@ fn old_place(eng: &Engine, left: &Left) -> (Pos, SegId) {
 /// taken (its own go: it runs again), the `next` readers stopped at it
 /// and the range readers bounded by it taken. Its label is 0 until it
 /// lands (`land`): no other placement goes after it meanwhile. Its record
-/// stays.
-fn lift(eng: &Engine, m: &Arc<Node>) -> Option<Left> {
+/// stays. With `under`, none when its anchor chain no longer reaches that
+/// node, read under the lock: it is not lifted.
+fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     let (seg, mut inner) = own_write(eng, m)?;
+    // (one that goes with a node another placed it under: not when its
+    // placer placed it under another since, `relocate`)
+    if under.is_some_and(|k| sib_under(eng, m.id, k).is_none()) {
+        return None;
+    }
     let pos = m.pos_hint();
     let hole = m.is_hole();
     let rec = m.record();
@@ -8026,6 +8163,77 @@ mod tests {
         }
     }
 
+    /// The claimer (raw id + 1; 0: none) whose claim takes a
+    /// `KeepTaken` node while it runs and gives it back, once.
+    static TAKE_BY: AtomicU64 = AtomicU64::new(0);
+
+    /// `[f, h, x]`: reads f and defines h = x; where f is 2 and `TAKE_BY`
+    /// names a claimer, that claimer takes it and gives it back while it
+    /// runs, and it publishes nothing new (`Ctx::unchanged`), as a run
+    /// whose reads stood does (`Ctx::last_run_stands`).
+    struct KeepTaken;
+
+    impl Operation for KeepTaken {
+        fn name(&self) -> &'static str {
+            "keep_taken"
+        }
+
+        fn text(&self) -> bool {
+            true
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let v = cx.values();
+            let f = cx.read(crate::values::Field(cx.args()[0]))?.and_then(|x| v.as_int(x));
+            let by = TAKE_BY.swap(0, Ordering::AcqRel);
+            if f == Some(2) && by != 0 {
+                let c = cx.eng.node(NodeId::from_raw(by - 1)).clone();
+                super::apply_claim(cx.eng, None, &c, 1);
+                assert!(cx.me.taken(), "taken by the claim");
+                super::apply_claim(cx.eng, None, &c, 0);
+                cx.unchanged();
+                return Ok(ValueId::UNIT);
+            }
+            cx.define(crate::values::Field(cx.args()[1]), cx.args()[2]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    #[test]
+    fn a_run_that_keeps_its_record_commits_nothing_where_a_claim_took_that_record() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // T defines h. Run again (f = 2), it publishes nothing new
+        // (`Ctx::unchanged`, as a run whose reads stood), and meanwhile
+        // the claim of C takes it, withdrawing its record, and gives it
+        // back. Its commit kept the node's record as it was then, none:
+        // T's record had this run's reads and no definition, and its next
+        // run, woken as this one was, stood on it, every read holding.
+        // T defined nothing for good (SerbianDateLat at -j4: the
+        // paragraph after a verbatim block left out of the PDF, its
+        // stood run ending after the verbatim's `\begin` claimed it and
+        // gave it back).
+        let e = Engine::new();
+        let keep = e.register(Arc::new(KeepTaken));
+        let claimer = e.register(Arc::new(Claimer));
+        let def = e.register(Arc::new(Def));
+        let v = e.values();
+        let (f, h) = (v.field("f"), v.field("h"));
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![f.0, v.int(1)]);
+        let c = e.push(u, claimer, vec![v.int(0)]);
+        let t = e.push(u, keep, vec![f.0, h.0, v.int(7)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.defined_by_live(h), vec![(t, v.int(7))]);
+        TAKE_BY.store(c.raw() + 1, Ordering::Release);
+        e.replace(d, def, vec![f.0, v.int(2)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(TAKE_BY.load(Ordering::Acquire), 0, "the claim took T in its run");
+        let i = e.node_info(t).unwrap();
+        assert_eq!((i.state, i.claimer), (NodeState::Done, None), "given back");
+        assert_eq!(e.defined_by_live(h), vec![(t, v.int(7))], "T's definition, run again");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+
     /// `[f, x]`: defines f = x.
     struct Def;
 
@@ -8712,7 +8920,7 @@ mod tests {
         e.evaluate(1).unwrap();
         assert_eq!(e.output(r).and_then(|y| v.as_int(y)), Some(7));
         let xn = Arc::clone(e.node(x));
-        let left = super::lift(&e, &xn).expect("x lifted");
+        let left = super::lift(&e, &xn, None).expect("x lifted");
         // (its segment's labels moved: relabelled as a landing's relabel
         // does, packed near the segment's start, as a narrow segment's are)
         {

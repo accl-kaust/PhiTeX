@@ -3234,6 +3234,12 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             .unwrap_or_else(|| commit(eng, w, node, product));
             crate::obs::im_committing(im_was);
             eng.committing.fetch_sub(1, Ordering::Relaxed);
+            // (nothing committed: the record the run kept is gone, and the
+            // node runs again, as after a stop; taken, it stays inert)
+            if st.void {
+                end_run(eng, pool, w, node, State::Dirty);
+                return Ok(());
+            }
             // (the store past the collection's mark: the workers called to
             // its barrier as their runs end)
             let sh = &pool.shared;

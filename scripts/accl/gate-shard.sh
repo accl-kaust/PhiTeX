@@ -388,11 +388,15 @@ case $shard in
     cache_off
     ;;
   build)
-    # build [PARTS]: main (the CLIs and phitex-tex's suites and latex
-    # test binaries), tests (the tests shard's binaries), both unless
-    # named: GitHub builds them in two jobs at once; cli: the users' CLI
-    # alone (research-shelf.yml's)
-    parts=" ${*:-main tests} "
+    # build [PARTS]: main (the checks' and the timings' CLIs and
+    # phitex-tex's suites and latex test binaries), tests (the tests
+    # shard's binaries), cli (the users' CLI, the corpus shards' and
+    # research-shelf.yml's), all three unless named: GitHub builds them in
+    # three jobs at once. (main once built the users' CLI too, a third
+    # fat-LTO link beside its two and the test binaries on GitHub's 4 CPUs
+    # and 16 GB, which no shard of its job reads: the runner starved and
+    # lost the server, an hour in, twice on e353a839c, gate run 47852441977)
+    parts=" ${*:-main tests cli} "
     # (each in its own target directory, side by side: one cargo would
     # hold the other's lock)
     cache_on
@@ -408,9 +412,8 @@ case $shard in
       # the engine's recorder) and the users' (no feature))
       ( CARGO_TARGET_DIR=$PWD/target-cli cargo build -q --release -p phitex-cli --features phitex-tex/profile,phitex-tex/observe > "$r/build.txt" 2>&1; echo "EXIT $?" >> "$r/build.txt" ) &
       ( CARGO_TARGET_DIR=$PWD/target-cli-prof cargo build -q --release -p phitex-cli --features phitex-tex/profile > "$r/build-prof.txt" 2>&1; echo "EXIT $?" >> "$r/build-prof.txt" ) &
-      ( CARGO_TARGET_DIR=$PWD/target-cli-rel cargo build -q --release -p phitex-cli > "$r/build-rel.txt" 2>&1; echo "EXIT $?" >> "$r/build-rel.txt" ) &
     fi
-    if [[ $parts == *" cli "* ]] && [[ $parts != *" main "* ]]; then
+    if [[ $parts == *" cli "* ]]; then
       ( CARGO_TARGET_DIR=$PWD/target-cli-rel cargo build -q --release -p phitex-cli > "$r/build-rel.txt" 2>&1; echo "EXIT $?" >> "$r/build-rel.txt" ) &
     fi
     if [[ $parts == *" tests "* ]]; then
@@ -428,12 +431,11 @@ case $shard in
       grep -q '^EXIT 0$' "$r/build-tests.txt" || red "build (tests): $(grep -m1 '^error' "$r/build-tests.txt")"
       grep -q '^EXIT 0$' "$r/build.txt" || red "build (cli): $(grep -m1 '^error' "$r/build.txt")"
       grep -q '^EXIT 0$' "$r/build-prof.txt" || red "build (cli, profile): $(grep -m1 '^error' "$r/build-prof.txt")"
-      grep -q '^EXIT 0$' "$r/build-rel.txt" || red "build (cli, release): $(grep -m1 '^error' "$r/build-rel.txt")"
     fi
     if [[ $parts == *" tests "* ]]; then
       grep -q '^EXIT 0$' "$r/build-wtests.txt" || red "build (the tests shard's): $(grep -m1 '^error' "$r/build-wtests.txt")"
     fi
-    if [[ $parts == *" cli "* ]] && [[ $parts != *" main "* ]]; then
+    if [[ $parts == *" cli "* ]]; then
       grep -q '^EXIT 0$' "$r/build-rel.txt" || red "build (cli, release): $(grep -m1 '^error' "$r/build-rel.txt")"
     fi
     if [ $status = green ]; then
@@ -452,15 +454,14 @@ for l in open(sys.argv[1]):
         cp target-cli/release/phitex "$r/store.tmp/cli/phitex"
         # (each under the name `phitex`: the CLI is a TeX-compatible
         # command line under any other name)
-        mkdir -p "$r/store.tmp/cli/prof" "$r/store.tmp/cli/rel"
+        mkdir -p "$r/store.tmp/cli/prof"
         cp target-cli-prof/release/phitex "$r/store.tmp/cli/prof/phitex"
-        cp target-cli-rel/release/phitex "$r/store.tmp/cli/rel/phitex"
         sed -n 's/^build_s //p' "$r/times.txt" | tee "$r/store.tmp/tests/build_s" > "$r/store.tmp/cli/build_s"
       fi
-      if [[ $parts == *" cli "* ]] && [[ $parts != *" main "* ]]; then
+      if [[ $parts == *" cli "* ]]; then
         mkdir -p "$r/store.tmp/cli/rel"
         cp target-cli-rel/release/phitex "$r/store.tmp/cli/rel/phitex"
-        sed -n 's/^build_s //p' "$r/times.txt" > "$r/store.tmp/cli/build_s"
+        [[ $parts == *" main "* ]] || sed -n 's/^build_s //p' "$r/times.txt" > "$r/store.tmp/cli/build_s"
       fi
       if [[ $parts == *" tests "* ]]; then
         mkdir -p "$r/store.tmp/wtests/bin"
@@ -715,15 +716,26 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
         # (the oracle: TeX Live's own engines over a texmf tree of the
         # release this commit builds in, as served, and nothing else
         # (shelf/scripts/tl-tree.sh, as Shelf's release check makes it),
-        # their formats made there; the release fetched from the host)
+        # their formats made there; the release fetched from the host).
+        # The tree is where PhiTeX names Shelf's files (phitex_shelf::TL,
+        # /usr/share/texmf-dist/, TeX Live's tree in the CI image), the
+        # image's own TeX files removed from it (tl_aside; TeX Live's
+        # programs, its scripts/, stay): pdfTeX writes a
+        # file's path as found (an image's /PTEX.FileName), so the oracle
+        # is TeX Live for a user with this tree, where TeX Live puts it
         rel=$(sed -n 's/^pub const RELEASE: &str = "\(.*\)";/\1/p' crates/cli/src/shelf.rs)
+        tree=$(sed -n 's/^pub const TL: &str = "\(.*\)\/";/\1/p' crates/tools/shelf/src/lib.rs)
         s0=$(date +%s)
         python3 -I shelf/scripts/fetch-live.py "${SHELF_HOST:-https://v1.shelf.phitex.org}" "${rel%%.*}" "$w/releases" > "$r/shelf-tree.txt" 2>&1 ||
           red "research: fetching Shelf's releases failed: $(tail -1 "$r/shelf-tree.txt")"
         . shelf/scripts/tl-tree.sh
-        tree_unpack "$w/releases/${rel%%.*}" "$rel" "$w/tl/tree/texmf-dist" >> "$r/shelf-tree.txt" 2>&1 ||
+        if [ "$tldist" = "$tree" ]; then
+          tl_aside "$w/tl/own" >> "$r/shelf-tree.txt" 2>&1 ||
+            red "research: TeX Live's own files not removed from $tree: $(tail -1 "$r/shelf-tree.txt")"
+        fi
+        tree_unpack "$w/releases/${rel%%.*}" "$rel" "$tree" >> "$r/shelf-tree.txt" 2>&1 ||
           red "research: unpacking $rel failed: $(tail -1 "$r/shelf-tree.txt")"
-        tl_vars "$w/tl" "$w/tl/tree/texmf-dist" "$w/tl/tree/texmf-dist" > "$w/tl/env.txt"
+        tl_vars "$w/tl" "$tree" "$tree" > "$w/tl/env.txt"
         mapfile -t tlenv < "$w/tl/env.txt"
         tl() { env "${tlenv[@]}" SOURCE_DATE_EPOCH=1758800000 FORCE_SOURCE_DATE=1 "$@"; }
         tl_formats "$w/tl"

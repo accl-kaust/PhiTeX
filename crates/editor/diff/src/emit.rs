@@ -90,10 +90,25 @@ pub struct Em<'a> {
     /// The added tokens in the buffer not written yet: where in `new`,
     /// where in the buffer.
     pending: Vec<(usize, usize)>,
+    /// The last text commented out ([`Em::comment_out`]): where `out`
+    /// ended after it, and whether a space stands before it or was given
+    /// for it (text commented out next to it is in the same place).
+    cmt: (usize, bool),
     /// Whether the look shows deleted text ([`crate::Markup::shows_deleted`]):
     /// if not, a deleted float, display or picture is commented out, not
     /// shown as a unit.
     pub show_del: bool,
+    /// An image replaced by another: beside it, under it, or not shown.
+    pub fig: crate::FigStyle,
+    /// The whole new document, where a label is looked for (a deleted
+    /// label dropped if the new version has it, a reference's label
+    /// renamed): `new` when that is the whole document, the live diff's
+    /// flattened text when `new` is one run of it.
+    pub doc: Option<&'a str>,
+    /// The labels looked for in the new document and whether it had
+    /// them: what the markup of a run depends on beyond its own text (the
+    /// live diff keeps a run only while the answers are the same).
+    pub asked: std::cell::RefCell<Vec<(String, bool)>>,
 }
 
 impl<'a> Em<'a> {
@@ -111,8 +126,22 @@ impl<'a> Em<'a> {
             spans: Vec::new(),
             adds: Vec::new(),
             pending: Vec::new(),
+            cmt: (usize::MAX, false),
             show_del: true,
+            fig: crate::FigStyle::Side,
+            doc: None,
+            asked: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// Whether the new document has `\label{key}` (asked, and noted).
+    fn new_has_label(&self, key: &str) -> bool {
+        let has = self
+            .doc
+            .unwrap_or(self.new)
+            .contains(&format!("\\label{{{key}}}"));
+        self.asked.borrow_mut().push((key.to_owned(), has));
+        has
     }
 
     /// The added text at `at` in `new` is at `off` in the buffer.
@@ -450,15 +479,23 @@ impl<'a> Em<'a> {
     }
 
     fn note_section(&mut self, n: &Tok) {
-        if let Kind::Text { name, .. } = &n.kind
-            && SECTIONS.contains(&name.as_str())
-        {
-            self.section = Some(self.new[n.open_end..n.close_start].trim().to_owned());
+        if let Some(s) = section_of(n, self.new) {
+            self.section = Some(s);
         }
     }
 
     /// Deleted tokens `old` and added `new` (where they are when empty:
-    /// `old_at`, `new_at`): one change.
+    /// `old_at`, `new_at`): one block of markup, a change for each unit of
+    /// it ([`units`]: a float, a display, the bibliography, a sectioning
+    /// command, the text between them), each filed under the section it is
+    /// in. The old side's last unit and the new side's first are one change
+    /// (what was there replaced). (One block was one change: an early
+    /// version's last paragraph followed by a display, a figure, a section,
+    /// a table and the bibliography was one change "Text", filed under the
+    /// last section it added.) The markup is one block's as before: a cut
+    /// between two files is never inside markup of its own
+    /// ([`crate::split`]).
+    #[allow(clippy::too_many_lines)]
     fn block(&mut self, old: &[Tok], new: &[Tok], old_at: usize, new_at: usize, ctx: Ctx) {
         // (comments and labels alone: nothing the pages show changed, so
         // no markup and no change; the new text as it is)
@@ -481,6 +518,11 @@ impl<'a> Em<'a> {
         };
         let o = span(old, old_at);
         let n = span(new, new_at);
+        let (og, ng) = (units(old, self.old), units(new, self.new));
+        // (each unit's change: where its markup begins, its places, its
+        // section: the one before it, or its own, a sectioning command
+        // added; not one it adds further on)
+        let mut parts: Vec<Part> = Vec::new();
         let start = self.out.len();
         let fl = if ctx.fl { "FL" } else { "" };
         // (a deletion the old text set apart from the word before it,
@@ -500,35 +542,101 @@ impl<'a> Em<'a> {
             it.next().is_some_and(|t| is_image(&src[t.start..t.cend])) && it.next().is_none()
         };
         let pair = image(old, self.old) && image(new, self.new) && self.show_del;
+        // (the look's: the new image alone, or the old one under it)
+        let fig = if pair {
+            self.fig
+        } else {
+            crate::FigStyle::Side
+        };
         if pair {
             self.push("\\DIFtabularbegin ");
         }
-        if !old.is_empty() {
+        if fig == crate::FigStyle::Over {
+            self.push("\\DIFoverbegin ");
+        }
+        if !old.is_empty() && fig != crate::FigStyle::New {
             self.push(&format!("\\DIFdelbegin{fl} "));
-            self.mark(old, Side::Del, ctx);
+            for g in &og {
+                let at = self.out.len();
+                parts.push(Part {
+                    at,
+                    old: span(&old[g.clone()], o.1),
+                    new: (n.0, n.0),
+                    section: self.section.clone(),
+                    del: true,
+                });
+                self.mark(&old[g.clone()], Side::Del, ctx);
+            }
             self.push(&format!("\\DIFdelend{fl} "));
+            if fig == crate::FigStyle::Over {
+                self.push("\\DIFoverend ");
+            }
             // (deleted text right before added text with no space between
             // is set apart from it: `fooarbar` reads as one word)
-            if !new.is_empty() && old.last().is_some_and(|t| t.end == t.cend) {
+            else if !new.is_empty() && old.last().is_some_and(|t| t.end == t.cend) {
                 self.push("\\DIFchangesep ");
             }
+        } else if fig == crate::FigStyle::Over {
+            self.push("\\DIFoverend ");
         }
         if !new.is_empty() {
             self.push(&format!("\\DIFaddbegin{fl} "));
-            self.mark(new, Side::Add, ctx);
+            for g in &ng {
+                let g = &new[g.clone()];
+                let section = match g
+                    .iter()
+                    .find(|t| !matches!(t.kind, Kind::Ws | Kind::Par | Kind::Comment))
+                {
+                    Some(t) if section_of(t, self.new).is_some() => section_of(t, self.new),
+                    _ => self.section.clone(),
+                };
+                parts.push(Part {
+                    at: self.out.len(),
+                    old: (o.1, o.1),
+                    new: span(g, n.1),
+                    section,
+                    del: false,
+                });
+                self.mark(g, Side::Add, ctx);
+            }
             self.push(&format!("\\DIFaddend{fl} "));
         }
         if pair {
             self.push("\\DIFtabularend ");
         }
-        // (the section a change is in: the last one before it, or its own)
-        let section = self.section.clone();
-        self.changes.push(RawChange {
-            old: o,
-            new: n,
-            out: (start, self.out.len()),
-            section,
-        });
+        // (the old side's last unit and the new side's first: one change)
+        if let Some(k) = parts.iter().position(|p| !p.del)
+            && k > 0
+        {
+            let added = parts.remove(k);
+            let p = &mut parts[k - 1];
+            (p.new, p.section) = (added.new, added.section);
+        }
+        if parts.len() <= 1 {
+            // (one unit, or none marked (a new image alone, the look's):
+            // the block's places whole)
+            let section = parts
+                .pop()
+                .map_or_else(|| self.section.clone(), |p| p.section);
+            self.changes.push(RawChange {
+                old: o,
+                new: n,
+                out: (start, self.out.len()),
+                section,
+            });
+            return;
+        }
+        let end = self.out.len();
+        for (i, p) in parts.iter().enumerate() {
+            let from = if i == 0 { start } else { p.at };
+            let to = parts.get(i + 1).map_or(end, |q| q.at);
+            self.changes.push(RawChange {
+                old: p.old,
+                new: p.new,
+                out: (from, to),
+                section: p.section.clone(),
+            });
+        }
     }
 
     fn text(&self, side: Side) -> &'a str {
@@ -774,7 +882,9 @@ impl<'a> Em<'a> {
                     self.push(&format!("\\DIFfloatnumber{{{}}}", self.old_number(t)));
                 }
                 self.push("\\DIFblockdelbegin ");
-                self.push(&self.unlabel(body));
+                // (its images as the line's are: the new version may not
+                // have their files)
+                self.push(&old_images(&self.unlabel(body)));
                 self.push("\\DIFblockdelend ");
                 if numbered {
                     self.push("\\DIFfloatrestore ");
@@ -804,7 +914,7 @@ impl<'a> Em<'a> {
         ));
         self.push(&match side {
             Side::Add => text.to_owned(),
-            Side::Del => self.unlabel(text),
+            Side::Del => old_images(&self.unlabel(text)),
         });
         self.unit_end(&format!("\\DIFcolor{s}end"), &src[t.cend..t.end]);
     }
@@ -852,8 +962,10 @@ impl<'a> Em<'a> {
             // (a deleted image whose file the new version may not have:
             // its name shown where its file is gone)
             Some(path) if side == Side::Del => {
-                self.push(&format!("\\DIFoldimage{{{path}}}{{{text}}}"));
+                self.push(&old_image(path, text));
             }
+            // (a picture's images, as the line's)
+            None if side == Side::Del && framed => self.push(&old_images(text)),
             _ => self.push(text),
         }
         self.unit_end(&format!("\\DIF{kind}{s}end"), &src[t.cend..t.end]);
@@ -948,7 +1060,7 @@ impl<'a> Em<'a> {
     /// gone, marked `(deleted)` where its number would be (eqnarray's:
     /// unnumbered).
     fn del_row(&self, row: &str) -> String {
-        let body = untag(&unlabel(row, |_| true));
+        let body = no_par(&untag(&unlabel(row, |_| true)));
         let mark = if self.amsmath {
             "\\tag*{\\DIFmathdeltag}"
         } else {
@@ -1004,19 +1116,21 @@ impl<'a> Em<'a> {
                         .filter(|r| !r.0.trim().is_empty())
                         .map(|r| self.del_row(r.0))
                         .collect();
-                    self.push(&rows.join("\\\\\n"));
+                    self.push(&no_par(&rows.join("\\\\\n")));
                 } else {
                     self.push(&format!("\\DIFmath{s}begin "));
                     let tagged =
                         self.amsmath && !open.starts_with("$$") && ams_tagged(env, star.as_deref());
-                    if tagged {
-                        self.push(&untag(&unlabel(&inner[..cut], |_| true)));
-                        self.push(&format!("{} ", untag(&unlabel(&inner[cut..], |_| true))));
-                        self.push("\\tag*{\\DIFmathdeltag}");
+                    let math = if tagged {
+                        format!(
+                            "{}{} \\tag*{{\\DIFmathdeltag}}",
+                            untag(&unlabel(&inner[..cut], |_| true)),
+                            untag(&unlabel(&inner[cut..], |_| true))
+                        )
                     } else {
-                        self.push(&unlabel(&inner[..cut], |_| true));
-                        self.push(&unlabel(&inner[cut..], |_| true));
-                    }
+                        unlabel(inner, |_| true)
+                    };
+                    self.push(&no_par(&math));
                     self.push(&format!("\\DIFmath{s}end "));
                 }
                 self.push(&swap(close));
@@ -1050,6 +1164,12 @@ impl<'a> Em<'a> {
             let last = buf[..k].rfind('\\').map_or("", |b| &buf[b + 1..k]);
             if !last.is_empty() && last.bytes().all(|c| c.is_ascii_alphabetic()) {
                 k = buf.len();
+            } else if escapes_next(&buf[..k]) {
+                // (a control space, `e.g.\ `: its space is its name, not
+                // the space after the run; cut off, the `\` took the
+                // markup's closing brace, `\DIFadd{… e.g.\}`, and the run
+                // never ended)
+                k += buf[k..].chars().next().map_or(0, char::len_utf8);
             }
             let s = format!("\\{cmd}{{{}}}{}", &buf[..k], &buf[k..]);
             self.push(&s);
@@ -1070,11 +1190,34 @@ impl<'a> Em<'a> {
 
     /// Deleted text that cannot be shown, commented out (as latexdiff's
     /// `%DIFDELCMD <` lines).
+    ///
+    /// The white space after it is a space the old version typesets
+    /// (`draft\fi{} switch`: not one a control word takes, nor a
+    /// paragraph's end), and the comment would take it: it is given back
+    /// where no space stands already, before the comment where the text
+    /// written last allows (`\DIFdel{draft} %DIFDELCMD < \fi{}`), else as
+    /// `{}` and a line end after it (after a comment or a control word).
     fn comment_out(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
         let body = text.trim_end();
+        let space = body.len() < text.len()
+            && !body.is_empty()
+            && !ends_in_control_word(body)
+            && text[body.len()..].matches('\n').count() < 2;
+        // (next to the last text commented out: the space before that)
+        let chained = self.nl && self.out.len() == self.cmt.0;
+        let mut spaced = if chained {
+            self.cmt.1
+        } else {
+            self.out.is_empty() || self.out.ends_with(char::is_whitespace)
+        };
+        let before = !chained && !self.nl && !ends_in_control_word(&self.out);
+        if space && !spaced && before {
+            self.push(" ");
+            spaced = true;
+        }
         for line in body.split('\n') {
             self.push("%DIFDELCMD < ");
             self.push(line);
@@ -1082,13 +1225,19 @@ impl<'a> Em<'a> {
         }
         self.push("%DIFDELCMD < %%%");
         self.nl = true;
+        if space && !spaced {
+            self.push("{}");
+            self.nl = true;
+            spaced = true;
+        }
+        self.cmt = (self.out.len(), spaced);
     }
 
     /// Deleted text without the labels the new version defines too (it
     /// has them where they are now; one only the old version has is kept:
     /// a reference to what was deleted still finds it).
     fn unlabel(&self, text: &str) -> String {
-        unlabel(text, |key| self.new.contains(&format!("\\label{{{key}}}")))
+        unlabel(text, |key| self.new_has_label(key))
     }
 
     /// How many numbered captions the old version's floats of float `t`'s
@@ -1146,10 +1295,11 @@ impl<'a> Em<'a> {
             return false;
         };
         let has = |src: &str, k: &str| src.contains(&format!("\\label{{{k}}}"));
-        has(self.old, a) && !has(self.new, a) && has(self.new, b) && !has(self.old, b)
+        has(self.old, a) && !self.new_has_label(a) && self.new_has_label(b) && !has(self.old, b)
     }
 
-    /// Whether deleted text uses a command only the old preamble defines.
+    /// Whether deleted text uses a command only the old preamble defines,
+    /// or names a counter only it makes (`\arabic{c}`).
     fn old_only(&self, text: &str) -> bool {
         let b = text.as_bytes();
         let mut i = 0;
@@ -1157,6 +1307,21 @@ impl<'a> Em<'a> {
             let (name, e) = cs_at(text, i + k);
             if self.sigs.old_only(name) {
                 return true;
+            }
+            if COUNTER_CMDS.contains(&name) {
+                let mut g = e;
+                while b.get(g).is_some_and(u8::is_ascii_whitespace) {
+                    g += 1;
+                }
+                if b.get(g) == Some(&b'{') {
+                    let end = brace_end(b, g);
+                    if text
+                        .get(g + 1..end.saturating_sub(1))
+                        .is_some_and(|c| self.sigs.old_only_counter(c.trim()))
+                    {
+                        return true;
+                    }
+                }
             }
             i = e.max(i + k + 1);
             if i >= b.len() {
@@ -1347,6 +1512,21 @@ fn is_image(text: &str) -> bool {
     text.starts_with('\\') && matches!(name, "includegraphics" | "includesvg")
 }
 
+/// The commands whose first argument is a counter's name.
+const COUNTER_CMDS: &[&str] = &[
+    "arabic",
+    "roman",
+    "Roman",
+    "alph",
+    "Alph",
+    "fnsymbol",
+    "value",
+    "stepcounter",
+    "refstepcounter",
+    "addtocounter",
+    "setcounter",
+];
+
 /// Whether a deleted unsafe token is shown whole (an image, `\verb`)
 /// rather than commented out.
 fn shown_whole(text: &str) -> bool {
@@ -1374,7 +1554,22 @@ fn unlabel(text: &str, drop: impl Fn(&str) -> bool) -> String {
         if b.get(e) == Some(&b'{') {
             let end = brace_end(b, e);
             if drop(text[e + 1..end.saturating_sub(1)].trim()) {
-                out.push_str(&text[i..at]);
+                // (a label on a line of its own: the line too, else a
+                // blank line is left, a `\par`, which math cannot take)
+                let ls = text[..at].rfind('\n').map_or(0, |l| l + 1);
+                let le = text[end..].find('\n').map(|l| end + l + 1);
+                match le {
+                    Some(le)
+                        if ls >= i
+                            && text[ls..at].trim().is_empty()
+                            && text[end..le].trim().is_empty() =>
+                    {
+                        out.push_str(&text[i..ls]);
+                        i = le;
+                        continue;
+                    }
+                    _ => out.push_str(&text[i..at]),
+                }
             } else {
                 out.push_str(&text[i..end]);
             }
@@ -1385,6 +1580,114 @@ fn unlabel(text: &str, drop: impl Fn(&str) -> bool) -> String {
         }
     }
     out.push_str(&text[i..]);
+    out
+}
+
+/// A deleted image `cmd` (`\includegraphics…`, `\includesvg…`) of file
+/// `path`, as the markup shows one: as it was where its file is found as
+/// the command would find it, else its name (`\DIFoldimage`,
+/// `\DIFoldsvg`).
+fn old_image(path: &str, cmd: &str) -> String {
+    let mac = if cs_at(cmd, 0).0 == "includesvg" {
+        "DIFoldsvg"
+    } else {
+        "DIFoldimage"
+    };
+    format!("\\{mac}{{{path}}}{{{cmd}}}")
+}
+
+/// `text`, deleted source shown as it is (a float's body, an alignment, a
+/// picture), with each image in it (`\includegraphics`, `\includesvg`)
+/// as a deleted image is shown in the line ([`old_image`]): its name
+/// where its file is gone. Comments and verbatim text are not read.
+fn old_images(text: &str) -> String {
+    use phitex_source::{Green, SyntaxKind as K, lex};
+    fn images(g: &Green, at: usize, text: &str, out: &mut Vec<usize>) {
+        let mut k = at;
+        for c in g.children() {
+            match c.kind() {
+                K::Cs if matches!(&text[k..k + c.len()], "\\includegraphics" | "\\includesvg") => {
+                    out.push(k);
+                }
+                K::Group | K::Para => images(c, k, text, out),
+                _ => {}
+            }
+            k += c.len();
+        }
+    }
+    let mut at = Vec::new();
+    images(&lex(text), 0, text, &mut at);
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    for a in at {
+        if a < i {
+            continue;
+        }
+        // (its star, its options, its file's group)
+        let (_, mut e) = cs_at(text, a);
+        let skip_ws = |mut e: usize| {
+            while b.get(e).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n')) {
+                e += 1;
+            }
+            e
+        };
+        e = skip_ws(e);
+        if b.get(e) == Some(&b'*') {
+            e = skip_ws(e + 1);
+        }
+        while b.get(e) == Some(&b'[') {
+            let mut depth = 0usize;
+            let mut k = e + 1;
+            while k < b.len() && !(b[k] == b']' && depth == 0) {
+                match b[k] {
+                    b'\\' => k += 1,
+                    b'{' => depth += 1,
+                    b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                k += 1;
+            }
+            e = skip_ws(k + 1);
+        }
+        if b.get(e) != Some(&b'{') {
+            continue;
+        }
+        let end = brace_end(b, e).min(b.len());
+        let Some(cmd) = text.get(a..end) else {
+            continue;
+        };
+        if let Some(path) = image_path(cmd) {
+            out.push_str(&text[i..a]);
+            out.push_str(&old_image(path, cmd));
+            i = end;
+        }
+    }
+    out.push_str(&text[i..]);
+    out
+}
+
+/// `text`, math, with no blank line (a `\par`, which math cannot take:
+/// one left where a label or a tag was dropped): each run of lines with
+/// nothing but white space on them gone. (A blank line after a comment
+/// line is one too: the comment ends at its line's end.)
+fn no_par(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split('\n').peekable();
+    let mut first = true;
+    while let Some(line) = lines.next() {
+        let last = lines.peek().is_none();
+        // (an inner line of white space alone: the blank line; the first
+        // and last pieces are the text's own ends, not lines)
+        if !first && !last && line.trim().is_empty() {
+            continue;
+        }
+        if !first {
+            out.push('\n');
+        }
+        out.push_str(line);
+        first = false;
+    }
     out
 }
 
@@ -1543,6 +1846,105 @@ fn leaves(t: &Tok, out: &mut Vec<u64>) {
             out.push(c.key);
         }
     }
+}
+
+/// The title of sectioning command `t` (in `src`), if it is one.
+fn section_of(t: &Tok, src: &str) -> Option<String> {
+    match &t.kind {
+        Kind::Text { name, .. } if SECTIONS.contains(&name.as_str()) => {
+            Some(src[t.open_end..t.close_start].trim().to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// A unit's change in a block ([`Em::block`]): where its markup begins, its
+/// places on each side, its section, and whether it is the old side's.
+struct Part {
+    at: usize,
+    old: (usize, usize),
+    new: (usize, usize),
+    section: Option<String>,
+    del: bool,
+}
+
+/// What a token is as a change of its own ([`units`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    /// Words, inline math, commands: the text between the others.
+    Text,
+    /// A float, a display or a sectioning command: a unit alone.
+    Alone,
+    /// The bibliography (`\bibliographystyle` and `\bibliography` together,
+    /// `\printbibliography`, `thebibliography`): one unit.
+    Bib,
+    /// White space, a blank line, a comment: the unit before it's.
+    Quiet,
+}
+
+fn unit_of(t: &Tok, src: &str) -> Unit {
+    match &t.kind {
+        Kind::Ws | Kind::Par | Kind::Comment => Unit::Quiet,
+        Kind::Display { .. } => Unit::Alone,
+        Kind::Env { name, .. } if name == "thebibliography" => Unit::Bib,
+        _ if is_float(t) || section_of(t, src).is_some() => Unit::Alone,
+        _ if matches!(
+            cs_at(&src[t.start..t.cend], 0).0,
+            "bibliography" | "bibliographystyle" | "printbibliography" | "nocite"
+        ) =>
+        {
+            Unit::Bib
+        }
+        _ => Unit::Text,
+    }
+}
+
+/// `toks` (of `src`) as the changes they make ([`Em::block`]): each float,
+/// display and sectioning command alone, the bibliography's commands
+/// together, the text between them together; white space and comments
+/// with the unit before them (the first unit, before any).
+fn units(toks: &[Tok], src: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<(std::ops::Range<usize>, Unit)> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let u = unit_of(t, src);
+        match (out.last_mut(), u) {
+            (Some((r, _)), Unit::Quiet) => r.end = i + 1,
+            (Some((r, last)), Unit::Text | Unit::Bib) if *last == u || *last == Unit::Quiet => {
+                r.end = i + 1;
+                *last = u;
+            }
+            (Some((r, last)), Unit::Alone) if *last == Unit::Quiet => {
+                r.end = i + 1;
+                *last = u;
+            }
+            _ => out.push((i..i + 1, u)),
+        }
+    }
+    // (a unit with nothing of its own on the page (a `\clearpage` an
+    // `\include` makes, a `\label`, white space): the next one's, else
+    // the one before's)
+    let shown = |r: &std::ops::Range<usize>, u: Unit| {
+        matches!(u, Unit::Alone | Unit::Bib)
+            || toks[r.clone()]
+                .iter()
+                .any(|t| !matches!(t.kind, Kind::Ws | Kind::Par | Kind::Comment | Kind::Unsafe))
+    };
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut lead: Option<usize> = None;
+    for (r, u) in out {
+        if !shown(&r, u) {
+            lead.get_or_insert(r.start);
+            continue;
+        }
+        groups.push(lead.take().unwrap_or(r.start)..r.end);
+    }
+    if let Some(a) = lead {
+        match groups.last_mut() {
+            Some(g) => g.end = toks.len(),
+            None => groups.push(a..toks.len()),
+        }
+    }
+    groups
 }
 
 fn is_float(t: &Tok) -> bool {
@@ -1726,6 +2128,23 @@ fn math_rows(body: &str) -> Vec<(&str, &str)> {
     }
     rows.push((&body[from..], ""));
     rows
+}
+
+/// Whether `text` ends in a control word (`\ifdraft`), which takes the
+/// white space after it.
+fn ends_in_control_word(text: &str) -> bool {
+    let letters = text.len()
+        - text
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .len();
+    letters > 0 && escapes_next(&text[..text.len() - letters])
+}
+
+/// Whether `text` ends in an escape still waiting for its character (an
+/// odd run of `\`): the next character, white space too, is a control
+/// symbol's name.
+fn escapes_next(text: &str) -> bool {
+    text.bytes().rev().take_while(|&c| c == b'\\').count() % 2 == 1
 }
 
 /// The file an `\includegraphics` names (its last group), when it is a

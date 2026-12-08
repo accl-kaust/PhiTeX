@@ -140,6 +140,10 @@ struct Watch {
     main: Mutex<Option<String>>,
     /// The last diagnostics, for a client that attaches later.
     diags: Mutex<Vec<Value>>,
+    /// The last build's pages' hashes, TeX's history and its time, for a
+    /// client that attaches later: its status the watch's as it is
+    /// ("ready", "failed"), not "starting" until the next build.
+    last: Mutex<Option<(Vec<u64>, i32, f64)>>,
     /// The next attached client's id.
     next: AtomicU64,
 }
@@ -236,6 +240,7 @@ impl Watch {
             writers: Mutex::default(),
             main: Mutex::new(None),
             diags: Mutex::default(),
+            last: Mutex::new(None),
             next: AtomicU64::new(1),
         })
     }
@@ -256,7 +261,7 @@ impl Watch {
         Some(match name {
             "phitex.openViewer" => match lock(&self.viewer).clone() {
                 Some(url) if crate::view::open_browser(&url) => Ok(json!(url)),
-                Some(url) => Err(format!("could not start a browser: open {url}")),
+                Some(url) => Err(format!("could not open a browser. Open {url} yourself")),
                 None => Err("no viewer (--no-view)".to_owned()),
             },
             "phitex.stop" => {
@@ -467,7 +472,7 @@ fn tex_files(dir: &Path) -> Vec<PathBuf> {
 /// `\documentclass` in `file`'s folder or one of the three above it (a
 /// project's folder holds no `phitex.toml` or `.git` above it), its names
 /// read from its own folder or the main file's. None: no file inputs it.
-fn includer(file: &Path) -> Option<PathBuf> {
+pub(crate) fn includer(file: &Path) -> Option<PathBuf> {
     let file = file.canonicalize().ok()?;
     let mut dirs = Vec::new();
     for d in file.ancestors().skip(1).take(4) {
@@ -523,13 +528,15 @@ fn includer(file: &Path) -> Option<PathBuf> {
 
 /// The main file to build in `root` when nothing names one: the one
 /// `.tex` file there with a `\documentclass`, `main.tex` among several.
-fn find_main(root: &Path) -> Option<String> {
+pub(crate) fn find_main(root: &Path) -> Option<String> {
     let mut found: Vec<String> = std::fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
+            // (a regular file only: a FIFO named `.tex` would block its read)
             n.ends_with(".tex")
+                && root.join(n).is_file()
                 && std::fs::read(root.join(n))
                     .is_ok_and(|b| String::from_utf8_lossy(&b).contains("\\documentclass"))
         })
@@ -690,6 +697,16 @@ impl Lsp {
         }
     }
 
+    /// How many clients are attached over the socket now (editors, and
+    /// `phitex session` while it asks).
+    pub fn attached(&self) -> usize {
+        self.watch
+            .servers()
+            .iter()
+            .filter(|(id, _)| *id != 0)
+            .count()
+    }
+
     /// Whether an editor runs this watch on standard input and output
     /// (`--lsp`): no keys, no terminal.
     pub fn editor(&self) -> bool {
@@ -824,6 +841,31 @@ impl Lsp {
         std::mem::take(&mut *lock(&self.watch.asks))
     }
 
+    /// The editors' buffers, by file: each file open in one, with the text
+    /// of the client that wrote it last (else the first that has it open).
+    /// A new session of the watch (a clean rebuild, the settings changed)
+    /// starts from them: the editor sent them to the session before, and
+    /// sends only its changes from now on.
+    pub fn buffers(&self) -> Vec<(String, String)> {
+        let servers = self.watch.servers();
+        let writers = lock(&self.watch.writers).clone();
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (_, s) in &servers {
+            for (name, text) in s.buffers() {
+                if out.iter().any(|(n, _)| *n == name) {
+                    continue;
+                }
+                let text = writers
+                    .get(&name)
+                    .and_then(|w| servers.iter().find(|(id, _)| id == w))
+                    .and_then(|(_, s)| s.text(&name))
+                    .unwrap_or(text);
+                out.push((name, text));
+            }
+        }
+        out
+    }
+
     /// Whether file `name` is open in the editor (its buffer owns it: the
     /// disk's changes of it are not read).
     pub fn owns(&self, name: &str) -> bool {
@@ -878,6 +920,7 @@ impl Lsp {
         if let Some(d) = &b.diagnostics {
             d.clone_into(&mut lock(&self.watch.diags));
         }
+        *lock(&self.watch.last) = Some((b.hashes.clone(), b.history, b.ms));
         for (_, s) in self.watch.servers() {
             s.built(b);
         }
@@ -974,6 +1017,8 @@ fn info(w: &Watch) -> Value {
         "root": root.display().to_string(),
         "viewer": lock(&w.viewer).clone(),
         "version": env!("CARGO_PKG_VERSION"),
+        // (this binary's, which `phitex session` compares with its own)
+        "build": crate::build_id(),
     })
 }
 
@@ -993,6 +1038,15 @@ fn listen(watch: &Arc<Watch>) {
         attached(&w, &first, input, out);
     });
     if let Err(e) = opened {
+        // (one `phitex session start` started: no use to anyone, said in
+        // its log and ended, for `start` to say at once)
+        if std::env::var_os("PHITEX_SESSION_START").is_some() {
+            eprintln!(
+                "phitex watch: `phitex session` cannot reach this watch: its socket or its discovery file could not be made: {e}"
+            );
+            crate::attach::forget();
+            std::process::exit(crate::EXIT_INTERNAL);
+        }
         // (a watch that cannot be attached to is still a watch)
         for (_, s) in watch.servers() {
             s.log(2, &format!("phitex watch: editors cannot attach: {e}"));
@@ -1039,7 +1093,22 @@ fn attached(watch: &Arc<Watch>, first: &Value, mut input: impl BufRead, out: std
         server.viewer(&url);
     }
     let diags = lock(&watch.diags).clone();
-    server.diagnostics(&diags);
+    // (the last build's state and problems, as an editor there all along
+    // has them: its status line right at once)
+    match lock(&watch.last).clone() {
+        Some((hashes, history, ms)) => server.built(&Built {
+            pdf: None,
+            hashes,
+            history,
+            ms,
+            diagnostics: Some(diags),
+            since_ms: None,
+            origins: None,
+            changed: None,
+            parts: serde_json::Map::new(),
+        }),
+        None => server.diagnostics(&diags),
+    }
     lock(&watch.servers).push((id, server.clone()));
     while let Some(m) = read(&mut input) {
         if !server.handle(&m) {
@@ -1227,5 +1296,36 @@ mod tests {
         let (main, pending) = wait_main(&s, &mut r).expect("a main file");
         assert_eq!(main, Path::new("/nowhere/paper.tex"));
         assert_eq!(pending.len(), 3);
+    }
+
+    /// An editor whose folder is reached by a link: a place shown on
+    /// it (a double-click on the pages) is named by the link, as the
+    /// editor names its files, never by the canonical path the watch
+    /// runs in, which the editor would open again in a second tab.
+    #[test]
+    #[cfg(unix)]
+    fn places_shown_by_the_editors_link() {
+        let tmp = std::env::temp_dir().join(format!("phitex-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let real = tmp.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.tex"), "x\n").unwrap();
+        let link = tmp.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (s, sent) = server();
+        s.initialize(&json!({"id": 1, "params": {
+            "rootUri": phitex_live::lsp::uri_of(&link),
+            "capabilities": {"window": {"showDocument": {"support": true}}}}}));
+        s.accept(&real.canonicalize().unwrap(), "a.tex");
+        assert!(s.show("a.tex", 1, 1));
+        let shown = lock(&sent)
+            .iter()
+            .find(|m| m["method"] == "window/showDocument")
+            .map(|m| m["params"]["uri"].clone());
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(
+            shown,
+            Some(json!(phitex_live::lsp::uri_of(&link.join("a.tex"))))
+        );
     }
 }

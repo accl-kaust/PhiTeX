@@ -89,6 +89,7 @@ pub use exec::{
     set_spawn_worker, start_threads,
 };
 pub use native::NativeFonts;
+pub use pic::{PicHook, set_pic_hook};
 
 /// Whether lists are left open across nodes (`PHITEX_BOXSCOPE`,
 /// docs/spec-slices.md §6.1): pictures are then no children, their
@@ -118,7 +119,7 @@ pub fn internal_names_from(from: u32) -> Vec<String> {
 pub fn intern_name(name: &str) {
     let _ = val::Tok::cs(name);
 }
-pub use origins::{OriginsCapture, OriginsSnapshot, PageOrigins};
+pub use origins::{OriginsCapture, OriginsSnapshot, PageOrigins, StreamedOrigins};
 pub use phitex_otf::index::FontIndex;
 pub use phitex_otf::{FontSource, KpseFormat};
 pub use shell::{ShellHook, ShellRan, TEXLIVE_COMMANDS, texlive_commands};

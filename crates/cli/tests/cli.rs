@@ -311,6 +311,84 @@ fn tex_doc(program: &str, name: &str) {
     }
 }
 
+/// `phitex build` on LaTeX documents whose text ends inside an argument
+/// after a closed group (an abstract, a quote): pdflatex's two errors
+/// ("File ended while scanning use of \textbf", "Emergency stop"), its
+/// exit status 1, no PDF file (oracle: TeX Live 2026's pdflatex, mc
+/// 90910). The paragraph was dropped, the job finished "2 pages, 1
+/// warning", exit 0. The runaway is placed at its brace's line.
+#[test]
+fn latex_runaway_after_a_closed_group_is_pdflatexs_error() {
+    let _one = one();
+    for (name, doc, line) in [
+        (
+            "abstract",
+            "\\documentclass{article}\n\\begin{document}\n\\begin{abstract}\nWe study.\n\\end{abstract}\nSome \\textbf{bold words\n\\end{document}\n",
+            6,
+        ),
+        (
+            "quote",
+            "\\documentclass{article}\n\\begin{document}\n\\begin{quote}\nx\n\\end{quote}\nText.\n\\section{Results\nMore.\n\\end{document}\n",
+            7,
+        ),
+    ] {
+        let dir = scratch(&format!("runaway-{name}"));
+        std::fs::write(dir.join("doc.tex"), doc).expect("the document");
+        let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+            .args(["build", "doc.tex"])
+            .output()
+            .expect("phitex runs");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {err}");
+        assert!(
+            err.contains("File ended while scanning use of")
+                && err.contains("job aborted, no legal \\end found"),
+            "{name}: {err}"
+        );
+        assert!(
+            err.contains(&format!("doc.tex:{line}:")),
+            "{name}: at line {line}: {err}"
+        );
+        assert!(
+            !dir.join("doc.pdf").exists(),
+            "{name}: pdflatex writes none: {err}"
+        );
+    }
+}
+
+/// LaTeX's "`h' float specifier changed to `ht'", written by the output
+/// routine with no line: on its float's line where the file has as many
+/// floats placed `[h]` as such warnings, else with no line, never at the
+/// main file's 1:1 (the VS Code tester's squiggled `\documentclass`).
+#[test]
+fn latex_float_warnings_are_on_their_floats() {
+    let _one = one();
+    let body = "\\documentclass{article}\n\\begin{document}\nText.\n\\begin{figure}[ht]\\centering\\rule{1cm}{12cm}\\caption{A}\\end{figure}\n\\begin{table}[h]\\centering\\rule{1cm}{12cm}\\caption{B}\\end{table}\nMore.\n\\end{document}\n";
+    for (name, doc, want) in [
+        (
+            "one",
+            body.to_owned(),
+            "doc.tex:5: LaTeX Warning: `h' float",
+        ),
+        (
+            "two",
+            body.replace("[ht]", "[h]"),
+            "doc.tex: LaTeX Warning: `h' float",
+        ),
+    ] {
+        let dir = scratch(&format!("floats-{name}"));
+        std::fs::write(dir.join("doc.tex"), doc).expect("the document");
+        let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+            .args(["build", "doc.tex"])
+            .output()
+            .expect("phitex runs");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{name}: {err}");
+        assert!(err.contains(want), "{name}: {err}");
+        assert!(!err.contains("doc.tex:1:"), "{name}: {err}");
+    }
+}
+
 #[test]
 #[ignore = "waits for phitex-tex's LaTeX slice (the latex.ltx prelude)"]
 fn latex_sections() {
@@ -2017,9 +2095,10 @@ impl Viewer {
 /// makes an error is published at its line, the fix clears it and the
 /// pages change; a double-click in the viewer (its `source`) is
 /// `window/showDocument` at that line; `textDocument/documentHighlight`
-/// (answered `[]`) and `phitex/cursor` on a word of the
-/// second page, with a selection, are the viewer's `follow` and `select`
-/// in bytes of the buffer; `shutdown` and `exit` end
+/// (answered `[]`) is the viewer's `follow`; `phitex/cursor` with a
+/// selection on a word of the second page its `select` alone, and the
+/// cursor left there its `follow` and the clearing `select`, in bytes of
+/// the buffer; `shutdown` and `exit` end
 /// the watch with status 0. Nothing but LSP messages on standard output.
 #[test]
 #[allow(clippy::too_many_lines, reason = "one editor's session, in order")]
@@ -2203,14 +2282,37 @@ fn watch_lsp() {
             "word": [start + 13, start + 17], "line": line}),
         "{follow}"
     );
-    // (the editor's cursor on a word of page 2, a selection with it: the
-    // viewer told their bytes in the buffer, the glyph origins' space, in
-    // the origins' name of the file)
+    // (a selection on a word of page 2: the viewer told its bytes in the
+    // buffer, the glyph origins' space, in the origins' name of the file;
+    // the selection alone, not the cursor at its end too)
+    let before = viewer.events.len();
     lsp_send(
         &mut to,
         &json!({"jsonrpc": "2.0", "method": "phitex/cursor", "params": {
             "textDocument": {"uri": uri}, "position": at(second, 7),
             "range": {"start": at(second, 5), "end": at(second, 12)},
+        }}),
+    );
+    let select = viewer.until(|v| v["event"] == "select");
+    assert_eq!(
+        select,
+        json!({"event": "select", "file": "doc.tex", "from": start + 5, "to": start + 12}),
+        "{select}"
+    );
+    assert!(
+        viewer.events[before..]
+            .iter()
+            .all(|e| e["event"] != "follow"),
+        "a selection told as the cursor's word too: {:?}",
+        &viewer.events[before..]
+    );
+    // (the selection ended, the cursor in that word: it followed, the
+    // selection cleared)
+    lsp_send(
+        &mut to,
+        &json!({"jsonrpc": "2.0", "method": "phitex/cursor", "params": {
+            "textDocument": {"uri": uri}, "position": at(second, 7),
+            "range": {"start": at(second, 7), "end": at(second, 7)},
         }}),
     );
     let follow = viewer.until(|v| v["event"] == "follow");
@@ -2220,11 +2322,11 @@ fn watch_lsp() {
             "word": [start + 5, start + 12], "line": line}),
         "{follow}"
     );
-    let select = viewer.until(|v| v["event"] == "select");
+    let cleared = viewer.until(|v| v["event"] == "select");
     assert_eq!(
-        select,
-        json!({"event": "select", "file": "doc.tex", "from": start + 5, "to": start + 12}),
-        "{select}"
+        cleared,
+        json!({"event": "select", "file": "doc.tex", "from": start + 7, "to": start + 7}),
+        "{cleared}"
     );
     // (a page's origins, made when asked, that page alone: pending
     // until the watch has made them, asked again as a browser asks)
@@ -2349,7 +2451,14 @@ fn watch_attach() {
         .output()
         .expect("phitex session list runs");
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
-    assert_eq!(listed, json!([info.clone()]), "{listed}");
+    // (the watches of the user's other sessions folders listed too)
+    let ours: Vec<&serde_json::Value> = listed
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|v| v["pid"] == info["pid"])
+        .collect();
+    assert_eq!(ours, [&info], "{listed}");
     let connect = || {
         let s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("its socket");
         let r = s.try_clone().expect("the socket");
@@ -2876,6 +2985,116 @@ fn watch_lsp_commands() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "the watch ended with {status}");
+}
+
+/// A clean rebuild asked by the editor (`phitex.rebuild`, VS Code's
+/// "Recompile from scratch"; the viewer's Clean rebuild is the same ask)
+/// builds the document as a fresh watch would: from the editor's buffers
+/// (the new session is given them; it read the disk's older text, and the
+/// editor's next change, a range of its buffer, landed in that text), and
+/// without the persisted graph the session before saved. The buffer here
+/// has the labels the disk's text lacks ("Fig.~??" on disk): the PDF the
+/// watch leaves is a clean build's of the buffer, byte for byte.
+#[test]
+fn watch_lsp_clean_rebuild_builds_the_buffers_from_the_start() {
+    use serde_json::json;
+    let _one = one();
+    let bin = Path::new(env!("CARGO_BIN_EXE_phitex"));
+    let doc = |label: &str| {
+        use std::fmt::Write as _;
+        let mut t = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for k in 1..=3 {
+            let _ = write!(
+                t,
+                "\\section{{Part {k}}}\nAs Fig.~\\ref{{fig:{k}}} and Fig.~\\ref{{fig:{}}} show, the words hold.\n\\begin{{figure}}[t]\\centering\\rule{{4cm}}{{3cm}}\\caption{{Figure {k}}}\\label{{{label}:{k}}}\\end{{figure}}\n\\clearpage\n",
+                k % 3 + 1
+            );
+        }
+        t + "\\end{document}\n"
+    };
+    let (disk, buffer) = (doc("old"), doc("fig"));
+    let dir = scratch("watch-lsp-clean-rebuild");
+    std::fs::write(dir.join("doc.tex"), &disk).expect("the document");
+    let root = dir.canonicalize().expect("the directory");
+    let mut child = command(bin, &dir)
+        .args(["watch", "--write", "--lsp", "-v", "-j", "2", "doc.tex"])
+        .env("PHITEX_GRAPH", "1")
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("PHITEX_CACHE_DIR", dir.join("cache"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("phitex watch runs");
+    let mut to = child.stdin.take().expect("its input");
+    let rx = lsp_messages(child.stdout.take().expect("its output"));
+    let mut seen = Vec::new();
+    lsp_send(
+        &mut to,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "processId": null,
+            "rootUri": format!("file://{}", root.display()),
+            "capabilities": {},
+        }}),
+    );
+    lsp_until(&rx, &mut seen, |m| m["id"] == 1);
+    lsp_send(
+        &mut to,
+        &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    );
+    lsp_send(
+        &mut to,
+        &json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": format!("file://{}/doc.tex", root.display()), "languageId": "latex", "version": 1, "text": buffer}}}),
+    );
+    let said = |m: &serde_json::Value, what: &str| {
+        m["method"] == "window/logMessage"
+            && m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains(what))
+    };
+    // (the buffer built, and its graph saved: what a clean rebuild must not take)
+    lsp_until(&rx, &mut seen, |m| said(m, "graph: saved"));
+    seen.clear();
+    lsp_send(
+        &mut to,
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "workspace/executeCommand",
+            "params": {"command": "phitex.rebuild", "arguments": []}}),
+    );
+    lsp_until(&rx, &mut seen, |m| said(m, "a new session"));
+    lsp_until(&rx, &mut seen, |m| {
+        m["method"] == "phitex/status" && m["params"]["state"] == "ready"
+    });
+    assert!(
+        !seen.iter().any(|m| said(m, "graph: loaded")),
+        "the clean rebuild loaded the graph the session before saved: {seen:?}"
+    );
+    lsp_send(
+        &mut to,
+        &json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+    );
+    lsp_until(&rx, &mut seen, |m| m["id"] == 3);
+    lsp_send(&mut to, &json!({"jsonrpc": "2.0", "method": "exit"}));
+    let _ = child.wait();
+    let watched = std::fs::read(dir.join("doc.pdf")).expect("the watch's PDF");
+    let clean = scratch("watch-lsp-clean-rebuild-clean");
+    std::fs::write(clean.join("doc.tex"), &buffer).expect("the buffer's text");
+    let out = command(bin, &clean)
+        .args(["build", "doc.tex"])
+        .env("PHITEX_GRAPH", "0")
+        .output()
+        .expect("phitex build runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let want = std::fs::read(clean.join("doc.pdf")).expect("the clean PDF");
+    assert!(
+        watched == want,
+        "the clean rebuild's PDF is not a clean build's of the buffer: {}",
+        first_difference(&watched, &want)
+    );
 }
 
 /// `phitex watch --lsp` started by an editor whose root is above the
@@ -3811,7 +4030,8 @@ fn report_has_no_document_text() {
 }
 
 /// `--help` is short (the commands, the common options, where the rest
-/// are: the user, 2026-10-30) and `--help-all` sectioned with every option
+/// are: the user, 2026-10-30; one screen, the agents' loop its last
+/// section since 2026-11-26) and `--help-all` sectioned with every option
 /// (commands, options, examples), both plain off a terminal.
 #[test]
 fn help_is_sectioned() {
@@ -3832,6 +4052,14 @@ fn help_is_sectioned() {
     assert!(
         !short.contains("--no-view"),
         "--help lists every option:\n{short}"
+    );
+    let at = |what: &str| short.find(what).unwrap_or(usize::MAX);
+    assert!(
+        at("Commands:") < at("Options:")
+            && at("Options:") < at("Settings:")
+            && at("Settings:") < at("For agents:")
+            && at("For agents:") < usize::MAX,
+        "--help's sections are not commands, options, settings, then the agents' loop:\n{short}"
     );
     assert!(
         !short.contains('\x1b'),
@@ -5191,6 +5419,105 @@ fn build_from_shelf() {
     );
 }
 
+/// A one-page PDF of nothing, `w` by `h` points, to include.
+fn blank_pdf(w: u32, h: u32) -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R /Resources << >> >>"
+        ),
+        "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+    ];
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut at = Vec::new();
+    for (k, o) in objs.iter().enumerate() {
+        at.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", k + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for a in at {
+        out.extend_from_slice(format!("{a:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// `phitex build --shelf` finds and names a file as kpathsea does
+/// (pdfTeX writes the name an image was found by as its
+/// `/PTEX.FileName`): the project's by a name searched for, from the
+/// project's directory (kpathsea's `.`), `./img.pdf` and `./gfx/img.pdf`
+/// (acmart's, classicthesis's figures); one from `./` as given; a name
+/// with folders that the project lacks, along the search in Shelf's
+/// tree (els-cas-dc's `thumbnails/cas-email.jpeg`, a file of its class's
+/// package), named under TeX Live's tree; a texmf path from the tree's
+/// root is no such name (pdfTeX does not find it).
+#[test]
+fn shelf_names_files_as_kpathsea() {
+    let _one = one();
+    let text = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0 \
+                \\setbox0\\hbox{\
+                \\pdfximage{img.pdf}\\pdfrefximage\\pdflastximage \
+                \\pdfximage{gfx/img.pdf}\\pdfrefximage\\pdflastximage \
+                \\pdfximage{./dot.pdf}\\pdfrefximage\\pdflastximage \
+                \\pdfximage{thumbs/pkg-img.pdf}\\pdfrefximage\\pdflastximage}\
+                \\openin1=tex/latex/pkg/pkg.sty \\immediate\\write16{[root path \\ifeof1 not \\fi found]}\\closein1 \
+                \\openin1=pkg/pkg.sty \\immediate\\write16{[folder path \\ifeof1 not \\fi found]}\\closein1 \
+                \\shipout\\box0 \\end\n";
+    let dir = scratch("shelf-names");
+    std::fs::write(dir.join("doc.tex"), text).expect("the document");
+    std::fs::create_dir_all(dir.join("gfx")).expect("gfx/");
+    for p in ["img.pdf", "gfx/img.pdf", "dot.pdf"] {
+        std::fs::write(dir.join(p), blank_pdf(20, 10)).expect("a picture");
+    }
+    let (port, _) = shelf_server(
+        &[
+            (
+                "tex/latex/pkg/thumbs/pkg-img.pdf".to_owned(),
+                blank_pdf(30, 10),
+            ),
+            ("tex/latex/pkg/pkg.sty".to_owned(), b"\\relax\n".to_vec()),
+        ],
+        false,
+    );
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["build", "--shelf", "--ini", "doc.tex"])
+        .env("PHITEX_CACHE_DIR", dir.join("cache"))
+        .env("PHITEX_SHELF_RELEASE", SHELF_RELEASE)
+        .env(
+            "PHITEX_SHELF_URL",
+            format!("http://127.0.0.1:{port}/tl2026/"),
+        )
+        .output()
+        .expect("phitex runs");
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let pdf = std::fs::read(dir.join("doc.pdf")).expect("the PDF");
+    for name in [
+        "./img.pdf",
+        "./gfx/img.pdf",
+        "./dot.pdf",
+        "/usr/share/texmf-dist/tex/latex/pkg/thumbs/pkg-img.pdf",
+    ] {
+        let want = format!("/PTEX.FileName ({name})");
+        assert!(
+            pdf.windows(want.len()).any(|w| w == want.as_bytes()),
+            "no {want} in the PDF: {said}"
+        );
+    }
+    let log = std::fs::read_to_string(dir.join("doc.log")).expect("the log");
+    assert!(log.contains("[root path not found]"), "{log}");
+    assert!(log.contains("[folder path found]"), "{log}");
+}
+
 /// XeTeX from Shelf (docs/spec-editor-protocol.md §5): a font by name
 /// found through the release's font index (`fonts/misc/partex/
 /// fontindex.pxfi`, its paths relative to the tree, as a release ships it),
@@ -6172,16 +6499,12 @@ impl PngSession {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
         };
-        let mut args = vec![
-            "session",
-            "start",
-            main,
-            "--timeout",
-            "10m",
-            "--",
-            "--no-view",
-            "--synctex",
-        ];
+        // (no main: the session finds it)
+        let mut args = vec!["session", "start"];
+        if !main.is_empty() {
+            args.push(main);
+        }
+        args.extend(["--timeout", "10m", "--", "--no-view", "--synctex"]);
         args.extend_from_slice(extra);
         let out = s.phitex(&args);
         assert!(
@@ -6333,6 +6656,115 @@ fn png_article_dir(name: &str) -> PathBuf {
         std::fs::write(dir.join(f), checker_png(w, h, a, b)).expect("a picture");
     }
     dir
+}
+
+/// `phitex session png --label` and `where` on displayed equations and a
+/// theorem (the usability study's cases): an equation's part is its whole
+/// display, its left-hand side and number with it, whether its words are
+/// in the text around it or not; an equation in a theorem is the
+/// equation, not the theorem's words; a theorem's part runs to its end,
+/// its last display in it. The words of math are few and scattered (a
+/// subscript's `uniform` was found in the sentence before its display):
+/// the glyph origins place the display's glyphs in its source.
+#[test]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+fn session_png_equations_and_theorems() {
+    let _one = one();
+    let dir = scratch("session-png-equations");
+    std::fs::write(
+        dir.join("doc.tex"),
+        "\\documentclass{article}\n\\usepackage{amsmath,amsthm}\n\\newtheorem{theorem}{Theorem}\n\
+\\begin{document}\n\\section{Start}\nOpening paragraph with plain words about the estimate below.\n\
+\\begin{equation}\\label{eq:long}\n  \\mathrm{Lhsword}_{k}(x) + \\mathrm{Moreleft}(y)\n  = \\sum_{i=1}^{k} w_i(x)\\, f(x_i)\n\\end{equation}\n\
+Middle paragraph sits between the estimate and the theorem.\n\n\
+\\begin{theorem}[Bound]\\label{thm:main}\nSuppose the opening words of the theorem hold.\n\
+For a target error the greedy rule reaches it with probe count\n\
+\\begin{equation}\\label{eq:first}\n  \\mathrm{Firstdisp}_{\\mathrm{greedy}}(\\varepsilon)\n  = O\\!\\left(s \\log(1/\\varepsilon)\\right),\n\\end{equation}\n\
+whereas uniform sampling has probe count\n\
+\\begin{equation}\\label{eq:second}\n  \\mathrm{Seconddisp}_{\\mathrm{uniform}}(\\varepsilon)\n  = O\\!\\left(\\varepsilon^{-2}\\right).\n\\end{equation}\n\
+\\end{theorem}\n\nClosing paragraph after the theorem ends here.\n\\end{document}\n",
+    )
+    .expect("the document");
+    let s = PngSession::start(&dir, "doc.tex", &[]);
+    let png = |label: &str| s.json(&["png", "--label", label, "--dpi", "100"]);
+    let lines_of = |v: &serde_json::Value| {
+        page_parts(
+            v["pdf"].as_str().expect("the PDF"),
+            usize::try_from(v["page"].as_u64().expect("a page") - 1).expect("a page"),
+        )
+        .0
+    };
+    // (whether box `b` holds the words `t` of the first line with them)
+    let holds = |b: &[f64], lines: &[phitex_render::TextLine], t: &str| {
+        let l = lines
+            .iter()
+            .find(|l| l.text.contains(t))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no line {t:?} in {:?}",
+                    lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+                )
+            });
+        let i = l.text.find(t).expect("the words");
+        let a = l.text[..i].encode_utf16().count();
+        let e = a + t.encode_utf16().count() - 1;
+        holds_text(b, l, l.xs[a], l.rs[e])
+    };
+    // (whether box `b` holds any of the middle of the line with `t`)
+    let touches = |b: &[f64], lines: &[phitex_render::TextLine], t: &str| {
+        lines.iter().filter(|l| l.text.contains(t)).any(|l| {
+            let mid = l.x + l.w / 2.0;
+            holds_text(b, l, mid, mid)
+        })
+    };
+    for (label, number, has, hasnt) in [
+        (
+            "eq:long",
+            "1",
+            &["Lhsword", "Moreleft", "(1)"][..],
+            &["Opening", "Middle"][..],
+        ),
+        (
+            "eq:first",
+            "2",
+            &["Firstdisp", "(2)"][..],
+            &["Suppose", "whereas", "Seconddisp"][..],
+        ),
+        (
+            "eq:second",
+            "3",
+            &["Seconddisp", "(3)"][..],
+            &["whereas", "Firstdisp", "Closing"][..],
+        ),
+        (
+            "thm:main",
+            "1",
+            &[
+                "Theorem",
+                "Suppose",
+                "Firstdisp",
+                "whereas",
+                "Seconddisp",
+                "(3)",
+            ][..],
+            &["Middle", "Closing"][..],
+        ),
+    ] {
+        let v = png(label);
+        eprintln!("{label}: {v}");
+        assert_eq!(v["number"], number, "{label}: {v}");
+        let b = bbox_of(&v);
+        let lines = lines_of(&v);
+        for t in has {
+            assert!(holds(&b, &lines, t), "{label}: {t:?} not in {b:?}: {v}");
+        }
+        for t in hasnt {
+            assert!(!touches(&b, &lines, t), "{label}: {t:?} in {b:?}: {v}");
+        }
+        // (`where` says the same box)
+        let w = s.json(&["where", label]);
+        assert_eq!(w["bbox"], v["bbox"], "{label}: {w}");
+    }
 }
 
 /// `phitex session png --label` on a two-column article: each label's
@@ -6856,29 +7288,10 @@ fn typeset(dir: &Path) -> Typeset {
     }
 }
 
-/// Compare's markup typesets as the text does, for every pair of the
-/// diff's corpus (`crates/editor/diff/tests/corpus`: tables deleted, added
-/// and changed, long citations changed, math, floats, verbatim, lists,
-/// sections, footnotes, passages across pages, two columns): the marked-up
-/// document builds without an error; the markup makes no line overfull
-/// (one unbreakable run would, a long citation's in one box); its words
-/// are the old version's and the new one's, every word of each there and
-/// none from elsewhere (a column spec or an argument typeset as text would
-/// be); and no glyph of it sits on another (a float's cells loose in the
-/// text, set over the other column, would).
-#[test]
-fn compare_markup_typesets_cleanly() {
-    let _one = one();
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../editor/diff/tests/corpus");
-    let mut cases: Vec<PathBuf> = std::fs::read_dir(&corpus)
-        .expect("the corpus")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join("old").is_dir() && p.join("new").is_dir())
-        .collect();
-    cases.sort();
+/// Each case's old, new and marked-up versions typeset, by name.
+fn typeset_cases(cases: &[PathBuf]) -> Vec<(String, Vec<Typeset>)> {
     // (each case's three builds at once, a few cases at a time)
-    let results: Vec<(String, Vec<Typeset>)> = std::thread::scope(|sc| {
+    std::thread::scope(|sc| {
         let mut out = Vec::new();
         for chunk in cases.chunks(4) {
             let handles: Vec<_> = chunk
@@ -6922,7 +7335,31 @@ fn compare_markup_typesets_cleanly() {
             out.extend(handles.into_iter().map(|h| h.join().expect("a case")));
         }
         out
-    });
+    })
+}
+
+/// Compare's markup typesets as the text does, for every pair of the
+/// diff's corpus (`crates/editor/diff/tests/corpus`: tables deleted, added
+/// and changed, long citations changed, math, floats, verbatim, lists,
+/// sections, footnotes, passages across pages, two columns): the marked-up
+/// document builds without an error; the markup makes no line overfull
+/// (one unbreakable run would, a long citation's in one box); its words
+/// are the old version's and the new one's, every word of each there and
+/// none from elsewhere (a column spec or an argument typeset as text would
+/// be); and no glyph of it sits on another (a float's cells loose in the
+/// text, set over the other column, would).
+#[test]
+fn compare_markup_typesets_cleanly() {
+    let _one = one();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../editor/diff/tests/corpus");
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(&corpus)
+        .expect("the corpus")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("old").is_dir() && p.join("new").is_dir())
+        .collect();
+    cases.sort();
+    let results = typeset_cases(&cases);
     let mut bad = Vec::new();
     for (name, sides) in &results {
         let [old, new, diff] = &sides[..] else {
@@ -6949,11 +7386,19 @@ fn compare_markup_typesets_cleanly() {
         let unshown: &[&str] = if name == "macros" { &["old"] } else { &[] };
         // (what the markup writes itself: a deleted equation's `(deleted)`
         // where its number would be; a deleted image whose file is gone,
-        // `image NAME`; and what it leaves out: a deleted item of a
+        // `image NAME`, in the line or in a deleted float or alignment
+        // (#64); a deleted switch's text, `\ifdraft draft\fi`, shown as
+        // the conditional is commented out (#64: a switch only the old
+        // preamble makes); and what it leaves out: a deleted item of a
         // numbered list takes no label, the new version's keep theirs)
         let own: &[&str] = match name.as_str() {
             "look_images" => &["deleted", "image", "old"],
             "look_lists" => &["deleted", "b"],
+            "deleted_old_only" => &["deleted", "image"],
+            "deleted_old_only_more" => &[
+                "deleted", "image", "figures", "gone", "too", "cell", "draft",
+            ],
+            "deleted_image_graphicspath" => &["deleted", "image", "gone"],
             _ => &["deleted"],
         };
         for w in old.words.keys().chain(new.words.keys()) {
@@ -8314,28 +8759,49 @@ fn watch_compare_streams_its_pages() {
     // (its events until its build is in: the `settled` after its pages)
     let mut events: Vec<serde_json::Value> = Vec::new();
     let mut first: Option<(u64, Duration)> = None;
-    // (each page streamed as it is told, drawn then: the pages a build
+    // (each page streamed drawn as it is taken: the pages a build
     // changes stream in the order they are made, at -j4 not the document's)
     let mut streamed: Vec<(u64, String)> = Vec::new();
+    // (the events in the order told, those told while an ask waited for
+    // its answer (the Compare's, a page's frame) among them: kept by the
+    // ask, taken before the socket's next, a page among them drawn too)
+    let mut told: std::collections::VecDeque<serde_json::Value> =
+        std::mem::take(&mut viewer.events).into();
     loop {
-        let e = viewer.until(|v| v.get("event").is_some() && v.get("id").is_none());
+        let e = told
+            .pop_front()
+            .unwrap_or_else(|| viewer.until(|v| v.get("event").is_some() && v.get("id").is_none()));
         if e["event"] == "page" {
             let k = e["k"].as_u64().expect("k");
             let f = viewer.ask(&json!({"id": 3, "op": "frame", "page": k, "scale": 1.0}));
-            assert_eq!(f["ok"], true, "page {k} streamed, its frame: {f}");
             first.get_or_insert((k, t0.elapsed()));
-            streamed.push((k, f["json"]["text"].to_string()));
             events.push(e);
-            events.append(&mut viewer.events);
+            if f["ok"] == true {
+                streamed.push((k, f["json"]["text"].to_string()));
+            } else {
+                // (no file to draw it from: withdrawn since it was told, its
+                // run refuted (`withdrawn`, told then or soon after), the
+                // build not in yet)
+                assert_eq!(
+                    f["error"], "no such page",
+                    "page {k} streamed, its frame: {f}"
+                );
+                let gone = |v: &serde_json::Value| v["event"] == "withdrawn" && v["k"] == k;
+                if !told.iter().chain(&viewer.events).any(gone) {
+                    let withdrawn = viewer.until(gone);
+                    viewer.events.push(withdrawn);
+                }
+            }
+            told.extend(viewer.events.drain(..));
             continue;
         }
-        events.append(&mut viewer.events);
         let done = e["event"] == "settled" && events.iter().any(|v| v["event"] == "page");
         events.push(e);
         if done {
             break;
         }
     }
+    events.extend(told);
     let settled_at = t0.elapsed();
     let kinds: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
     let at = |what: &str| kinds.iter().position(|k| *k == what);
@@ -8687,4 +9153,711 @@ fn session_blame() {
         "{text}"
     );
     assert!(text.contains("not committed"), "{text}");
+}
+
+/// The discovery file of the one watch in `run` (a runtime folder).
+fn discovery_in(run: &Path) -> serde_json::Value {
+    let d = run.join("phitex");
+    let p = std::fs::read_dir(&d)
+        .expect("the sessions folder")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .expect("a discovery file");
+    serde_json::from_slice(&std::fs::read(p).expect("it")).expect("JSON")
+}
+
+/// A small article whose warning names `w` (an undefined reference).
+fn ref_doc(w: &str) -> String {
+    format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\nHello {w}. \\ref{{{w}}}\n\\end{{document}}\n"
+    )
+}
+
+/// `phitex session` while an editor holds the main file with other text
+/// than the agent's change on disk (the session's report): `wait` answers
+/// at once with the build of the editor's text and says so, file by
+/// file, as `status` and `rebuild` do; `wait --disk` waits for the build
+/// of the disk's, which comes once the editor lets the file go. A `wait`
+/// whose watch is killed under it ends at once, the status 3.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn session_wait_with_an_editor_and_the_watch_killed() {
+    use serde_json::json;
+    let _one = one();
+    let dir = scratch("session-editor-wait");
+    std::fs::write(dir.join("main.tex"), ref_doc("disk")).expect("the document");
+    let s = PngSession::start(&dir, "main.tex", &[]);
+    let info = discovery_in(&s.run);
+    let pid = info["pid"].as_u64().expect("its pid");
+    let port = u16::try_from(info["lsp"]["port"].as_u64().expect("a port")).expect("a port");
+    // (an editor opens the file with its own text)
+    let mut ed = std::net::TcpStream::connect(("127.0.0.1", port)).expect("its socket");
+    let rx = lsp_messages(ed.try_clone().expect("the socket"));
+    let mut seen = Vec::new();
+    lsp_send(
+        &mut ed,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "processId": null, "rootUri": format!("file://{}", dir.display()),
+            "capabilities": {}, "initializationOptions": {"token": info["lsp"]["token"]}}}),
+    );
+    lsp_until(&rx, &mut seen, |m| m["id"] == 1);
+    lsp_send(
+        &mut ed,
+        &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    );
+    lsp_send(
+        &mut ed,
+        &json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": format!("file://{}", dir.join("main.tex").display()), "languageId": "latex",
+            "version": 1, "text": ref_doc("editor")}}}),
+    );
+    let editor_built = |v: &serde_json::Value| {
+        v["sources"] == json!([{"file": "main.tex", "used": "editor"}])
+            && v["diagnostics_pending"] == false
+    };
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut v = s.json(&["status"]);
+    while !editor_built(&v) {
+        assert!(Instant::now() < end, "no build of the editor's text: {v}");
+        std::thread::sleep(Duration::from_millis(100));
+        v = s.json(&["status"]);
+    }
+    // (the agent writes the file on disk: the editor's text is built)
+    std::fs::write(dir.join("main.tex"), ref_doc("agent")).expect("the agent's change");
+    let v = s.json(&["wait", "--warnings", "--timeout", "60s"]);
+    assert!(editor_built(&v), "{v}");
+    assert_eq!(v["held"], json!(["main.tex"]), "{v}");
+    assert!(v["waited_ms"].as_f64().unwrap_or(1e9) < 5000.0, "{v}");
+    assert!(v["problems"].to_string().contains("`editor'"), "{v}");
+    let v = s.json(&["rebuild"]);
+    assert_eq!(
+        v["sources"],
+        json!([{"file": "main.tex", "used": "editor"}]),
+        "{v}"
+    );
+    let out = s.phitex(&["session", "wait", "--warnings", "--timeout", "60s"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("this build read the editor's text, not the file on disk")
+            && text.contains("wait --disk")
+            && text.contains("the problems of the editor's text"),
+        "{text}"
+    );
+    let out = s.phitex(&["session", "wait", "--disk", "--timeout", "1s"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("open in an editor with other text"),
+        "{out:?}"
+    );
+    // (`wait --disk`, no time limit: answered once the editor closes)
+    let session = |args: &[&str]| {
+        command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+            .arg("session")
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &s.run)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("phitex session runs")
+    };
+    let mut disk = session(&["wait", "--disk", "--warnings", "--timeout", "0", "--json"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(disk.try_wait().expect("it").is_none(), "answered early");
+    lsp_send(
+        &mut ed,
+        &json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {
+            "uri": format!("file://{}", dir.join("main.tex").display())}}}),
+    );
+    drop(ed);
+    let out = disk.wait_with_output().expect("it ends");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert!(out.status.success(), "{v}");
+    assert!(v["problems"].to_string().contains("`agent'"), "{v}");
+    assert_eq!(v["sources"], json!([]), "{v}");
+    // (the watch killed under a wait with no time limit: it ends at once)
+    let mut w = session(&["wait", "--notes", "--timeout", "0"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(w.try_wait().expect("it").is_none(), "answered early");
+    let t0 = Instant::now();
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    loop {
+        if let Some(st) = w.try_wait().expect("it") {
+            assert_eq!(st.code(), Some(3), "{st:?}");
+            break;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "`session wait` went on after its watch was killed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `phitex session list` from a caller whose sessions folder is not the
+/// watch's (a sandbox's own runtime folder, or none: the cache's): every
+/// folder a watch may say itself in is read, and a watch whose file is in
+/// none of them is still named, with how to reach it. A watch of another
+/// phitex is warned of, in the user's words.
+#[test]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+fn session_list_from_another_sessions_folder_and_versions() {
+    let _one = one();
+    let dir = scratch("session-list-folders");
+    std::fs::write(dir.join("main.tex"), ref_doc("list")).expect("the document");
+    let s = PngSession::start(&dir, "main.tex", &[]);
+    let info = discovery_in(&s.run);
+    let pid = info["pid"].as_u64().expect("its pid");
+    let other = dir.with_extension("other");
+    let _ = std::fs::remove_dir_all(&other);
+    std::fs::create_dir_all(&other).expect("a folder");
+    let list = |run: &Path, json: bool| {
+        let mut c = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir);
+        c.args(["session", "list"]);
+        if json {
+            c.arg("--json");
+        }
+        c.env("XDG_RUNTIME_DIR", run).output().expect("it runs")
+    };
+    // (its own folder: listed, no warning, the same phitex)
+    let out = list(&s.run, false);
+    let (o, e) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        o.contains(&format!("pid {pid}")),
+        "pid {pid} {:?}\nstdout: {o}\nstderr: {e}",
+        out.status
+    );
+    assert!(
+        !e.lines()
+            .any(|l| l.contains("mismatch") && l.contains(&format!("(pid {pid})"))),
+        "{e}"
+    );
+    // (another folder: named, how to reach it said)
+    let out = list(&other, false);
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        e.contains(&format!("pid {pid}")) && e.contains("--session <its viewer's URL>"),
+        "{e}"
+    );
+    // (a watch with no runtime folder says itself in the cache's: listed
+    // from a caller that has one)
+    let dir2 = scratch("session-list-cache-folder");
+    std::fs::write(dir2.join("main.tex"), ref_doc("cache")).expect("the document");
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir2)
+        .args([
+            "session",
+            "start",
+            "main.tex",
+            "--timeout",
+            "10m",
+            "--",
+            "--no-view",
+        ])
+        .env_remove("XDG_RUNTIME_DIR")
+        .output()
+        .expect("it runs");
+    assert!(out.status.success(), "{out:?}");
+    let listed = list(&other, true);
+    let v: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+    let pid2 = v
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|w| w["root"] == dir2.canonicalize().expect("it").display().to_string())
+        .unwrap_or_else(|| panic!("the cache folder's watch not listed: {v}"))["pid"]
+        .clone();
+    let _ = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir2)
+        .args(["session", "--session", &pid2.to_string(), "stop"])
+        .env_remove("XDG_RUNTIME_DIR")
+        .output();
+    // (another phitex's watch: its discovery file as an older one writes it)
+    let old = dir.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::create_dir_all(old.join("phitex")).expect("a folder");
+    let ours = env!("CARGO_PKG_VERSION");
+    for (version, said) in [
+        (
+            Some("1.0.0-old"),
+            format!("(phitex session is {ours}, phitex watch is 1.0.0-old)"),
+        ),
+        (
+            None,
+            format!("(phitex session is {ours}, phitex watch is unknown (older than 1.0.5))"),
+        ),
+    ] {
+        let mut v = info.clone();
+        v.as_object_mut().expect("an object").remove("build");
+        match version {
+            Some(x) => v["version"] = x.into(),
+            None => {
+                v.as_object_mut().expect("an object").remove("version");
+            }
+        }
+        std::fs::write(old.join(format!("phitex/{pid}.json")), v.to_string()).expect("it");
+        let want = format!("Warning: phitex version mismatch! {said}");
+        let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+            .args(["session", "status"])
+            .env("XDG_RUNTIME_DIR", &old)
+            .output()
+            .expect("it runs");
+        let e = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{e}");
+        assert!(e.lines().any(|l| l == want), "{e}");
+        let out = list(&old, false);
+        let e = String::from_utf8_lossy(&out.stderr);
+        assert!(e.contains(&want), "{e}");
+    }
+}
+
+/// The study's project in small: a main file that `\input`s a section
+/// with two figures, a citation no database has, refs.bib.
+fn study_project(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    std::fs::create_dir_all(dir.join("sections")).expect("a folder");
+    std::fs::write(
+        dir.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nIntro text \\cite{nokey}.\n\\input{sections/results}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n",
+    )
+    .expect("main.tex");
+    std::fs::write(
+        dir.join("refs.bib"),
+        "@article{known,\n  author={A},\n  title={T},\n  journal={J},\n  year={2000}\n}\n",
+    )
+    .expect("refs.bib");
+    let paras = (0..40).fold(String::new(), |mut t, i| {
+        let _ = write!(
+            t,
+            "Paragraph {i} of the results, with words enough to fill a line or two of the page.\n\n"
+        );
+        t
+    });
+    std::fs::write(
+        dir.join("sections/results.tex"),
+        format!(
+            "\\section{{Results}}\\label{{sec:r}}\nSee Figure~\\ref{{fig:a}}.\n\\begin{{figure}}[h]\n\\centering\\rule{{0.5\\textwidth}}{{0.7\\textheight}}\n\\caption{{First.}}\\label{{fig:a}}\n\\end{{figure}}\n\\begin{{figure}}[h]\n\\centering\\rule{{0.5\\textwidth}}{{0.5\\textheight}}\n\\caption{{Second.}}\\label{{fig:b}}\n\\end{{figure}}\n{paras}"
+        ),
+    )
+    .expect("results.tex");
+    dir
+}
+
+/// The usability study's session bugs: `session start` with no file
+/// finds the main file; its problems are the build's, one list and one
+/// count (`build` said 8 where the session said 10), a missing citation
+/// names refs.bib, a float's warning is not blamed on main.tex:1; `where`
+/// and `png` take the label either way; `rebuild` says it read every
+/// input again and built what changed, `rebuild --clean` returns; an input
+/// replaced by a rename (sed -i, an editor's or a script's atomic save) is
+/// built.
+#[test]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+fn session_study_bugs() {
+    use serde_json::json;
+    let _one = one();
+    let dir = study_project("session-study");
+    // (no file named: main.tex, the one with a \documentclass)
+    let s = PngSession::start(&dir, "", &[]);
+    let st = s.json(&["status"]);
+    assert_eq!(st["main"], "main.tex", "{st}");
+    // (the watch is this binary, not a phitex found on the PATH)
+    let pid = discovery_in(&s.run)["pid"].as_u64().expect("its pid");
+    assert_eq!(
+        std::fs::read_link(format!("/proc/{pid}/exe")).expect("its binary"),
+        Path::new(env!("CARGO_BIN_EXE_phitex"))
+            .canonicalize()
+            .expect("this one")
+    );
+    let p = s.json(&["problems", "--warnings"]);
+    let list = p["problems"].as_array().expect("problems").clone();
+    let says = |needle: &str| {
+        list.iter()
+            .any(|x| x["message"].as_str().is_some_and(|m| m.contains(needle)))
+    };
+    assert!(says("nokey is cited but not in refs.bib"), "{p}");
+    assert!(!says("I didn't find a database entry"), "{p}");
+    for x in &list {
+        if x["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("float specifier"))
+        {
+            assert!(
+                !(x["file"] == "main.tex" && x["line"] == 1),
+                "a float's warning blamed on main.tex:1: {x}"
+            );
+        }
+    }
+    // (build: the same warnings, a line each, the same count)
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["build", "main.tex", "-o", "out", "--json"])
+        .output()
+        .expect("phitex build runs");
+    let ev: serde_json::Value = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["event"] == "build")
+        .expect("the build event");
+    assert_eq!(
+        ev["warnings"].as_u64(),
+        Some(list.len() as u64),
+        "{ev}\n{p}"
+    );
+    let built: Vec<&serde_json::Value> = ev["problems"]
+        .as_array()
+        .expect("problems")
+        .iter()
+        .filter(|x| x["kind"] != "error")
+        .collect();
+    assert_eq!(built.len(), list.len(), "{ev}");
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["build", "main.tex", "-o", "out"])
+        .output()
+        .expect("phitex build runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        said.contains("main.tex:3: LaTeX Warning: Citation `nokey'")
+            && said.contains(
+                "nokey is cited but not in refs.bib: add the entry or remove the citation"
+            ),
+        "{said}"
+    );
+    // (the label either way)
+    let a = s.phitex(&["session", "where", "fig:a"]);
+    let b = s.phitex(&["session", "where", "--label", "fig:a"]);
+    assert!(a.status.success() && b.status.success(), "{a:?} {b:?}");
+    assert_eq!(a.stdout, b.stdout);
+    let png = s.phitex(&["session", "png", "fig:a"]);
+    assert!(png.status.success(), "{png:?}");
+    // (rebuild: incremental, said; --clean returns)
+    let r = s.json(&["rebuild"]);
+    assert!(
+        r["why"]
+            .as_str()
+            .is_some_and(|w| w.contains("inputs checked, ")),
+        "{r}"
+    );
+    let t0 = Instant::now();
+    let clean = s.phitex(&["session", "rebuild", "--clean"]);
+    assert!(clean.status.success(), "{clean:?}");
+    assert!(t0.elapsed() < Duration::from_secs(300));
+    // (an input replaced by a rename: built)
+    let path = dir.join("sections/results.tex");
+    let text = std::fs::read_to_string(&path).expect("it");
+    let tmp = dir.join("sections/.results.tex.tmp");
+    std::fs::write(&tmp, text.replace("See Figure", "See now Figure")).expect("written");
+    std::fs::rename(&tmp, &path).expect("renamed over");
+    let w = s.json(&["wait", "--timeout", "60s"]);
+    assert_ne!(w["timed_out"], true, "{w}");
+    assert_eq!(w["sources"], json!([]), "{w}");
+}
+
+/// `session start` where a watch cannot be had (its sessions folder
+/// cannot be made, as in Codex's sandbox) says so at once, and `phitex
+/// build`; a watch it started that is gone without `session stop` (ended
+/// with the sandboxed command that started it) is said so by the next
+/// verb.
+#[test]
+fn session_start_where_it_cannot_run_and_a_watch_gone() {
+    let _one = one();
+    let dir = study_project("session-sandbox");
+    // (a file where the runtime folder would be: no folder can be made in
+    // it, by root either, as the gate's container runs the tests; root
+    // writes into a mode-0500 folder)
+    let ro = dir.with_extension("ro");
+    let _ = std::fs::remove_dir_all(&ro);
+    let _ = std::fs::remove_file(&ro);
+    std::fs::write(&ro, "").expect("a file");
+    let t0 = Instant::now();
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["session", "start", "main.tex"])
+        .env("XDG_RUNTIME_DIR", &ro)
+        .output()
+        .expect("it runs");
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{e}");
+    assert!(t0.elapsed() < Duration::from_secs(20), "{e}");
+    assert!(e.contains("phitex build"), "{e}");
+    // (Codex's sandbox, which ends a command's processes with it: refused
+    // at once, the way round said)
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["session", "start", "main.tex"])
+        .env("CODEX_SANDBOX", "seatbelt")
+        .env("XDG_RUNTIME_DIR", dir.with_extension("run2"))
+        .output()
+        .expect("it runs");
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{e}");
+    assert!(
+        e.contains("phitex build") && e.contains("phitex png --label"),
+        "{e}"
+    );
+    assert!(!e.contains("started"), "{e}");
+    // (started as an agent starts it: the PDF written beside the main
+    // file, no .synctex.gz)
+    let run3 = dir.with_extension("run3");
+    let _ = std::fs::remove_dir_all(&run3);
+    std::fs::create_dir_all(&run3).expect("a folder");
+    let session = |args: &[&str]| {
+        command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+            .arg("session")
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &run3)
+            .output()
+            .expect("it runs")
+    };
+    assert!(
+        session(&["start", "main.tex", "--timeout", "10m"])
+            .status
+            .success()
+    );
+    assert!(
+        session(&["wait", "--pdf", "--timeout", "120s"])
+            .status
+            .success()
+    );
+    assert!(dir.join("main.pdf").is_file());
+    assert!(
+        !dir.join("main.synctex.gz").exists(),
+        "a .synctex.gz in the project"
+    );
+    let _ = session(&["stop"]);
+    // (a watch gone under it)
+    let s = PngSession::start(&dir, "main.tex", &[]);
+    let pid = discovery_in(&s.run)["pid"].as_u64().expect("its pid");
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    std::thread::sleep(Duration::from_millis(300));
+    let out = s.phitex(&["session", "status"]);
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{e}");
+    assert!(e.contains("ended without `phitex session stop`"), "{e}");
+}
+
+/// A watch with no terminal that no one uses ends itself after its bound
+/// (here 2 s), and says so to the next verb; `session list` shows each
+/// watch's idle time.
+#[test]
+fn session_idle_watch_ends_itself() {
+    let _one = one();
+    let dir = study_project("session-idle");
+    let s = PngSession::start_with(&dir, "main.tex", &[], &[("PHITEX_WATCH_IDLE_SECS", "3")]);
+    let pid = discovery_in(&s.run)["pid"].as_u64().expect("its pid");
+    let listed = s.phitex(&["session", "list"]);
+    let o = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        o.lines()
+            .any(|l| l.contains(&format!("pid {pid}")) && l.contains(" idle ")),
+        "{o}"
+    );
+    let t0 = Instant::now();
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(120),
+            "the idle watch did not end"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let out = s.phitex(&["session", "status"]);
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        e.contains("ended itself") && e.contains("unused for"),
+        "{e}"
+    );
+}
+
+/// Where the user's cache cannot be written (a sandbox's read-only home),
+/// the project's .phitex/cache is the cache, said, not none (every build
+/// cold).
+#[test]
+fn a_read_only_cache_falls_back_to_the_projects() {
+    let _one = one();
+    let dir = scratch("cache-read-only");
+    // (a file where the cache's folder would be: nothing can be written
+    // under it, by root either, as the gate's container runs the tests;
+    // root writes into a mode-0500 folder)
+    let home = dir.join("home-cache");
+    std::fs::write(&home, "").expect("a file");
+    std::fs::write(
+        dir.join("doc.tex"),
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\shipout\\hbox{A}\\end\n",
+    )
+    .expect("doc.tex");
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["build", "--ini", "doc.tex"])
+        .env_remove("PHITEX_CACHE_DIR")
+        .env("XDG_CACHE_HOME", &home)
+        .output()
+        .expect("it runs");
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(dir.join(".phitex/cache").is_dir(), "{e}");
+    assert!(!e.contains("built again every run"), "{e}");
+}
+
+/// `phitex png` with no watch running: the document built once by a watch
+/// started for it (nothing said of it), several pages and labels drawn in
+/// one call into the project's .phitex/png/, the watch ended after;
+/// nothing left in the project but .phitex/ (git leaves it out: its
+/// .gitignore), no PDF, no .synctex.gz.
+#[test]
+fn phitex_png_without_a_session() {
+    let _one = one();
+    let dir = study_project("phitex-png");
+    let run = dir.with_extension("run");
+    let _ = std::fs::remove_dir_all(&run);
+    std::fs::create_dir_all(&run).expect("a runtime folder");
+    let before: Vec<_> = std::fs::read_dir(&dir)
+        .expect("it")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args([
+            "png", "main.tex", "--page", "1-2", "--label", "fig:a", "--label", "fig:b",
+        ])
+        .env("XDG_RUNTIME_DIR", &run)
+        .output()
+        .expect("phitex png runs");
+    let (o, e) = (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    );
+    assert!(out.status.success(), "{o}{e}");
+    assert!(!e.contains("started the watch"), "{e}");
+    let paths: Vec<&str> = o
+        .lines()
+        .map(|l| l.split(" (").next().unwrap_or("").trim())
+        .collect();
+    assert_eq!(paths.len(), 4, "{o}");
+    let png_dir = dir
+        .join(".phitex/png")
+        .canonicalize()
+        .expect("the project's .phitex/png");
+    for p in &paths {
+        let p = Path::new(p)
+            .canonicalize()
+            .unwrap_or_else(|_| panic!("{p}: not written: {o}"));
+        assert!(
+            p.starts_with(&png_dir),
+            "{}: not in {}",
+            p.display(),
+            png_dir.display()
+        );
+    }
+    let (w, h) = png_size(paths[2]);
+    assert!(w > 1200 && h > 1600, "page 1: {w}x{h}");
+    let (w2, h2) = png_size(paths[0]);
+    assert!(w2 < w && h2 < h && w2 > 100, "fig:a: {w2}x{h2}");
+    // (nothing new in the project but .phitex/, which git leaves out)
+    let mut new: Vec<String> = std::fs::read_dir(&dir)
+        .expect("it")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| !before.contains(n))
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    new.sort();
+    assert_eq!(new, [".phitex"], "left in the project");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".phitex/.gitignore"))
+            .expect("its .gitignore")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>(),
+        ["*"]
+    );
+    // (no watch left)
+    let left = std::fs::read_dir(run.join("phitex")).map_or(0, |d| {
+        d.filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .count()
+    });
+    assert_eq!(left, 0, "a watch left running");
+}
+
+/// `where` (and `png --label`) after a section moved to an `\input` file
+/// of its own, on another page (the Codex study's paper, as its agent
+/// restructured it): the page the .aux puts it on, not the page whose
+/// roadmap sentence names "related work" too (the heading's two words
+/// found alike on both, the first page was taken).
+#[test]
+fn session_where_after_a_section_moves_to_another_file() {
+    let _one = one();
+    let dir = scratch("session-where-moved");
+    let copy = |from: &Path| {
+        for e in walk(from) {
+            let to = dir.join(e.strip_prefix(from).expect("under it"));
+            std::fs::create_dir_all(to.parent().expect("a folder")).expect("its folder");
+            std::fs::copy(&e, &to).expect("copied");
+        }
+    };
+    copy(&fixtures().join("study/before"));
+    let s = PngSession::start(&dir, "main.tex", &[]);
+    let w = s.json(&["where", "sec:related"]);
+    assert_eq!(w["page"], 1, "{w}");
+    copy(&fixtures().join("study/after"));
+    let _ = s.json(&["wait", "--timeout", "60s"]);
+    let w = s.json(&["where", "sec:related"]);
+    assert_eq!(w["page"], 2, "{w}");
+    assert_eq!(w["printed_page"], "2", "{w}");
+    let p = s.json(&["png", "sec:related"]);
+    assert_eq!(p["page"], 2, "{p}");
+}
+
+/// The files under `d`, recursively.
+fn walk(d: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(d)
+        .expect("a folder")
+        .filter_map(Result::ok)
+    {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// `build` after a layout warning names what to look at by its label: a
+/// table too wide in an `\input` file, `check: phitex png main.tex --label
+/// tab:wide`.
+#[test]
+fn build_names_the_labels_to_check() {
+    let _one = one();
+    let dir = scratch("build-check-labels");
+    std::fs::create_dir_all(dir.join("sections")).expect("a folder");
+    std::fs::write(
+        dir.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nText.\n\\input{sections/results}\n\\end{document}\n",
+    )
+    .expect("main.tex");
+    std::fs::write(
+        dir.join("sections/results.tex"),
+        "\\begin{table}[t]\n\\centering\n\\begin{tabular}{llllllll}\nA very wide column & another very wide column & and one more & and more & and more & and more & and more & end\\\\\n\\end{tabular}\n\\caption{Wide.}\\label{tab:wide}\n\\end{table}\nMore text.\n",
+    )
+    .expect("results.tex");
+    let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["build", "main.tex"])
+        .output()
+        .expect("phitex build runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        said.contains("sections/results.tex:3: Overfull \\hbox"),
+        "{said}"
+    );
+    assert!(
+        said.contains("check: phitex png main.tex --label tab:wide"),
+        "{said}"
+    );
 }

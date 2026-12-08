@@ -86,10 +86,31 @@ pub fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
 
 /// A whole response, the connection closed after it.
 pub fn respond(w: &mut impl Write, status: &str, ctype: &str, body: &[u8]) -> io::Result<()> {
+    respond_with(w, status, ctype, "", body)
+}
+
+/// A file the browser saves as `name` (its `Content-Disposition`), 200 OK.
+pub fn respond_file(w: &mut impl Write, ctype: &str, name: &str, body: &[u8]) -> io::Result<()> {
+    let head = format!(
+        "Content-Disposition: {}\r\n",
+        phitex_live::filename::content_disposition(name)
+    );
+    respond_with(w, "200 OK", ctype, &head, body)
+}
+
+/// A response with `head`'s header lines (each ending in CRLF) besides
+/// the usual ones.
+fn respond_with(
+    w: &mut impl Write,
+    status: &str,
+    ctype: &str,
+    head: &str,
+    body: &[u8],
+) -> io::Result<()> {
     write!(
         w,
         "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+         Cache-Control: no-store\r\n{head}Connection: close\r\n\r\n",
         body.len()
     )?;
     w.write_all(body)?;

@@ -777,6 +777,12 @@ pub(crate) struct Run<'c, 'a> {
     /// [`Run::park`]): the levels it had, not text it had yet to reach
     /// ([`Run::file_line_here`] looks through them as through levels).
     pub parked_levels: usize,
+    /// The context's levels above TeX's line of the error being logged
+    /// ([`Run::log_help`]), for its diagnostic ([`Run::diag_at`]).
+    pub(crate) diag_ctx: Option<String>,
+    /// `\errhelp` printed for the `\errmessage` being logged (empty: none
+    /// given), [`Run::error_tail`]'s.
+    pub(crate) err_help: Option<String>,
     /// Where each pulled sibling's text begins in the input's text (its
     /// first segment's index), or `None` when it joined the line before
     /// it: [`Run::give_back_peeked`].
@@ -1417,6 +1423,8 @@ impl<'c, 'a> Run<'c, 'a> {
             wd: crate::control::Watchdog::default(),
             pulled: 0,
             parked_levels: 0,
+            diag_ctx: None,
+            err_help: None,
             pull_at: Vec::new(),
             pull_lev: None,
             pull_orig: Vec::new(),
@@ -2328,7 +2336,6 @@ impl<'c, 'a> Run<'c, 'a> {
     }
 
     /// Location `loc` as a token list.
-    #[allow(dead_code)]
     pub(crate) fn toks_loc(&mut self, loc: Loc) -> R<Rc<[Tok]>> {
         self.load(loc)?;
         Ok(self.st.toks_of(loc, self.v))
@@ -5383,7 +5390,14 @@ impl<'c, 'a> Run<'c, 'a> {
     /// its context and help lines after it in the log
     /// ([`crate::context`]); another kind of event as it is.
     pub(crate) fn log_help(&mut self, kind: &str, text: &str, help: &[&str]) -> R<()> {
-        self.log_event(kind, text)?;
+        // (the levels above TeX's line, for the diagnostic the event
+        // makes, [`Run::diag_at`])
+        if (kind == "error" || kind == "errmsg") && self.interp.is_none() {
+            self.diag_ctx = Some(self.context_above_line()?);
+        }
+        let r = self.log_event(kind, text);
+        self.diag_ctx = None;
+        r?;
         if kind != "error" && kind != "errmsg" {
             return Ok(());
         }
@@ -5719,7 +5733,7 @@ impl<'c, 'a> Run<'c, 'a> {
         let v = self.v;
         let (file, at, unit, seg, loc, owner) = p;
         let node = i64::from_ne_bytes(self.cx.node().raw().to_ne_bytes());
-        let e = v.list(vec![
+        let mut xs = vec![
             v.int(kind),
             v.str(msg),
             file,
@@ -5731,7 +5745,25 @@ impl<'c, 'a> Run<'c, 'a> {
             owner.map_or(ValueId::UNIT, |o| {
                 v.int(i64::from_ne_bytes(o.to_ne_bytes()))
             }),
-        ]);
+        ];
+        // (§370's name, the token just read, as the source spells it: its
+        // culprit where TeX read it from a token list, an argument or a
+        // beamer frame's body, lines above the line TeX shows,
+        // `crate::api`'s placement)
+        let mut name = String::new();
+        if msg == "Undefined control sequence" {
+            crate::print::sprint_cs(&mut name, self.cur.tok, i64::from(b'\\'));
+        }
+        // (and the context's levels above TeX's line, `crate::context`,
+        // which the diagnostic shows above its line)
+        let ctx = self.diag_ctx.take().unwrap_or_default();
+        if !name.is_empty() || !ctx.is_empty() {
+            xs.push(v.str(&name));
+        }
+        if !ctx.is_empty() {
+            xs.push(v.str(&ctx));
+        }
+        let e = v.list(xs);
         let s = v.seq_unit(e);
         self.contribute("diags", s);
     }
@@ -6593,8 +6625,15 @@ impl<'c, 'a> Run<'c, 'a> {
         let tag_f = tag("f");
         let mut out: Vec<Vec<ValueId>> = Vec::new();
         let tag_t = tag("t");
-        // (a document's leftovers stay a document's, [`Run::run_all`])
-        let kind = if self.doc { 2 } else { 0 };
+        // (a document's leftovers stay a document's, [`Run::run_all`],
+        // and the document's text's: what follows the last of them is
+        // what follows this run, the end of the file where nothing does.
+        // As kind 2 alone, a leftover that read past the text's end (the
+        // rest of the line after `\end{quote}`, `Some \textbf{bold
+        // words` with no `}`) starved silently: no "File ended while
+        // scanning use of \textbf", no "Emergency stop", its paragraph
+        // dropped and the job ended as if it had read `\end{document}`)
+        let kind = if self.doc { 2 | i64::from(self.top) } else { 0 };
         let mut run: Vec<ValueId> = Vec::new();
         // (the token levels' node reads `\inputlineno` of the file they
         // are read in: its line, or its name for a document's piece)
@@ -6603,12 +6642,19 @@ impl<'c, 'a> Run<'c, 'a> {
             Some(FileLine::Piece(name, own)) => piece_here(v, name, own),
             None => Vec::new(),
         };
-        let node = |toks: Vec<ValueId>| -> Vec<ValueId> {
+        // (a node of one level's tokens says what the level was, for an
+        // error's context, `crate::input::Lv`)
+        let node = |toks: Vec<ValueId>, lvs: &mut (usize, crate::input::Lv)| -> Vec<ValueId> {
             let l = v.list(toks);
             let mut t = vec![tag_t, l];
             t.extend(here.iter().copied());
+            if lvs.0 == 1 {
+                t.extend(lv_value(v, lvs.1));
+            }
+            *lvs = (0, crate::input::Lv::default());
             vec![v.list(vec![v.list(t)]), v.int(kind)]
         };
+        let mut lvs = (0usize, crate::input::Lv::default());
         // (the token levels left, in reading order, are one node: TeX
         // reads them one after the other, and a brace or a group they
         // open and close stays inside one run, waiting on no scope)
@@ -6664,17 +6710,21 @@ impl<'c, 'a> Run<'c, 'a> {
         for l in self.input.levels.iter().rev() {
             match l.kind {
                 crate::input::kind::TOKS => {
-                    toks_left(self.input.arena.get(l.rest()), &mut out, &mut run);
+                    let r = self.input.arena.get(l.rest());
+                    if !r.is_empty() {
+                        lvs = (lvs.0 + 1, crate::input::Lv::of_level(l));
+                    }
+                    toks_left(r, &mut out, &mut run);
                 }
                 crate::input::kind::LINE => {
                     if !run.is_empty() {
-                        out.push(node(std::mem::take(&mut run)));
+                        out.push(node(std::mem::take(&mut run), &mut lvs));
                     }
                     line_left(self.input.line(*l), &mut out);
                 }
                 _ => {
                     if !run.is_empty() {
-                        out.push(node(std::mem::take(&mut run)));
+                        out.push(node(std::mem::take(&mut run), &mut lvs));
                     }
                     file_left(self.input.file(*l), &mut out);
                 }
@@ -6688,7 +6738,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 if !chunked && let Some((id, k)) = crate::chunks::chunk_at(std::slice::from_ref(s))
                 {
                     if !run.is_empty() {
-                        out.push(node(std::mem::take(&mut run)));
+                        out.push(node(std::mem::take(&mut run), &mut lvs));
                     }
                     out.push(vec![
                         v.list(vec![crate::chunks::frame(v, id, k)]),
@@ -6699,24 +6749,29 @@ impl<'c, 'a> Run<'c, 'a> {
                 continue;
             }
             match s {
-                Seg::Toks(t) => toks_left(t, &mut out, &mut run),
+                Seg::Toks(t, lv) => {
+                    if !t.is_empty() {
+                        lvs = (lvs.0 + 1, *lv);
+                    }
+                    toks_left(t, &mut out, &mut run);
+                }
                 Seg::Line(l) => {
                     if !run.is_empty() {
-                        out.push(node(std::mem::take(&mut run)));
+                        out.push(node(std::mem::take(&mut run), &mut lvs));
                     }
                     line_left(l, &mut out);
                 }
                 Seg::Chunk(..) => {}
                 Seg::File(f) => {
                     if !run.is_empty() {
-                        out.push(node(std::mem::take(&mut run)));
+                        out.push(node(std::mem::take(&mut run), &mut lvs));
                     }
                     file_left(f, &mut out);
                 }
             }
         }
         if !run.is_empty() {
-            out.push(node(run));
+            out.push(node(run, &mut lvs));
         }
         // (conditionals open when the run closed its scope go on in the
         // first of them, `carried_conds`)
@@ -7557,6 +7612,17 @@ impl<'c, 'a> Run<'c, 'a> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0 = Some(self.cx.node());
+        } else if self.claim_rest && self.cut.is_none() && self.close_cont.is_none() {
+            // (`\end` run to the job's end here, §1054: no text after it
+            // is read, wherever it stands. Not only the text siblings
+            // up to the first that is not text ([`Run::claim_count`]): a
+            // page an earlier piece of the run's chain shipped, placed
+            // after this piece, stood between it and the document's last
+            // line, which ran on, found the text's end with no `\end`
+            // and aborted the job, §360 (leaflet's manual: a group closed
+            // in `\enddocument`'s expansion cut the run, its page after
+            // the piece that read `\@@end`))
+            self.cx.claim_rest();
         } else {
             self.cx.claim(n);
         }
@@ -7990,7 +8056,7 @@ fn decode_seg(v: &Values, f: ValueId) -> Option<Seg> {
         match xs.first().map(|&t| str_of(v, t)).as_deref() {
             Some("t") => {
                 let toks = crate::val::toks_of(v, xs.get(1).copied());
-                out = Some(Seg::Toks(toks));
+                out = Some(Seg::Toks(toks, frame_level(v, xs)));
             }
             Some("u") => {
                 // (a file read as units, not read yet, [`units_frame`])
@@ -8221,7 +8287,7 @@ impl Run<'_, '_> {
         let parked = self.input.text_at..self.parked_levels.min(self.input.text.len());
         for s in self.input.text.get(parked).unwrap_or_default() {
             match s {
-                Seg::Toks(_) | Seg::Chunk(..) => {}
+                Seg::Toks(..) | Seg::Chunk(..) => {}
                 Seg::Line(l) => {
                     if let Some(x) = line_of(l) {
                         return Some(x);
@@ -8329,6 +8395,47 @@ pub(crate) fn piece_here(v: &Values, name: ValueId, own: Option<(u64, u32)>) -> 
         x.push(v.int(i64::from(k)));
     }
     x
+}
+
+/// What a token frame carries after its place of the level it was
+/// ([`crate::input::Lv`], read back by [`frame_level`]): `[type, [name]]`;
+/// nothing for a level of no type the context shows.
+pub(crate) fn lv_value(v: &Values, lv: crate::input::Lv) -> Option<ValueId> {
+    if lv.ty == 0 {
+        return None;
+    }
+    let name = if lv.name == 0 {
+        Vec::new()
+    } else {
+        vec![Tok::from_raw(lv.name)]
+    };
+    Some(v.list(vec![
+        v.int(i64::from(lv.ty)),
+        crate::val::toks_value(v, &name),
+    ]))
+}
+
+/// A token frame's level ([`crate::input::Lv`]): its last item, a list
+/// `[type, [name]]` after the frame's place (`pages::piece`'s
+/// `level_info`); none where it has none.
+pub(crate) fn frame_level(v: &Values, xs: &[ValueId]) -> crate::input::Lv {
+    let none = crate::input::Lv::default();
+    let Some(&last) = xs.last().filter(|_| xs.len() >= 3) else {
+        return none;
+    };
+    let Some(ys) = v.with_list(last, <[ValueId]>::to_vec) else {
+        return none;
+    };
+    let (Some(&t), Some(&n)) = (ys.first(), ys.get(1)) else {
+        return none;
+    };
+    let name = crate::val::toks_of(v, Some(n))
+        .first()
+        .map_or(0, |t| t.raw());
+    crate::input::Lv {
+        ty: u8::try_from(int_of(v, t)).unwrap_or(0),
+        name,
+    }
 }
 
 /// Where the tokens of a token frame (`["t", toks, file, line]`,

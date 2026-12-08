@@ -4,7 +4,12 @@
 // so an exit reveals it: the layer goes, the page is there. Sizes are in the
 // sheet's width (cqw: the sheet is a container), so it looks the same at any
 // zoom. Each layer carries its styles (the panel may be in a shadow root,
-// where the document's are not seen).
+// where the document's are not seen). The layer (its paper, its sweeps, its
+// reveal) is the whole sheet in view; what it draws is laid out in its frame,
+// .phx-f, the page-shaped box in it, where the sheet's .art is (print.ts's
+// --phx-fw/--phx-fh, of the sheet's size): with a short band of the page in
+// view (161%) that box is a narrow column, and a layer of its size alone left
+// the page showing beside it, its sweep cut off at the column's edges.
 
 import type { Opening } from "../opening.ts";
 import { html } from "../html.ts";
@@ -15,6 +20,8 @@ export const INK = { light: "#1d3e72", dark: "#e4e6ea" };
 export const PAPER = { light: "#ffffff", dark: "#2c2e33" };
 /** The logo's ribbon (ACCL's stripes). */
 export const RIBBON = ["#00a8a4", "#d3c72a", "#f0b225", "#f58f2d"];
+/** A step's words ending in one ellipsis: a step said with its own ("Downloading the project…") gets no second. */
+export const ellipsis = (s: string) => (/(…|\.\.\.)\s*$/.test(s) ? s : `${s}…`);
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let registered = false;
@@ -31,7 +38,8 @@ function register() {
 
 /** The layer's own styles, and the reveals' (hole, wipe). */
 const SHARED = `
-.phx-o { position: absolute; inset: 0; overflow: hidden; }
+.phx-o { position: absolute; inset: 0; overflow: hidden; container-type: size; }
+.phx-f { position: absolute; inset: 0; margin: auto; width: var(--phx-fw, 100%); height: var(--phx-fh, 100%); container-type: inline-size; }
 .phx-o.hole { --phx-o-x: 50%; --phx-o-y: 50%;
   -webkit-mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%));
           mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%)); }
@@ -54,18 +62,20 @@ export function layer(box: HTMLElement, cls: string, css: string, markup: Docume
   const root = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = SHARED + css;
-  root.replaceChildren(style, html`<div class="phx-o ${cls}">${markup}</div>`);
-  box.append(host);
+  root.replaceChildren(style, html`<div class="phx-o ${cls}"><div class="phx-f">${markup}</div></div>`);
+  // (on the sheet, not in its page-shaped box (.art, what the opening measures): the layer is the whole sheet, the frame inside it the box)
+  (box.classList.contains("art") ? box.parentElement! : box).append(host);
   return root.lastElementChild as HTMLElement;
 }
 
 /** The layer and its shadow root's host gone from the sheet. */
 export const gone = (el: HTMLElement) => ((el.getRootNode() as ShadowRoot).host ?? el).remove();
 
-/** A hole opening in the layer from (x, y) (percent of the sheet) over `ms`: the page shows through it. */
+/** A hole opening in the layer from (x, y) (percent of its frame, the page-shaped box) over `ms`: the page shows through it. */
 export function hole(el: HTMLElement, x = 50, y = 50, ms = 600) {
-  el.style.setProperty("--phx-o-x", `${x}%`);
-  el.style.setProperty("--phx-o-y", `${y}%`);
+  const o = el.getBoundingClientRect(), f = el.querySelector(":scope > .phx-f")!.getBoundingClientRect();
+  el.style.setProperty("--phx-o-x", `${f.left - o.left + (x / 100) * f.width}px`);
+  el.style.setProperty("--phx-o-y", `${f.top - o.top + (y / 100) * f.height}px`);
   el.style.setProperty("--phx-o-t", `${ms}ms`);
   el.classList.add("hole");
   void el.offsetWidth;
@@ -101,7 +111,7 @@ export function loop(frame: (t: number, dt: number) => void) {
  * and says how long it takes, in ms), then the layer is removed; stop() at once.
  * `cleanup` runs either way (timers, frame loops).
  */
-export function ending(el: HTMLElement, exit: (page?: HTMLCanvasElement) => number, cleanup: () => void = () => {}, says?: Pick<Opening, "step" | "hint">): Opening {
+export function ending(el: HTMLElement, exit: (page?: HTMLCanvasElement) => number, cleanup: () => void = () => {}, says?: Pick<Opening, "step" | "hint" | "rename">): Opening {
   let over = false, ending: Promise<void> | null = null;
   const stop = () => {
     if (over) return;

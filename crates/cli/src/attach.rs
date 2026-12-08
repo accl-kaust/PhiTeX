@@ -290,7 +290,46 @@ pub fn publish(info: &Value) {
             v[key] = json!(ns);
         }
     }
+    if let Some(u) = LAST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|l| l.get("used"))
+    {
+        v["used"] = u.clone();
+    }
     *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(v.clone());
+    write(p, &v);
+}
+
+/// This watch was used now (a request, a build, a client connected): its
+/// discovery file's `used` set, written again at most once a minute
+/// (`session list` says how long each watch has been idle).
+pub fn touch() {
+    static WRITTEN: Mutex<Option<Instant>> = Mutex::new(None);
+    let Some(p) = PUBLISHED.get() else {
+        return;
+    };
+    let mut w = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if w.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+        return;
+    }
+    let v = {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(v) = last.as_mut() else {
+            return;
+        };
+        v["used"] = json!(jiff::Timestamp::now().to_string());
+        v.clone()
+    };
+    *w = Some(Instant::now());
+    drop(w);
+    write(p, &v);
+}
+
+/// The discovery file written: 0600, whole or not at all (written beside
+/// it, then renamed).
+fn write(p: &Published, v: &Value) {
     let _w = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let tmp = p.file.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
@@ -308,8 +347,10 @@ pub fn publish(info: &Value) {
     }
 }
 
-/// This watch's discovery file removed (it ends).
+/// This watch's discovery file removed (it ends), and every request
+/// waiting on it answered so ([`crate::review::Hub::end`]).
 pub fn forget() {
+    crate::review::hub().end();
     if let Some(p) = PUBLISHED.get() {
         let _ = std::fs::remove_file(&p.file);
     }
@@ -342,6 +383,159 @@ pub fn alive(v: &Value) -> bool {
         Duration::from_millis(300),
     )
     .is_ok()
+}
+
+/// Whether the watch `v` names is known to have ended: its process gone
+/// where this one can look it up (its PID namespace, [`ours_to_see`]),
+/// or its socket refusing a connection where its 127.0.0.1 is this
+/// one's ([`same_net`]: a process of its pid is another's). What cannot be
+/// told is taken as running.
+pub fn gone(v: &Value) -> bool {
+    let Some(pid) = v["pid"].as_u64() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if ours_to_see(v) && !unix_runs(pid) {
+        return true;
+    }
+    #[cfg(windows)]
+    if windows_runs(pid) == Some(false) {
+        return true;
+    }
+    let _ = pid;
+    let port = v["lsp"]["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok());
+    match port {
+        Some(port) if same_net(v) => refused(port),
+        _ => false,
+    }
+}
+
+/// Whether a connection to 127.0.0.1:`port` is refused: nobody listens
+/// there.
+#[cfg(not(windows))]
+fn refused(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        Duration::from_millis(300),
+    )
+    .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
+/// Windows: whether a connection to 127.0.0.1:`port` is refused. Windows
+/// answers a refusal (a reset) to a connection's SYN by sending the SYN
+/// again, twice, before it says the connection was refused: one to two
+/// seconds for a closed port of its own host,
+/// where a wait of 300 ms ended in a timeout and the port was taken as
+/// listened on (the discovery file of a watch gone was never removed).
+/// The socket is asked to send its SYN once (`SIO_TCP_INITIAL_RTO`, no
+/// SYN retransmissions): the reset is the answer, at once. Where Windows
+/// does not take the option, the connection as std makes it.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "a socket's SYN retransmissions: Winsock's WSAIoctl, which std does not give"
+)]
+fn refused(port: u16) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SIO_TCP_INITIAL_RTO, SOCK_STREAM,
+        SOCKADDR, SOCKADDR_IN, SOCKET_ERROR, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS, WSA_FLAG_NO_HANDLE_INHERIT, WSACleanup, WSADATA,
+        WSAECONNREFUSED, WSAGetLastError, WSAIoctl, WSASocketW, WSAStartup, closesocket, connect,
+    };
+    let std_way = || {
+        TcpStream::connect_timeout(
+            &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            Duration::from_millis(300),
+        )
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+    };
+    // SAFETY: WSADATA is plain data, all zeroes a valid value; WSAStartup
+    // fills it (Winsock 2.2), counted: WSACleanup below undoes this call
+    // alone.
+    let mut data: WSADATA = unsafe { std::mem::zeroed() };
+    if unsafe { WSAStartup(0x0202, &raw mut data) } != 0 {
+        return std_way();
+    }
+    // SAFETY: plain values; INVALID_SOCKET is its failure.
+    let s = unsafe {
+        WSASocketW(
+            i32::from(AF_INET),
+            SOCK_STREAM,
+            IPPROTO_TCP,
+            std::ptr::null(),
+            0,
+            WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+    };
+    let answer = if s == INVALID_SOCKET {
+        None
+    } else {
+        // (the SDK's `(UCHAR) -2`, windows-sys's u16 0xfffe; the RTT
+        // unspecified, `(USHORT) -1`: the system's)
+        let p = TCP_INITIAL_RTO_PARAMETERS {
+            Rtt: u16::MAX,
+            MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS.to_le_bytes()[0],
+        };
+        let mut n = 0u32;
+        // SAFETY: `s` is an open socket, `p` the option's input of its
+        // size; no output, no overlapped call.
+        let set = unsafe {
+            WSAIoctl(
+                s,
+                SIO_TCP_INITIAL_RTO,
+                (&raw const p).cast(),
+                u32::try_from(size_of::<TCP_INITIAL_RTO_PARAMETERS>()).unwrap_or(0),
+                std::ptr::null_mut(),
+                0,
+                &raw mut n,
+                std::ptr::null_mut(),
+                None,
+            )
+        } == 0;
+        set.then(|| {
+            let a = SOCKADDR_IN {
+                sin_family: AF_INET,
+                sin_port: port.to_be(),
+                sin_addr: IN_ADDR {
+                    S_un: IN_ADDR_0 {
+                        S_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+                    },
+                },
+                sin_zero: [0; 8],
+            };
+            // SAFETY: `a` is an IPv4 address of its size; a blocking
+            // connect on the socket, its error read right after it.
+            let r = unsafe {
+                connect(
+                    s,
+                    (&raw const a).cast::<SOCKADDR>(),
+                    i32::try_from(size_of::<SOCKADDR_IN>()).unwrap_or(0),
+                )
+            };
+            // SAFETY: the calling thread's last error, right after the call.
+            r == SOCKET_ERROR && unsafe { WSAGetLastError() } == WSAECONNREFUSED
+        })
+    };
+    if s != INVALID_SOCKET {
+        // SAFETY: `s` is open and closed once, here.
+        unsafe { closesocket(s) };
+    }
+    // SAFETY: this call's WSAStartup's count taken back.
+    unsafe { WSACleanup() };
+    answer.unwrap_or_else(std_way)
+}
+
+/// [`gone`] as a request waiting on the watch looks at it, often: by its
+/// process alone where this one can look it up (no connection made to
+/// its socket a few times a second), else by its socket.
+pub fn ended(v: &Value) -> bool {
+    #[cfg(unix)]
+    if ours_to_see(v) {
+        return v["pid"].as_u64().is_some_and(|pid| !unix_runs(pid));
+    }
+    gone(v)
 }
 
 /// Unix: whether process `pid` runs: `kill(pid, 0)` sends nothing and
@@ -407,11 +601,12 @@ pub fn live_in(d: &Path) -> Vec<Value> {
     found.retain(|(p, v)| {
         let ours = Some(p.as_path()) == PUBLISHED.get().map(|x| x.file.as_path());
         let keep = ours || alive(v);
-        // (removed only when its watch is known gone: its process looked
-        // up, or its socket refused in the same network; a reader in a
-        // sandbox of its own (PID namespace, no network) cannot tell, and
-        // leaves the file)
-        if !keep && (ours_to_see(v) || same_net(v)) {
+        // (removed only when its watch is known gone ([`gone`]): its
+        // process looked up, or its socket refused in the same network; a
+        // reader in a sandbox of its own (PID namespace, no network)
+        // cannot tell, nor where the process runs and its socket cannot
+        // be reached, and leaves the file)
+        if !keep && gone(v) {
             let _ = std::fs::remove_file(p);
         }
         keep
@@ -463,7 +658,9 @@ fn same_ns(v: &Value, key: &str, kind: &str) -> bool {
 }
 
 /// Whether `v`'s watch is in this process's PID namespace (or says none):
-/// its pid is one this process can look up.
+/// its pid is one this process can look up (Unix's pids alone are looked
+/// up so).
+#[cfg(unix)]
 pub fn ours_to_see(v: &Value) -> bool {
     same_ns(v, "pidns", "pid")
 }
@@ -516,39 +713,256 @@ fn out_first(d: &Path) -> bool {
     folder().is_ok_and(|f| f == d)
 }
 
-/// `phitex session list`: the running watches, a line each, or (`--json`)
-/// their discovery files as one JSON array on a line.
-pub fn sessions(ui: &crate::ui::Ui, as_json: bool) -> i32 {
-    let d = match dir() {
-        Ok(d) => d,
-        Err(e) => {
-            ui.error(&format!("the sessions folder: {e}"));
-            return crate::EXIT_FAILED;
+/// The running watches in every folder a watch may have said itself in
+/// ([`read_folders`]: this process's sessions folder, the user's runtime
+/// folder, the cache's), oldest first, each once; and the discovery files
+/// of watches that run, or may, but cannot be reached from here (their
+/// 127.0.0.1 not this one's: a sandbox's network, or the host's seen
+/// from one).
+pub fn every_watch(folders: &[(PathBuf, String)]) -> (Vec<Value>, Vec<Value>) {
+    let mut live: Vec<Value> = Vec::new();
+    for (d, _) in folders {
+        for v in live_in(d) {
+            if !live
+                .iter()
+                .any(|w| w["pid"] == v["pid"] && w["lsp"]["port"] == v["lsp"]["port"])
+            {
+                live.push(v);
+            }
         }
+    }
+    live.sort_by(|a, b| a["started"].as_str().cmp(&b["started"].as_str()));
+    let mut unreachable: Vec<Value> = Vec::new();
+    for (_, v) in folders.iter().flat_map(|(d, _)| files_in(d)) {
+        let listed = live
+            .iter()
+            .chain(&unreachable)
+            .any(|w| w["pid"] == v["pid"] && w["lsp"]["port"] == v["lsp"]["port"]);
+        if !listed && !gone(&v) {
+            unreachable.push(v);
+        }
+    }
+    (live, unreachable)
+}
+
+/// Why the user's runtime folder, where a watch outside a sandbox says
+/// itself, is hidden from this process, if it is: a folder of a
+/// sandbox's own mounted over it (two mounts at `/run/user/<uid>`, the
+/// later one seen), or none there at all.
+pub fn hidden_runtime() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let uid = own_uid()?;
+        let run = format!("/run/user/{uid}");
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let over = mounts
+            .lines()
+            .filter(|l| l.split(' ').nth(4) == Some(run.as_str()))
+            .count();
+        if over > 1 {
+            return Some(format!(
+                "a sandbox mounted a folder of its own over the user's runtime folder, {run}"
+            ));
+        }
+        if !Path::new(&run).is_dir()
+            && std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|v| v.is_empty())
+        {
+            return Some(format!("the user's runtime folder, {run}, is not there"));
+        }
+    }
+    None
+}
+
+/// The `phitex watch` processes of this user that run, seen from here
+/// (Linux's /proc: this PID namespace), whose discovery file is in none of
+/// `seen`: each one's pid and command line. Their files are in a sessions
+/// folder hidden from here (a sandbox's), so their tokens are too; they
+/// are named so the user's agent knows they run.
+pub fn unseen_watches(seen: &[Value]) -> Vec<(u64, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let Some(uid) = own_uid() else {
+            return Vec::new();
+        };
+        let me = u64::from(std::process::id());
+        let mut out: Vec<(u64, String)> = std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let pid: u64 = e.file_name().to_str()?.parse().ok()?;
+                if pid == me || seen.iter().any(|v| v["pid"].as_u64() == Some(pid)) {
+                    return None;
+                }
+                if std::fs::metadata(e.path()).ok()?.uid() != uid {
+                    return None;
+                }
+                let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+                let args: Vec<String> = cmd
+                    .split(|b| *b == 0)
+                    .filter(|a| !a.is_empty())
+                    .map(|a| String::from_utf8_lossy(a).into_owned())
+                    .collect();
+                let exe = Path::new(args.first()?).file_name()?.to_str()?;
+                (exe == "phitex" && args.get(1).map(String::as_str) == Some("watch"))
+                    .then(|| (pid, args.join(" ")))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = seen;
+        Vec::new()
+    }
+}
+
+/// What is said of the watches [`unseen_watches`] found (none: none):
+/// a line saying why they are out of reach (`hidden`: why the user's
+/// runtime folder is hidden here) and how to reach one, then one line
+/// each, its pid and command line.
+pub fn unseen_block(unseen: &[(u64, String)], hidden: Option<&str>) -> Option<String> {
+    if unseen.is_empty() {
+        return None;
+    }
+    let mut out = format!(
+        "phitex watches that run out of reach from here (their sessions folder, and the token in it, not seen here{}): \
+         `phitex session --session <its viewer's URL>` reaches one",
+        hidden.map(|h| format!(": {h}")).unwrap_or_default()
+    );
+    for (pid, cmd) in unseen {
+        out.push_str(&format!("\n  pid {pid}  {cmd}"));
+    }
+    Some(out)
+}
+
+/// Why this process may be in a sandbox (bubblewrap's, a container's,
+/// Flatpak's), as said to the user, or none seen.
+pub fn sandbox_sign() -> Option<String> {
+    if std::env::var_os("PHITEX_SANDBOX").is_some_and(|v| !v.is_empty()) {
+        return Some("PHITEX_SANDBOX is set".to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(c) = std::fs::read_to_string("/proc/1/comm") {
+            let c = c.trim();
+            if ["bwrap", "bubblewrap", "firejail", "nsjail"].contains(&c) {
+                return Some(format!("its first process is {c}"));
+            }
+        }
+        if Path::new("/.flatpak-info").exists() {
+            return Some("Flatpak's".to_owned());
+        }
+        if std::env::var_os("container").is_some() || Path::new("/.dockerenv").exists() {
+            return Some("a container's".to_owned());
+        }
+    }
+    None
+}
+
+/// How long watch `v` has gone unused, said short (`3h 12m`, `40s`): from
+/// its discovery file's `used` (a request, a build, a client's), else its
+/// start; `?` where neither is said.
+fn idle_of(v: &Value) -> String {
+    let at = v["used"]
+        .as_str()
+        .or_else(|| v["started"].as_str())
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok());
+    let Some(at) = at else {
+        return "?".to_owned();
     };
-    let live = live_in(&d);
+    let secs = jiff::Timestamp::now()
+        .as_second()
+        .saturating_sub(at.as_second())
+        .max(0);
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86400 => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s => format!("{}d {}h", s / 86400, s % 86400 / 3600),
+    }
+}
+
+/// `phitex session list`: the running watches, a line each, or (`--json`)
+/// their discovery files as one JSON array on a line; those in every
+/// folder a watch may have said itself in ([`every_watch`]). A watch that
+/// runs another phitex is warned of on standard error. Where none is
+/// found, or some cannot be reached from here, where it looked and why a
+/// watch may be out of its sight (a sandbox), and what reaches one there:
+/// `--session <its viewer's URL>`.
+pub fn sessions(ui: &crate::ui::Ui, as_json: bool) -> i32 {
+    // (this process's own folder made, as a watch started here makes it)
+    if let Err(e) = dir() {
+        ui.error(&format!("the sessions folder: {e}"));
+    }
+    let folders = read_folders();
+    let (live, unreachable) = every_watch(&folders);
+    for v in &live {
+        if let Some(w) = crate::session_cmd::mismatch(v) {
+            eprintln!("{w}  (pid {})", v["pid"]);
+        }
+    }
     let mut o = std::io::stdout().lock();
     if as_json {
-        let _ = writeln!(o, "{}", Value::Array(live));
-        return 0;
+        let _ = writeln!(o, "{}", Value::Array(live.clone()));
+    } else {
+        for v in &live {
+            let _ = writeln!(
+                o,
+                "{}  {}  idle {}  pid {}  lsp {}:{}{}",
+                v["main"].as_str().unwrap_or("(starting)"),
+                v["started"].as_str().unwrap_or(""),
+                idle_of(v),
+                v["pid"],
+                v["lsp"]["host"].as_str().unwrap_or(""),
+                v["lsp"]["port"],
+                v["viewer"]
+                    .as_str()
+                    .map(|u| format!("  viewer {u}"))
+                    .unwrap_or_default()
+            );
+        }
+    }
+    drop(o);
+    for v in &unreachable {
+        ui.line(&format!(
+            "warning: a phitex watch of {} runs, or may (pid {}, in another sandbox or outside this one), but its socket, 127.0.0.1:{}, cannot be reached from here: \
+             this process has no network to its 127.0.0.1 (bubblewrap: --share-net); \
+             reach it with `phitex session --session <its viewer's URL>`",
+            v["main"].as_str().unwrap_or("(starting)"),
+            v["pid"],
+            v["lsp"]["port"]
+        ));
+    }
+    let known: Vec<Value> = live.iter().chain(&unreachable).cloned().collect();
+    let all_files: Vec<Value> = folders
+        .iter()
+        .flat_map(|(d, _)| files_in(d))
+        .map(|(_, v)| v)
+        .chain(known)
+        .collect();
+    let hidden = hidden_runtime();
+    if let Some(b) = unseen_block(&unseen_watches(&all_files), hidden.as_deref()) {
+        ui.line(&b);
     }
     if live.is_empty() {
-        ui.line("no phitex watch is running");
-    }
-    for v in &live {
-        let _ = writeln!(
-            o,
-            "{}  {}  pid {}  lsp {}:{}{}",
-            v["main"].as_str().unwrap_or("(starting)"),
-            v["started"].as_str().unwrap_or(""),
-            v["pid"],
-            v["lsp"]["host"].as_str().unwrap_or(""),
-            v["lsp"]["port"],
-            v["viewer"]
-                .as_str()
-                .map(|u| format!("  viewer {u}"))
-                .unwrap_or_default()
+        let looked: Vec<String> = folders
+            .iter()
+            .map(|(d, why)| format!("{} ({why})", d.display()))
+            .collect();
+        let sandbox = match hidden.or_else(sandbox_sign) {
+            Some(why) => format!("this looks like a sandbox ({why}): "),
+            None => "if this is a sandbox: ".to_owned(),
+        };
+        let m = format!(
+            "no phitex watch is running that can be seen from here (looked in {}); \
+             {sandbox}a watch outside it is out of its sight where it hides the user's runtime folder or its network, \
+             and is reached with `phitex session --session <its viewer's URL>` (or PHITEX_SESSION=<URL>)",
+            looked.join(", ")
         );
+        ui.line(&m);
     }
     0
 }

@@ -234,3 +234,89 @@ fn forced_mid() -> String {
     s.push_str("\\fi");
     s
 }
+
+/// A document whose `\slide` reads `\count200` only inside a group it
+/// closes before the rest of its work, as beamer's `\beamer@setuplinks`
+/// reads the `.nav` list in `{... \dohead}`: the group's `\loop` runs
+/// `\count200` times and sets a global that does not depend on it; the
+/// rest, inside the outer group and a conditional the macro opened (no
+/// candidate can cut it there), sets three paragraphs with the outer
+/// group's locals, that global and what an `\aftergroup` token the inner
+/// group left does.
+fn slide_doc(entries: u32, local: u32, after: &str) -> String {
+    let mut s = format!(
+        "\\count200={entries}\n\\def\\afterthing{{{after}}}\n\\def\\slide{{\\begingroup\\iftrue\n  {{\\count1=0 \\loop\\ifnum\\count1<\\count200 \\advance\\count1 by 1 \\global\\count7=3 \\repeat\\aftergroup\\afterthing}}%\n  \\count5={local} \\def\\x{{local}}%\n"
+    );
+    for j in 0..3 {
+        let _ = writeln!(
+            s,
+            "  Slide paragraph {j} with the count \\the\\count5, the macro \\x, the global \\the\\count7 and \\the\\count6, long enough to make a line or two when set in the plain format's ten point roman.\\par"
+        );
+    }
+    s.push_str("\\fi\\endgroup}\n\n");
+    s.push_str(&doc(12, 6, "\\slide"));
+    s
+}
+
+/// The runs of operation `op` in an evaluation.
+fn runs(r: &phitex_tex::Report, op: &str) -> u64 {
+    r.runs_by_op.iter().filter(|x| x.0 == op).map(|x| x.1).sum()
+}
+
+/// `\slide` with its inner group a `\begingroup` scope, which was never
+/// a cut.
+fn slide_doc_semi(entries: u32, local: u32, after: &str) -> String {
+    slide_doc(entries, local, after)
+        .replace("{\\count1=0 \\loop", "\\begingroup\\count1=0 \\loop")
+        .replace(
+            "\\aftergroup\\afterthing}%",
+            "\\aftergroup\\afterthing\\endgroup%",
+        )
+}
+
+/// A group's close is no cut (release 1.0.5, docs/spec-group-cuts.md):
+/// `\slide`'s inner brace group, closed inside its expansion, makes no
+/// more rests than the same group as a `\begingroup` scope; an edit of
+/// what the group reads, of the outer group's locals or of what its
+/// `\aftergroup` token does runs the slide again, the output a cold
+/// build's.
+#[test]
+fn a_group_s_close_inside_a_macro_is_no_cut() {
+    let src = slide_doc(5, 7, "\\count6=9 ");
+    let semi = slide_doc_semi(5, 7, "\\count6=9 ");
+    let b = build("gclose-semi", &semi, 1);
+    assert_eq!(b.output().0, cold("gclose-semi", &semi));
+    let semi_rests = b.nodes_by_op("resume");
+    for threads in [1, 8] {
+        let mut b = build(&format!("gclose-{threads}"), &src, threads);
+        assert_eq!(b.output().0, cold("gclose", &src), "-j{threads}");
+        if threads == 1 {
+            assert_eq!(
+                b.nodes_by_op("resume"),
+                semi_rests,
+                "the brace group's close makes no rest of its own"
+            );
+        }
+        for (k, text) in [
+            slide_doc(40, 7, "\\count6=9 "),
+            slide_doc(40, 8, "\\count6=9 "),
+            slide_doc(40, 8, "\\count6=4 "),
+            slide_doc(6, 8, "\\count6=4 \\count5=1 "),
+            src.clone(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = common::rebuild(&mut b, text);
+            assert_eq!(
+                b.output().0,
+                cold(&format!("gclose-{k}"), text),
+                "-j{threads} edit {k}"
+            );
+            assert!(
+                runs(&r, "exec") >= 1,
+                "-j{threads} edit {k}: the slide runs again: {r:?}"
+            );
+        }
+    }
+}

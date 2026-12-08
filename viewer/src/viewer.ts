@@ -156,6 +156,15 @@ const LETTER = { w: 612, h: 792 };
 export class Viewer {
   private slots: Slot[] = [];
   private size = LETTER;
+  /**
+   * Whether the pages' size is known (a page drawn has said it): until then
+   * the pages are laid out at Letter's, a guess, and not shown (`unsized`),
+   * nor anything on them: an A4 document's first page at Letter's size, its
+   * find marks and text where a reader could act on them, then made A4 a
+   * moment later, moved what was under a press made in between (a drag
+   * that began a word late or early, "t Quokka" for "Quokka").
+   */
+  private sized = false;
   private visible = new Set<number>();
   private current = 0;
   private io: IntersectionObserver;
@@ -348,7 +357,15 @@ export class Viewer {
       const hit = this.linkAt(e);
       if (el) el.classList.toggle("on-link", !!hit);
       this.pointer = [e.clientX, e.clientY];
-      this.hover(hit, el, e);
+      // (a button held: a selection being dragged, or the pages panned: no
+      // window opens over it, and one on its way is not shown)
+      this.hover(e.buttons ? null : hit, el, e);
+    });
+    // (a press starts a selection or a drag: the window on its way stays away)
+    root.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || !this.peekAt || (this.peekEl && !this.peekEl.hidden)) return;
+      clearTimeout(this.peekTimer);
+      this.peekAt = null;
     });
     root.addEventListener("mouseleave", () => this.hover(null, null));
     const doc = root.ownerDocument;
@@ -463,7 +480,7 @@ export class Viewer {
     if (typeof to === "string") {
       el.querySelector(".pu")!.textContent = to;
       const web = /^(https?:|mailto:)/i.test(to), go = el.querySelector<HTMLElement>(".go")!;
-      el.querySelector(".where")!.textContent = web ? "Opens in your browser" : "Not followed (not a web address)";
+      el.querySelector(".where")!.textContent = web ? "Opens in your browser" : "Can't open this link because it isn't a web address";
       [go.hidden, go.textContent] = [!web, "Open"];
     } else {
       const [x0, y0, x1, y1] = at.link;
@@ -754,9 +771,33 @@ export class Viewer {
     const pad = 10 / img.w;
     this.peekGeo.set(el, { k, hash: s.hash ?? null, img, l: Math.max(0, il - pad), r: Math.min(1, ir + pad), top });
     this.peekLay(el);
+    // (a float's number, "Table 1": its caption in view, not the float's top, where hyperref puts its anchor)
+    const cap = was ? null : this.captionNear(k, top, this.linkText(this.peekFrom, link));
     if (was) [pv.scrollLeft, pv.scrollTop] = [was[0] * pv.scrollWidth, was[1] * pv.scrollHeight];
+    else if (cap !== null) pv.scrollTop = Math.max(0, (cap / img.h) * pv.scrollHeight - pv.clientHeight * 0.45);
     else pv.scrollTop = Math.max(0, (top / img.h) * pv.scrollHeight - 28);
     this.peekPaint(el);
+  }
+
+  /**
+   * The caption of the float a link's place opens (its top `top`, points, on page `k`): the line
+   * "Table 1: …" or "Figure 1." whose number is the link's text, within half a page below; its
+   * place (points), else null (not a float's number).
+   */
+  private captionNear(k: number, top: number, text: string): number | null {
+    const n = text.trim();
+    const s = this.slots[k];
+    if (!/^[A-Z]?[\d.]+[a-z]?$/.test(n) || !s) return null;
+    ensureText(s.el);
+    const b = s.el.getBoundingClientRect();
+    if (!b.height) return null;
+    const re = new RegExp(`^\\s*(Table|Figure|Fig\\.|Algorithm|Listing|Tab\\.)\\s*${n.replace(/\./g, "\\.")}\\s*[:.]`);
+    for (const el of s.el.querySelectorAll<SVGTextElement>("text")) {
+      const r = el.getBoundingClientRect(), y = ((r.top - b.top) / b.height) * this.size.h;
+      if (y < top - 4 || y > top + this.size.h * 0.6) continue;
+      if (re.test(el.textContent ?? "")) return y;
+    }
+    return null;
   }
 
   /** What a link's window shows of its page: the page, the part across (`l` to `r`, fractions of its width) the window's width shows at zoom 1, the place's height. */
@@ -1500,10 +1541,10 @@ export class Viewer {
     const more = b.querySelector<HTMLElement>(".more")!;
     more.hidden = this.past.length < 2;
     more.textContent = `+${this.past.length - 1} ▾`;
-    more.title = "Every place before, to go straight back to one";
+    more.title = "Go back to an earlier place";
     b.querySelector(".t")!.textContent = t ? `Back to page ${t.k + 1}` : "Back";
-    b.querySelector<HTMLElement>(".go")!.title = this.host.backWith ? "Back (the mouse's back button, Alt+←)" : "Back";
-    b.querySelector<HTMLElement>(".fw")!.title = this.host.backWith ? "Forward (the mouse's forward button, Alt+→)" : "Forward";
+    b.querySelector<HTMLElement>(".go")!.title = this.host.backWith ? "Back (mouse back button or Alt+←)" : "Back";
+    b.querySelector<HTMLElement>(".fw")!.title = this.host.backWith ? "Forward (mouse forward button or Alt+→)" : "Forward";
   }
 
   goToPlace(k: number, top: number | null): void {
@@ -1841,7 +1882,9 @@ export class Viewer {
     // (the boxes already there move to the new place: the highlight glides
     // from word to word, as the cursor goes)
     const { w, h } = this.size;
-    const have = [...s.el.querySelectorAll<HTMLElement>(".mark:not(.sel)")];
+    // (the cursor's own: a double-click's text selected (seltext) or a find's match kept
+    // as they are, not taken over as the cursor's word)
+    const have = [...s.el.querySelectorAll<HTMLElement>(".mark:not(.sel):not(.seltext):not(.fnd)")];
     boxes.forEach(([x, y, bw, bh], i) => {
       let m = have[i];
       if (!m) {
@@ -1949,6 +1992,9 @@ export class Viewer {
    * those of `previews` marked as previews (streamed, drawn without some of what they draw with).
    */
   layout(hashes: string[], previews?: ReadonlySet<string>): void {
+    // (no page: another document may come, of another size)
+    if (!hashes.length) this.sized = false;
+    this.root.classList.toggle("unsized", !this.sized);
     // (a new build's: the engine's answers were the last one's)
     this.citesKnown.clear();
     this.previews = previews ?? new Set();
@@ -1969,6 +2015,7 @@ export class Viewer {
    * drawn when seen.
    */
   shipped(k: number, hash: string): void {
+    this.root.classList.toggle("unsized", !this.sized);
     this.waits(Object.assign(this.slotAt(k), { hash }));
     this.wantVisible();
   }
@@ -2010,7 +2057,11 @@ export class Viewer {
     if (!s) return;
     if (hash) this.asked.delete(`${k}:${hash}`);
     const resized = !!img.w && !!img.h && (img.w !== this.size.w || img.h !== this.size.h);
-    if (img.w && img.h) this.size = { w: img.w, h: img.h };
+    if (img.w && img.h) {
+      this.size = { w: img.w, h: img.h };
+      this.sized = true;
+      this.root.classList.remove("unsized");
+    }
     // (the marks placed at the size before, at this one)
     if (resized) for (const el of this.root.querySelectorAll<HTMLElement>("[data-pt]")) this.lay(el, JSON.parse(el.dataset.pt!));
     s.img = img;

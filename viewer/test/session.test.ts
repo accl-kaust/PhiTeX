@@ -142,6 +142,35 @@ test("a range's boxes on the pages", async () => {
   assert.deepEqual(near[0].boxes, (await s.boxesOf("main.tex", 12, 14))[0].boxes);
 });
 
+// A problem's place while a page's origins are not made yet (a build's
+// pages streaming, a diff's before its build is in): not known (null), not
+// "nowhere"; found on a page that is made, it is known. Taken for none, the
+// problems' marks went from the scrollbar while a diff was typeset, and
+// Stop comparing then left none (the browser suite's scrollbar test).
+test("a range's place is not known while a page's origins are not made", async () => {
+  let open!: (f: string, t: string) => void;
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: (cb) => (open = cb), onChanges: () => undefined };
+  let made = false;
+  const none = { files: ["main.tex"], files_from: 0, n: 0, file: "", start: "", end: "", synth: "", x: "", y: "" };
+  const core = { request: async (r: { op: string }) => (r.op === "origins" && made ? { ok: true, json: none } : { ok: false, error: "page 1's origins are not made yet" }) };
+  const sink = new Proxy({}, { get: () => () => undefined });
+  const s = new PreviewSession(host, core as never, sink as never, { schedule: () => undefined });
+  open("main.tex", "hello world, and more words after it\n");
+  const w = s as unknown as { opened: boolean; hashes: string[]; glyphCache: Map<string, unknown[]> };
+  w.opened = true;
+  w.hashes = ["a", "b"];
+  const g = (i: number) => ({ x: 72 + 6 * i, y: 100, file: "main.tex", start: i, end: i + 1, synth: false });
+  w.glyphCache.set("0:a", [0, 1, 2, 3, 4].map(g));
+  // (on page 0, made: found, page 1 not made or not)
+  assert.equal((await s.placesOf("main.tex", 1, 3))?.[0].k, 0);
+  // (far from any glyph of page 0, page 1 still to come: not known; boxesOf, none found)
+  assert.equal(await s.placesOf("main.tex", 300, 304), null);
+  assert.deepEqual(await s.boxesOf("main.tex", 300, 304), []);
+  // (page 1 made, with none of it nor near it: nowhere)
+  made = true;
+  assert.deepEqual(await s.placesOf("main.tex", 300, 304), []);
+});
+
 // A core that fetches its own packs (Shelf, through the host): the host's
 // pack events are the panel's package state, loading then done with their
 // bytes, or failed (it said "0 package files" all through the downloads).
@@ -387,6 +416,51 @@ test("the watch's busy is its building events', not a late progress record's", a
   assert.equal(now(), false);
 });
 
+// The core tells each pack it fetches twice, asked and arrived, with the
+// build's packs done and asked so far (progress.rs, Meter::fetch). The
+// arrival was read as one more ask: a build's last pack stayed loading after
+// the build was in, the status "Fetching packages… · 1 fetched" for ever (a
+// \ref undefined, its bold ?? the first use of cmbx10.pfb).
+test("the watch's fetches: each pack's ask, then its arrival, none left loading", async () => {
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: () => undefined, onChanges: () => undefined };
+  let emit!: (e: unknown) => void;
+  const core = {
+    request: async (r: { op: string }) => (r.op === "pages" ? { ok: true, json: { pages: ["p0"], inexact: [] } } : { ok: false }),
+    onEvent: (cb: (e: unknown) => void) => (emit = cb),
+  };
+  const told: { loading: string[]; done?: string[] }[] = [];
+  const sink = new Proxy({ packages: (p: { loading: string[]; done?: string[] }) => told.push(p) }, { get: (t, p) => (t as Record<string | symbol, unknown>)[p] ?? (() => undefined) });
+  const s = new PreviewSession(host, core as never, sink as never, { schedule: () => undefined, remote: { source: () => undefined } });
+  const w = s as unknown as { opened: boolean; hashes: string[]; chain: Promise<unknown> };
+  w.opened = true;
+  w.hashes = ["p0"];
+  const fetch = (name: string, pack: string, done: number, total: number) => emit({ event: "progress", phase: "fetching", pass: 1, pages: 0, name, pack, done, total });
+  // (build 5 of the watch test, as the watch sent it)
+  emit({ event: "building", on: true });
+  fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 0, 1);
+  assert.deepEqual(told.at(-1)!.loading, ["cmbx10.pfb"]);
+  fetch("cmbx10.pfb", "amsfonts.cold-e28c106a5321", 1, 1);
+  assert.deepEqual(told.at(-1)!.loading, []);
+  assert.deepEqual(told.at(-1)!.done, ["cmbx10.pfb"]);
+  emit({ event: "settled", since_ms: null, ms: 10 });
+  emit({ event: "building", on: false });
+  // (the next build counts from none; two asked at once, arriving out of order)
+  fetch("a.sty", "a-1", 0, 1);
+  fetch("b.sty", "b-1", 0, 2);
+  assert.deepEqual(told.at(-1)!.loading, ["a.sty", "b.sty"]);
+  fetch("b.sty", "b-1", 1, 2);
+  assert.deepEqual(told.at(-1)!.loading, ["a.sty"]);
+  fetch("a.sty", "a-1", 2, 2);
+  assert.deepEqual(told.at(-1)!.loading, []);
+  assert.deepEqual(told.at(-1)!.done, ["cmbx10.pfb", "b.sty", "a.sty"]);
+  // (a build after one of a single pack: its ask, done back to none, is an ask)
+  fetch("c.sty", "c-1", 0, 1);
+  assert.deepEqual(told.at(-1)!.loading, ["c.sty"]);
+  fetch("c.sty", "c-1", 1, 1);
+  assert.deepEqual(told.at(-1)!.loading, []);
+  await w.chain;
+});
+
 test("a clean rebuild opens the project's files as they are: one removed or renamed is not opened again", async () => {
   const project: Record<string, string> = { "main.tex": "\\input part\n\\bye\n", "part.tex": "part\n", "old.tex": "old\n" };
   const host: EditorHost = { loadProject: async () => ({ ...project }), onOpen: () => {}, onChanges: () => {} };
@@ -403,4 +477,101 @@ test("a clean rebuild opens the project's files as they are: one removed or rena
   const tex = Object.keys(opens.at(-1)!).filter((f) => f.endsWith(".tex")).sort();
   assert.deepEqual(tex, ["main.tex", "part.tex"]);
   assert.equal(opens.at(-1)!["part.tex"], "part two\n");
+});
+
+// Issue #57: one editor transaction of 96 ranges (a paste over every line,
+// as Bad Apple's frames are given in Overleaf). Each range went as its own
+// `edit`, each awaited before the next, so the core held one at a time and
+// built each: 96 builds, the page painted row by row. One request now, the
+// core's text the editor's, its queued build waited for (`settled`) and
+// timed, one build counted.
+test("a transaction of 96 ranges reaches the core as one edit, built once", async () => {
+  let open!: (f: string, t: string) => void;
+  let change!: (f: string, es: Edit[], len?: number) => void;
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: (cb) => (open = cb), onChanges: (cb) => (change = cb) };
+  const rows = Array.from({ length: 96 }, (_, i) => `\\row{${i}}{${".".repeat(32)}}`);
+  const before = `\\begin{document}\n${rows.join("\n")}\n\\end{document}\n`;
+  let core = before;
+  let emit!: (e: unknown) => void;
+  const edits: { start: number; end: number; text: string; page: number }[] = [];
+  const request = async (r: { op: string; start: number; end: number; text: string; page: number }) => {
+    if (r.op !== "edit") return { ok: true, json: {} };
+    edits.push(r);
+    core = core.slice(0, r.start) + r.text + core.slice(r.end);
+    // (the core's answer at once, its build's end said after)
+    setTimeout(() => emit({ event: "settled", ms: 20, ran: 1, kept: 0, passes: 1 }), 1);
+    return { ok: true, json: { queued: true, pages: 1 } };
+  };
+  const sink = new Proxy({}, { get: () => () => undefined });
+  const s = new PreviewSession(host, { request, onEvent: (cb: (e: unknown) => void) => (emit = cb) } as never, sink as never, { schedule: () => undefined });
+  const w = s as unknown as { opened: boolean; queued: unknown };
+  open("main.tex", before);
+  w.opened = true;
+  // (CodeMirror's ranges applied in order: each at its place after the ones before)
+  const es: Edit[] = [];
+  let editor = before;
+  let at = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const from = editor.indexOf(".".repeat(32), at);
+    const e = { from, to: from + 32, text: (i % 3 ? "#" : ".").repeat(32) };
+    es.push(e);
+    editor = editor.slice(0, e.from) + e.text + editor.slice(e.to);
+    at = from + 32;
+  }
+  change("main.tex", es, editor.length);
+  await s.flush();
+  assert.equal(edits.length, 1, "one edit request");
+  assert.equal(s.builds, 1, "one build");
+  assert.equal(s.keystrokes, 96);
+  assert.equal(edits[0].page, 0, "the page asked with it");
+  assert.equal(core, editor, "the core's text is the editor's");
+  assert.equal(s.text("main.tex"), editor);
+  assert.equal(w.queued, null, "its build's settled timed it");
+});
+
+// An edit given while the send loop lays its pages out (after its last look
+// at the batches) is not that loop's: flush() then is the loop's end, before
+// the edit is even sent; built() is every edit given built. Compare's marks
+// of the diff's pages waited on flush(): a look given as the last one's pages
+// were laid out (Hide deletions turned on and off again at once) had its
+// marks read from the build before it, kept as its own, and a right-click on
+// the pages found no change, or another (changes.json, CI's runner).
+test("built() waits for an edit given while the send loop lays its pages out; flush() does not", async () => {
+  let open!: (f: string, t: string) => void;
+  let change!: (f: string, es: Edit[], len?: number) => void;
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: (cb) => (open = cb), onChanges: (cb) => (change = cb) };
+  let core = "one two three\n";
+  let emit!: (e: unknown) => void;
+  const edits: string[] = [];
+  let laying!: () => void, laid!: () => void;
+  const layingOut = new Promise<void>((r) => (laying = r));
+  const gate = new Promise<void>((r) => (laid = r));
+  let pagesAsked = 0;
+  const request = async (r: { op: string; start: number; end: number; text: string }) => {
+    if (r.op === "pages") {
+      // (the loop's own last layout, after its build's (send's): let through only once the test lets it)
+      if (pagesAsked++ === 1) (laying(), await gate);
+      return { ok: true, json: {} };
+    }
+    if (r.op !== "edit") return { ok: true, json: {} };
+    edits.push(r.text);
+    core = core.slice(0, r.start) + r.text + core.slice(r.end);
+    setTimeout(() => emit({ event: "settled", ms: 20, ran: 1, kept: 0, passes: 1 }), 1);
+    return { ok: true, json: { queued: true, pages: 1 } };
+  };
+  const sink = new Proxy({}, { get: () => () => undefined });
+  const s = new PreviewSession(host, { request, onEvent: (cb: (e: unknown) => void) => (emit = cb) } as never, sink as never, { schedule: () => undefined });
+  (s as unknown as { opened: boolean }).opened = true;
+  open("main.tex", "one two three\n");
+  change("main.tex", [{ from: 4, to: 7, text: "TWO" }], 14);
+  void s.flush();
+  await layingOut;
+  // (given now: the loop past its last look, laying the first build's pages out)
+  change("main.tex", [{ from: 8, to: 13, text: "THREE" }], 14);
+  const viaFlush = s.flush().then(() => edits.length);
+  const viaBuilt = s.built().then(() => edits.length);
+  laid();
+  assert.equal(await viaFlush, 1, "flush(): the loop's end, the second edit not sent");
+  assert.equal(await viaBuilt, 2, "built(): the second edit sent and built too");
+  assert.equal(core, "one TWO THREE\n");
 });

@@ -38,6 +38,10 @@ use phitex_live::watch::{Applied, Edits, diagnostics, splice_utf16, tex_text};
 enum Event {
     /// Files of the project changed on disk.
     Files(Vec<PathBuf>),
+    /// The system lost file events (its queue overflowed, an error of
+    /// its watcher): which files changed is not known, every input is
+    /// read again (the keys of those that did not change say so, as `r`'s).
+    Lost(String),
     /// A key (on a pipe: a line) on standard input.
     Key(Key),
     /// The viewer asked for something.
@@ -64,6 +68,11 @@ enum Event {
     /// event told: the target resolved again (its engine is chosen by the
     /// text), the files read again.
     ReadEarly,
+    /// A folder watch's session (`dirwatch.rs`): its viewer's last tab
+    /// closed (true: no build on a change, the changes kept) or one open
+    /// again (false: what changed meanwhile built). Lines `pause` and
+    /// `resume` on standard input.
+    Pause(bool),
 }
 
 /// What the watch keeps from one session to the next (the editor's
@@ -87,6 +96,9 @@ struct Kept {
     /// The session's output files, for a quit that does not wait
     /// ([`Here::out`]).
     out: Arc<Mutex<Option<session::WayOut>>>,
+    /// The next session asked for as a clean rebuild ([`CLEAN`]): its
+    /// first build loads no persisted graph.
+    clean: bool,
 }
 
 /// What the last build read ([`phitex_live::session::Session::watched`]):
@@ -107,18 +119,79 @@ struct Wanted {
     /// The settings' files ([`modern::Target::config_files`]), canonical
     /// where they are.
     config: HashSet<PathBuf>,
+    /// The links among the files read or asked for, by where each leads
+    /// (canonical, whether or not a file is there now): their names from
+    /// the watch's folder. A change where a link leads is its file's
+    /// change, the link leading nowhere for a while among them (the file
+    /// behind it removed, then written again: no event names the link).
+    links: HashMap<PathBuf, Vec<String>>,
+    /// [`Wanted::paths`] and [`Wanted::names`] in one case ([`fold`]),
+    /// where the system's names are case-insensitive ([`CASE_FOLDS`]): a
+    /// file renamed in case only (`part.tex` to `Part.tex`) is the file
+    /// the build read, and its events name it in its new case.
+    folded: HashSet<String>,
+}
+
+/// Whether the system's file names are, by default, case-insensitive
+/// (Windows, macOS): its events may name a file the build read in another
+/// case. Where a volume is case-sensitive after all, a name of another
+/// case only builds once more for nothing.
+const CASE_FOLDS: bool = cfg!(any(windows, target_os = "macos"));
+
+/// `p` in one case, as [`Wanted::folded`] holds names.
+fn fold(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
 }
 
 type WantedRef = Arc<Mutex<Wanted>>;
 
 impl Wanted {
     fn of(w: phitex_live::session::Watched, root: &Path, config: HashSet<PathBuf>) -> Wanted {
+        let mut paths: HashSet<PathBuf> =
+            w.paths.iter().map(|p| canonical(&root.join(p))).collect();
+        let mut links: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        let read = w.paths.iter().map(|p| p.to_string_lossy().into_owned());
+        let asked = w.names.iter().flat_map(|n| [n.clone(), format!("{n}.tex")]);
+        for name in read.chain(asked) {
+            let at = root.join(&name);
+            let Ok(to) = std::fs::read_link(&at) else {
+                continue;
+            };
+            let to = canonical(&at.parent().unwrap_or(root).join(to));
+            let name = name.trim_start_matches("./").to_owned();
+            paths.insert(to.clone());
+            let names = links.entry(to).or_default();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let names: HashSet<String> = w.names.into_iter().collect();
+        let folded = if CASE_FOLDS {
+            paths
+                .iter()
+                .map(|p| fold(p))
+                .chain(names.iter().map(|n| fold(Path::new(n))))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         Wanted {
             built: w.built,
-            paths: w.paths.iter().map(|p| canonical(&root.join(p))).collect(),
-            names: w.names.into_iter().collect(),
+            paths,
+            names,
             config,
+            links,
+            folded,
         }
+    }
+
+    /// The names of the links that lead to `p` (from the watch's folder).
+    fn links_to(&self, p: &Path) -> Vec<String> {
+        self.links
+            .get(&canonical(p))
+            .or_else(|| self.links.get(p))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The settings' files `files`, as [`Wanted::config`] holds them.
@@ -143,6 +216,9 @@ impl Wanted {
         if self.paths.contains(&c) || self.paths.contains(p) {
             return true;
         }
+        if CASE_FOLDS && (self.folded.contains(&fold(&c)) || self.folded.contains(&fold(p))) {
+            return true;
+        }
         let Ok(rel) = p.strip_prefix(root) else {
             return false;
         };
@@ -156,6 +232,15 @@ impl Wanted {
             return true;
         }
         let r = rel.to_string_lossy();
+        if CASE_FOLDS {
+            let f = fold(rel);
+            if self.folded.contains(&f)
+                || f.strip_suffix(".tex")
+                    .is_some_and(|n| self.folded.contains(n))
+            {
+                return true;
+            }
+        }
         self.names.contains(r.as_ref())
             || r.strip_suffix(".tex")
                 .is_some_and(|n| self.names.contains(n))
@@ -214,7 +299,7 @@ fn canonical(p: &Path) -> PathBuf {
 /// The system's watcher and the folders it watches outside the watch's
 /// own (each alone, not what is below it).
 struct Watching {
-    w: notify::RecommendedWatcher,
+    w: Shared,
     /// The watch's folder, canonical.
     root: PathBuf,
     outside: HashSet<PathBuf>,
@@ -222,13 +307,38 @@ struct Watching {
 
 impl Watching {
     /// The folders of `wanted`'s files outside the watch's folder
-    /// watched too, those not yet.
-    fn add(&mut self, wanted: &Wanted) {
+    /// watched too, those not yet; the files of those folders written
+    /// since `since` (the build that read them began): a change made
+    /// after the build read a file and before its folder was watched told
+    /// by no event (a watch of `notes/paper-a/main.tex`'s `../shared/x.tex`
+    /// saved right after the first build), so read again.
+    fn add(&mut self, wanted: &Wanted, since: std::time::SystemTime) -> Vec<PathBuf> {
+        let mut late = Vec::new();
         for d in wanted.folders_outside(&self.root) {
-            if !self.outside.contains(&d) && self.w.watch(&d, RecursiveMode::NonRecursive).is_ok() {
-                self.outside.insert(d);
+            if !self.outside.contains(&d)
+                && self
+                    .w
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .watch(&d, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                self.outside.insert(d.clone());
+                late.extend(
+                    wanted
+                        .paths
+                        .iter()
+                        .filter(|p| {
+                            p.parent() == Some(d.as_path())
+                                && std::fs::metadata(p)
+                                    .and_then(|m| m.modified())
+                                    .is_ok_and(|t| t >= since)
+                        })
+                        .cloned(),
+                );
             }
         }
+        late
     }
 }
 
@@ -250,6 +360,89 @@ const WRITE_WAIT: Duration = Duration::from_millis(500);
 /// given up for any event, so it never delays an edit by more than a
 /// check; kept rare all the same.
 const GRAPH_IDLE: Duration = Duration::from_secs(30);
+
+/// The system's watcher, shared with the thread that watches the folders
+/// made under the watch's after it began ([`watcher`]).
+type Shared = Arc<Mutex<notify::RecommendedWatcher>>;
+
+/// Whether the watch walks its folder's tree itself, a watch a folder
+/// ([`tree_folders`]): inotify watches one folder at a time, and notify's
+/// recursive mode gave up the whole watch at the first folder it could
+/// not watch (one not readable, one removed while it walked: `phitex
+/// watch` ended with "can't watch"). The other systems watch a tree
+/// whole.
+const OWN_TREE: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// The folders of the tree at `root` a watch covers, `root` first, each
+/// once (a link to a folder followed, a loop's next visit not), and the
+/// entries that can't be read, each with why: a link that leads nowhere
+/// or round a loop, a folder gone while it was walked or not readable.
+/// Those are skipped (said once, by the caller) and the rest walked: an
+/// unreadable entry anywhere stops nothing.
+pub(crate) fn tree_folders(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let mut folders = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen = HashSet::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(c) = d.canonicalize() else {
+            skipped.push((d, "gone".to_owned()));
+            continue;
+        };
+        if !seen.insert(c) {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&d) {
+            Ok(e) => e,
+            Err(e) => {
+                skipped.push((d, e.to_string()));
+                continue;
+            }
+        };
+        folders.push(d);
+        let mut below = Vec::new();
+        for e in entries {
+            let Ok(e) = e else { continue };
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                below.push(e.path());
+            } else if t.is_symlink() {
+                // (a link: followed where it leads; one that leads nowhere said)
+                match std::fs::metadata(e.path()) {
+                    Ok(m) if m.is_dir() => below.push(e.path()),
+                    Ok(_) => {}
+                    Err(err) => skipped.push((e.path(), err.to_string())),
+                }
+            }
+        }
+        below.sort();
+        todo.extend(below.into_iter().rev());
+    }
+    (folders, skipped)
+}
+
+/// `skipped` ([`tree_folders`]'s) as one line: the first ten, and how
+/// many more.
+fn skipped_line(root: &Path, skipped: &[(PathBuf, String)]) -> String {
+    let named: Vec<String> = skipped
+        .iter()
+        .take(10)
+        .map(|(p, why)| {
+            let p = p.strip_prefix(root).unwrap_or(p);
+            format!("{} ({why})", p.display())
+        })
+        .collect();
+    let more = skipped.len().saturating_sub(10);
+    format!(
+        "not watched, can't be read: {}{}",
+        named.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    )
+}
 
 /// `changed` without the watch's own writes (`ours`: a change that
 /// leaves the bytes it wrote).
@@ -284,9 +477,14 @@ fn watcher(
     wanted: WantedRef,
     ours: Ours,
     tx: mpsc::Sender<(Instant, Event)>,
-) -> notify::Result<notify::RecommendedWatcher> {
+) -> notify::Result<(Shared, Vec<(PathBuf, String)>)> {
     use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind, RenameMode};
     let r = root.to_path_buf();
+    // (a folder made or moved in under the watch's, where the watch walks
+    // its tree itself: watched too, from a thread of its own (the
+    // watcher's own thread, which runs this, can't add a watch: it would
+    // wait for itself))
+    let (made_tx, made_rx) = mpsc::channel::<PathBuf>();
     // (the files written and not closed yet)
     let writing: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
     // (the system's events as they come, on standard error, with
@@ -296,7 +494,35 @@ fn watcher(
         if log {
             eprintln!("phitex watch: file event {ev:?}");
         }
-        let Ok(ev) = ev else { return };
+        let ev = match ev {
+            Ok(ev) if !ev.need_rescan() => ev,
+            // (events lost: told, every input read again)
+            Ok(_) => {
+                let _ = tx.send((
+                    Instant::now(),
+                    Event::Lost("the system's file events overflowed".into()),
+                ));
+                return;
+            }
+            Err(e) => {
+                let _ = tx.send((
+                    Instant::now(),
+                    Event::Lost(format!("the file watcher failed: {e}")),
+                ));
+                return;
+            }
+        };
+        if OWN_TREE
+            && matches!(
+                ev.kind,
+                EventKind::Create(CreateKind::Folder | CreateKind::Any)
+                    | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Any))
+            )
+        {
+            for p in ev.paths.iter().filter(|p| p.is_dir()) {
+                let _ = made_tx.send(p.clone());
+            }
+        }
         // (a rename's pair: its two halves come as `From` and `To` too)
         if matches!(
             ev.kind,
@@ -400,8 +626,30 @@ fn watcher(
             let _ = tx.send((Instant::now(), Event::Files(changed)));
         }
     })?;
-    w.watch(root, RecursiveMode::Recursive)?;
-    Ok(w)
+    if !OWN_TREE {
+        w.watch(root, RecursiveMode::Recursive)?;
+        return Ok((Arc::new(Mutex::new(w)), Vec::new()));
+    }
+    // (the folder itself must be watched; below it, what can't be is skipped)
+    w.watch(root, RecursiveMode::NonRecursive)?;
+    let (folders, skipped) = tree_folders(root);
+    for d in folders.iter().skip(1) {
+        let _ = w.watch(d, RecursiveMode::NonRecursive);
+    }
+    let shared: Shared = Arc::new(Mutex::new(w));
+    let weak = Arc::downgrade(&shared);
+    std::thread::spawn(move || {
+        for made in made_rx {
+            let Some(w) = weak.upgrade() else { break };
+            for d in tree_folders(&made).0 {
+                let _ = w
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .watch(&d, RecursiveMode::NonRecursive);
+            }
+        }
+    });
+    Ok((shared, skipped))
 }
 
 /// What the watch's loop did, newest last, each with when it began and
@@ -678,6 +926,7 @@ fn is_read(a: &Ask) -> bool {
         Ask::Origins(_)
             | Ask::PageOf { .. }
             | Ask::Cites { .. }
+            | Ask::Outline
             | Ask::Transcript
             | Ask::WritePdf { .. }
             | Ask::Shot { .. }
@@ -762,6 +1011,11 @@ impl ReadsWorker {
                             let v = v.clone();
                             Box::new(move || v.put_page_of(file, at, pages))
                         }
+                        Ask::Outline => {
+                            let items = reads.outline(v.page_count());
+                            let v = v.clone();
+                            Box::new(move || v.put_outline(items))
+                        }
                         Ask::Cites { page, x, y } => {
                             let links = v.cite_links(
                                 page,
@@ -807,7 +1061,10 @@ impl ReadsWorker {
 
     /// A read the thread answers (one it does not: false).
     fn ask(&self, a: &Ask) -> bool {
-        if !matches!(a, Ask::Origins(_) | Ask::PageOf { .. } | Ask::Cites { .. }) {
+        if !matches!(
+            a,
+            Ask::Origins(_) | Ask::PageOf { .. } | Ask::Cites { .. } | Ask::Outline
+        ) {
             return false;
         }
         let _ = self.tx.send(a.clone());
@@ -862,7 +1119,7 @@ fn change_waits(
         held.push_back(e);
     }
     held.iter()
-        .any(|e| matches!(e.1, Event::Files(_) | Event::Edited(_)))
+        .any(|e| matches!(e.1, Event::Files(_) | Event::Edited(_) | Event::Lost(_)))
 }
 
 /// The next event, the receiver borrowed uniquely: a closure that calls
@@ -952,6 +1209,63 @@ fn diff_build(ui: &Ui, v: &View, c: &mut crate::compare::Compare, what: String) 
     built.is_some()
 }
 
+/// The variable naming the file whose lock a folder watch's sessions
+/// hold while each builds (`dirwatch.rs`).
+pub const TURNS: &str = "PHITEX_WATCH_TURNS";
+
+/// A folder watch's sessions build one at a time, each with every thread
+/// the user gave the watch: the lock on the file [`TURNS`] names, held
+/// while the build runs (dropped: let go), waited for meanwhile and said
+/// so (`queued` to the folder watch, the viewer's status). Two sessions
+/// building at once would each run the user's threads, twice the cores
+/// asked for. None: not a folder watch's session.
+fn turn(ui: &Ui, view: Option<&View>) -> Option<Turn> {
+    let p = std::env::var_os(TURNS)?;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(p)
+        .ok()?;
+    match f.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            ui.event(&json!({"event": "queued", "on": true}));
+            if let Some(v) = view {
+                v.event(&json!({"event": "progress", "phase": "queued", "pass": 0, "pages": 0}));
+            }
+            let held = f.lock();
+            ui.event(&json!({"event": "queued", "on": false}));
+            if let Some(v) = view {
+                v.event(
+                    &json!({"event": "progress", "phase": "typesetting", "pass": 0, "pages": 0}),
+                );
+            }
+            held.ok()?;
+        }
+        Err(std::fs::TryLockError::Error(_)) => return None,
+    }
+    ui.event(&json!({"event": "turn", "on": true}));
+    Some(Turn {
+        _f: f,
+        ui: ui.clone(),
+    })
+}
+
+/// A folder watch's session's turn to build ([`turn`]): the lock held
+/// until it is dropped, its end told (`turn`, off).
+struct Turn {
+    _f: std::fs::File,
+    ui: Ui,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.ui.event(&json!({"event": "turn", "on": false}));
+    }
+}
+
 /// What a line on standard input (a pipe) asks.
 fn line_key(l: &str) -> Key {
     let l = l.trim();
@@ -960,6 +1274,7 @@ fn line_key(l: &str) -> Key {
         (None, _) => Key::Rebuild,
         (Some(c), None) => Key::of(c).unwrap_or(Key::Other(c)),
         _ if l == "quit" => Key::Quit,
+        _ if l == "clean" => Key::CleanRebuild,
         (Some(c), _) => Key::Other(c),
     }
 }
@@ -987,6 +1302,14 @@ struct Here {
     /// The session's output files: a quit while the loop works leaves
     /// them as any way out does (its PDF file the exact one).
     out: Arc<Mutex<Option<session::WayOut>>>,
+}
+
+/// What a watch says it writes: nothing beside the document (the line
+/// it starts with; a folder watch's, once for all its documents).
+pub fn unwritten_banner(pdf: &str) -> String {
+    format!(
+        "files: nothing written here while watching, the pages are in the viewer (a PDF viewer on {pdf} won't update); --write or `phitex config watch-write on` writes the PDF and its .synctex.gz after each build; q asks whether to write it once"
+    )
 }
 
 fn help(ui: &Ui) {
@@ -1035,14 +1358,14 @@ impl Here {
             Key::Open if self.url.is_some() => {
                 let url = self.url.as_deref().unwrap_or_default();
                 if !view::open_browser(url) {
-                    ui.warning(&format!("could not start a browser: open {url}"));
+                    ui.warning(&format!("could not open a browser. Open {url} yourself"));
                 }
             }
             // (q or Ctrl-C while the loop works: out now, the work dropped,
             // but the files written left as every way out leaves them: a
             // write in flight finished, none begun after, the PDF file
             // the exact one of what it holds, not its update sections)
-            Key::Quit if busy => {
+            Key::Quit | Key::Interrupt if busy => {
                 ui.finish();
                 keys::restore();
                 ui.line(&ui.st.dim("stopped while working"));
@@ -1059,7 +1382,9 @@ impl Here {
                     None => std::process::exit(status),
                 }
             }
-            Key::Rebuild | Key::Problems | Key::Warnings | Key::Summary if busy => {
+            Key::Rebuild | Key::CleanRebuild | Key::Problems | Key::Warnings | Key::Summary
+                if busy =>
+            {
                 // (said once a build: a held key says nothing more)
                 if !self.told.swap(true, Ordering::Relaxed) {
                     ui.line(
@@ -1120,6 +1445,19 @@ fn read_keys(tx: &mpsc::Sender<(Instant, Event)>, raw: bool, here: &Here) {
     } else {
         for l in std::io::stdin().lock().lines() {
             let Ok(l) = l else { break };
+            // (a folder watch's session: told when its viewer's tabs leave
+            // and come back)
+            let pause = match l.trim() {
+                "pause" if here.ui.relay => Some(true),
+                "resume" if here.ui.relay => Some(false),
+                _ => None,
+            };
+            if let Some(p) = pause {
+                if tx.send((Instant::now(), Event::Pause(p))).is_err() {
+                    return;
+                }
+                continue;
+            }
             let k = line_key(&l);
             if !here.answer(k) && tx.send((Instant::now(), Event::Key(k))).is_err() {
                 return;
@@ -1128,8 +1466,11 @@ fn read_keys(tx: &mpsc::Sender<(Instant, Event)>, raw: bool, here: &Here) {
         // (standard input not a terminal, at its end: no more keys, not
         // a quit. `phitex watch &`, nohup, a service or a Makefile has
         // it at its end from the start; such a watch runs until a
-        // signal, as latexmk -pvc does)
-        return;
+        // signal, as latexmk -pvc does. A folder watch's session's end
+        // is its folder watch's: it ends with it)
+        if !here.ui.relay {
+            return;
+        }
     }
     // (a terminal's end: it hung up)
     let _ = tx.send((Instant::now(), Event::Key(Key::Quit)));
@@ -1158,6 +1499,14 @@ struct Last {
     /// viewer's "first page"), no change's: a build that changed nothing
     /// keeps it, said as such, not as the time of a change.
     screen_first: bool,
+    /// How the first page's time was measured ([`first_page`]): its words.
+    screen_word: &'static str,
+    /// When the clean build began, on the watch's clock: the first page's
+    /// time is from it, as the build's own is.
+    began: Option<Instant>,
+    /// A viewer showed the pages as the clean build ended (one opened
+    /// later is timed by itself: from its tab's opening).
+    viewer_by_end: bool,
     /// Every change's time from its save to the screen, for the quit
     /// line.
     screens: Vec<Duration>,
@@ -1170,6 +1519,28 @@ struct Last {
     /// after every build, not only when asked.
     pin_summary: bool,
     pin_warnings: bool,
+}
+
+/// The clean build's first page on the screen: its time on the watch's
+/// clock, from the build's start as the build's own time is (none: the
+/// viewer's own, from its tab's opening), and its words. `since`: the time
+/// since the clean build began; `wall`: that build's time, if it ended;
+/// `viewer_by_end`: a tab showed the pages as it ended. A page shown before
+/// the build ended is its first page; after it, the time it reached the
+/// screen (never a "first page" longer than the whole build); a tab opened
+/// after the build is timed from its opening.
+fn first_page(
+    since: Option<Duration>,
+    wall: Option<Duration>,
+    viewer_by_end: bool,
+) -> (Option<Duration>, &'static str) {
+    match (since, wall) {
+        (Some(d), None) => (Some(d), "first page"),
+        (Some(d), Some(w)) if viewer_by_end => {
+            (Some(d), if d <= w { "first page" } else { "on screen at" })
+        }
+        _ => (None, "tab opened to page in"),
+    }
 }
 
 /// The status line's word for warnings left for when the editing pauses.
@@ -1211,6 +1582,62 @@ fn show_warnings(ui: &crate::ui::Ui, st: crate::ui::Style, s: &Session, l: &Last
 
 /// The quit line: `✓ 9 builds · fastest edit 9.2 ms · median 412 ms ·
 /// clean build 15.38 s`.
+/// How long a watch with no terminal goes unused before it ends itself
+/// ([`idle_end`]): 4 hours (`PHITEX_WATCH_IDLE_SECS`: seconds, for tests).
+fn idle_bound() -> Duration {
+    std::env::var("PHITEX_WATCH_IDLE_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .map_or(Duration::from_hours(4), Duration::from_secs)
+}
+
+/// A `detached` watch (no terminal at its keys, no editor on its standard
+/// input: one `phitex session start` or a script started) that no one has
+/// used for [`idle_bound`] (no request on its socket, no build, no browser
+/// or editor connected) ends as `session stop` ends it, the exact PDF
+/// written: an agent's watch left running is not kept for days. A watch in
+/// a terminal is the user's to end.
+fn idle_end(
+    detached: bool,
+    browsers: Option<Box<dyn Fn() -> usize + Send>>,
+    lsp: Option<Arc<Lsp>>,
+    tx: &mpsc::Sender<(Instant, Event)>,
+    ui: &Ui,
+) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !detached {
+        return;
+    }
+    let (quit, ui) = (tx.clone(), ui.clone());
+    ONCE.call_once(move || {
+        let bound = idle_bound();
+        let look = (bound / 8).clamp(Duration::from_millis(100), Duration::from_secs(60));
+        let _ = std::thread::Builder::new()
+            .name("phitex-idle".into())
+            .spawn(move || {
+                let hub = crate::review::hub();
+                loop {
+                    std::thread::sleep(look);
+                    let clients = browsers.as_ref().map_or(0, |b| b())
+                        + lsp.as_ref().map_or(0, |l| l.attached());
+                    if clients > 0 {
+                        hub.used();
+                        continue;
+                    }
+                    if hub.idle() >= bound {
+                        ui.line(&format!(
+                            "phitex watch: unused for {}: ending (phitex session start starts one again)",
+                            crate::ui::ms(bound)
+                        ));
+                        let _ = quit.send((Instant::now(), Event::Key(Key::Quit)));
+                        return;
+                    }
+                }
+            });
+    });
+}
+
 fn farewell(st: crate::ui::Style, l: &Last) -> Option<String> {
     if l.builds == 0 {
         return None;
@@ -1352,6 +1779,7 @@ pub fn main(t: &Target, o: &Options, ui: &Ui, lsp: Option<Lsp>) -> ! {
         asking: Arc::default(),
         reading: false,
         out: Arc::default(),
+        clean: false,
     };
     let (mut t, mut o) = (t.clone(), o.clone());
     loop {
@@ -1414,6 +1842,11 @@ fn reconfigured(
     }
     Some((t2, o2, dir))
 }
+
+/// Why a new session starts when a clean rebuild is asked (the viewer's
+/// Clean rebuild, the editor's `phitex.rebuild`): built from the start, no
+/// persisted graph loaded.
+const CLEAN: &str = "a clean rebuild was asked";
 
 /// One session of the watch, on target `t`: its builds until the watch
 /// ends, or the editor's settings call for another (its target and
@@ -1502,16 +1935,20 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     let hub = crate::review::hub().clone();
     // (each build's record made on a thread of its own, in order: the
     // files followed read and diffed against the accepted text, 5 ms of
-    // each Grail keystroke on this loop, ahead of the next one)
+    // each Grail keystroke on this loop, ahead of the next one. What the
+    // hub is told of a build after it, its diagnostics made later, goes
+    // the same way, after its record: told at once, it could come first,
+    // given to the build before, and the record, landing after, left
+    // pending for ever, `session status`'s diagnostics_pending true)
     let (hub_tx, hub_rx) =
-        std::sync::mpsc::channel::<Box<dyn FnOnce() -> crate::review::BuildFacts + Send>>();
+        std::sync::mpsc::channel::<Box<dyn FnOnce(&crate::review::Hub) + Send>>();
     {
         let hub = hub.clone();
         let _ = std::thread::Builder::new()
             .name("review".into())
             .spawn(move || {
                 for f in hub_rx {
-                    hub.built(f());
+                    f(&hub);
                 }
             });
     }
@@ -1552,10 +1989,18 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         ui.line(&format!("{}: {n}", st.yellow("note")));
     }
     if !writing && !ui.quiet && !on_stdio {
-        ui.line(&st.dim(&format!(
-            "files: nothing written here while watching, the pages are in the viewer (a PDF viewer on {}.pdf won't update); --write or `phitex config watch-write on` writes the PDF and its .synctex.gz after each build",
-            job.jobname
-        )));
+        if ui.relay {
+            // (a folder watch's document: its folder watch says it once,
+            // for all of them)
+            ui.event(&json!({"event": "unwritten"}));
+        } else {
+            for l in crate::ui::wrap(
+                &unwritten_banner(&format!("{}.pdf", job.jobname)),
+                keys::width().unwrap_or(100),
+            ) {
+                ui.line(&st.dim(&l));
+            }
+        }
     }
     // (a watch's readers guess past a long piece rather than wait on its
     // learned fields: an edit reruns it with the same values, and readers
@@ -1576,6 +2021,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         });
     spin.done();
     s.keep_graphs(t.graph);
+    if std::mem::take(&mut kept.clean) {
+        s.build_clean();
+    }
     // (no log laid out after a build; the PDF file appended an update
     // section after each edit, the exact file written when idle, but
     // with `--exact`)
@@ -1679,12 +2127,25 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         let text = std::fs::read(p).ok()?;
                         Some(json!({"text": String::from_utf8_lossy(&text)}))
                     }
+                    // (the history's head, git's HEAD: Blame asks again once it moved)
+                    "head" => crate::blame::head(&here).map(|h| json!({"head": h})),
                     _ => None,
                 }));
                 // (Blame: the files named, as the build reads them, from the
                 // project's git history; an overlay, no build)
+                // (asked with no files: the project's sources, the main file and what it inputs; no page needed)
                 let here = root.clone();
-                v.on_blame(Box::new(move |files| crate::blame::files(&here, files)));
+                let main = main_rel.clone();
+                v.on_blame(Box::new(move |files, req| {
+                    let all;
+                    let files = if files.is_empty() {
+                        all = crate::blame::sources(&here, &main);
+                        &all[..]
+                    } else {
+                        files
+                    };
+                    crate::blame::files(&here, files, &crate::blame::opts_of(req))
+                }));
                 // (the diff's picker: the project's git history)
                 let here = root.clone();
                 v.on_log(Box::new(move |skip, limit| {
@@ -1704,16 +2165,20 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         .unwrap_or_else(PoisonError::into_inner)
                         .send((Instant::now(), Event::Clients(n)));
                 }));
-                ui.line(&format!(
-                    "{}  {}  {}",
-                    st.dim("viewer"),
-                    st.cyan(v.url()),
-                    st.dim(if on_stdio {
-                        "(phitex.openViewer opens it)"
-                    } else {
-                        "(o opens it)"
-                    })
-                ));
+                // (a folder watch's session: the folder watch's address is
+                // the one to open, not this one)
+                if !ui.relay {
+                    ui.line(&format!(
+                        "{}  {}  {}",
+                        st.dim("viewer"),
+                        st.cyan(v.url()),
+                        st.dim(if on_stdio {
+                            "(open it in a browser; the editor's phitex.openViewer opens it too)"
+                        } else {
+                            "(o opens it)"
+                        })
+                    ));
+                }
                 if let Some(l) = &lsp {
                     l.viewer(v.url());
                     // (a double-click's place shown by the editor itself)
@@ -1739,7 +2204,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                             std::thread::sleep(Duration::from_millis(100));
                         }
                         if !view::open_browser(&url) {
-                            ui2.warning("could not start a browser");
+                            ui2.warning("could not open a browser");
                         }
                     });
                 }
@@ -1768,6 +2233,12 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             }));
         }
     }
+    // (the downloads' name where the PDF has no title: the job's, as
+    // pdflatex names its PDF; set again by each session, `--jobname` and
+    // the main file being the session's)
+    if let Some(v) = &view {
+        v.set_job(&s.job.jobname);
+    }
     // (the build's progress records: the viewer's `progress` event, the
     // editor's `$/progress` and `phitex/status`)
     {
@@ -1793,14 +2264,10 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     if let Some(v) = view.as_ref().map(View::viewer) {
         let ui = ui.clone();
         status.meter().on_streamed(Box::new(move |p, pages| {
-            if let Ok(k) = usize::try_from(p.page.saturating_sub(1)) {
-                if p.gone {
-                    v.withdraw_page(k);
-                    return;
-                }
-                v.stream_page(k, p.hash, p.pdf.clone(), pages, p.exact);
+            v.streamed(p, pages);
+            if !p.gone {
+                ui.streamed(p.page, p.hash);
             }
-            ui.streamed(p.page, p.hash);
         }));
     }
     // (the diff's session's own status (Compare, made when first asked):
@@ -1882,6 +2349,16 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             v.on_review(Box::new(move |op, req| h.viewer(op, req)));
         }
     }
+    // (a watch with no terminal and no one using it ends itself)
+    idle_end(
+        !std::io::IsTerminal::is_terminal(&std::io::stdin())
+            && lsp.as_ref().is_none_or(|l| !l.editor()),
+        view.as_ref()
+            .map(|v| Box::new(v.clients_handle()) as Box<dyn Fn() -> usize + Send>),
+        lsp.clone(),
+        &tx,
+        ui,
+    );
     // (the viewer's reads, answered off this loop)
     let reads = view.as_ref().map(|v| ReadsWorker::start(v.viewer()));
     // (what the viewer and the editor asked, taken together)
@@ -1898,19 +2375,26 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         config: config.clone(),
         ..Wanted::default()
     }));
-    let watching = RefCell::new(Watching {
-        w: watcher(&root, wanted.clone(), ours.clone(), tx.clone()).unwrap_or_else(|e| {
+    let (w, skipped) =
+        watcher(&root, wanted.clone(), ours.clone(), tx.clone()).unwrap_or_else(|e| {
             ui.error(&format!("can't watch {}: {e}", root.display()));
             crate::attach::forget();
             std::process::exit(crate::EXIT_INTERNAL);
-        }),
+        });
+    // (what of the folder can't be read: said once, the rest watched)
+    if !skipped.is_empty() {
+        ui.note(&skipped_line(&root, &skipped));
+    }
+    let watching = RefCell::new(Watching {
+        w,
         root: canonical(&root),
         outside: HashSet::new(),
     });
     // (the settings' files outside the folder, watched from the start)
-    watching
-        .borrow_mut()
-        .add(&wanted.lock().unwrap_or_else(PoisonError::into_inner));
+    watching.borrow_mut().add(
+        &wanted.lock().unwrap_or_else(PoisonError::into_inner),
+        std::time::SystemTime::now(),
+    );
     // (the main file written since it was read, before the watcher ran: no
     // event will say so. A save that ended as the watch started (the file
     // truncated, then filled) had the target resolved on its empty text,
@@ -1973,6 +2457,8 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     // (the exact file's write when idle, on a thread of its own, says
     // when it is done)
     let compacted = tx.clone();
+    // (files changed before their folder outside the watch's was watched, told after a build)
+    let late_tx = tx.clone();
     drop(tx);
     if raw {
         ui.keys(keys::BAR);
@@ -2003,10 +2489,21 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             let yes = o.no_confirm
                 || {
                     asking.store(true, Ordering::Relaxed);
-                    // (how not to be asked again: said once, above the question)
-                    ui.line(&st.dim(
-                    "phitex config watch-write on: write after every build · phitex config watch-ask-write off: never ask, write nothing · -y: write, unasked",
-                ));
+                    // (the keys, then how not to be asked again: said above
+                    // the question, cut at words to the terminal's width)
+                    let cols = keys::width().unwrap_or(100);
+                    let hints = [
+                        format!(
+                            "w (or y): write {}.pdf here and quit · n, Enter: quit, nothing written · c: keep watching · Ctrl-C: quit",
+                            s.job.jobname
+                        ),
+                        "not asked again: phitex config watch-write on (write after every build) · phitex config watch-ask-write off (never write) · -y (write, unasked)".to_owned(),
+                    ];
+                    for h in &hints {
+                        for l in crate::ui::wrap(h, cols) {
+                            ui.line(&st.dim(&l));
+                        }
+                    }
                     // (the cursor after the question, where the key is typed; the
                     // key said after it and the line ended, so what follows, the
                     // files written or the shell's prompt, starts a line)
@@ -2016,12 +2513,14 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         ""
                     };
                     ui.ask(&format!(
-                        "write {}.pdf{synctex} here? [y/N, c: keep watching]",
+                        "write {}.pdf{synctex} here? [w/N, c: keep watching]",
                         s.job.jobname
                     ));
                     let answer = loop {
                         match rx.recv() {
-                            Ok((_, Event::Key(Key::Other('y' | 'Y')))) => break Some('y'),
+                            Ok((_, Event::Key(Key::Other('y' | 'Y') | Key::Warnings))) => {
+                                break Some('y');
+                            }
                             // (c: the quit taken back, the watch goes on)
                             Ok((_, Event::Key(Key::Clear))) => break Some('c'),
                             Ok((_, Event::Key(_))) => break Some('n'),
@@ -2056,7 +2555,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         Err(e) => ui.error(&format!("{e}")),
                     }
                 }
-                match s.write(&r, true) {
+                match s.write(&r, r.pages() > 0) {
                     Ok(w) => {
                         for (p, _) in &w.files {
                             ui.line(&st.dim(&format!("wrote {}", p.display())));
@@ -2073,6 +2572,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         }
         // (the records the builds changed, stored before the watch ends;
         // the exact PDF file and, with `--log`, the log)
+        crate::review::hub().end();
         s.flush_records();
         // (the persisted graph, `graph`, docs/spec-persisted-graph.md
         // step 3: saved as the watch ends, its build quiet)
@@ -2109,7 +2609,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             parts.push(b.clone());
             if let Some(d) = l.screen {
                 parts.push(if l.screen_first {
-                    format!("⚡ first page {}", ms(d))
+                    format!("⚡ {} {}", l.screen_word, ms(d))
                 } else {
                     format!("⚡ {} to the screen", ms(d))
                 });
@@ -2126,6 +2626,15 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     };
     // (the editor's buffers, as Unicode text, by file name)
     let mut edits = Edits::new(&main_rel, &main_file);
+    // (the editor's buffers as the last session had them: a new session (a
+    // clean rebuild, the settings changed) builds what the editor shows,
+    // not the disk's older text, and the editor's next change, a range of
+    // its buffer, lands where it was made)
+    if let Some(l) = &lsp {
+        for (file, text) in l.buffers() {
+            let _ = edits.apply(&mut s, None, Ask::SetFile { file, text });
+        }
+    }
     let mut builds = 0usize;
     // (`--report`: the session's account, written again after each build)
     let mut account = o.report.map(|full| crate::report::Report::new(t, o, full));
@@ -2173,7 +2682,13 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                 t.elapsed()
             );
         }
-        last.borrow_mut().builds = builds;
+        {
+            let mut l = last.borrow_mut();
+            l.builds = builds;
+            if builds == 1 {
+                l.began = Some(Instant::now());
+            }
+        }
         status.take();
         building.store(true, Ordering::Relaxed);
         told.store(false, Ordering::Relaxed);
@@ -2202,7 +2717,10 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         // one build to the next; the events taken meanwhile on a helper)
         let ran = std::thread::scope(|sc| {
             let pump = sc.spawn(|| while !meanwhile() {});
+            // (a folder watch's sessions build one at a time)
+            let turn = turn(ui, view.as_ref());
             let r = crate::ui::catch(|| s.build());
+            drop(turn);
             let _ = built
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -2284,13 +2802,14 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         // knows them as the watch's own)
         let mut mine = ours.lock().unwrap_or_else(PoisonError::into_inner);
         // (every build writes the output pdfTeX would for its input, errors
-        // or not: the pages shipped; none when nothing was shipped)
+        // or not: the pages shipped; none when nothing was shipped, the
+        // last file kept, never pdfTeX's file of no bytes)
         // (an engine failure, `Report::internal`: nothing written, the
         // last good build's files kept)
         let written = match if r.internal.is_some() || !writing {
             Err(String::new())
         } else {
-            s.write(&r, true)
+            s.write(&r, r.pages() > 0)
         } {
             Ok(w) => {
                 let ours = &mut *mine;
@@ -2453,7 +2972,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             let (errors, diags) = (r.out.errors.clone(), b.diagnostics.clone());
             let main = (main_rel.clone(), s.source(&main_rel));
             let pdf = written.as_ref().map(|p| p.display().to_string());
-            let _ = hub_tx.send(Box::new(move || {
+            let why_built = why.to_owned();
+            let changed = r.out.pages_changed.clone();
+            let _ = hub_tx.send(Box::new(move |hub| {
                 let found: HashSet<String> = w
                     .paths
                     .iter()
@@ -2472,7 +2993,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         std::iter::once(n).chain(tex)
                     })
                     .collect();
-                crate::review::BuildFacts {
+                hub.built(crate::review::BuildFacts {
                     n,
                     ok,
                     pages,
@@ -2489,7 +3010,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                     // (pending: its errors at once, the last warnings with them)
                     diags,
                     pdf,
-                }
+                    why: why_built,
+                    changed,
+                });
             }));
             status.set("");
             phitex_tex::timeline::lap("watch: the review given the build");
@@ -2590,7 +3113,10 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         let cold = last.borrow().cold;
         match cold {
             None if !failed => {
-                last.borrow_mut().cold = Some(r.wall);
+                let mut l = last.borrow_mut();
+                l.cold = Some(r.wall);
+                l.viewer_by_end = l.viewers > 0;
+                drop(l);
                 crate::star::built(&main_file, ui, on_stdio);
             }
             Some(c) if !failed && !noop => {
@@ -2615,8 +3141,11 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                 if warnings == 1 { "" } else { "s" }
             )));
         }
+        // (no page: no output, never a ✓)
         let mark = if failed {
             st.red(st.sym("✗", "failed:"))
+        } else if r.pages() == 0 {
+            st.yellow(st.sym("⚠", "no output:"))
         } else {
             st.green(st.sym("✓", "ok:"))
         };
@@ -2942,7 +3471,13 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         // (the files a change of rebuilds: what this build read, their
         // folders outside the watch's watched too)
         let w = Wanted::of(s.watched(), &root, config.clone());
-        watching.borrow_mut().add(&w);
+        let since = std::time::SystemTime::now()
+            .checked_sub(began.elapsed())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let late = watching.borrow_mut().add(&w, since);
+        if !late.is_empty() {
+            let _ = late_tx.send((Instant::now(), Event::Files(late)));
+        }
         *wanted.lock().unwrap_or_else(PoisonError::into_inner) = w;
         busy.borrow_mut().did("the last build", began);
         phitex_tex::timeline::end(&format!("build {builds}"));
@@ -2969,10 +3504,34 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         {
             cold_absorb.send(&tex::chars(&b), at);
         }
+        // (the editor's cursor shown at once, the pages streamed so far
+        // following it; the rest of the asks held, in their order)
+        if let Event::Asked = e {
+            for a in take_asks() {
+                match a {
+                    Ask::Cursor {
+                        file,
+                        at,
+                        word,
+                        line,
+                        select,
+                    } => {
+                        if let Some(v) = view.as_deref() {
+                            v.cursor(&file, at, word, line, select);
+                        }
+                    }
+                    other => held_asks.push(other),
+                }
+            }
+        }
         held.push_back((at, e));
         false
     };
     rebuild(&mut s, "cold", None, &mut cold_meanwhile);
+    // (a folder watch's session: paused while no tab shows it, what
+    // changed meanwhile kept for when one does, `Event::Pause`)
+    let mut paused = false;
+    let mut deferred: Vec<String> = Vec::new();
     // (the diff against a past version, and what the viewer asked of it)
     let mut comparing: Option<crate::compare::Compare> = None;
     // (`phitex session compare`'s diff: the agent's own, beside the
@@ -3002,7 +3561,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             if let Some(l) = &lsp {
                 l.diagnostics(&d);
             }
-            hub.diagnostics(last.borrow().builds, &d);
+            // (after the build's record, on the review's thread)
+            let (n, given) = (last.borrow().builds, d.clone());
+            let _ = hub_tx.send(Box::new(move |hub| hub.diagnostics(n, &given)));
             *last_diags.borrow_mut() = key.map(|k| (k, d));
         }
         let builds = {
@@ -3229,7 +3790,12 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         }
         let came = events
             .iter()
-            .filter(|e| matches!(e.1, Event::Files(_) | Event::Asked | Event::Edited(_)))
+            .filter(|e| {
+                matches!(
+                    e.1,
+                    Event::Files(_) | Event::Asked | Event::Edited(_) | Event::Lost(_)
+                )
+            })
             .map(|e| e.0)
             .max()
             .unwrap_or_else(Instant::now);
@@ -3254,6 +3820,8 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                 }
                 Event::Key(k) => match k {
                     Key::Quit => quit(ui, &mut s, Some(&mut rx)),
+                    // (Ctrl-C: out at once, nothing asked, nothing written)
+                    Key::Interrupt => quit(ui, &mut s, None),
                     // (taken by the key reader itself: `keys::suspend`)
                     Key::Suspend => {}
                     Key::Rebuild => {
@@ -3262,10 +3830,29 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         // not move are not read)
                         let t = Instant::now();
                         let r = s.reread_all_timed();
+                        // (incremental: what changed is built, as an edit)
+                        why.push(format!(
+                            "asked: {} inputs checked, {} read again",
+                            r.checked, r.changed
+                        ));
                         reread.set(Some((r, t.elapsed())));
                         diff_reread = true;
                         again = true;
-                        why.push("asked".to_owned());
+                    }
+                    Key::CleanRebuild => {
+                        // (as the viewer's Clean rebuild: a new session on
+                        // the target resolved again; if it can't be had
+                        // again, this session builds cold)
+                        match modern::resolve_again(o) {
+                            Ok((t2, dir)) => {
+                                next = Some(((t2, o.clone(), dir), CLEAN));
+                            }
+                            Err(e) => {
+                                ui.error(&e);
+                                why.push("asked: a clean build".to_owned());
+                                again = true;
+                            }
+                        }
                     }
                     Key::Open => {
                         let good = last.borrow().good.clone();
@@ -3278,7 +3865,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                             (Some(v), _, _) => {
                                 if !view::open_browser(v.url()) {
                                     ui.warning(&format!(
-                                        "could not start a browser: open {}",
+                                        "could not open a browser. Open {} yourself",
                                         v.url()
                                     ));
                                 }
@@ -3382,9 +3969,21 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                     // would build again a document no file of changed)
                     let (settings, ps): (Vec<PathBuf>, Vec<PathBuf>) = {
                         let w = wanted.lock().unwrap_or_else(PoisonError::into_inner);
-                        ps.into_iter()
+                        let (settings, ps): (Vec<PathBuf>, Vec<PathBuf>) = ps
+                            .into_iter()
                             .filter(|p| w.wants(&root, p))
-                            .partition(|p| w.is_config(p))
+                            .partition(|p| w.is_config(p));
+                        // (a change where a link leads: the link's file changed)
+                        let mut all = ps.clone();
+                        for p in &ps {
+                            for l in w.links_to(p) {
+                                let l = root.join(l);
+                                if !all.contains(&l) {
+                                    all.push(l);
+                                }
+                            }
+                        }
+                        (settings, all)
                     };
                     if std::env::var_os("PHITEX_WATCH_EVENTS").is_some() {
                         eprintln!("phitex watch: the loop takes {ps:?} (settings {settings:?})");
@@ -3462,6 +4061,19 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                 }
                 // (a build's end is taken by the loop that waits on it)
                 Event::Built => {}
+                Event::Lost(what) => {
+                    // (as `r`: every input read again, those changed built)
+                    let t = Instant::now();
+                    let r = s.reread_all_timed();
+                    reread.set(Some((r, t.elapsed())));
+                    diff_reread = true;
+                    again = true;
+                    why.push(format!("{what}: every input read again"));
+                }
+                Event::Pause(p) => {
+                    paused = p;
+                    ui.event(&json!({"event": if p { "paused" } else { "resumed" }}));
+                }
                 Event::ReadEarly => {
                     let why_now = "the main file changed as the watch started";
                     match modern::resolve_again(o) {
@@ -3648,9 +4260,18 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         match applied {
                             Applied::Painted(us) => {
                                 let mut l = last.borrow_mut();
-                                let d = Duration::from_micros(us);
-                                l.screen = Some(d);
+                                let mut d = Duration::from_micros(us);
                                 l.screen_first = l.builds <= 1;
+                                if l.screen_first {
+                                    let (on_clock, word) = first_page(
+                                        l.began.map(|b| b.elapsed()),
+                                        l.cold,
+                                        l.viewer_by_end,
+                                    );
+                                    d = on_clock.unwrap_or(d);
+                                    l.screen_word = word;
+                                }
+                                l.screen = Some(d);
                                 l.screens.push(d);
                                 ui.event(&json!({
                                     "event": "screen",
@@ -3664,9 +4285,13 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                                 // disk, a change no event told)
                                 let t = Instant::now();
                                 let r = s.reread_all_timed();
+                                // (incremental: what changed is built)
+                                why.push(format!(
+                                    "asked: {} inputs checked, {} read again",
+                                    r.checked, r.changed
+                                ));
                                 reread.set(Some((r, t.elapsed())));
                                 diff_reread = true;
-                                why.push("asked in the viewer".to_owned());
                                 again = true;
                             }
                             Applied::Cold => {
@@ -3680,10 +4305,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                                 // again, this session builds cold)
                                 match modern::resolve_again(o) {
                                     Ok((t2, dir)) => {
-                                        next = Some((
-                                            (t2, o.clone(), dir),
-                                            "a clean rebuild was asked",
-                                        ));
+                                        next = Some(((t2, o.clone(), dir), CLEAN));
                                     }
                                     Err(e) => {
                                         ui.error(&e);
@@ -3716,6 +4338,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                 ui.error(&e);
             }
             let ((t2, o2, dir), why) = n;
+            kept.clean = why == CLEAN;
             ui.line(&st.dim(&format!("phitex watch: {why}: a new session")));
             if let Err(e) = std::env::set_current_dir(&dir) {
                 ui.error(&format!("can't enter {}: {e}", dir.display()));
@@ -3732,6 +4355,16 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         if main_changed && !edits.buffers.contains_key(&main_rel) {
             edits.set(&mut s, &main_rel);
             phitex_tex::timeline::lap("watch: the main file read and set");
+        }
+        if paused && again {
+            deferred.append(&mut why);
+            again = false;
+        } else if !paused && !deferred.is_empty() {
+            // (shown again: what changed meanwhile built now, an edit's build)
+            let mut d = std::mem::take(&mut deferred);
+            d.append(&mut why);
+            why = d;
+            again = true;
         }
         let asked = why.iter().any(|w| w.starts_with("asked"));
         if again && !asked && s.up_to_date() {
@@ -3786,6 +4419,20 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                                     edits
                                         .buffers
                                         .insert(file.clone(), splice_utf16(&cur, start, end, text));
+                                }
+                                // (the editor's cursor: shown at once, the
+                                // pages streamed so far following it)
+                                Ask::Cursor {
+                                    file,
+                                    at,
+                                    word,
+                                    line,
+                                    select,
+                                } => {
+                                    if let Some(v) = view.as_deref() {
+                                        v.cursor(&file, at, word, line, select);
+                                    }
+                                    continue;
                                 }
                                 other => {
                                     // (a read: to its thread, which answers
@@ -3851,7 +4498,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             let edited = again && comparing.as_ref().is_some_and(|c| c.active);
             for a in std::mem::take(&mut diff_asks) {
                 match a {
-                    Ask::DiffStart { rev, to } => {
+                    Ask::DiffStart { rev, to, look } => {
                         // (a session kept from the last diff: this one an
                         // edit of it; else a new one, its first build a
                         // clean build that streams its pages)
@@ -3872,6 +4519,12 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                             };
                         let started = src.and_then(|g| {
                             let g = &*g;
+                            // (the viewer's look first: the diff made once, in it)
+                            if let Some(c) = comparing.as_mut()
+                                && look.iter().any(Option::is_some)
+                            {
+                                c.look = c.look_from(&look);
+                            }
                             match comparing.as_mut() {
                                 Some(c) => c.against(g, &rev, to.as_deref(), &now, &main_rel),
                                 None => crate::compare::Compare::start(
@@ -3884,9 +4537,13 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                                     diff_status.clone(),
                                     writing,
                                 )
-                                .map(|c| {
+                                .map(|mut c| {
                                     if ui.verbose > 0 {
                                         ui.line(&st.dim(&format!("diff: {}", c.began)));
+                                    }
+                                    if look.iter().any(Option::is_some) {
+                                        let l = c.look_from(&look);
+                                        c.restyle(l, &now, g, &main_rel);
                                     }
                                     comparing = Some(c);
                                 }),
@@ -3898,6 +4555,13 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                                 // once, each page as it is typeset; then
                                 // the build's own)
                                 v.diff_begins(c.state(false), c.text().to_owned());
+                                // (its build said to run before its pages
+                                // are shown: the viewers, shown no page of
+                                // it yet, wait for it, not "the last
+                                // complete render" of a build not begun)
+                                if c.due() {
+                                    v.building(true);
+                                }
                                 v.diff_shown(true);
                                 diff_build(ui, v, c, format!("{what}: diff against {rev}"));
                                 diff_told(ui, v, &ours, Some(c));
@@ -3914,19 +4578,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         }
                     }
                     Ask::DiffShow(on) => v.diff_shown(on),
-                    Ask::DiffRestyle {
-                        markup,
-                        subtype,
-                        add,
-                        del,
-                    } => {
+                    Ask::DiffRestyle { look } => {
                         if let Some(c) = comparing.as_mut().filter(|c| c.active) {
-                            let look = c.look_from(
-                                markup.as_deref(),
-                                subtype.as_deref(),
-                                add.as_deref(),
-                                del.as_deref(),
-                            );
+                            let look = c.look_from(&look);
                             match crate::compare::Git::open(&root) {
                                 Ok(g) => {
                                     c.restyle(look, &now, &g, &main_rel);
@@ -4026,6 +4680,97 @@ fn build_stats(
 mod tests {
     use super::*;
 
+    /// The tree a watch covers: every folder once, a link to a folder
+    /// followed (one up to the root not again), what can't be read (a
+    /// link to nowhere, a loop, a link to itself, a folder not readable)
+    /// skipped and named, the folders after it walked all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_trees_folders_past_what_cant_be_read() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let d = std::env::temp_dir().join(format!("phitex-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for f in ["a/b", "c", "locked/in", "z"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        symlink("nowhere", d.join("gone")).unwrap();
+        symlink("missing.tex", d.join("a/stale.tex")).unwrap();
+        symlink("l2", d.join("l1")).unwrap();
+        symlink("l1", d.join("l2")).unwrap();
+        symlink("me", d.join("me")).unwrap();
+        symlink("..", d.join("a/up")).unwrap();
+        symlink("c", d.join("to-c")).unwrap();
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let locked_reads = std::fs::read_dir(d.join("locked")).is_ok();
+        let (folders, skipped) = tree_folders(&d);
+        let rel = |p: &Path| p.strip_prefix(&d).unwrap().to_string_lossy().into_owned();
+        let folders: Vec<String> = folders.iter().map(|p| rel(p)).collect();
+        let mut skipped: Vec<String> = skipped.iter().map(|(p, _)| rel(p)).collect();
+        skipped.sort();
+        let mut want_skipped = vec!["a/stale.tex", "gone", "l1", "l2", "me"];
+        let mut want_folders = vec!["", "a", "a/b", "c"];
+        if locked_reads {
+            want_folders.extend(["locked", "locked/in"]);
+        } else {
+            want_skipped.push("locked");
+        }
+        want_folders.push("z");
+        want_skipped.sort_unstable();
+        assert_eq!(folders, want_folders);
+        assert_eq!(skipped, want_skipped);
+        // (a folder gone before it is walked: skipped, not an error)
+        assert_eq!(tree_folders(&d.join("no-such")).0, Vec::<PathBuf>::new());
+        assert_eq!(
+            skipped_line(&d, &[(d.join("gone"), "No such file".into())]),
+            "not watched, can't be read: gone (No such file)"
+        );
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The first page's time and the build's are on one clock: a page shown
+    /// after a 2.80 s build is "on screen at 2.84 s", never a "first page"
+    /// longer than the build; a tab opened later is timed by itself.
+    #[test]
+    fn first_page_on_the_builds_clock() {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            first_page(Some(ms(900)), None, false),
+            (Some(ms(900)), "first page")
+        );
+        assert_eq!(
+            first_page(Some(ms(1200)), Some(ms(2800)), true),
+            (Some(ms(1200)), "first page")
+        );
+        assert_eq!(
+            first_page(Some(ms(2840)), Some(ms(2800)), true),
+            (Some(ms(2840)), "on screen at")
+        );
+        assert_eq!(
+            first_page(Some(ms(60_000)), Some(ms(2800)), false),
+            (None, "tab opened to page in")
+        );
+    }
+
+    /// The quit question's hints are cut at words, never inside one
+    /// ("-y\n: write"), each line within the terminal's width.
+    #[test]
+    fn hints_wrap_at_words() {
+        let h = "not asked again: phitex config watch-write on (write after every build) · phitex config watch-ask-write off (never write) · -y (write, unasked)";
+        for cols in [40, 80, 120] {
+            let lines = crate::ui::wrap(h, cols);
+            assert!(
+                lines.iter().all(|l| crate::ui::width(l) <= cols),
+                "{cols}: {lines:?}"
+            );
+            assert_eq!(
+                lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "),
+                h,
+                "{cols}"
+            );
+        }
+    }
+
     /// A file's canonical name is the same while it is removed (a save's
     /// moment between the old file and the new): through a folder's
     /// link, with `.` in it, as the system's events name it.
@@ -4113,6 +4858,7 @@ mod tests {
     #[test]
     fn lines_as_keys() {
         assert_eq!(line_key(""), Key::Rebuild);
+        assert_eq!(line_key("clean"), Key::CleanRebuild);
         assert_eq!(line_key(" q "), Key::Quit);
         assert_eq!(line_key("quit"), Key::Quit);
         assert_eq!(line_key("xyz"), Key::Other('x'));

@@ -6,7 +6,11 @@
 //!   `--flatten`), each following its own inputs: a file the new version no
 //!   longer inputs is deleted text where it was, a new one is added text.
 //! - The preamble is the new version's, unmarked, with latexdiff's
-//!   definitions before `\begin{document}`.
+//!   definitions before `\begin{document}`. Deleted text keeps what only
+//!   the old preamble defined only where that is exact: its colours are
+//!   defined again after `\begin{document}` (where the new version does
+//!   not define them); a deleted use of its commands, registers or
+//!   counters is commented out.
 //! - The bodies are read from their CST ([`phitex_source`]) into tokens
 //!   (words, commands with their arguments, math as a unit; [`tok`]), by a
 //!   signature table ([`sig`]) extended from the preambles.
@@ -36,7 +40,7 @@ use std::path::PathBuf;
 
 pub use flatten::{Flat, flatten};
 pub use live::{Live, Place, Stats, changes_json, places};
-pub use look::{dif_body, dif_preamble};
+pub use look::{LOADS, dif_body, dif_preamble};
 pub use sig::{Class, EnvKind, EnvSig, Sig, Signatures};
 
 /// A set of files: a project, at one version. Paths are relative to the
@@ -376,9 +380,117 @@ impl Color {
     }
 }
 
+/// How added text is marked in the viewer's own look ([`Style`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InsStyle {
+    /// Coloured and wavy-underlined.
+    #[default]
+    Wavy,
+    /// Coloured and underlined.
+    Line,
+    /// Coloured, on a light band of its colour (a marker's).
+    Mark,
+    /// Coloured only.
+    Colour,
+}
+
+/// How deleted text is marked in the viewer's own look ([`Style`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DelStyle {
+    /// Coloured and struck out.
+    #[default]
+    Strike,
+    /// Coloured and struck out on a light band of its colour.
+    Mark,
+    /// A caret where it was, the text not shown.
+    Caret,
+    /// Not shown at all (Hide deletions).
+    Hide,
+}
+
+/// How an image replaced by another is shown in the viewer's own look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FigStyle {
+    /// The old one, framed dashed, beside the new one.
+    #[default]
+    Side,
+    /// The old one under the new one, in the same place.
+    Over,
+    /// The new one alone.
+    New,
+}
+
+/// The viewer's own look (its Changes settings), over latexdiff's
+/// UNDERLINE type: how added and deleted text are marked, and an image
+/// replaced. Absent: the type's own look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Style {
+    pub ins: InsStyle,
+    pub del: DelStyle,
+    pub fig: FigStyle,
+}
+
+impl Style {
+    /// The look the viewer names (`wavy`, `line`, `mark`, `colour`;
+    /// `strike`, `mark`, `caret`, `hide`; `side`, `over`, `new`); none
+    /// where all three are absent, a name not known the default's.
+    #[must_use]
+    pub fn parse(ins: Option<&str>, del: Option<&str>, fig: Option<&str>) -> Option<Style> {
+        if ins.is_none() && del.is_none() && fig.is_none() {
+            return None;
+        }
+        Some(Style {
+            ins: match ins.unwrap_or("") {
+                "line" | "underline" => InsStyle::Line,
+                "mark" | "marker" => InsStyle::Mark,
+                "colour" | "color" => InsStyle::Colour,
+                _ => InsStyle::Wavy,
+            },
+            del: match del.unwrap_or("") {
+                "mark" | "marker" => DelStyle::Mark,
+                "caret" => DelStyle::Caret,
+                "hide" | "none" => DelStyle::Hide,
+                _ => DelStyle::Strike,
+            },
+            fig: match fig.unwrap_or("") {
+                "over" | "overlay" => FigStyle::Over,
+                "new" => FigStyle::New,
+                _ => FigStyle::Side,
+            },
+        })
+    }
+
+    /// The names [`Style::parse`] takes: (ins, del, fig).
+    #[must_use]
+    pub fn names(self) -> (&'static str, &'static str, &'static str) {
+        (
+            match self.ins {
+                InsStyle::Wavy => "wavy",
+                InsStyle::Line => "line",
+                InsStyle::Mark => "mark",
+                InsStyle::Colour => "colour",
+            },
+            match self.del {
+                DelStyle::Strike => "strike",
+                DelStyle::Mark => "mark",
+                DelStyle::Caret => "caret",
+                DelStyle::Hide => "hide",
+            },
+            match self.fig {
+                FigStyle::Side => "side",
+                FigStyle::Over => "over",
+                FigStyle::New => "new",
+            },
+        )
+    }
+}
+
 /// What to diff, and how.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
+    /// The viewer's own look over the markup (it is UNDERLINE's then):
+    /// added and deleted text's marks, an image replaced.
+    pub style: Option<Style>,
     pub markup: Markup,
     pub subtype: Subtype,
     /// The colors of added and deleted text, where the type or subtype
@@ -397,6 +509,13 @@ pub struct Options {
 }
 
 impl Options {
+    /// Whether deleted text is shown: the markup's, and not hidden by the
+    /// viewer's look.
+    #[must_use]
+    pub fn shows_deleted(&self) -> bool {
+        self.markup.shows_deleted() && self.style.is_none_or(|s| s.del != DelStyle::Hide)
+    }
+
     /// The latexdiff command line that marks up as these options do (for
     /// comparisons; the colors have no latexdiff option).
     #[must_use]
@@ -802,6 +921,9 @@ pub struct Baseline {
     flat: Flat,
     body: Body,
     learned: sig::Learned,
+    /// The old preamble's colour definitions its body may use (one whose
+    /// name it has, and those such a one is made from), in order.
+    colors: Vec<sig::ColorDef>,
     opts: Options,
 }
 
@@ -825,12 +947,67 @@ impl Baseline {
         let body = find_body(&flat.text);
         let mut sigs = Signatures::latexdiff();
         let learned = sigs.learn(&flat.text[..body.begin]);
+        let colors = used_colors(&learned.colors, &flat.text[body.start..body.end]);
         Baseline {
             flat,
             body,
             learned,
+            colors,
             opts: opts.clone(),
         }
+    }
+
+    /// `text`, a new version's main file, with the markup's definitions
+    /// put where the diff against this baseline has them, the colours
+    /// only the old preamble defines among them, and nothing else
+    /// changed: as [`with_definitions`], for this baseline.
+    #[must_use]
+    pub fn with_definitions(&self, text: &str) -> Option<String> {
+        let b = find_body(text);
+        if b.start == 0 {
+            return None;
+        }
+        let pre = &text[..b.begin];
+        Some(format!(
+            "{pre}{}{}{}{}{}",
+            dif_preamble(&self.opts, pre),
+            &text[b.begin..b.start],
+            dif_body(&self.opts, pre),
+            self.carried(pre),
+            &text[b.start..]
+        ))
+    }
+
+    /// The old preamble's colour definitions that deleted text may use and
+    /// the new preamble (`preamble`) does not make, for after
+    /// `\begin{document}` ([`sig::ColorDef::provided`]): run only if
+    /// xcolor is loaded and the colours each is made from are defined, and
+    /// as xcolor's `provide` forms, which keep a colour defined where they
+    /// run (by the new preamble's packages, say) as it is. Deleted text
+    /// that uses a colour only the old preamble defined then has it. (One
+    /// they cannot carry so, deleted text using it still does not find.)
+    fn carried(&self, preamble: &str) -> String {
+        if self.colors.is_empty() {
+            return String::new();
+        }
+        let new: std::collections::HashSet<String> = sig::color_defs(preamble)
+            .into_iter()
+            .flat_map(|d| d.names)
+            .collect();
+        let mut s = String::new();
+        for d in &self.colors {
+            if d.names.iter().all(|n| new.contains(n)) {
+                continue;
+            }
+            if let Some(p) = d.provided() {
+                if s.is_empty() {
+                    s.push_str("%DIF COLOURS ONLY THE OLD PREAMBLE DEFINES\n");
+                }
+                s.push_str(&p);
+                s.push_str(" %DIF PREAMBLE\n");
+            }
+        }
+        s
     }
 
     /// The old version's flattened text.
@@ -868,7 +1045,8 @@ impl Baseline {
         let new_toks = read(&new.text, nb);
         let amsmath = loads(preamble, &["amsmath", "mathtools"]);
         let mut em = emit::Em::new(old_text, &new.text, &sigs, amsmath);
-        em.show_del = self.opts.markup.shows_deleted();
+        em.show_del = self.opts.shows_deleted();
+        em.fig = self.opts.style.map(|s| s.fig).unwrap_or_default();
         let (h, head) = self.head(new, nb);
         em.out.push_str(&h);
         em.body(&old_toks, &new_toks, ob.end, nb.end);
@@ -941,6 +1119,7 @@ impl Baseline {
         // while the body is edited; a blank line made after it is a `\par`
         // in vertical mode, nothing)
         s.push_str(&look::dif_body(&self.opts, preamble));
+        s.push_str(&self.carried(preamble));
         (s, head_spans(nb, pre.len()))
     }
 
@@ -999,6 +1178,35 @@ fn locate(f: &Flat, r: (usize, usize)) -> Loc {
         start,
         end,
     }
+}
+
+/// The colour definitions of `defs` that `body` may use: those whose
+/// names it has (as words), and, after them, those they are made from
+/// (`\colorlet{b}{a!50}`), in their order.
+fn used_colors(defs: &[sig::ColorDef], body: &str) -> Vec<sig::ColorDef> {
+    let mut used = vec![false; defs.len()];
+    let mut texts: Vec<&str> = vec![body];
+    while let Some(t) = texts.pop() {
+        for (k, d) in defs.iter().enumerate() {
+            if !used[k] && d.names.iter().any(|n| has_word(t, n)) {
+                used[k] = true;
+                texts.push(&d.text[d.args..]);
+            }
+        }
+    }
+    defs.iter()
+        .zip(used)
+        .filter(|&(_, u)| u)
+        .map(|(d, _)| d.clone())
+        .collect()
+}
+
+/// Whether `text` has `word` with no letter or digit next to it.
+fn has_word(text: &str, word: &str) -> bool {
+    let alnum = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(word).any(|(k, _)| {
+        !alnum(text[..k].chars().next_back()) && !alnum(text[k + word.len()..].chars().next())
+    })
 }
 
 /// Whether `preamble` loads one of `packages` (`\usepackage[…]{a,b}`).
@@ -1105,6 +1313,112 @@ mod tests {
     }
 
     #[test]
+    fn a_control_space_ends_inside_the_markup() {
+        // (the run's space after `e.g.\` is the control space's own: kept
+        // inside, else `\}` escapes the markup's closing brace and the
+        // run reads to the file's end: a diff that built no page)
+        let d = run(
+            "Find it as before.\n",
+            "Start it with the address, e.g.\\ \\textbf{x} here.\n",
+        );
+        let b = body(&d);
+        assert!(b.contains("e.g.\\ }"), "{b}");
+        assert!(!b.contains("e.g.\\}"), "{b}");
+    }
+
+    #[test]
+    fn a_definition_changes_whole() {
+        // (a definition's body changed: the whole definition replaced, the
+        // old one commented out; apart, `\def` stayed common and defined
+        // the markup's `\DIFdelbeginFL`, every figure after it broken)
+        let fig = |n: &str, m: &str| {
+            format!(
+                "\\begin{{figure}}[H]\n\\centering\n\\def\\angle{{{n}}}% KNOB\n\\gdef\\seeds  {{{m}}}\n\\global\\let\\x=\\y{n}\n\\newcommand\\knob[1]{{#1 {m}}}\n\\chardef\\c={m}\n\\caption{{At \\angle.}}\n\\end{{figure}}\n"
+            )
+        };
+        let d = run(&fig("472.5", "4"), &fig("222.5", "7"));
+        let b = body(&d);
+        assert!(
+            !b.contains("\\def\\DIF") && !b.contains("\\gdef\\DIF"),
+            "{b}"
+        );
+        assert!(
+            !b.contains("\\newcommand\\DIF") && !b.contains("\\chardef\\DIF"),
+            "{b}"
+        );
+        for new in [
+            "\\def\\angle{222.5}",
+            "\\gdef\\seeds  {7}",
+            "\\newcommand\\knob[1]{#1 7}",
+            "\\chardef\\c=7",
+        ] {
+            let at = b.find(new).unwrap_or_else(|| panic!("{new} in {b}"));
+            // (in force: not on a comment line)
+            let line = &b[b[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+            assert!(!line.contains('%'), "{new} commented in {b}");
+        }
+        assert!(b.contains("\\def\\angle{472.5}"), "{b}");
+        assert!(!d.changes.is_empty(), "no change found");
+    }
+
+    /// An early text-only version against the full one (the tester's on
+    /// Overleaf, 2026-11-26): its paragraph finished, then a display, a
+    /// figure, a section with a paragraph, a table and the bibliography
+    /// added. Each float, display and the bibliography is a change of its
+    /// own, filed under the section it is in, as are the text and the
+    /// section: one change "Text" filed under "Results" was all of them.
+    #[test]
+    fn units_added_are_changes_each() {
+        use ChangeKind::Add;
+        let d = run(
+            "\\section{Introduction}\nHello world, and I\n",
+            "\\section{Introduction}\nHello world, and I want more.\n\n\
+             I can write math:\n\\begin{equation}\nx = y\n\\end{equation}\n\n\
+             \\begin{figure}[h]\n\\centering\n\\includegraphics{a}\n\\caption{A.}\n\\end{figure}\n\n\
+             \\section{Results}\nTable~\\ref{t} shows it~\\cite{k}.\n\
+             \\begin{table}[h]\n\\begin{tabular}{lr}\na & 1 \\\\\n\\end{tabular}\n\\caption{T.}\\label{t}\n\\end{table}\n\n\
+             \\bibliographystyle{plain}\n\\bibliography{refs}\n",
+        );
+        let got: Vec<(ChangeKind, &str, &str)> = d
+            .changes
+            .iter()
+            .map(|c| {
+                let t = c.new_text.trim();
+                (
+                    c.kind,
+                    c.section.as_deref().unwrap_or(""),
+                    &t[..t.len().min(18)],
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Add, "Introduction", "want more.\n\nI can "),
+                (Add, "Introduction", "\\begin{equation}\nx"),
+                (Add, "Introduction", "\\begin{figure}[h]\n"),
+                (Add, "Results", "\\section{Results}"),
+                (Add, "Results", "Table~\\ref{t} show"),
+                (Add, "Results", "\\begin{table}[h]\n\\"),
+                (Add, "Results", "\\bibliographystyle"),
+            ],
+            "{}",
+            body(&d)
+        );
+        // (the markup one block's, as before: each change's out its own
+        // range of it, in order)
+        assert_eq!(
+            body(&d).matches("\\DIFaddbegin ").count(),
+            1,
+            "{}",
+            body(&d)
+        );
+        for w in d.changes.windows(2) {
+            assert!(w[0].out.end <= w[1].out.start, "{:?}", d.changes);
+        }
+    }
+
+    #[test]
     fn text_command_inside() {
         let d = run("\\section{Intro}\nText.\n", "\\section{Overview}\nText.\n");
         assert_eq!(
@@ -1140,6 +1454,21 @@ mod tests {
             body(&d).contains("%DIFDELCMD < \\foo{x}\n%DIFDELCMD < %%%\n\\DIFdelend B."),
             "{}",
             body(&d)
+        );
+    }
+
+    /// The space after deleted text commented out is the old version's
+    /// still (`draft\fi{} switch` read as `draftswitch`): before the
+    /// comment, or as `{}` and a line end after text commented out next
+    /// to it; not the white space a control word takes.
+    #[test]
+    fn deleted_commented_keeps_its_space() {
+        let d = run("A a\\foo{} b\\zap{}\\zip{} c\\qux d B.\n", "A B.\n");
+        let b = body(&d);
+        assert!(b.contains("\\DIFdel{a} %DIFDELCMD < \\foo{}\n"), "{b}");
+        assert!(
+            b.contains("\\DIFdel{b}%DIFDELCMD < \\zap{}\n%DIFDELCMD < %%%\n%DIFDELCMD < \\zip{}\n%DIFDELCMD < %%%\n{}\n\\DIFdel{c}%DIFDELCMD < \\qux\n"),
+            "{b}"
         );
     }
 

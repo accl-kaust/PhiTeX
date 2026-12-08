@@ -10,7 +10,8 @@
 //!   "json":…}` ([`Viewer::answer`]). Ops: `open`, `status`, `pages`,
 //!   `diagnostics`, `console` (the messages so far), `rebuild`, `frame`
 //!   (a page as strips, [`Viewer::frame`]; their pixels are
-//!   [`Viewer::strips`]), `text` (every page's, for finding), `outline`,
+//!   [`Viewer::strips`]), `text` (every page's, for finding), `outline`
+//!   (the PDF's bookmarks, else the `.toc`'s entries, [`crate::toc`]),
 //!   `source` (a
 //!   double-click's or an error's place: the host shows it,
 //!   [`Viewer::on_goto`]), and the editor's buffer: `set_file {file, text}`
@@ -74,7 +75,7 @@ pub type ReviewFn = Box<dyn Fn(&str, &Value) -> Result<Value, String> + Send + S
 /// The host's blame of the project's files named (the `blame` op, the
 /// viewer's Blame: `{commits, files, refs, now}`, docs/spec-editor-protocol.md
 /// §10) ([`Viewer::on_blame`]).
-pub type BlameFn = Box<dyn Fn(&[String]) -> Result<Value, String> + Send>;
+pub type BlameFn = Box<dyn Fn(&[String], &Value) -> Result<Value, String> + Send>;
 
 /// What a build left, for the viewer.
 pub struct Built {
@@ -184,6 +185,10 @@ pub enum Ask {
         x: u32,
         y: u32,
     },
+    /// The document's outline from its `.toc` wanted (the `outline` op of
+    /// a PDF with none of its own: [`crate::toc`]), made by the session's
+    /// owner and given back with [`Viewer::put_outline`].
+    Outline,
     /// Build again from nothing: the session's build dropped, its format
     /// kept (the editor's `phitex.rebuild`).
     Cold,
@@ -244,20 +249,20 @@ pub enum Ask {
         end: usize,
         text: String,
     },
-    /// Diff version `rev` against `to` (none: the files as they are).
+    /// Diff version `rev` against `to` (none: the files as they are), in
+    /// look `look` (as [`Ask::DiffRestyle`]'s).
     DiffStart {
         rev: String,
         to: Option<String>,
+        look: [Option<String>; 7],
     },
     /// Show the diff's pages (true) or the document's.
     DiffShow(bool),
-    /// The diff's look: markup, subtype, the added and deleted colours
-    /// (none: as it is).
+    /// The diff's look: markup, subtype, the added and deleted colours,
+    /// and the viewer's own styles of added text, deleted text and a
+    /// replaced figure (each none: as it is).
     DiffRestyle {
-        markup: Option<String>,
-        subtype: Option<String>,
-        add: Option<String>,
-        del: Option<String>,
+        look: [Option<String>; 7],
     },
     DiffStop,
     /// The editor's buffer of `file` is gone (closed): the file as on
@@ -323,6 +328,9 @@ struct Pages {
     placed: std::collections::HashMap<(String, usize), Vec<usize>>,
     /// The `cites` answers made for this build, by page and point.
     cites: std::collections::HashMap<(usize, u32, u32), Value>,
+    /// The outline made from the `.toc` for this build, when asked
+    /// ([`Ask::Outline`]).
+    outline: Option<Value>,
 }
 
 /// A viewer's state and its requests' answers.
@@ -379,9 +387,15 @@ pub struct Viewer {
     /// The pages drawn as strips, their text and the outline
     /// (`phitex_render`, [`Viewer::frame`], [`Viewer::strips`]).
     strips: Mutex<phitex_render::Renderer>,
+    /// The document's job name, its PDF's name where the PDF has no
+    /// title ([`Viewer::set_job`]).
+    job: Mutex<String>,
     /// The pages streamed while the build runs ([`Viewer::stream_page`]),
     /// until it is in ([`Viewer::built`]).
     streamed: Mutex<Streamed>,
+    /// The origins of the pages streamed, made when asked while the
+    /// build runs ([`StreamReads`]).
+    stream_reads: Mutex<StreamReads>,
 }
 
 /// The pages a build streamed while it runs: each one's identity as the
@@ -394,7 +408,29 @@ struct Streamed {
     /// The pages whose files draw them otherwise than the build's file will
     /// ([`phitex_tex::StreamedPage::exact`]: what they lack left out).
     inexact: std::collections::BTreeSet<usize>,
+    /// Each page's glyphs as its writer showed them, its origins made
+    /// when asked while the build runs ([`phitex_tex::StreamedOrigins`]):
+    /// none where origins are off.
+    origins: std::collections::HashMap<usize, phitex_tex::StreamedOrigins>,
 }
+
+/// The answers made of the pages streamed while the build runs
+/// ([`Streamed::origins`]), each by its page and its identity as told
+/// (a page streamed again with another one is asked again): the files
+/// they name and the page's origins (none: no glyph had a source).
+#[derive(Default)]
+struct StreamReads {
+    pages: std::collections::HashMap<
+        (usize, u64),
+        (Vec<String>, Option<Arc<phitex_tex::PageOrigins>>),
+    >,
+}
+
+/// How long one ask of the pages streamed makes their origins for at
+/// most, past its first page ([`Viewer::streamed_page_of`]): the rest
+/// made at its next ask, which a viewer makes at once ("pending"). A
+/// core without threads answers in a turn its build gives the host.
+const STREAM_READ_SLICE: std::time::Duration = std::time::Duration::from_millis(30);
 
 impl Streamed {
     /// Page `k` streamed ([`Viewer::stream_page`]'s arguments): kept, and
@@ -406,6 +442,7 @@ impl Streamed {
         pdf: Vec<u8>,
         pages: u64,
         exact: bool,
+        origins: Option<phitex_tex::StreamedOrigins>,
     ) -> Option<String> {
         let h = hash ^ STREAMED;
         if self.hashes.get(k) == Some(&Some(h)) {
@@ -420,6 +457,10 @@ impl Streamed {
             }
             self.hashes[k] = Some(h);
             self.pdfs.insert(k, Arc::from(pdf));
+            match origins {
+                Some(o) => self.origins.insert(k, o),
+                None => self.origins.remove(&k),
+            };
             if exact {
                 self.inexact.remove(&k);
             } else {
@@ -446,6 +487,7 @@ impl Streamed {
         }
         self.pdfs.remove(&k);
         self.inexact.remove(&k);
+        self.origins.remove(&k);
         let n = settled.max(self.hashes.len());
         Some(json!({"event": "withdrawn", "k": k, "pages": n}).to_string())
     }
@@ -502,7 +544,9 @@ impl Default for Viewer {
             emit: Mutex::new(None),
             route: Mutex::new(None),
             strips: Mutex::new(phitex_render::Renderer::new()),
+            job: Mutex::new(String::new()),
             streamed: Mutex::new(Streamed::default()),
+            stream_reads: Mutex::new(StreamReads::default()),
         }
     }
 }
@@ -546,6 +590,9 @@ impl Viewer {
     /// after the `origins` event said they were. An event the answer makes
     /// itself goes after the reply. `send`'s result returned.
     pub fn answer_in_turn(&self, req: &Value, send: impl FnOnce(&str) -> bool) -> bool {
+        // (the origins of a page streamed made before the turn: the
+        // pages streamed meanwhile are told, not held behind them)
+        self.streamed_reads(req);
         let turn = lock(&self.emit);
         ANSWERING.with(|a| *a.borrow_mut() = Some(Vec::new()));
         let reply = self.answer(req);
@@ -770,6 +817,26 @@ impl Viewer {
         lock(&self.pages).pdf.clone()
     }
 
+    /// The document's job name (`thesis` of `thesis.tex`, `--jobname`'s):
+    /// its downloads' name where its PDF has no title.
+    pub fn set_job(&self, job: &str) {
+        job.clone_into(&mut lock(&self.job));
+    }
+
+    /// The last build's PDF's title (its Info dictionary's `/Title`), as
+    /// text; none: no PDF, or no title.
+    pub fn title(&self) -> Option<String> {
+        let pdf = lock(&self.pages).pdf.clone()?;
+        lock(&self.strips).title(&pdf)
+    }
+
+    /// The document's downloads' name, without its extension: its PDF's
+    /// title, else its job's, made a file name ([`crate::filename`]).
+    pub fn file_stem(&self) -> String {
+        let job = lock(&self.job).clone();
+        crate::filename::file_stem(self.title().as_deref(), &job)
+    }
+
     /// The diff's PDF and marked-up text (none: no diff yet).
     pub fn diff_pdf(&self) -> Option<Arc<[u8]>> {
         lock(&self.diff).pdf.clone()
@@ -841,6 +908,30 @@ impl Viewer {
             &json!({"event": "follow", "file": file, "at": at, "word": word, "line": [line.0, line.1]})
                 .to_string(),
         );
+    }
+
+    /// The editor's cursor and selection ([`Ask::Cursor`]'s) shown on
+    /// the pages: the selection as itself, its range (the cursor at its
+    /// end marked too put a word past the selection on the page, the one
+    /// the end stood before, as Overleaf's editor never does); else the
+    /// cursor followed, and an empty selection told.
+    pub fn cursor(
+        &self,
+        file: &str,
+        at: usize,
+        word: Option<(usize, usize)>,
+        line: (usize, usize),
+        select: Option<(usize, usize)>,
+    ) {
+        match select {
+            Some((a, b)) if a != b => self.select(file, a, b),
+            _ => {
+                self.follow(file, at, word, line);
+                if let Some((a, b)) = select {
+                    self.select(file, a, b);
+                }
+            }
+        }
     }
 
     /// The editor's selection, bytes `from..to` of `file`'s text (empty:
@@ -934,7 +1025,7 @@ impl Viewer {
         if d.hashes.get(k) == Some(&hash) {
             return;
         }
-        let told = d.streamed.put(k, hash, pdf, pages, exact);
+        let told = d.streamed.put(k, hash, pdf, pages, exact, None);
         let shown = d.shown;
         drop(d);
         if let Some(e) = told.filter(|_| shown) {
@@ -1073,6 +1164,18 @@ impl Viewer {
         lock(&self.pages).placed.insert((file, at), pages);
     }
 
+    /// The outline made from the `.toc` ([`crate::toc`]), when asked
+    /// ([`Ask::Outline`]), for the `outline` op.
+    pub fn put_outline(&self, items: Value) {
+        lock(&self.pages).outline = Some(items);
+    }
+
+    /// The pages in the PDF shown (0: none, or not read).
+    pub fn page_count(&self) -> usize {
+        let Some(pdf) = self.pdf() else { return 0 };
+        lock(&self.strips).pages(&pdf).unwrap_or(0)
+    }
+
     /// The citation at a point of a page, made when asked
     /// ([`Ask::Cites`]), for the `cites` op: `{"cites": [...]}`, or
     /// `{"cites": null}` (no citation there).
@@ -1128,6 +1231,33 @@ impl Viewer {
     /// pages are the ones shown, not the diff's ([`Viewer::diff_shown`]
     /// gives them to the viewer when they are again).
     pub fn stream_page(&self, k: usize, hash: u64, pdf: Vec<u8>, pages: u64, exact: bool) {
+        self.stream_page_with(k, hash, pdf, pages, exact, None);
+    }
+
+    /// Page `p` streamed while the build runs, `pages` the pages shipped
+    /// so far (the session's [`crate::progress::Meter::on_streamed`]):
+    /// [`Viewer::stream_page`], with its glyphs (its origins made when
+    /// asked, while the build goes on), or [`Viewer::withdraw_page`].
+    pub fn streamed(&self, p: &phitex_tex::StreamedPage, pages: u64) {
+        let Ok(k) = usize::try_from(p.page.saturating_sub(1)) else {
+            return;
+        };
+        if p.gone {
+            self.withdraw_page(k);
+        } else {
+            self.stream_page_with(k, p.hash, p.pdf.clone(), pages, p.exact, p.origins.clone());
+        }
+    }
+
+    fn stream_page_with(
+        &self,
+        k: usize,
+        hash: u64,
+        pdf: Vec<u8>,
+        pages: u64,
+        exact: bool,
+        origins: Option<phitex_tex::StreamedOrigins>,
+    ) {
         // (a page the build in already has, as it is: its file made beside
         // the evaluation came after the build was in. Kept, it took the
         // build's page over, the viewer drew it again from a file of its
@@ -1135,7 +1265,7 @@ impl Viewer {
         if lock(&self.pages).hashes.get(k) == Some(&hash) {
             return;
         }
-        let told = lock(&self.streamed).put(k, hash, pdf, pages, exact);
+        let told = lock(&self.streamed).put(k, hash, pdf, pages, exact, origins);
         if let Some(e) = told.filter(|_| !lock(&self.diff).shown) {
             self.emit(&e);
         }
@@ -1155,6 +1285,101 @@ impl Viewer {
         let told = lock(&self.streamed).withdraw(k, settled);
         if let Some(e) = told.filter(|_| !lock(&self.diff).shown) {
             self.emit(&e);
+        }
+    }
+
+    /// Page `k` streamed while the build runs, shown from its own file:
+    /// its origins (of the page as streamed: [`phitex_tex::StreamedOrigins`])
+    /// and the files they name, made now where `make` (else only those
+    /// made). None: no page streamed there with its glyphs, or not made.
+    fn streamed_origins(
+        &self,
+        k: usize,
+        make: bool,
+    ) -> Option<(Vec<String>, Option<Arc<phitex_tex::PageOrigins>>)> {
+        let (h, o, pdf) = {
+            let st = lock(&self.streamed);
+            let h = st.hashes.get(k).copied().flatten()?;
+            (h, st.origins.get(&k)?.clone(), st.pdfs.get(&k)?.clone())
+        };
+        if let Some(a) = lock(&self.stream_reads).pages.get(&(k, h)) {
+            return Some(a.clone());
+        }
+        if !make {
+            return None;
+        }
+        // (made with no lock of the viewer's held: the build streams on)
+        let a = o.page(&pdf);
+        // (kept while the page is the one streamed there: the build in
+        // clears them, [`Viewer::built`])
+        let mut r = lock(&self.stream_reads);
+        if lock(&self.streamed).hashes.get(k).copied().flatten() == Some(h) {
+            r.pages.insert((k, h), a.clone());
+        }
+        Some(a)
+    }
+
+    /// The pages streamed while the build runs that show a glyph of the
+    /// text node holding byte `at` of `file` (the `page_of` op's, as the
+    /// build's own pages answer it), their origins made as needed where
+    /// `make`, for [`STREAM_READ_SLICE`] past the first: none found
+    /// (none streamed, none of them, or not all made yet), none.
+    fn streamed_page_of(&self, file: &str, at: usize, make: bool) -> Option<Vec<usize>> {
+        let (mut ks, any) = {
+            let st = lock(&self.streamed);
+            let ks: Vec<usize> = st.origins.keys().copied().collect();
+            (ks, st.origins.values().next().cloned()?)
+        };
+        ks.sort_unstable();
+        let (a, b) = any.node_of(file, at)?;
+        let bare = file.trim_start_matches("./");
+        let t0 = std::time::Instant::now();
+        let mut made_one = false;
+        let mut found = Vec::new();
+        for k in ks {
+            let fresh = make && (!made_one || t0.elapsed() < STREAM_READ_SLICE);
+            let was = self.streamed_origins(k, false);
+            let got = match was {
+                Some(x) => Some(x),
+                None if fresh => {
+                    made_one = true;
+                    self.streamed_origins(k, true)
+                }
+                None => None,
+            };
+            let Some((files, Some(g))) = got else {
+                continue;
+            };
+            let Some(f) = files
+                .iter()
+                .position(|n| n == bare || format!("{n}.tex") == bare)
+                .and_then(|f| u32::try_from(f).ok())
+            else {
+                continue;
+            };
+            if (0..g.len()).any(|i| g.file[i] == f && g.start[i] < b && g.end[i] > a) {
+                found.push(k);
+            }
+        }
+        (!found.is_empty()).then_some(found)
+    }
+
+    /// What `req` reads of the pages streamed made now, before its
+    /// answer is made in the broadcasts' turn ([`Viewer::answer_in_turn`]).
+    fn streamed_reads(&self, req: &Value) {
+        match req.get("op").and_then(Value::as_str) {
+            Some("origins") => {
+                if !lock(&self.diff).shown {
+                    let k = req.get("page").and_then(index).unwrap_or(0);
+                    self.streamed_origins(k, true);
+                }
+            }
+            Some("page_of") => {
+                let file = req.get("file").and_then(Value::as_str).unwrap_or("");
+                let at = req.get("at").and_then(index).unwrap_or(0);
+                self.streamed_page_of(file, at, true);
+            }
+            _ => {}
         }
     }
 
@@ -1237,6 +1462,7 @@ impl Viewer {
         self.builds.fetch_add(1, Ordering::Relaxed);
         // (the pages streamed while it ran: the build's own from now on)
         *lock(&self.streamed) = Streamed::default();
+        *lock(&self.stream_reads) = StreamReads::default();
         let mut pages = lock(&self.pages);
         let changed: Vec<usize> = b
             .hashes
@@ -1245,12 +1471,15 @@ impl Viewer {
             .filter(|&(k, h)| pages.hashes.get(k) != Some(h))
             .map(|(k, _)| k + 1)
             .collect();
+        // (pages the build has no more: a change too, as one it drew again)
+        let gone = pages.hashes.len().saturating_sub(b.hashes.len());
         pages.pdf.clone_from(&b.pdf);
         // (a build's origins: none made, each page's when it is asked,
         // the `origins` op; never on the typing path)
         pages.origins.clone_from(&b.origins);
         pages.placed.clear();
         pages.cites.clear();
+        pages.outline = None;
         pages.made = b
             .origins
             .as_ref()
@@ -1281,6 +1510,9 @@ impl Viewer {
         e.insert("event".into(), json!("settled"));
         e.insert("since_ms".into(), json!(b.since_ms));
         e.insert("ms".into(), json!(b.ms));
+        // (how many pages it changed, drawn again or gone: a viewer says
+        // "no page changed" only on a 0 here, never from when its paint came)
+        e.insert("pages_changed".into(), json!(changed.len() + gone));
         e.insert("history".into(), json!(b.history));
         e.extend(b.parts.clone());
         let settled = Value::Object(e);
@@ -1315,6 +1547,20 @@ fn hashes_json(hs: &[u64]) -> Value {
 
 impl Viewer {
     fn ask(&self, a: Ask) {
+        // (the editor's cursor: the viewers' alone, shown at once, never
+        // queued behind a build: the pages it streams follow it, their
+        // origins made while it runs)
+        if let Ask::Cursor {
+            file,
+            at,
+            word,
+            line,
+            select,
+        } = a
+        {
+            self.cursor(&file, at, word, line, select);
+            return;
+        }
         // (routed and queued under the queue's lock: the asks keep their
         // order, whatever thread sends them)
         let mut q = lock(&self.asks);
@@ -1375,6 +1621,19 @@ impl Viewer {
         let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         let page = req.get("page").and_then(index);
         let text = |k: &str| req.get(k).and_then(Value::as_str).map(str::to_owned);
+        // (a diff's look: markup, subtype, colours, the viewer's styles)
+        let look = || {
+            [
+                "markup",
+                "subtype",
+                "add_color",
+                "del_color",
+                "ins_style",
+                "del_style",
+                "fig_style",
+            ]
+            .map(text)
+        };
         let state = || {
             let p = lock(&s.pages);
             let d = lock(&s.diff);
@@ -1428,7 +1687,29 @@ impl Viewer {
                 }
             }
             "text" => ok(json!({"pages": s.text_json()})),
-            "outline" => ok(json!({"items": s.outline_json()})),
+            // (the last build's PDF's title, and the name its download
+            // takes: the title made a file name, else the job's)
+            "title" => ok(json!({"title": s.title(), "name": s.file_stem()})),
+            // (the PDF's own outline, hyperref's bookmarks, exact; else the
+            // `.toc`'s, made when asked by the session's owner: the viewer
+            // asks again, as for `origins`)
+            "outline" => {
+                let items = s.outline_json();
+                let shown = lock(&s.diff).shown;
+                let made = lock(&s.pages).outline.clone();
+                if items.as_array().is_some_and(|a| !a.is_empty()) || shown {
+                    ok(json!({"items": items}))
+                } else if let Some(made) = made {
+                    ok(json!({"items": made}))
+                } else if s.pdf().is_none() {
+                    ok(json!({"items": []}))
+                } else {
+                    if !lock(&s.asks).contains(&Ask::Outline) {
+                        s.ask(Ask::Outline);
+                    }
+                    ok(json!({"pending": true}))
+                }
+            }
             // (the transcript of the last build if it is made, else asked
             // for: the viewer asks again)
             "log" => {
@@ -1472,8 +1753,14 @@ impl Viewer {
             "page_of" => {
                 let file = text("file").unwrap_or_default();
                 let at = req.get("at").and_then(index).unwrap_or(0);
+                // (the pages streamed while the build runs first: those
+                // that show its node's text; none yet, the last build's,
+                // or asked of the build once it is in)
+                let streamed = s.streamed_page_of(&file, at, !in_turn());
                 let p = lock(&s.pages);
-                if let Some(ks) = p.placed.get(&(file.clone(), at)) {
+                if let Some(ks) = streamed {
+                    ok(json!({"pages": ks}))
+                } else if let Some(ks) = p.placed.get(&(file.clone(), at)) {
                     ok(json!({"pages": ks}))
                 } else {
                     drop(p);
@@ -1636,7 +1923,7 @@ impl Viewer {
                             .collect()
                     })
                     .unwrap_or_default();
-                match lock(&s.blame).as_ref().map(|f| f(&files)) {
+                match lock(&s.blame).as_ref().map(|f| f(&files, req)) {
                     Some(Ok(v)) => ok(v),
                     Some(Err(e)) => fail(&e),
                     None => fail("no history here"),
@@ -1647,6 +1934,7 @@ impl Viewer {
                     s.ask(Ask::DiffStart {
                         rev,
                         to: text("to"),
+                        look: look(),
                     });
                     ok(json!({}))
                 }
@@ -1657,12 +1945,7 @@ impl Viewer {
                 ok(json!({}))
             }
             "diff_restyle" => {
-                s.ask(Ask::DiffRestyle {
-                    markup: text("markup"),
-                    subtype: text("subtype"),
-                    add: text("add_color"),
-                    del: text("del_color"),
-                });
+                s.ask(Ask::DiffRestyle { look: look() });
                 ok(json!({}))
             }
             "diff_stop" => {
@@ -1746,6 +2029,15 @@ fn origins(s: &Viewer, k: usize, files_from: usize) -> Result<Value, String> {
             };
         }
     }
+    // (a page streamed while the build runs, shown from its own file:
+    // its origins, of the page as streamed, made when asked; not made
+    // yet, or none matched: asked again, the build's own once it is in)
+    if let Some(made) = s.streamed_origins(k, !in_turn()) {
+        return Ok(match made {
+            (files, Some(g)) => page_json(&files, &g, files_from),
+            (_, None) => json!({"pending": true}),
+        });
+    }
     let p = lock(&s.pages);
     if p.made.contains(&k)
         && let Some(o) = &p.origins
@@ -1773,10 +2065,16 @@ fn origins(s: &Viewer, k: usize, files_from: usize) -> Result<Value, String> {
 /// follow drew nothing on two pages answered while the first build
 /// streamed).
 fn origins_json(o: &Origins, k: usize, files_from: usize) -> Result<Value, String> {
-    let files: Vec<&String> = o.files.iter().skip(files_from).collect();
     let Some(Some(g)) = o.pages.get(k) else {
         return Err(format!("page {k}'s origins are not made yet"));
     };
+    Ok(page_json(&o.files, g, files_from))
+}
+
+/// A page's origins `g` as the `origins` op gives them, `files` the
+/// files they name (those from `files_from` on given).
+fn page_json(files: &[String], g: &phitex_tex::PageOrigins, files_from: usize) -> Value {
+    let files: Vec<&String> = files.iter().skip(files_from).collect();
     let words = |xs: &mut dyn Iterator<Item = u32>| {
         let mut b = Vec::new();
         for x in xs {
@@ -1784,7 +2082,7 @@ fn origins_json(o: &Origins, k: usize, files_from: usize) -> Result<Value, Strin
         }
         base64(&b)
     };
-    Ok(json!({
+    json!({
         "files": files,
         "files_from": files_from,
         "n": g.len(),
@@ -1794,7 +2092,14 @@ fn origins_json(o: &Origins, k: usize, files_from: usize) -> Result<Value, Strin
         "synth": words(&mut g.synth.iter().copied()),
         "x": words(&mut g.x.iter().map(|x| x.to_bits())),
         "y": words(&mut g.y.iter().map(|y| y.to_bits())),
-    }))
+    })
+}
+
+/// Whether this thread answers in the broadcasts' turn
+/// ([`Viewer::answer_in_turn`]): nothing long made then (the pages
+/// streamed wait on that turn), only what was made before it.
+fn in_turn() -> bool {
+    ANSWERING.with(|a| a.borrow().is_some())
 }
 
 /// `b` in base64 (RFC 4648, padded).

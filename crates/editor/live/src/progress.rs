@@ -352,6 +352,7 @@ mod tests {
                 pdf: vec![0],
                 exact: true,
                 gone: false,
+                origins: None,
             });
         }
         let g = lock(&got).clone();

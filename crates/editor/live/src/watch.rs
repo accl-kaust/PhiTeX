@@ -156,6 +156,13 @@ impl Edits {
                 }
                 return Applied::Nothing;
             }
+            // (the outline from the `.toc`, when asked: a PDF without one)
+            Ask::Outline => {
+                if let Some(v) = viewer {
+                    v.put_outline(s.outline(v.page_count()));
+                }
+                return Applied::Nothing;
+            }
             // (a page's origins, made for that page alone, when asked)
             Ask::Origins(k) => {
                 if let Some(v) = viewer {
@@ -189,10 +196,7 @@ impl Edits {
                 select,
             } => {
                 if let Some(v) = viewer {
-                    v.follow(&file, at, word, line);
-                    if let Some((a, b)) = select {
-                        v.select(&file, a, b);
-                    }
+                    v.cursor(&file, at, word, line, select);
                 }
                 return Applied::Nothing;
             }
@@ -339,14 +343,253 @@ pub fn tex_text(s: &str) -> String {
 /// places, each a whole problem (the viewer's `Problem`: its line, the
 /// culprit underlined, TeX's context and help), else the transcript's.
 pub fn diagnostics(s: &Session, r: &Report, log: &str) -> Vec<Value> {
-    kinds(items(s, r, log))
+    let mut v = items(s, r, log);
+    if v.iter().any(|d| unplaced(s, d)) {
+        // (a watch's report has no log made: the session's transcript)
+        let text = r.log_text();
+        let text = if text.is_empty() {
+            s.transcript()
+        } else {
+            text
+        };
+        in_their_files(s, &mut v, &text);
+    }
+    citations(s, &mut v);
+    kinds(v)
 }
 
 /// The diagnostics a build left for later ([`Report::diagnostics_pending`])
 /// for the viewer, made now ([`Session::diagnostics_now`]): as
 /// [`diagnostics`] gives a build's own.
 pub fn late_diagnostics(s: &Session, ds: &[phitex_tex::Diagnostic]) -> Vec<Value> {
-    kinds(placed(s, ds))
+    let mut v = placed(s, ds);
+    if v.iter().any(|d| unplaced(s, d)) {
+        in_their_files(s, &mut v, &s.transcript());
+    }
+    citations(s, &mut v);
+    kinds(v)
+}
+
+/// The key an undefined citation's warning names: LaTeX's "Citation
+/// `KEY' on page N undefined", natbib's and biblatex's alike.
+fn cited(message: &str) -> Option<&str> {
+    let rest = message
+        .split_once("Citation `")
+        .or_else(|| message.split_once("Citation '"))?
+        .1;
+    let key = rest.split_once('\'')?.0;
+    (message.contains("undefined") && !key.is_empty()).then_some(key)
+}
+
+/// An undefined citation's warning says why: its key is not in the
+/// databases the build names (`refs.bib`), or none is named; BibTeX's own
+/// warning of the same key ("I didn't find a database entry") is the same
+/// problem, said once. A key a database has (BibTeX not run since): left
+/// as it is.
+fn citations(s: &Session, v: &mut Vec<Value>) {
+    let keys: Vec<String> = v
+        .iter()
+        .filter(|d| d["severity"] == "warning")
+        .filter_map(|d| cited(d["message"].as_str().unwrap_or("")).map(str::to_owned))
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    let dbs = s.bib_databases();
+    let texts: Vec<String> = dbs
+        .iter()
+        .map(|f| {
+            s.source(f)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let has = |key: &str| {
+        texts.iter().any(|t| {
+            t.match_indices(key).any(|(i, _)| {
+                let before = t[..i].trim_end();
+                let after = t[i + key.len()..].trim_start();
+                (before.ends_with('{') || before.ends_with('(')) && after.starts_with(',')
+            })
+        })
+    };
+    v.retain(|d| {
+        let m = d["message"].as_str().unwrap_or("");
+        !(m.starts_with("bibtex warning: I didn't find a database entry for")
+            && keys.iter().any(|k| m.contains(&format!("\"{k}\""))))
+    });
+    for d in v.iter_mut().filter(|d| d["severity"] == "warning") {
+        let m = d["message"].as_str().unwrap_or("").to_owned();
+        let Some(key) = cited(&m) else { continue };
+        if has(key) {
+            continue;
+        }
+        let why = if dbs.is_empty() {
+            format!(
+                "{key} is cited but no bibliography database is named (\\bibliography, \\addbibresource)"
+            )
+        } else {
+            format!(
+                "{key} is cited but not in {}: add the entry or remove the citation",
+                dbs.join(", ")
+            )
+        };
+        let first = m
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .trim_end_matches('.');
+        let rest: String = m.lines().skip(1).fold(String::new(), |mut r, l| {
+            r.push('\n');
+            r.push_str(l);
+            r
+        });
+        d["message"] = json!(format!("{first}: {why}{rest}"));
+    }
+}
+
+/// Whether diagnostic `d` is a warning the engine could place nowhere
+/// but the main file's start: one written with no line where no file was
+/// read (an output routine's).
+fn unplaced(s: &Session, d: &Value) -> bool {
+    let main = s.job.path.to_string_lossy();
+    let main = main.trim_start_matches("./");
+    d["severity"] == "warning"
+        && d["line"].as_u64().is_none_or(|l| l <= 1)
+        && d["file"].as_str().map(|f| f.trim_start_matches("./")) == Some(main)
+        && !crate::problems::names_its_line(d["message"].as_str().unwrap_or(""))
+}
+
+/// The warnings the engine placed at the main file's start for want of a
+/// place ([`unplaced`]) moved to the file TeX was reading as it wrote
+/// them, as the transcript `log` has it ([`crate::problems::warning_files`]),
+/// with no line (TeX gives none): "`h' float specifier changed to `ht'"
+/// in the `\input` file whose float it is, not main.tex:1; in the main
+/// file, there with no line either, never at its `\documentclass`. A
+/// float's then on its float's line where that can be told
+/// ([`on_their_floats`]).
+fn in_their_files(s: &Session, v: &mut [Value], log: &str) {
+    if !v.iter().any(|d| unplaced(s, d)) {
+        return;
+    }
+    let mut seen = crate::problems::warning_files(log);
+    let main = s
+        .job
+        .path
+        .to_string_lossy()
+        .trim_start_matches("./")
+        .to_owned();
+    for d in v.iter_mut() {
+        let msg = d["message"].as_str().unwrap_or("").to_owned();
+        let first = msg.lines().next().unwrap_or("").trim_end().to_owned();
+        // (the log's line is the message's first, cut at its width)
+        let file = seen
+            .iter()
+            .position(|(m, _)| *m == first || (m.len() >= 60 && first.starts_with(m.as_str())))
+            .map(|k| seen.remove(k).1);
+        if !unplaced(s, d) {
+            continue;
+        }
+        let file = file.map_or_else(|| main.clone(), |f| f.trim_start_matches("./").to_owned());
+        // (in the main file, one the engine placed at a culprit of its
+        // first line, an overfull box there, is that line's; one at its
+        // first byte had no place)
+        if file == main && d["range"] != json!([0, 0]) {
+            continue;
+        }
+        d["file"] = json!(file);
+        d["line"] = Value::Null;
+        d["range"] = json!([0, 0]);
+        d["col"] = Value::Null;
+        d["excerpt"] = Value::Null;
+    }
+    on_their_floats(s, v);
+}
+
+/// LaTeX's "`h' float specifier changed to `ht'" (and `!h`'s), written by
+/// the output routine with no line (`\@resethfps`, as it defers a float
+/// placed `[h]` that did not fit where it was): on that float's
+/// `\begin{figure}[h]` where its file has as many floats placed so as
+/// warnings of them, the k-th warning the k-th float (the output routine
+/// meets the floats in their order); else (some fitted: which ones cannot
+/// be told from the text) left with no line.
+fn on_their_floats(s: &Session, v: &mut [Value]) {
+    let spec = |m: &str| -> Option<&'static str> {
+        if m.contains("`!h' float specifier changed to `!ht'") {
+            Some("!h")
+        } else if m.contains("`h' float specifier changed to `ht'") {
+            Some("h")
+        } else {
+            None
+        }
+    };
+    let mut groups: HashMap<(String, &'static str), Vec<usize>> = HashMap::new();
+    for (k, d) in v.iter().enumerate() {
+        if d["severity"] == "warning"
+            && d["line"].is_null()
+            && let (Some(f), Some(sp)) = (
+                d["file"].as_str(),
+                spec(d["message"].as_str().unwrap_or("")),
+            )
+        {
+            groups.entry((f.to_owned(), sp)).or_default().push(k);
+        }
+    }
+    for ((file, sp), ks) in groups {
+        let Some(text) = s
+            .source(&file)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+        else {
+            continue;
+        };
+        let floats = floats_placed(&text, sp);
+        if floats.len() != ks.len() {
+            continue;
+        }
+        for (k, (a, b)) in ks.into_iter().zip(floats) {
+            let ls = text[..a].rfind('\n').map_or(0, |i| i + 1);
+            let le = text[a..].find('\n').map_or(text.len(), |i| a + i);
+            let line_text = text[ls..le].trim_end_matches('\r');
+            let col = text[ls..a].chars().count();
+            let d = &mut v[k];
+            d["line"] = json!(text[..a].matches('\n').count() + 1);
+            d["range"] = json!([a, b]);
+            d["col"] = json!(col + 1);
+            d["excerpt"] =
+                json!({"text": line_text, "start": col, "len": text[a..b].chars().count()});
+        }
+    }
+}
+
+/// The `\begin{ENV}[SPEC]` of `text` whose placement is `spec` alone
+/// (`h`, `!h`), as bytes, in their order; comments read past.
+fn floats_placed(text: &str, spec: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (i, _) in text.match_indices("\\begin{") {
+        let ls = text[..i].rfind('\n').map_or(0, |k| k + 1);
+        if text[ls..i].contains('%') {
+            continue;
+        }
+        let rest = &text[i + "\\begin{".len()..];
+        let Some((name, after)) = rest.split_once('}') else {
+            continue;
+        };
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            continue;
+        }
+        let Some(opt) = after.strip_prefix('[') else {
+            continue;
+        };
+        let Some((given, _)) = opt.split_once(']') else {
+            continue;
+        };
+        if given.trim() == spec {
+            let end = i + "\\begin{".len() + name.len() + 1 + 1 + given.len() + 1;
+            out.push((i, end));
+        }
+    }
+    out
 }
 
 /// A build's errors given at once (its diagnostics left for later,
@@ -381,7 +624,13 @@ fn items(s: &Session, r: &Report, log: &str) -> Vec<Value> {
     others(r, log)
 }
 
-/// The engine's diagnostics at their places, each a whole problem.
+/// The engine's diagnostics at their places, each a whole problem; the
+/// engine's own checks (`Severity::Diagnostic`: a hint's regime
+/// violated, an undeclared definition) are not the document's problems
+/// and are left out ([`crate::session::Report::engine_diagnostics`]
+/// counts them; `phitex build -v` lists them). Listed, the Diff's "hint
+/// regime violated: cs:phitexdifleadtype ..." reached a user as a
+/// warning of a line their file does not have.
 fn placed(s: &Session, ds: &[phitex_tex::Diagnostic]) -> Vec<Value> {
     {
         // (each file's text read once, not once a diagnostic: the main
@@ -391,17 +640,17 @@ fn placed(s: &Session, ds: &[phitex_tex::Diagnostic]) -> Vec<Value> {
             std::collections::HashMap::new();
         ds
             .iter()
+            .filter(|d| d.severity != phitex_tex::Severity::Diagnostic)
             .map(|d| {
                 let src = sources.entry(d.file.as_str()).or_insert_with(|| s.source(&d.file));
                 let p = crate::problems::from_diagnostic(d, src.as_deref(), false);
                 let chars = |b: usize| p.text.get(..b.min(p.text.len())).map_or(0, |t| t.chars().count());
                 let error = d.severity == phitex_tex::Severity::Error;
-                let engine = d.severity == phitex_tex::Severity::Diagnostic;
                 let excerpt = (!p.text.is_empty()).then(|| {
                     json!({"text": p.text, "start": chars(p.start), "len": chars(p.end).saturating_sub(chars(p.start))})
                 });
                 json!({
-                    "severity": if error { "error" } else if engine { "diagnostic" } else { "warning" },
+                    "severity": if error { "error" } else { "warning" },
                     "code": "tex",
                     "message": d.message,
                     "notes": p.label.iter().collect::<Vec<_>>(),
@@ -457,6 +706,24 @@ fn others(r: &Report, log: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The floats a warning of `h` changed to `ht` can be of: those placed
+    /// `[h]` alone (or `[!h]`), their `\begin{...}[h]` as bytes, in
+    /// order; a comment's, `[ht]`'s and `[H]`'s not.
+    #[test]
+    fn floats_placed_h_alone() {
+        let t = "\\documentclass{article}\n\\begin{document}\n\\begin{figure}[h]\nA\n\\end{figure}\n% \\begin{figure}[h]\n\\begin{table}[ht]\nB\n\\end{table}\n\\begin{table}[!h]\n\\end{table}\n\\begin{figure*}[ h ]\n\\end{figure*}\n\\begin{figure}[H]\n\\end{figure}\n";
+        let h: Vec<&str> = floats_placed(t, "h")
+            .iter()
+            .map(|&(a, b)| &t[a..b])
+            .collect();
+        assert_eq!(h, ["\\begin{figure}[h]", "\\begin{figure*}[ h ]"]);
+        let bang: Vec<&str> = floats_placed(t, "!h")
+            .iter()
+            .map(|&(a, b)| &t[a..b])
+            .collect();
+        assert_eq!(bang, ["\\begin{table}[!h]"]);
+    }
 
     #[test]
     fn utf16_splices() {

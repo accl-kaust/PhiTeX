@@ -181,6 +181,8 @@ export class Tab {
       this.waiting.delete(m.id);
       return;
     }
+    if (m.method === "Tracing.dataCollected") this.traceEvents?.push(...m.params.value);
+    if (m.method === "Tracing.tracingComplete") this.traceDone?.();
     if (m.method === "Runtime.exceptionThrown") this.errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") this.errors.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
     if (m.method === "Page.javascriptDialogOpening") {
@@ -209,7 +211,8 @@ export class Tab {
   }
   /** An expression over `$`, an element by selector, in the panel's shadow root or the page. */
   q(body) {
-    return this.js(`(() => { const R = document.querySelector("phitex-preview")?.shadowRoot; const $ = (s) => R?.querySelector(s) ?? document.querySelector(s); const $$ = (s) => [...(R?.querySelectorAll(s) ?? []), ...document.querySelectorAll(s)]; return (${body}); })()`);
+    // (Changes' popover is in a shadow root of its own, #chg's, inside the panel's)
+    return this.js(`(() => { const R = document.querySelector("phitex-preview")?.shadowRoot; const C = R?.querySelector("#chg")?.shadowRoot; const $ = (s) => R?.querySelector(s) ?? C?.querySelector(s) ?? document.querySelector(s); const $$ = (s) => [...(R?.querySelectorAll(s) ?? []), ...(C?.querySelectorAll(s) ?? []), ...document.querySelectorAll(s)]; return (${body}); })()`);
   }
   async until(body, what = body, ms = 60000) {
     const end = Date.now() + ms;
@@ -232,7 +235,7 @@ export class Tab {
   }
   /** The element's centre, in view; fails if another element is on top of it (a person could not click it). */
   async point(sel) {
-    const r = await this.q(`(() => { const e = $(${JSON.stringify(sel)}); if (!e) return { no: "none" }; e.scrollIntoView({ block: "nearest", inline: "nearest" }); const b = e.getBoundingClientRect(); if (!b.width || !b.height) return { no: "not shown" }; const x = b.left + b.width / 2, y = b.top + b.height / 2; let t = document.elementFromPoint(x, y); while (t?.shadowRoot) { const i = t.shadowRoot.elementFromPoint(x, y); if (!i || i === t) break; t = i; } return { x, y, on: e === t || e.contains(t) || t?.contains(e) && false, top: t ? (t.id || t.className || t.tagName) : "" }; })()`);
+    const r = await this.q(`(() => { const e = $(${JSON.stringify(sel)}); if (!e) return { no: "none" }; e.scrollIntoView({ block: "nearest", inline: "nearest" }); const b = e.getBoundingClientRect(); if (!b.width || !b.height) return { no: "not shown" }; const x = b.left + b.width / 2, y = b.top + b.height / 2; let t = document.elementFromPoint(x, y); while (t?.shadowRoot) { const i = t.shadowRoot.elementFromPoint(x, y); if (!i || i === t) break; t = i; } return { x, y, on: e === t || e.contains(t) || t?.contains(e) && false, top: t ? (t.id || (typeof t.className === "string" ? t.className : t.getAttribute("class")) || t.tagName) + " in " + (t.closest("[id]")?.id ?? t.getRootNode().host?.id ?? "") : "" }; })()`);
     if (r.no) throw new Error(`click ${sel}: ${r.no}`);
     if (!r.on) throw new Error(`click ${sel}: covered by ${r.top}`);
     return r;
@@ -260,6 +263,19 @@ export class Tab {
     const base = { key, code, windowsVirtualKeyCode: vk };
     await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...base, ...(key.length === 1 ? { text: key } : {}) });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  }
+  /** A DevTools trace (its events) of what `during` does: the timeline's, its frames' and its rasters'. */
+  async trace(during) {
+    this.traceEvents = [];
+    const done = new Promise((r) => (this.traceDone = r));
+    const cats = ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "blink.user_timing", "cc", "viz", "benchmark", "input", "disabled-by-default-devtools.timeline.paint"];
+    await this.send("Tracing.start", { transferMode: "ReportEvents", traceConfig: { includedCategories: cats, recordMode: "recordAsMuchAsPossible" } });
+    await during();
+    await this.send("Tracing.end");
+    await done;
+    const ev = this.traceEvents;
+    this.traceEvents = null;
+    return ev;
   }
   async shot(file) {
     const r = await this.send("Page.captureScreenshot", { format: "png" });

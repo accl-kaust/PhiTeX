@@ -37,7 +37,7 @@ function lineAt(text, i) {
   return n;
 }
 function scan(text) {
-  const open = [];
+  const open2 = [];
   const stray = [];
   const dollars = [];
   let paraDollars = [];
@@ -51,9 +51,9 @@ function scan(text) {
       while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
-    if (c === "{") open.push(i);
+    if (c === "{") open2.push(i);
     else if (c === "}") {
-      if (open.length) open.pop();
+      if (open2.length) open2.pop();
       else stray.push(i);
     } else if (c === "$") {
       if (text[i + 1] === "$") i++;
@@ -64,7 +64,7 @@ function scan(text) {
     }
   }
   if (paraDollars.length % 2) dollars.push(paraDollars.at(-1));
-  return { openBraces: open, strayBraces: stray, openDollars: dollars };
+  return { openBraces: open2, strayBraces: stray, openDollars: dollars };
 }
 var LATEX = /\\(documentclass|usepackage|begin\{[A-Za-z*]+\}|end\{[A-Za-z*]+\}|section|subsection|maketitle|cite|ref|label|emph|textbf|textit)\b/g;
 function diagnose(files, main, build2) {
@@ -77,25 +77,25 @@ function diagnose(files, main, build2) {
       out.push({
         severity: "warning",
         code: "unclosed-brace",
-        message: `{ never closed${s.openBraces.length > 1 ? ` (${s.openBraces.length} open)` : ""}: the group runs to the end of the file`,
+        message: `${s.openBraces.length > 1 ? `${s.openBraces.length} { are` : "A { is"} never closed, so the group runs to the end of the file`,
         file,
         line: lineAt(text, at)
       });
     }
     for (const at of s.strayBraces.slice(0, 3))
-      out.push({ severity: "warning", code: "stray-brace", message: "} with no { to close", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "stray-brace", message: "Extra } with no matching {", file, line: lineAt(text, at) });
     for (const at of s.openDollars.slice(0, 3))
-      out.push({ severity: "warning", code: "unclosed-math", message: "$ never closed in this paragraph", file, line: lineAt(text, at) });
+      out.push({ severity: "warning", code: "unclosed-math", message: "A $ is not closed in this paragraph", file, line: lineAt(text, at) });
     for (const m of text.matchAll(/(^|[^\\])\\[gex]?def\s*\\([A-Za-z@]+)([^{\n%]*)$/gm))
-      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined with no { body } on its line`, file, line: lineAt(text, m.index + m[1].length) });
+      out.push({ severity: "warning", code: "def-no-body", message: `\\${m[2]} is defined without a { body } on the same line`, file, line: lineAt(text, m.index + m[1].length) });
     const ifs = [...text.matchAll(/\\if[a-z]*\b/g)];
     const fis = (text.match(/\\fi\b/g) ?? []).length;
     if (ifs.length > fis && !/\\[gex]?def/.test(text))
-      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if\u2026 without \\fi`, file, line: lineAt(text, ifs.at(-1).index) });
+      out.push({ severity: "info", code: "unclosed-if", message: `${ifs.length - fis} \\if\u2026 without a matching \\fi`, file, line: lineAt(text, ifs.at(-1).index) });
     for (const m of text.matchAll(/\\input\s*\{?([^\s}\\%]+)/g)) {
       const n = m[1];
       if (!(n in files) && !(`${n}.tex` in files) && !/\.(aux|bbl|ind|toc)$/.test(n) && !n.startsWith("\\"))
-        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: no such file in the project`, file, line: lineAt(text, m.index) });
+        out.push({ severity: "warning", code: "missing-file", message: `\\input ${n}: file not found in the project`, file, line: lineAt(text, m.index) });
     }
     const latex = build2?.latex ? [] : [...new Set(text.match(LATEX) ?? [])];
     if (latex.length) {
@@ -103,7 +103,7 @@ function diagnose(files, main, build2) {
       out.push({
         severity: "error",
         code: "latex",
-        message: `LaTeX is not supported yet (dropped): ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " \u2026" : ""}`,
+        message: `LaTeX commands are not supported here yet and were skipped: ${latex.slice(0, 5).join(" ")}${latex.length > 5 ? " \u2026" : ""}`,
         file,
         line: lineAt(text, first)
       });
@@ -116,12 +116,12 @@ function diagnose(files, main, build2) {
         if (firstNon < 0) firstNon = i;
       }
     if (nonAscii && !build2?.latex)
-      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters: PhiTeX's fonts may not typeset them`, file, line: lineAt(text, firstNon) });
+      out.push({ severity: "info", code: "non-ascii", message: `${nonAscii} non-ASCII characters that PhiTeX's fonts may not support`, file, line: lineAt(text, firstNon) });
   }
   if (main && files[main] !== void 0 && !/\\(bye|end|enddocument)\b/.test(files[main]))
-    out.push({ severity: "info", code: "no-end", message: "no \\bye: the last page ships at the end of the file anyway", file: main });
+    out.push({ severity: "info", code: "no-end", message: "No \\bye at the end of the file. The last page is output anyway.", file: main });
   for (const f of build2?.packageErrors ?? [])
-    out.push({ severity: "error", code: "package-download", message: `couldn't download ${f.name}: ${f.error}` });
+    out.push({ severity: "error", code: "package-download", message: `Couldn't download ${f.name}: ${f.error}` });
   if (build2?.texError) {
     const e = build2.texError;
     const stuck = e.missing && build2.unavailable?.includes(e.missing);
@@ -129,7 +129,7 @@ function diagnose(files, main, build2) {
     out.push({
       severity: "error",
       code: e.missing ? "tex-missing-file" : "tex-error",
-      message: e.missing ? `${e.missing} not found${stuck ? ` in the project or ${build2.packageSource ?? "the package source"}` : failed ? " (its download failed, above)" : " (still downloading?)"}: the build stopped here` : e.message,
+      message: e.missing ? `${e.missing} was not found${stuck ? ` in the project or in ${build2.packageSource ?? "the package source"}` : failed ? " because its download failed (see above)" : " (it may still be downloading)"}, so the build stopped here` : e.message,
       file: e.file ?? void 0,
       line: e.line ?? void 0,
       detail: e.context
@@ -137,21 +137,110 @@ function diagnose(files, main, build2) {
   }
   if (build2) {
     if (build2.pending)
-      out.push({ severity: "warning", code: "pending", message: `${build2.pending} part${build2.pending === 1 ? "" : "s"} not read: out of fuel (a loop?) or unsupported` });
-    if (build2.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `undefined: ${build2.undefinedNames.join(" ")}` });
+      out.push({ severity: "warning", code: "pending", message: `${build2.pending} part${build2.pending === 1 ? "" : "s"} could not be read. ${build2.pending === 1 ? "It may be" : "They may be"} unsupported or stuck in a loop.` });
+    if (build2.undefinedNames?.length) out.push({ severity: "warning", code: "undefined", message: `Undefined: ${build2.undefinedNames.join(" ")}` });
     const optional = [...new Set(build2.unavailable?.filter((n) => n !== build2.texError?.missing).map((n) => n.replace(/(\.[a-z]+)\.tex$/, "$1")))];
     if (optional.length) {
       const names = optional.slice(0, 6).join(" ") + (optional.length > 6 ? " \u2026" : "");
       out.push({
         severity: "info",
         code: "package-unavailable",
-        message: build2.packageSource ? `looked for and not found in ${build2.packageSource} (usually optional): ${names}` : `packages are not downloaded yet: ${names}`
+        message: build2.packageSource ? `Not found in ${build2.packageSource} (these are usually optional): ${names}` : `Packages not downloaded yet: ${names}`
       });
     }
-    if (build2.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "no page shipped yet" });
+    if (build2.pages === 0) out.push({ severity: "warning", code: "no-pages", message: "No pages yet" });
   }
-  const rank = { error: 0, warning: 1, info: 2 };
-  return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const rank2 = { error: 0, warning: 1, info: 2 };
+  return out.sort((a, b) => rank2[a.severity] - rank2[b.severity]);
+}
+function plainDiagnostics(ds) {
+  const out = [];
+  const stops = [];
+  for (const d0 of ds) {
+    if (d0.severity === "error" && STOP.test(d0.message)) {
+      stops.push(stopWords(d0.message));
+      continue;
+    }
+    out.push(d0.severity === "error" ? plainError(d0) : d0);
+  }
+  const cause = out.find((d) => d.severity === "error");
+  if (stops.length && cause) {
+    const note = `Then TeX stopped: ${stops[0]}.`;
+    if (cause.problem) cause.problem = { ...cause.problem, notes: [...cause.problem.notes, note] };
+    else cause.detail = cause.detail ? `${cause.detail}
+${note}` : note;
+  } else if (stops.length) {
+    const first = ds.find((d) => d.severity === "error" && STOP.test(d.message));
+    out.unshift(plainError({ ...first, message: `TeX stopped: ${stops[0]}` }));
+  }
+  return out;
+}
+var STOP = /^\*\*\* \(job aborted|^Emergency stop|^==> Fatal error|Fatal error occurred|^\*\*\* \(cannot \\read/;
+function stopWords(m) {
+  if (/no legal \\end found/.test(m)) return "the file ended without \\end{document}";
+  if (/^Emergency stop/.test(m)) return "it could not continue";
+  return "it could not continue";
+}
+var internal = (s) => s.replace(/\\@[A-Za-z@]*/g, "a LaTeX internal command");
+var TEX_HELP = /type [`'‘]?I[`'’]?|I'll |I'm |I've |Otherwise just continue|Try typing|Type\s+<return>|\\def'ed|misspelled/i;
+function plainError(d) {
+  const p = d.problem;
+  const ex = p?.excerpt ?? null;
+  let message = d.message, hint = null, mark = null;
+  if (/^Undefined control sequence/.test(message)) {
+    const cmd = ex ? commandAt(ex.text, ex.start, ex.len) : null;
+    if (cmd) message = `Undefined command ${cmd.name}`, mark = [cmd.at, cmd.name.length];
+    else message = "Undefined command";
+    hint = "Check its spelling, or load the package that defines it.";
+  } else if (/^File ended while scanning use of|^Runaway argument|^Paragraph ended before .* was complete/.test(message)) {
+    const open2 = ex ? openBrace(ex.text) : null;
+    message = open2 ? `Missing } after ${open2.text}` : "Missing }: a brace was opened but never closed";
+    if (open2) mark = [open2.at, [...open2.text].length];
+    hint = "Close the brace where the argument ends.";
+  } else message = internal(message);
+  const r = { ...d, message };
+  if (d.detail && TEX_HELP.test(d.detail)) r.detail = hint ?? void 0;
+  else if (hint && !d.detail) r.detail = void 0;
+  if (p) {
+    r.problem = {
+      ...p,
+      message,
+      help: hint ? [hint] : p.help.filter((h) => !TEX_HELP.test(h)),
+      // (TeX's "not defined" and the like: said by the message now)
+      notes: hint ? [] : p.notes.map(internal),
+      excerpt: ex && mark ? { text: ex.text, start: mark[0], len: mark[1] } : ex
+    };
+  }
+  return r;
+}
+function commandAt(text, start, len) {
+  const chars = [...text];
+  const mark = chars.slice(start, start + len).join("");
+  const own = /^\\(?:[A-Za-z@]+|.)/.exec(mark);
+  if (own) return { name: own[0], at: start };
+  const upto = chars.slice(0, Math.min(chars.length, Math.max(0, start + len))).join("");
+  const all = [...upto.matchAll(/\\(?:[A-Za-z@]+|[^A-Za-z@\s])/g)];
+  const last = all[all.length - 1];
+  if (last && last.index + last[0].length >= upto.trimEnd().length - 1) return { name: last[0], at: [...upto.slice(0, last.index)].length };
+  const after = /\\[A-Za-z@]+/.exec(chars.slice(start + len).join(""));
+  if (after) return { name: after[0], at: start + len + [...chars.slice(start + len).join("").slice(0, after.index)].length };
+  return last ? { name: last[0], at: [...upto.slice(0, last.index)].length } : null;
+}
+function openBrace(text) {
+  const chars = [...text];
+  const stack = [];
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === "\\") i++;
+    else if (chars[i] === "{") stack.push(i);
+    else if (chars[i] === "}") stack.pop();
+  }
+  const b = stack.length ? stack[stack.length - 1] : -1;
+  if (b < 0) return null;
+  const before = chars.slice(0, b).join("");
+  const m = /\\[A-Za-z@]+\*?(?:\[[^\]]*\])?\s*$/.exec(before);
+  const at = m ? [...before.slice(0, m.index)].length : b;
+  const tail = chars.slice(at).join("").trimEnd();
+  return { text: tail.length > 48 ? `${[...tail].slice(0, 47).join("")}\u2026` : tail, at };
 }
 
 // viewer/src/engines.ts
@@ -345,10 +434,10 @@ function bands(lines3, all = false) {
   for (const [s, n2] of count) if (n2 > most) most = n2, body = s;
   if (!body) return [];
   const em = body;
-  const runs = lines3.filter((l) => (all || Math.abs(l.size - body) <= body * 0.12) && l.text.trim());
-  if (!runs.length) return [];
-  const long = runs.filter((l) => l.w > em * 15);
-  const base = long.length ? long : runs;
+  const runs2 = lines3.filter((l) => (all || Math.abs(l.size - body) <= body * 0.12) && l.text.trim());
+  if (!runs2.length) return [];
+  const long = runs2.filter((l) => l.w > em * 15);
+  const base = long.length ? long : runs2;
   const ws = base.map((l) => l.w).sort((a, b) => a - b);
   const measure = ws[ws.length >> 1];
   const across = (l) => l.w > measure * 1.4;
@@ -359,7 +448,7 @@ function bands(lines3, all = false) {
     if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]);
     else cols.push([...s]);
   }
-  const wide = runs.filter(across);
+  const wide = runs2.filter(across);
   if (wide.length) cols.unshift([Math.min(...wide.map((l) => l.x)), Math.max(...wide.map((l) => l.x + l.w))]);
   const colOf = (l) => {
     if (wide.length && across(l)) return 0;
@@ -375,7 +464,7 @@ function bands(lines3, all = false) {
   const out = [];
   let n = 0;
   cols.forEach((col, ci) => {
-    const mine = runs.filter((l) => colOf(l) === ci).sort((a, b) => a.y - b.y || a.x - b.x);
+    const mine = runs2.filter((l) => colOf(l) === ci).sort((a, b) => a.y - b.y || a.x - b.x);
     const rows = [];
     for (const l of mine) {
       const last = rows[rows.length - 1];
@@ -493,6 +582,15 @@ var LETTER = { w: 612, h: 792 };
 var Viewer = class _Viewer {
   slots = [];
   size = LETTER;
+  /**
+   * Whether the pages' size is known (a page drawn has said it): until then
+   * the pages are laid out at Letter's, a guess, and not shown (`unsized`),
+   * nor anything on them: an A4 document's first page at Letter's size, its
+   * find marks and text where a reader could act on them, then made A4 a
+   * moment later, moved what was under a press made in between (a drag
+   * that began a word late or early, "t Quokka" for "Quokka").
+   */
+  sized = false;
   visible = /* @__PURE__ */ new Set();
   current = 0;
   io;
@@ -527,7 +625,7 @@ var Viewer = class _Viewer {
         });
     }, { passive: true });
     let told = "";
-    const pick2 = () => setTimeout(() => {
+    const pick = () => setTimeout(() => {
       const rn = root.getRootNode();
       const sel = rn.getSelection?.() ?? document.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) return;
@@ -560,7 +658,7 @@ var Viewer = class _Viewer {
       told = key;
       host2.selected?.(sel2);
     }, 0);
-    root.addEventListener("pointerup", pick2);
+    root.addEventListener("pointerup", pick);
     let drawing = 0;
     root.ownerDocument.addEventListener("selectionchange", () => {
       if (drawing) return;
@@ -603,10 +701,10 @@ var Viewer = class _Viewer {
       if (!(e.buttons & 1) || dragFrame) return;
       dragFrame = requestAnimationFrame(() => {
         dragFrame = 0;
-        pick2();
+        pick();
       });
     });
-    root.addEventListener("keyup", (e) => e.shiftKey && pick2());
+    root.addEventListener("keyup", (e) => e.shiftKey && pick());
     root.addEventListener("dblclick", (e) => {
       const el = e.target.closest(".slot");
       if (!el) return;
@@ -648,7 +746,12 @@ var Viewer = class _Viewer {
       const hit = this.linkAt(e);
       if (el) el.classList.toggle("on-link", !!hit);
       this.pointer = [e.clientX, e.clientY];
-      this.hover(hit, el, e);
+      this.hover(e.buttons ? null : hit, el, e);
+    });
+    root.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || !this.peekAt || this.peekEl && !this.peekEl.hidden) return;
+      clearTimeout(this.peekTimer);
+      this.peekAt = null;
     });
     root.addEventListener("mouseleave", () => this.hover(null, null));
     const doc = root.ownerDocument;
@@ -717,17 +820,17 @@ var Viewer = class _Viewer {
    */
   hover(hit, el, e) {
     if (!this.peeks) return;
-    const up = !!this.peekEl && !this.peekEl.hidden;
+    const up2 = !!this.peekEl && !this.peekEl.hidden;
     if (hit && this.peekAt?.link === hit) return void clearTimeout(this.peekHiding);
     clearTimeout(this.peekTimer);
     if (!hit || !el || !e) {
       this.peekAt = null;
-      if (up) this.onTheWay() ? this.peekSoon(150) : this.peekHide();
+      if (up2) this.onTheWay() ? this.peekSoon(150) : this.peekHide();
       return;
     }
     const at = { link: hit, k: Number(el.dataset.k) };
     this.peekAt = at;
-    this.peekTimer = setTimeout(() => this.peekAt === at && this.peekShow(at), up ? 80 : 350);
+    this.peekTimer = setTimeout(() => this.peekAt === at && this.peekShow(at), up2 ? 80 : 350);
   }
   /** The window up for `at`: a web address said, a place in the document shown, its page asked for if not drawn yet. */
   peekShow(at) {
@@ -744,7 +847,7 @@ var Viewer = class _Viewer {
     if (typeof to === "string") {
       el.querySelector(".pu").textContent = to;
       const web = /^(https?:|mailto:)/i.test(to), go = el.querySelector(".go");
-      el.querySelector(".where").textContent = web ? "Opens in your browser" : "Not followed (not a web address)";
+      el.querySelector(".where").textContent = web ? "Opens in your browser" : "Can't open this link because it isn't a web address";
       [go.hidden, go.textContent] = [!web, "Open"];
     } else {
       const [x0, y0, x1, y1] = at.link;
@@ -793,10 +896,10 @@ var Viewer = class _Viewer {
       pv.classList.add("grabbing");
       const [x0, y0, l0, t0] = [e.clientX, e.clientY, pv.scrollLeft, pv.scrollTop];
       const move = (m) => (pv.scrollLeft = l0 - (m.clientX - x0), pv.scrollTop = t0 - (m.clientY - y0));
-      const up = () => (pv.classList.remove("grabbing"), pv.removeEventListener("pointermove", move), pv.removeEventListener("pointerup", up), pv.removeEventListener("pointercancel", up));
+      const up2 = () => (pv.classList.remove("grabbing"), pv.removeEventListener("pointermove", move), pv.removeEventListener("pointerup", up2), pv.removeEventListener("pointercancel", up2));
       pv.addEventListener("pointermove", move);
-      pv.addEventListener("pointerup", up);
-      pv.addEventListener("pointercancel", up);
+      pv.addEventListener("pointerup", up2);
+      pv.addEventListener("pointercancel", up2);
     });
     pv.addEventListener("pointerdown", (e) => {
       if (e.pointerType !== "touch") return;
@@ -882,9 +985,9 @@ var Viewer = class _Viewer {
         el.style.left = `${Math.max(0, Math.min(w, l0 + m.clientX - x0))}px`;
         el.style.top = `${Math.max(0, Math.min(h2, t0 + m.clientY - y0))}px`;
       };
-      const up = () => (bar2.removeEventListener("pointermove", move), bar2.removeEventListener("pointerup", up));
+      const up2 = () => (bar2.removeEventListener("pointermove", move), bar2.removeEventListener("pointerup", up2));
       bar2.addEventListener("pointermove", move);
-      bar2.addEventListener("pointerup", up);
+      bar2.addEventListener("pointerup", up2);
     });
     if (!el.classList.contains("cite") && !el.classList.contains("url")) {
       let t2, w = el.offsetWidth;
@@ -996,9 +1099,31 @@ var Viewer = class _Viewer {
     const pad = 10 / img.w;
     this.peekGeo.set(el, { k, hash: s.hash ?? null, img, l: Math.max(0, il - pad), r: Math.min(1, ir + pad), top });
     this.peekLay(el);
+    const cap = was ? null : this.captionNear(k, top, this.linkText(this.peekFrom, link));
     if (was) [pv.scrollLeft, pv.scrollTop] = [was[0] * pv.scrollWidth, was[1] * pv.scrollHeight];
+    else if (cap !== null) pv.scrollTop = Math.max(0, cap / img.h * pv.scrollHeight - pv.clientHeight * 0.45);
     else pv.scrollTop = Math.max(0, top / img.h * pv.scrollHeight - 28);
     this.peekPaint(el);
+  }
+  /**
+   * The caption of the float a link's place opens (its top `top`, points, on page `k`): the line
+   * "Table 1: …" or "Figure 1." whose number is the link's text, within half a page below; its
+   * place (points), else null (not a float's number).
+   */
+  captionNear(k, top, text) {
+    const n = text.trim();
+    const s = this.slots[k];
+    if (!/^[A-Z]?[\d.]+[a-z]?$/.test(n) || !s) return null;
+    ensureText(s.el);
+    const b = s.el.getBoundingClientRect();
+    if (!b.height) return null;
+    const re = new RegExp(`^\\s*(Table|Figure|Fig\\.|Algorithm|Listing|Tab\\.)\\s*${n.replace(/\./g, "\\.")}\\s*[:.]`);
+    for (const el of s.el.querySelectorAll("text")) {
+      const r = el.getBoundingClientRect(), y = (r.top - b.top) / b.height * this.size.h;
+      if (y < top - 4 || y > top + this.size.h * 0.6) continue;
+      if (re.test(el.textContent ?? "")) return y;
+    }
+    return null;
   }
   /** What a link's window shows of its page: the page, the part across (`l` to `r`, fractions of its width) the window's width shows at zoom 1, the place's height. */
   peekGeo = /* @__PURE__ */ new WeakMap();
@@ -1346,8 +1471,8 @@ var Viewer = class _Viewer {
     const near = below.slice(0, 4);
     const who = aux ? /\p{L}[\p{L}'’-]+/u.exec(aux)?.[0] : void 0;
     const numbers = (t) => /^[\d\s.,;:–—-]+$/.test(t);
-    const pick2 = near.find(([l]) => _Viewer.LABEL.test(l.t)) ?? (who ? near.find(([l]) => l.t.includes(who)) : void 0) ?? near.find(([l]) => !numbers(l.t)) ?? near[0];
-    const i = pick2[1];
+    const pick = near.find(([l]) => _Viewer.LABEL.test(l.t)) ?? (who ? near.find(([l]) => l.t.includes(who)) : void 0) ?? near.find(([l]) => !numbers(l.t)) ?? near[0];
+    const i = pick[1];
     const first = lines3[i], out = [first.t], lead = first.y1 - first.y0;
     for (let j = i + 1, last = first; j < lines3.length && out.length < 8; j++) {
       const l = lines3[j];
@@ -1447,17 +1572,17 @@ var Viewer = class _Viewer {
     const v = this.scroller.getBoundingClientRect();
     const at = this.pointAt(v.left + v.width / 2, v.top + 12);
     if (!at) return null;
-    let words2 = "", far = Infinity;
+    let words3 = "", far = Infinity;
     const y = v.top + 12;
     ensureText(this.slots[at.k]?.el);
     for (const t of this.slots[at.k]?.el.querySelectorAll("text") ?? []) {
       const r = t.getBoundingClientRect();
       if (r.bottom < y - 4 || !t.textContent?.trim()) continue;
       const d = Math.abs(r.top - y);
-      if (d < far) far = d, words2 = t.textContent.trim();
+      if (d < far) far = d, words3 = t.textContent.trim();
       if (r.top > y + 120) break;
     }
-    return { k: at.k, fy: at.fy, words: words2.length > 48 ? `${words2.slice(0, 47)}\u2026` : words2 };
+    return { k: at.k, fy: at.fy, words: words3.length > 48 ? `${words3.slice(0, 47)}\u2026` : words3 };
   }
   /** The view at `t`. */
   toStop(t) {
@@ -1620,10 +1745,10 @@ var Viewer = class _Viewer {
     const more = b.querySelector(".more");
     more.hidden = this.past.length < 2;
     more.textContent = `+${this.past.length - 1} \u25BE`;
-    more.title = "Every place before, to go straight back to one";
+    more.title = "Go back to an earlier place";
     b.querySelector(".t").textContent = t ? `Back to page ${t.k + 1}` : "Back";
-    b.querySelector(".go").title = this.host.backWith ? "Back (the mouse's back button, Alt+\u2190)" : "Back";
-    b.querySelector(".fw").title = this.host.backWith ? "Forward (the mouse's forward button, Alt+\u2192)" : "Forward";
+    b.querySelector(".go").title = this.host.backWith ? "Back (mouse back button or Alt+\u2190)" : "Back";
+    b.querySelector(".fw").title = this.host.backWith ? "Forward (mouse forward button or Alt+\u2192)" : "Forward";
   }
   goToPlace(k, top) {
     const s = this.slots[k];
@@ -1926,7 +2051,7 @@ var Viewer = class _Viewer {
     for (const m of this.root.querySelectorAll(".mark:not(.sel)")) if (m.parentElement !== s.el) m.remove();
     if (s.drawn !== s.hash) this.ask(k);
     const { w, h } = this.size;
-    const have = [...s.el.querySelectorAll(".mark:not(.sel)")];
+    const have = [...s.el.querySelectorAll(".mark:not(.sel):not(.seltext):not(.fnd)")];
     boxes2.forEach(([x, y, bw, bh], i) => {
       let m = have[i];
       if (!m) {
@@ -2022,6 +2147,8 @@ var Viewer = class _Viewer {
    * those of `previews` marked as previews (streamed, drawn without some of what they draw with).
    */
   layout(hashes, previews) {
+    if (!hashes.length) this.sized = false;
+    this.root.classList.toggle("unsized", !this.sized);
     this.citesKnown.clear();
     this.previews = previews ?? /* @__PURE__ */ new Set();
     while (this.slots.length > hashes.length) {
@@ -2039,6 +2166,7 @@ var Viewer = class _Viewer {
    * drawn when seen.
    */
   shipped(k, hash) {
+    this.root.classList.toggle("unsized", !this.sized);
     this.waits(Object.assign(this.slotAt(k), { hash }));
     this.wantVisible();
   }
@@ -2077,7 +2205,11 @@ var Viewer = class _Viewer {
     if (!s) return;
     if (hash) this.asked.delete(`${k}:${hash}`);
     const resized = !!img.w && !!img.h && (img.w !== this.size.w || img.h !== this.size.h);
-    if (img.w && img.h) this.size = { w: img.w, h: img.h };
+    if (img.w && img.h) {
+      this.size = { w: img.w, h: img.h };
+      this.sized = true;
+      this.root.classList.remove("unsized");
+    }
     if (resized) for (const el of this.root.querySelectorAll("[data-pt]")) this.lay(el, JSON.parse(el.dataset.pt));
     s.img = img;
     this.waits(s);
@@ -2485,6 +2617,8 @@ var VSCODE = `
   --ph-danger: var(--vscode-errorForeground, #f85149); --ph-warning: var(--vscode-editorWarning-foreground, #cca700);
   --ph-info: var(--vscode-editorInfo-foreground, #3794ff); --ph-link: var(--vscode-textLink-foreground, #4daafc);
   --ph-progress: var(--vscode-progressBar-background, #0078d4);
+  --ph-sb-thumb: var(--vscode-scrollbarSlider-background, rgb(121 121 121 / 40%)); --ph-sb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgb(100 100 100 / 70%));
+  --ph-sb-active: var(--vscode-scrollbarSlider-activeBackground, rgb(191 191 191 / 40%));
   --ph-radius: 2px; --ph-pill: 2px; --ph-font: var(--vscode-font-family, system-ui, sans-serif); --ph-size: var(--vscode-font-size, 13px); --ph-bar-h: 35px;
 `;
 var WATCH = `
@@ -2547,11 +2681,22 @@ header:active { cursor: grabbing; }
 .status { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; min-width: 0;
   border-radius: var(--ph-radius); color: var(--ph-fg2); cursor: pointer; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .status:hover, .status[aria-expanded="true"] { background: var(--ph-hover); color: var(--ph-fg); }
-/* (squeezed: its detail goes first, then its words end in an ellipsis; the leading word kept) */
+/* (squeezed: its time goes first, whole (it wraps onto a hidden second line: never cut to "\xB7 0.'"), then
+   its words end in an ellipsis; the words are always there, never a bare time) */
+.status { flex-wrap: wrap; align-content: flex-start; }
+.status > * { line-height: 26px; }
 .status b { flex: 0 1 auto; min-width: 4.5ch; font-weight: 400; color: var(--ph-fg); overflow: hidden; text-overflow: ellipsis; }
-#stmore { flex: 0 1000 auto; min-width: 0; overflow: hidden; }
-.bar > .status { min-width: calc(4.5ch + 12px); }
+#stmore { flex: none; }
+/* (a fixed slot: its words change as builds come, the buttons after it never move; a narrow bar squeezes it, as wide as the bar, not its words) */
+.bar > .status { flex: 0 1 auto; width: calc(26ch + 12px); min-width: calc(4.5ch + 12px); }
 .status.err b { color: var(--ph-danger); }
+/* (errors named, two targets: the words open the problems, the time the timings, each its own hover) */
+.status.err:hover { background: none; }
+.status.err b:hover, .status.err #stmore:hover { background: var(--ph-hover); border-radius: 4px; }
+.status.err b:hover { text-decoration: underline; }
+.status.err #stmore:hover { color: var(--ph-fg); }
+/* (the problem e / F8 is at) */
+.diags .phx-card.at { outline: 2px solid var(--ph-accent); outline-offset: -2px; }
 .pageno { display: inline-flex; align-items: center; gap: 4px; color: var(--ph-fg2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* (the count three digits wide at least, as the page box: panel.ts's nav) */
 .pageno #pgn { display: inline-block; min-width: 3ch; }
@@ -2575,16 +2720,21 @@ header:active { cursor: grabbing; }
 #findn.none { color: var(--ph-danger); }
 /* narrower: what gives way, in order: the zoom's long label, find's box, then (560) the buttons the \u22EF menu also has, then the page box beside an open find */
 .bar > :not(.status):not(.grow) { flex: none; }
+.chg-btn { gap: 5px; padding: 0 7px; }
+.chg-btn .chg-glyph { font: 600 15px ui-monospace, "DM Mono", monospace; line-height: 1; }
+.chg-btn.on { background: var(--ph-hover); color: var(--ph-fg); box-shadow: inset 0 0 0 1px var(--ph-border); }
 .bar > .grow { flex: 1 1 0; min-width: 0; }
 @container (max-width: 820px) { #zl { display: none; } #zs { display: inline; } }
 @container (max-width: 760px) {
   /* (find open: Compare and Download step aside, to the \u22EF menu, which has them) */
-  .bar:has(.find:not([hidden])) :is(#b-compare, #pdf) { display: none; }
+  .bar:has(.find:not([hidden])) :is(#b-changes, #pdf, .chg-chip) { display: none; }
   .bar:has(.find:not([hidden])) #x-compare.narrow:not([hidden]) { display: flex !important; }
 }
 @container (max-width: 700px) { .find input { width: 110px; } #findn { min-width: 0; } }
 @container (max-width: 560px) {
   .wide { display: none !important; }
+  /* (Comparing's chip: \u2715 Stop alone, \xB1 Changes beside it says the rest) */
+  .bar .chg-chip-open { display: none; }
 }
 @container (max-width: 460px) {
   .bar:has(.find:not([hidden])) .pageno { display: none; }
@@ -2713,7 +2863,14 @@ header:active { cursor: grabbing; }
 .side { display: none; flex: none; width: 240px; overflow: auto; background: var(--ph-bar); border-right: 1px solid var(--ph-border); color: var(--ph-fg); }
 .win.side-on .side { display: block; }
 .win.side-on.side-empty .side { display: none; }
+/* (a column's handle on its inner edge: dragged, or \u2190 \u2192 with the focus; a line on hover) */
+.grip { position: absolute; z-index: 7; width: 9px; margin-left: -5px; cursor: col-resize; touch-action: none; outline: none; }
+.grip[hidden] { display: none; }
+.grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; background: var(--ph-accent); opacity: 0; transition: opacity .15s .1s; }
+.grip:hover::after, .grip.drag::after, .grip:focus-visible::after { opacity: .8; }
+.win.resizing, .win.resizing * { cursor: col-resize !important; user-select: none; }
 @container (max-width: 560px) { .win.side-on .side { position: absolute; inset: 0 auto 0 0; z-index: 5; box-shadow: 4px 0 16px rgb(0 0 0 / 20%); } }
+.stage:focus { outline: none; }
 .stage { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--ph-stage); text-align: center; overscroll-behavior: contain; will-change: scroll-position; }
 .win.docked .stage { overflow-y: scroll; }
 .win.docked .viewer { min-height: 100%; }
@@ -2726,10 +2883,14 @@ header:active { cursor: grabbing; }
 /* (a page the build has not shipped alone yet: it comes at the build's end, said, not a blank sheet) */
 .slot.later::before { content: "Drawn when the build ends"; position: absolute; inset: 0; display: grid; place-items: center; color: #8a8f98; font: 500 clamp(9px, 2.6cqw, 18px)/1.3 var(--ph-font); }
 .slot canvas { display: block; width: 100%; height: 100%; margin: 0; }
+/* (the pages' size not known yet (no page drawn): laid out at a guess, not shown, nor what is on them; viewer.ts sized) */
+.unsized > .slot { visibility: hidden; }
 /* (a page streamed while the build runs and drawn without some of what it draws with: a quiet mark, gone when the build's page replaces it) */
-.slot.preview::after { content: "Preview: final colours and shading when the build ends"; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: 999px; background: rgb(20 24 31 / 55%); color: #fff; font: 500 clamp(8px, 1.7cqw, 12px)/1.5 var(--ph-font); pointer-events: none; }
 .win.dark-pdf .slot, .win.docked.pdf-dark .slot { background: ${DARK_PAGE}; }
 .win.dark-pdf .slot canvas, .win.docked.pdf-dark .slot canvas { filter: ${DARK_PDF_FILTER}; }
+/* (Page colours: the pages' white to the page's colour, black to the text's, by a colour matrix (Panel.pageApply); Dark PDF wins) */
+.win > svg.phx-theme { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+.win.paged .slot canvas, .win.paged .peek .pv canvas { filter: url(#phx-page-colours); }
 .phx-page { position: relative; width: 100%; height: 100%; background: #fff; }
 .phx-page canvas { display: block; width: 100%; height: 100%; }
 /* the reading aid (wasp.ts): bands over the lines, blended: lighten on a white page (black ink takes the colour, the paper stays
@@ -2739,10 +2900,10 @@ header:active { cursor: grabbing; }
 .phx-wasp .wi { stop-color: #000; }
 .phx-wasp .w0 { stop-color: var(--ph-wasp0, #1747d6); }
 .phx-wasp .w1 { stop-color: var(--ph-wasp1, #d0202a); }
-.win.dark-pdf .phx-wasp, .win.docked.pdf-dark .phx-wasp { mix-blend-mode: darken; }
-.win.dark-pdf .phx-wasp .wi, .win.docked.pdf-dark .phx-wasp .wi { stop-color: #fff; }
-.win.dark-pdf .phx-wasp .w0, .win.docked.pdf-dark .phx-wasp .w0 { stop-color: var(--ph-wasp0-dark, #6e98ff); }
-.win.dark-pdf .phx-wasp .w1, .win.docked.pdf-dark .phx-wasp .w1 { stop-color: var(--ph-wasp1-dark, #ff7b72); }
+.win.dark-pdf .phx-wasp, .win.docked.pdf-dark .phx-wasp, .win.paged-dark .phx-wasp { mix-blend-mode: darken; }
+.win.dark-pdf .phx-wasp .wi, .win.docked.pdf-dark .phx-wasp .wi, .win.paged-dark .phx-wasp .wi { stop-color: #fff; }
+.win.dark-pdf .phx-wasp .w0, .win.docked.pdf-dark .phx-wasp .w0, .win.paged-dark .phx-wasp .w0 { stop-color: var(--ph-wasp0-dark, #6e98ff); }
+.win.dark-pdf .phx-wasp .w1, .win.docked.pdf-dark .phx-wasp .w1, .win.paged-dark .phx-wasp .w1 { stop-color: var(--ph-wasp1-dark, #ff7b72); }
 .phx-text { position: absolute; inset: 0; width: 100%; height: 100%; }
 /* (out of the layout while a zoom gesture runs, Panel.zoomLay: its glyphs laid out again at every size, most of a frame's layout) */
 .zooming .phx-text, .phx-text[data-hold] { display: none; }
@@ -2845,28 +3006,56 @@ header:active { cursor: grabbing; }
 .pback button:focus-visible { outline: 2px solid var(--ph-link); outline-offset: -2px; }
 .win.dark-pdf .peek .pv canvas, .win.docked.pdf-dark .peek .pv canvas { filter: ${DARK_PDF_FILTER}; }
 .phx-text ::selection { fill: transparent; color: transparent; -webkit-text-fill-color: transparent; background: transparent; }
-.stage.stale .slot { opacity: .45; filter: grayscale(1); }
-.stage.offline .slot { opacity: .4; pointer-events: none; }
-.slot .mark { position: absolute; pointer-events: none; border-radius: 2px; background: rgb(255 214 0 / 45%); mix-blend-mode: multiply;
-  box-shadow: 0 0 0 1px rgb(232 172 0 / 80%); transition: opacity .25s, left .12s ease-out, top .12s ease-out, width .12s ease-out, height .12s ease-out; }
-/* (the text selected on the pages, one block a line: viewer.ts drawSelection) */
-.slot .mark.seltext { background: rgb(0 100 255 / 25%); mix-blend-mode: normal; border-radius: 0; }
+/* (the last pages after a build that shipped none: as they are, crisp and usable, the strip above saying so. The engine lost:
+   dimmed until the user takes it in (Dismiss, Esc, a click on them), then as they are, the strip staying while it lasts) */
+.stage.unacked .slot { opacity: .4; }
+.stage.unacked { cursor: pointer; }
+.slot .mark { position: absolute; pointer-events: none; border-radius: 2px; background: var(--ph-mark-fill, rgb(255 214 0 / 45%)); mix-blend-mode: multiply;
+  box-shadow: 0 0 0 1px var(--ph-mark-line, rgb(232 172 0 / 80%)); transition: opacity .25s, left .12s ease-out, top .12s ease-out, width .12s ease-out, height .12s ease-out; }
+/* (the text selected on the pages, one block a line: viewer.ts drawSelection; a selection's blue alone, never the marker's outline) */
+.slot .mark.seltext { background: rgb(0 100 255 / 25%); mix-blend-mode: normal; border-radius: 0; box-shadow: none; }
+/* (on a dark sheet the marker lights the text: multiplied, it went black on black) */
+.win.paged-dark .slot .mark:not(.seltext):not(.fnd), .win.dark-pdf .slot .mark:not(.seltext):not(.fnd), .win.docked.pdf-dark .slot .mark:not(.seltext):not(.fnd) { mix-blend-mode: screen; }
 .slot .mark.fade { opacity: 0; transition: opacity 1.2s; }
 .slot .mark.sel { transition: none; }
 .slot .mark.fnd { background: rgb(255 214 0 / 40%); box-shadow: none; transition: none; }
 .slot .mark.fnd.cur { background: rgb(255 170 0 / 55%); box-shadow: 0 0 0 1px rgb(150 100 0 / 90%); }
 .slot .culprit { position: absolute; pointer-events: none; }
-/* (the marks along the pages' scrollbar: the problems' places and the diff's changes) */
-.smarks { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; z-index: 4; pointer-events: none; }
-.smarks[hidden] { display: none; }
-.smarks i { position: absolute; right: 1px; width: 6px; height: 3px; margin-top: -1px; border-radius: 1px; pointer-events: auto; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
-/* (a target larger than the tick: it is 3 px tall) */
-.smarks i::before { content: ""; position: absolute; inset: -4px -3px; }
-.smarks i:hover { transform: scale(1.5, 2); }
+/* (the pages' scrollbars, drawn: scrollbars.ts. The browser's own hidden, the stage still the scroller; ours over its edges,
+   as VS Code's editor's: a track, the marks in it at their places in the whole scroll (the problems', the diff's changes,
+   the review's notes), and a translucent thumb over them, so a mark under the thumb is a place in view. 10 px, 14 hovered
+   or dragged; the horizontal one (pages wider than the stage) the same along the bottom, the corner neither's. A neutral
+   grey, half seen through: the stage under it is a host's (Overleaf's PDF pane is dark in its light theme too), not the ink's) */
+.stage { scrollbar-width: none; }
+.stage::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.sbar { --sb: 10px; position: absolute; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: var(--ph-sb-track, rgb(128 128 128 / 8%)); transition: width .12s ease-out, height .12s ease-out, background .12s; }
+.sbar.v { top: 0; right: 0; bottom: 0; width: var(--sb); box-shadow: inset 1px 0 0 var(--ph-sb-edge, rgb(128 128 128 / 16%)); }
+.sbar.h { left: 0; right: 0; bottom: 0; height: var(--sb); box-shadow: inset 0 1px 0 var(--ph-sb-edge, rgb(128 128 128 / 16%)); }
+.sb-both .sbar.v { bottom: 10px; }
+.sb-both .sbar.h { right: 14px; }
+.sbar:hover, .sbar.drag { --sb: 14px; background: var(--ph-sb-track-hover, rgb(128 128 128 / 14%)); }
+.sbar.still:not(:hover) { background: transparent; box-shadow: none; }
+.sbar[hidden] { display: none; }
+.sthumb { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; border-radius: min(var(--ph-radius), 4px);
+  background: var(--ph-sb-thumb, rgb(128 128 128 / 55%)); transition: background .12s; }
+.sbar.v .sthumb { right: 0; }
+.sbar.h .sthumb { bottom: 0; }
+.sbar.still .sthumb { display: none; }
+.sbar:hover .sthumb { background: var(--ph-sb-hover, rgb(128 128 128 / 70%)); }
+.sbar.drag .sthumb { background: var(--ph-sb-active, rgb(128 128 128 / 85%)); }
+.win.sheet-up .sbar { display: none; }
+/* (the marks: the track's width, a few px high, under the thumb) */
+.smarks { position: absolute; inset: 0; }
+.smarks i { position: absolute; left: 0; right: 0; height: 4px; transform: translateY(-50%); border-radius: 1px; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
+/* (a target taller than the tick) */
+.smarks i::before { content: ""; position: absolute; inset: -3px 0; }
+.smarks i:hover { transform: translateY(-50%) scaleY(1.75); }
 .smarks i.error { background: var(--ph-danger, #d93025); }
 .smarks i.change { background: var(--ph-accent, #1d3e72); }
 .smarks i.rv-highlight { background: #c9a800; } .smarks i.rv-note { background: #2f6fd1; } .smarks i.rv-comment { background: #e08a1e; }
 .smarks i.rv-change { background: #1a7f37; } .smarks i.rv-dim { opacity: .4; }
+@media (prefers-reduced-motion: reduce) { .sbar, .sthumb, .smarks i { transition: none; } }
 .phx-card[data-key] { cursor: pointer; }
 /* (an overfull box's bar at its line's end, where pdflatex's draft rule goes, drawn by the viewer only, in the warning's
    amber, as its tooltip and the underfull's outline: draft black read as a broken block, and vanished on a dark page; an underfull's hollow) */
@@ -2903,21 +3092,34 @@ header:active { cursor: grabbing; }
 .strip { pointer-events: auto; display: none; padding: 6px 12px; text-align: left; font-size: 12px;
   background: var(--ph-menu); color: var(--ph-fg); border-bottom: 1px solid var(--ph-border); border-left: 3px solid var(--sev, var(--ph-warning)); }
 .stage.stale ~ .strips .banner, .approx.on { display: block; }
+.strip.banner.err { --sev: var(--ph-danger); }
+/* the main file asked (a first build on a guess): over the opening's sheet too, until answered */
+.strips:has(.mainask.on) { z-index: 4; }
+.mainask { --sev: var(--ph-info); }
+.mainask.on { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mainask .q { font-weight: 600; }
+.mainask .why { color: var(--ph-fg2); flex-basis: 100%; }
+.mainsel { font: inherit; color: var(--ph-fg); background: var(--ph-bg, transparent); border: 1px solid var(--ph-border); border-radius: var(--ph-radius); padding: 1px 4px; max-width: 100%; }
+.mainask .keep { all: unset; cursor: pointer; padding: 2px 10px; border-radius: var(--ph-pill); background: var(--ph-accent); color: var(--ph-accent-fg); font-weight: 600; }
+.mainask .keep:focus-visible { outline: 2px solid var(--ph-fg); outline-offset: 2px; }
+.card .mainrow { align-items: center; color: var(--ph-fg2); }
 .gone { --sev: var(--ph-danger); font-weight: 600; }
 .stage.offline ~ .strips .gone { display: flex; align-items: baseline; gap: 8px; }
-.gone .x { margin-left: auto; flex: none; cursor: pointer; border: 0; background: none; color: inherit; font: inherit; padding: 0 2px; }
-.offpill { display: none; position: absolute; top: 8px; right: 14px; z-index: 3; padding: 1px 8px; border-radius: var(--ph-pill); font-size: 12px;
-  background: var(--ph-menu); color: var(--ph-danger); border: 1px solid var(--ph-border); pointer-events: none; }
-.win.offline-quiet .offpill { display: block; }
+.gone .x { margin-left: auto; flex: none; cursor: pointer; border: 1px solid currentColor; border-radius: var(--ph-pill); background: none; color: inherit; font: inherit; font-weight: 600; padding: 0 10px; }
+.stage:not(.unacked) ~ .strips .gone .x { display: none; }
 
 /* before any page: the first page's sheet, the opening playing on it, the step under it */
 .opening { position: absolute; z-index: 3; pointer-events: none; left: 0; top: 0; width: 0; height: 0;
   transition: left .3s ease, top .3s ease, width .3s ease, height .3s ease; }
-.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: inline-size; }
+.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: size;
+  /* (the page-shaped box: the largest of the page's shape (--phx-tall, its height over its width) the sheet in view holds, centred;
+     in CSS, so it follows the sheet as it moves (its dive into the page) with nothing fitted again: .art, and an opening's frame, kit.ts) */
+  --phx-tall: 1.4142; --phx-fw: min(100cqw, calc(100cqh / var(--phx-tall))); --phx-fh: min(100cqh, calc(100cqw * var(--phx-tall))); }
 .opening.in .sheet { background: none; box-shadow: none; }
 .win.dark-pdf .opening .sheet, .win.docked.pdf-dark .opening .sheet { background: ${DARK_PAGE}; }
 .win.dark-pdf .opening.in .sheet, .win.docked.pdf-dark .opening.in .sheet { background: none; }
 .opening .phx-open { position: absolute; inset: 0; width: 100%; height: 100%; }
+.opening .sheet > .art { position: absolute; inset: 0; margin: auto; width: var(--phx-fw); height: var(--phx-fh); container-type: inline-size; }
 .steps { position: absolute; left: 10%; right: 10%; bottom: 13%; text-align: center; color: #5d6778; font: 400 13px/1.4 var(--ph-font);
   font-variant-numeric: tabular-nums; transition: opacity .3s; }
 .steps .what { color: #1b222c; }
@@ -2957,14 +3159,19 @@ header:active { cursor: grabbing; }
 .toast .track i { position: absolute; inset: 0 auto 0 0; background: var(--ph-progress); transition: width .25s; }
 .toast .track.unknown i { width: 30% !important; animation: phx-slide 1.2s ease-in-out infinite; }
 
-/* feature tips: a popover with an arrow at the control it is about */
-.tip { position: absolute; z-index: 30; width: 270px; max-width: calc(100% - 16px); padding: 12px 14px 10px; text-align: left;
+/* feature tips: a popover with an arrow at the control it is about; under the dialogs (a tip left showing never covers Settings) */
+.tip { position: absolute; z-index: 24; width: 270px; max-width: calc(100% - 16px); padding: 12px 14px 10px; text-align: left;
   background: var(--ph-menu); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: calc(var(--ph-radius) + 2px); box-shadow: 0 6px 20px rgb(0 0 0 / 25%); }
 .tip::before { content: ""; position: absolute; top: -6px; left: var(--ax, 50%); width: 10px; height: 10px; margin-left: -5px; transform: rotate(45deg);
   background: var(--ph-menu); border-left: 1px solid var(--ph-border); border-top: 1px solid var(--ph-border); }
 .tip .new { display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: var(--ph-pill); font-size: 11px; font-weight: 600; vertical-align: 1px;
   background: var(--ph-accent); color: var(--ph-accent-fg); }
 .tip h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+/* (no margin beside the pages for the card: one line, its title and its buttons; the whole card on a click on its title,
+   never on a hover, which moved its buttons from under the pointer) */
+.tip.compact:not(.open) { width: auto; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 12px; }
+.tip.compact:not(.open) h4 { margin: 0; white-space: nowrap; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.tip.compact:not(.open) :is(.demo, p, .acts .n) { display: none; }
 .tip p { margin: 0 0 10px; color: var(--ph-fg2); }
 .tip .acts { display: flex; align-items: center; gap: 8px; }
 .tip .acts .n { flex: 1; color: var(--ph-fg2); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -3096,18 +3303,37 @@ header:active { cursor: grabbing; }
   cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .byline:hover { color: var(--ph-fg); }
 .win.docked:not(.own-header) .byline { display: block; }
-/* Settings: the panel's own rows and the host's, one dialog in every host, a tab per group */
-.settings { inset: 12px auto auto 50%; translate: -50% 0; width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; gap: 0; overflow: hidden; }
-.settings > header { padding: 12px 14px 0; }
-/* (the tabs wrap onto a second line when they don't fit: scrolled sideways, with no scrollbar, the last ones were out of reach) */
-.settings .stabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--ph-border); }
-.settings .stabs button { all: unset; cursor: pointer; white-space: nowrap; padding: 6px 8px 7px; font-size: 13px; color: var(--ph-fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+/* (no margin beside the pages for it: under the opening's sheet while it plays (a strip kept for it), then faded once the
+   pages are in, back on a hover over its corner; never over a page) */
+.win.byline-tight:not(.sheet-up) .byline { opacity: 0; transition: opacity .5s ease 1.5s; }
+.win.byline-tight:not(.sheet-up) .byline:hover, .win.byline-tight:not(.sheet-up) .byline:focus-visible { opacity: 1; transition-delay: 0s; }
+/* Settings: the panel's own rows and the host's, one dialog in every host: a tab per section (one line at any width), sub-headings inside, a search over them all */
+.settings { inset: 12px auto auto 50%; translate: -50% 0; width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; gap: 0; overflow: hidden; container-type: inline-size; }
+.settings > header { padding: 10px 10px 0 16px; gap: 10px; }
+.settings .sfind { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; margin-left: auto; padding: 0 8px; height: 28px; box-sizing: border-box;
+  border: 1px solid var(--ph-border); border-radius: var(--ph-pill); background: var(--ph-menu); color: var(--ph-fg2); font-weight: 400; cursor: text; }
+.settings .sfind:focus-within { border-color: var(--ph-link); color: var(--ph-fg); }
+.settings .sfind input { all: unset; flex: 1; min-width: 0; font-size: 12px; color: var(--ph-fg); }
+.settings .sfind input::placeholder { color: var(--ph-fg2); }
+.settings .sfind input::-webkit-search-cancel-button { cursor: pointer; }
+/* (the sections share the line: five short names, each as wide as it needs and the room left shared, never wrapped, never scrolled) */
+.settings .stabs { display: flex; padding: 6px 10px 0; border-bottom: 1px solid var(--ph-border); }
+.settings .stabs button { all: unset; flex: 1 1 auto; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; padding: 6px 4px 8px; font-size: 13px; color: var(--ph-fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .settings .stabs button:hover { color: var(--ph-fg); }
 .settings .stabs button[aria-selected="true"] { color: var(--ph-fg); font-weight: 600; border-bottom-color: var(--ph-accent); }
 .settings .stabs button:focus-visible { outline: 2px solid var(--ph-link); outline-offset: -2px; }
-.settings .sbody { overflow: auto; padding: 4px 0 8px; }
+.settings.searching .stabs button { color: var(--ph-fg2); }
+.settings .sbody { position: relative; overflow: auto; padding: 0 0 10px; }
+.settings .snone { padding: 18px 16px 22px; text-align: center; font-size: 12px; }
+/* a sub-heading: small capitals over its rows; while searching, its section's name before it */
+.settings .ssec { display: none; }
+.settings.searching .ssec { display: inline; }
+.settings .sgroup + .sgroup { margin-top: 6px; }
+.settings .ssub { margin: 0; padding: 14px 16px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ph-fg2); }
+.settings.searching .sbody > section + section { border-top: 1px solid var(--ph-border); }
 .settings .srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lab ctl" "help help" "err err"; align-items: center; column-gap: 16px; padding: 10px 16px; }
-.settings .srow + .srow { border-top: 1px solid var(--ph-border); }
+.settings .sgroup > .srow:not([hidden]) ~ .srow:not([hidden]) { border-top: 1px solid var(--ph-border); }
+.settings .srow[hidden] { display: none; }
 .settings .srow .lab { grid-area: lab; font-weight: 600; min-width: 0; }
 .settings .srow .ctl { grid-area: ctl; justify-self: end; }
 .settings .srow .help { grid-area: help; margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--ph-fg2); }
@@ -3133,7 +3359,8 @@ header:active { cursor: grabbing; }
 .settings .pick[aria-checked="true"] .box { box-shadow: none; background: var(--ph-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6 9.6 3.6' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat; }
 .settings .pick:focus-visible .lk { outline: 2px solid var(--ph-link); outline-offset: 2px; }
 /* Colour lines' tab: the presets as swatches, the strength's slider, Custom's two pickers, the sample */
-.settings .srow.swatches { grid-template-areas: "lab lab" "help help" "picks picks" "err err"; }
+.settings .srow.swatches { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lab" "help" "picks" "err"; }
+.settings .srow.swatches > .ctl, .settings .srow.custom > .ctl { display: none; }
 .settings .swatches .tiles { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
 .settings .sw { all: unset; cursor: pointer; display: grid; gap: 5px; justify-items: center; font-size: 12px; color: var(--ph-fg2); }
 .settings .sw .art { display: grid; gap: 3px; width: 100%; box-sizing: border-box; padding: 7px 8px; border-radius: var(--ph-radius); background: #fff; box-shadow: 0 0 0 1px var(--ph-border); }
@@ -3144,10 +3371,23 @@ header:active { cursor: grabbing; }
 .settings .sw[aria-pressed="true"] .art { box-shadow: 0 0 0 2px var(--ph-accent); }
 .settings .sw:focus-visible .art { outline: 2px solid var(--ph-link); outline-offset: 2px; }
 .settings .sw:disabled { cursor: default; opacity: .55; }
+/* a tile's own row under it (Custom's two pickers), while it is picked */
+.settings .swc { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.settings .srow.sub { display: grid; justify-items: center; gap: 0; padding: 0; border: 0; }
+.settings .srow.sub[hidden] { display: none; }
+.settings .srow.sub .cols { gap: 6px; }
+.settings .srow.sub label { display: grid; justify-items: center; gap: 3px; font-size: 11px; color: var(--ph-fg2); cursor: pointer; }
+.settings .srow.sub .err { margin: 0; font-size: 11px; color: var(--ph-danger); text-align: center; }
+/* a colour's reset beside its picker, while it is not as it came */
+.settings .cols { align-items: center; }
+.settings .rst { all: unset; cursor: pointer; padding: 2px 6px; border-radius: var(--ph-radius); font-size: 12px; color: var(--ph-link); }
+.settings .rst:hover { background: var(--ph-hover); }
+.settings .rst:focus-visible { outline: 2px solid var(--ph-link); outline-offset: 1px; }
+.settings .rst[hidden] { display: none; }
 .settings input[type="range"] { width: 180px; accent-color: var(--ph-accent); }
 .settings .cols { display: inline-flex; gap: 8px; }
 .settings .cols input { width: 34px; height: 24px; padding: 0 2px; border: 1px solid var(--ph-border); border-radius: var(--ph-radius); background: var(--ph-menu); cursor: pointer; }
-.settings .srow.custom { grid-template-areas: "lab lab" "help help" "picks picks"; }
+.settings .srow.custom { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lab" "help" "picks"; }
 .settings .wsample { grid-area: picks; margin-top: 8px; padding: 12px 16px; border-radius: var(--ph-radius); box-shadow: 0 0 0 1px var(--ph-border); background: #fff; color: #000; isolation: isolate; overflow: hidden; text-align: left; font: 13px/1.45 Georgia, "Times New Roman", serif; }
 .settings .wsample.dark { background: #282828; color: #e1e1e1; }
 .settings .wsample span { position: relative; display: block; width: fit-content; white-space: nowrap; }
@@ -3168,6 +3408,20 @@ header:active { cursor: grabbing; }
 .settings .switch[aria-checked="true"] i { left: 14px; }
 .settings .switch:disabled { cursor: default; }
 .settings .switch:focus-visible, .settings .seg button:focus-visible { outline: 2px solid var(--ph-link); outline-offset: 1px; }
+/* a narrow dialog (a narrow pane): less padding, the tabs smaller */
+@container (max-width: 380px) {
+  .settings > header { padding-left: 12px; }
+  .settings .stabs { padding: 4px 2px 0; }
+  .settings .stabs button { font-size: 12px; padding: 6px 1px 8px; }
+  .settings .srow { padding-left: 12px; padding-right: 12px; }
+  .settings .ssub { padding-left: 12px; }
+  /* (a row's buttons under its label, not squeezing it to a word a line) */
+  .settings .srow.choice, .settings .srow.select, .settings .srow.range { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lab" "help" "ctl" "err"; }
+  .settings .srow.choice .ctl, .settings .srow.select .ctl, .settings .srow.range .ctl { justify-self: start; margin-top: 6px; }
+  .settings .srow.range .ctl, .settings .srow.range input[type="range"] { justify-self: stretch; width: 100%; }
+  .settings .seg { flex-wrap: wrap; border-radius: 12px; }
+  .settings .seg button { padding: 3px 8px; }
+}
 
 /* docked: the panel fills the host's pane under its toolbar */
 .win.docked { position: relative; left: auto !important; top: auto !important; width: 100% !important; height: 100% !important; max-width: none; max-height: none;
@@ -3258,12 +3512,12 @@ function build(strings, values, inSvg) {
 }
 function rich(text) {
   const f = document.createDocumentFragment();
-  const open = [f];
+  const open2 = [f];
   for (const part3 of text.split(/(<\/?(?:b|code|i|kbd)>)/)) {
     const tag = /^<(\/?)(b|code|i|kbd)>$/.exec(part3);
-    if (!tag) part3 && open[open.length - 1].appendChild(document.createTextNode(part3));
-    else if (!tag[1]) open.push(open[open.length - 1].appendChild(document.createElement(tag[2])));
-    else if (open.length > 1) open.pop();
+    if (!tag) part3 && open2[open2.length - 1].appendChild(document.createTextNode(part3));
+    else if (!tag[1]) open2.push(open2[open2.length - 1].appendChild(document.createElement(tag[2])));
+    else if (open2.length > 1) open2.pop();
   }
   return f;
 }
@@ -3322,11 +3576,11 @@ var PROBLEMS_CSS = `
 .phx-where { margin-top: 2px; font-size: 12px; }
 .phx-place { color: var(--ph-link, #366cbf); text-decoration: none; }
 .phx-place:hover { text-decoration: underline; }
-.phx-excerpt, .phx-ctx pre { margin: 6px 0 0; padding: 0; overflow-x: auto; font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre;
+.phx-excerpt, .phx-ctx pre { margin: 6px 0 0; padding: 0; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--ph-border, #c9ced8) transparent; font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre;
   color: var(--ph-fg2, #495365); background: none; }
 .phx-excerpt mark, .phx-ctx mark { background: none; color: var(--sev, var(--ph-danger, #b83a33)); text-decoration: underline wavy; text-underline-offset: 3px; }
 .phx-ln { opacity: .6; }
-.phx-notes, .phx-help { margin: 6px 0 0; padding-left: 16px; color: var(--ph-fg2, #495365); }
+.phx-notes, .phx-help { margin: 6px 0 0; padding-left: 16px; color: var(--ph-fg2, #495365); white-space: pre-line; }
 .phx-ctx { margin-top: 6px; color: var(--ph-fg2, #495365); }
 .phx-ctx summary { cursor: pointer; }
 .phx-inc { margin-top: 6px; color: var(--ph-fg2, #495365); font-size: 12px; }
@@ -3371,6 +3625,16 @@ function merge(before, a, b) {
   const text = apply(afterA, { from: b.from - from2, to: b.to - from2, text: b.text });
   return { from: from2, to, text };
 }
+function diff(old, text) {
+  if (old === text) return null;
+  let a = 0;
+  while (a < old.length && a < text.length && old[a] === text[a]) a++;
+  let z = 0;
+  while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
+  if (a > 0 && /[\udc00-\udfff]/.test(old[a] ?? "")) a--;
+  if (z > 0 && /[\udc00-\udfff]/.test(old[old.length - z] ?? "")) z--;
+  return { from: a, to: old.length - z, text: text.slice(a, text.length - z) };
+}
 function textSum(s) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -3402,12 +3666,22 @@ var Batch = class {
     this.text = apply(this.text, e);
   }
   befores = [];
-  /** The queued edits as the core takes them (UTF-16), in order, each against the text before it. */
+  /**
+   * The queued edits as the core takes them (UTF-16): one change, the text
+   * before the first made the text after the last (their differing middle;
+   * one edit as it is), null when none is queued or they undo each other.
+   * Never one request each: the core builds what it holds when it steps, and
+   * a host that awaits each request's answer before the next (the Overleaf
+   * extension's port to its offscreen core) had the core hold one at a
+   * time, so a transaction of N ranges (a paste, a replace-all) was built N
+   * times, each its own page (issue #57).
+   */
   take() {
-    const out = this.edits.map((e) => ({ start: e.from, end: e.to, text: e.text }));
+    const first = this.befores[0];
+    const one = this.edits.length === 1 ? this.edits[0] : first === void 0 ? null : diff(first, this.text);
     this.edits = [];
     this.befores = [];
-    return out;
+    return one && { start: one.from, end: one.to, text: one.text };
   }
 };
 function charOffset(s, byte) {
@@ -3464,7 +3738,7 @@ var Outline = class {
     this.flat = [];
     this.marked = null;
     if (!items.length) {
-      this.el.innerHTML = `<p class="phx-none">No contents: the PDF has no outline (hyperref makes one from the sections).</p>`;
+      this.el.innerHTML = `<p class="phx-none">No contents. The document has no sections.</p>`;
       return;
     }
     const list = (es, path, depth) => html`<ul>${es.map((e) => {
@@ -3482,13 +3756,19 @@ var Outline = class {
     }
   }
   /** The page in view: the last item that starts on it or before is the one being read. */
-  at(page) {
+  /**
+   * The heading the reader is in: the last one at or above the view's top (page `page`, `top`
+   * points down it; absent: the page's top). By the page alone, every heading on page 1 was
+   * passed at once, and the last of them ("Results") marked while the Introduction was in view.
+   */
+  at(page, top = 0) {
     let best = null;
     for (const { e, row } of this.flat) {
       if (e.p == null) continue;
-      if (e.p > page) break;
+      if (e.p > page || e.p === page && (e.y ?? 0) > top) break;
       best = row;
     }
+    best ??= this.flat.find((f) => f.e.p != null)?.row ?? null;
     if (best === this.marked) return;
     this.marked?.classList.remove("here");
     best?.classList.add("here");
@@ -3678,24 +3958,24 @@ function zoomAnchor(r, p) {
 
 // viewer/src/keys.ts
 var KEYS = [
-  ["j k  \u2193 \u2191", "scroll down, up"],
-  ["h l", "scroll left, right"],
-  ["Ctrl+d  Ctrl+u", "half a screen down, up"],
-  ["Ctrl+b", "a screen up"],
-  ["Ctrl+f  /", "find in the pages"],
-  ["Enter  n / Shift+Enter  N", "next, previous match"],
-  ["Space  Shift+Space", "next, previous page"],
-  ["\u2192 \u2190  PgDn PgUp", "next, previous page"],
-  ["gg  Home", "first page"],
-  ["G  End", "last page"],
-  ["12G  12gg", "page 12"],
-  ["K J  + \u2212", "zoom in, out"],
-  ["Ctrl+wheel  pinch", "zoom at the pointer"],
-  ["Ctrl+ +  Ctrl+ \u2212  Ctrl+0", "zoom in, out, fit"],
-  ["0  w", "fit the page's width"],
-  ["f", "fit the whole page"],
-  ["?", "these keys"],
-  ["Esc", "close; forget a count"]
+  ["j k  \u2193 \u2191", "Scroll down / up"],
+  ["h l", "Scroll left / right"],
+  ["Ctrl+d  Ctrl+u", "Scroll half a screen down / up"],
+  ["Ctrl+b", "Scroll a screen up"],
+  ["Ctrl+f  /", "Find in the pages"],
+  ["Enter  n / Shift+Enter  N", "Next / previous match"],
+  ["Space  Shift+Space", "Next / previous page"],
+  ["\u2192 \u2190  PgDn PgUp", "Next / previous page"],
+  ["gg  Home", "First page"],
+  ["G  End", "Last page"],
+  ["12G  12gg", "Go to page 12"],
+  ["K J  + \u2212", "Zoom in / out"],
+  ["Ctrl+wheel  pinch", "Zoom at the pointer"],
+  ["Ctrl+ +  Ctrl+ \u2212  Ctrl+0", "Zoom in / out / fit"],
+  ["0  w", "Fit the page width"],
+  ["f", "Fit the whole page"],
+  ["?", "Show keyboard shortcuts"],
+  ["Esc", "Close, or cancel a typed count"]
 ];
 function typing(e) {
   const el = e.composedPath?.()[0] ?? e.target;
@@ -3735,7 +4015,7 @@ function bindKeys(on, t) {
     t.zoomBy(ZOOM_STEP ** (dir * n), !instant);
     if (!instant) glide.press(e.code || e.key, 2, dir, n);
   };
-  const up = (ev) => {
+  const up2 = (ev) => {
     const e = ev;
     glide.release(e.code || e.key);
     if (!e.code) glide.release(e.key === e.key.toLowerCase() ? e.key.toUpperCase() : e.key.toLowerCase());
@@ -3845,12 +4125,12 @@ function bindKeys(on, t) {
     if (done) e.preventDefault();
   };
   on.addEventListener("keydown", handler);
-  on.addEventListener("keyup", up);
+  on.addEventListener("keyup", up2);
   const win = typeof window === "undefined" ? null : window;
   win?.addEventListener("blur", lost);
   return () => {
     on.removeEventListener("keydown", handler);
-    on.removeEventListener("keyup", up);
+    on.removeEventListener("keyup", up2);
     win?.removeEventListener("blur", lost);
     glide.stop();
   };
@@ -3974,8 +4254,8 @@ function byline(svg2, word) {
     x += adv[i];
     return g.lastElementChild;
   });
-  const paths = [...lockup.querySelectorAll("path")], A = paths.slice(0, 2), stripes = paths.slice(2, 6), words2 = paths.slice(6);
-  const up = [77.59, -94], n = Math.hypot(up[0], up[1]), D = 150, from2 = [-up[0] / n * D, -up[1] / n * D];
+  const paths = [...lockup.querySelectorAll("path")], A = paths.slice(0, 2), stripes = paths.slice(2, 6), words3 = paths.slice(6);
+  const up2 = [77.59, -94], n = Math.hypot(up2[0], up2[1]), D = 150, from2 = [-up2[0] / n * D, -up2[1] / n * D];
   const trails = stripes.map(
     (s) => [0.4, 0.22, 0.1].map((op) => {
       const c = s.cloneNode();
@@ -3991,8 +4271,8 @@ function byline(svg2, word) {
     return c;
   });
   const wg = document.createElementNS(NS, "g");
-  words2[0]?.before(wg);
-  words2.forEach((w) => wg.append(w));
+  words3[0]?.before(wg);
+  words3.forEach((w) => wg.append(w));
   lockup.prepend(svg`<defs><clipPath id="${wid}"><rect x="97.5" y="-50" width="1000" height="200"/></clipPath></defs>`);
   const clipped = document.createElementNS(NS, "g");
   wg.before(clipped);
@@ -4020,7 +4300,7 @@ function byline(svg2, word) {
         o.setAttribute("opacity", String(f2(t < 300 ? 0 : 1 - clamp01((t - 1050) / 300))));
       });
       A.forEach((a) => a.setAttribute("opacity", String(f2(clamp01((t - 850) / 350)))));
-      words2.forEach((w, i) => at(w, -470 * (1 - easeOutExpo((t - 800 - i * 45) / 1100)), 0));
+      words3.forEach((w, i) => at(w, -470 * (1 - easeOutExpo((t - 800 - i * 45) / 1100)), 0));
       rule.setAttribute("opacity", t < 900 ? "0" : "1");
       rule.setAttribute("transform", `translate(0 ${f2(mid)}) scale(1 ${f2(ease2((t - 900) / 300))}) translate(0 ${f2(-mid)})`);
       const sk = easeBack((t - 1e3) / 550, 2.6), cx = Number(seeds.getAttribute("x")) + sw / 2, by = mid + sh / 2;
@@ -4133,6 +4413,7 @@ function still() {
 var INK = { light: "#1d3e72", dark: "#e4e6ea" };
 var PAPER = { light: "#ffffff", dark: "#2c2e33" };
 var RIBBON = ["#00a8a4", "#d3c72a", "#f0b225", "#f58f2d"];
+var ellipsis = (s) => /(…|\.\.\.)\s*$/.test(s) ? s : `${s}\u2026`;
 var reduced2 = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 var registered = false;
 function register() {
@@ -4144,7 +4425,8 @@ function register() {
   }
 }
 var SHARED = `
-.phx-o { position: absolute; inset: 0; overflow: hidden; }
+.phx-o { position: absolute; inset: 0; overflow: hidden; container-type: size; }
+.phx-f { position: absolute; inset: 0; margin: auto; width: var(--phx-fw, 100%); height: var(--phx-fh, 100%); container-type: inline-size; }
 .phx-o.hole { --phx-o-x: 50%; --phx-o-y: 50%;
   -webkit-mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%));
           mask: radial-gradient(circle at var(--phx-o-x) var(--phx-o-y), transparent var(--phx-o-r), #000 calc(var(--phx-o-r) + 0.5%)); }
@@ -4160,14 +4442,15 @@ function layer(box, cls, css, markup) {
   const root = host2.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = SHARED + css;
-  root.replaceChildren(style, html`<div class="phx-o ${cls}">${markup}</div>`);
-  box.append(host2);
+  root.replaceChildren(style, html`<div class="phx-o ${cls}"><div class="phx-f">${markup}</div></div>`);
+  (box.classList.contains("art") ? box.parentElement : box).append(host2);
   return root.lastElementChild;
 }
 var gone = (el) => (el.getRootNode().host ?? el).remove();
 function hole(el, x = 50, y = 50, ms = 600) {
-  el.style.setProperty("--phx-o-x", `${x}%`);
-  el.style.setProperty("--phx-o-y", `${y}%`);
+  const o = el.getBoundingClientRect(), f = el.querySelector(":scope > .phx-f").getBoundingClientRect();
+  el.style.setProperty("--phx-o-x", `${f.left - o.left + x / 100 * f.width}px`);
+  el.style.setProperty("--phx-o-y", `${f.top - o.top + y / 100 * f.height}px`);
   el.style.setProperty("--phx-o-t", `${ms}ms`);
   el.classList.add("hole");
   void el.offsetWidth;
@@ -4247,14 +4530,14 @@ function crtOff(el) {
 // viewer/src/hints.ts
 var HINTS = [
   { text: "Double-click a word on the page to go to its source." },
-  { text: "Builds run by themselves as you type: Rebuild is for a change made outside the editor." },
+  { text: "PhiTeX builds automatically as you type. Use Rebuild after changing files outside the editor." },
   { text: "Press {`} to see everything phitex watch printed in the terminal.", hosts: ["watch"] },
   { text: "Press {?} over the pages for the keyboard shortcuts.", hosts: ["watch"] },
-  { text: "Compare shows what changed since an earlier version, marked as latexdiff marks it.", hosts: ["watch", "vscode"] },
-  { text: "Put \\label after \\caption: \\ref then gives the figure's number, not the section's." },
-  { text: "A ~ is a space the line never breaks at: Figure~\\ref{fig:plot}." },
-  { text: "You can pick your favourite loading animation, or turn them off, in Settings \u203A Appearance." },
-  { text: "Donald Knuth began TeX in 1977; its version number gets one more digit of \u03C0 at each release (3.141592653)." }
+  { text: "\xB1 Changes marks what changed since an earlier version on the pages, the way latexdiff does.", hosts: ["watch", "vscode"] },
+  { text: "Put \\label after \\caption so that \\ref gives the figure's number, not the section's." },
+  { text: "A ~ is a space where a line never breaks, as in Figure~\\ref{fig:plot}." },
+  { text: "You can pick your favourite loading animation, or turn them off, in Settings \u203A View." },
+  { text: "Donald Knuth began TeX in 1977. Each release adds one more digit of \u03C0 to its version number (3.141592653)." }
 ];
 function hintsFor(host2) {
   return HINTS.filter((h) => !h.hosts || h.hosts.includes(host2)).map((h) => h.text);
@@ -4337,7 +4620,7 @@ function win98(box, doc = "document.tex") {
   const w = $(".w"), fly = $(".fly"), bar2 = $(".bar"), fill = $(".bar span"), btn = $(".btn"), tip = $(".tip");
   $(".clock").textContent = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const step = (what, pct, detail) => {
-    $(".msg").textContent = `${what}\u2026`;
+    $(".msg").textContent = ellipsis(what);
     $(".det").textContent = detail;
     bar2.classList.toggle("march", pct === void 0);
     fill.style.width = pct === void 0 ? "" : `calc(${Math.round(pct / 5) * 5}% - 4px)`;
@@ -4432,7 +4715,7 @@ function mac9(box, doc = "document.tex") {
   $(".ck").textContent = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const bar2 = $(".bar"), fill = $(".bar span"), bal = $(".bal");
   const step = (what, pct, detail) => {
-    $(".msg").textContent = `${what}\u2026`;
+    $(".msg").textContent = ellipsis(what);
     $(".det").textContent = detail;
     bar2.classList.toggle("pole", pct === void 0);
     fill.style.width = pct === void 0 ? "" : `${pct}%`;
@@ -4500,7 +4783,19 @@ function terminal(box, doc = "document.tex") {
     while (txt.scrollHeight > txt.clientHeight + 2 && txt.children.length > 1) txt.firstElementChild.remove();
     return l;
   };
-  const cmd = `phitex watch ${doc}`, prompt = line(html`<span class="p">$ </span>`);
+  let cmd = `phitex watch ${doc}`;
+  const prompt = line(html`<span class="p">$ </span>`);
+  const rename = (n) => {
+    const to = `phitex watch ${n}`;
+    if (to === cmd) return;
+    const done = typed >= cmd.length;
+    cmd = to;
+    [...prompt.childNodes].filter((c) => c.nodeType === Node.TEXT_NODE).forEach((c) => c.remove());
+    typed = done ? cmd.length : Math.min(typed, cmd.length);
+    const t = document.createTextNode(cmd.slice(0, typed));
+    if (cursor.parentNode === prompt) prompt.insertBefore(t, cursor);
+    else prompt.append(t);
+  };
   let typed = 0, timer = 0;
   const key = () => {
     prompt.insertBefore(document.createTextNode(cmd[typed++]), cursor);
@@ -4551,7 +4846,7 @@ function terminal(box, doc = "document.tex") {
       return 700;
     },
     cleanup,
-    { step, hint }
+    { step, hint, rename }
   );
 }
 
@@ -4694,13 +4989,28 @@ function typewriter(box, dark, doc = "document.tex") {
     timer = window.setTimeout(key, next === "\n" ? 200 : next === " " ? pace + 20 : pace);
   };
   const chars = (s) => [...s];
-  type(...chars(doc), "\n", ...chars("\u2500".repeat(24)), "\n");
+  const nameRun = roll.firstElementChild.firstElementChild;
+  let name = [...doc];
+  type(...name, "\n", ...chars("\u2500".repeat(24)), "\n");
+  const rename = (n) => {
+    const to = [...n];
+    if (to.join("") === name.join("")) return;
+    const typed = nameRun.querySelectorAll(".k").length;
+    const left = Math.max(0, name.length - typed);
+    queue.splice(0, left);
+    const keep = Math.min(typed, to.length);
+    nameRun.querySelectorAll(".k").forEach((k) => k.remove());
+    for (const c of to.slice(0, keep)) nameRun.append(Object.assign(document.createElement("span"), { className: "k", textContent: c }));
+    queue.unshift(...to.slice(keep));
+    name = to;
+    if (!timer) timer = window.setTimeout(key, 60);
+  };
   let what = "", pkgs = /* @__PURE__ */ new Set(), page = "";
   const step = (w, pct, detail) => {
     if (w !== what) {
       if (what) type("\n");
       what = w;
-      type(...chars(`${w}\u2026`));
+      type(...chars(ellipsis(w)));
       if (pct === void 0 && detail && !/^Page /.test(detail)) type(...chars(` ${detail}`));
     }
     const pkg = pct !== void 0 ? detail.split(" \xB7 ")[0] : "";
@@ -4708,7 +5018,7 @@ function typewriter(box, dark, doc = "document.tex") {
     if (/^Page \d+/.test(detail) && detail !== page) page = detail, type(...chars(` p.${detail.slice(5)}`));
   };
   const hint = (text) => type("\n", "\n", { red: true }, ...chars(`Did you know? ${plain(text)}`), { red: false }, "\n");
-  return ending(el, () => (clearTimeout(timer), el.classList.add("out"), 520), () => clearTimeout(timer), { step, hint });
+  return ending(el, () => (clearTimeout(timer), el.classList.add("out"), 520), () => clearTimeout(timer), { step, hint, rename });
 }
 
 // viewer/src/openings/ink.ts
@@ -4750,12 +5060,12 @@ function ink(box, dark) {
   const drop = () => {
     const d = document.createElement("div");
     d.className = "drop";
-    el.insertBefore(d, $(".cap"));
+    $(".cap").before(d);
     setTimeout(() => {
       d.remove();
       const r = document.createElement("div");
       r.className = "ring";
-      el.insertBefore(r, blot);
+      blot.before(r);
       setTimeout(() => r.remove(), 1150);
     }, 540);
   };
@@ -5458,7 +5768,7 @@ function badapple(box, dark) {
   };
   const stop = loop(() => {
     const now = performance.now();
-    const bw = Math.round(el.clientWidth * dpr), bh = Math.round(el.clientHeight * dpr);
+    const bw = Math.round(cv.clientWidth * dpr), bh = Math.round(cv.clientHeight * dpr);
     if (!morph && (cv.width !== bw || cv.height !== bh)) cv.width = bw, cv.height = bh, drawn = -1;
     if (!paths) return;
     if (!morph) {
@@ -5550,7 +5860,8 @@ function play(look2, first, last, sheet, dark, doc) {
   const others = ids.filter((id2) => id2 !== last);
   const pool = others.length ? others : ids;
   const id = first && ids.includes("phitex") ? "phitex" : pool[Math.floor(Math.random() * pool.length)];
-  return { id, anim: LOOKS.find((l) => l.id === id).make(sheet, dark, doc) };
+  const box = id === "phitex" ? sheet : sheet.querySelector(":scope > .art") ?? sheet;
+  return { id, anim: LOOKS.find((l) => l.id === id).make(box, dark, doc) };
 }
 function preview(id, tile, dark, doc, steps, hint) {
   const look2 = LOOKS.find((l) => l.id === id);
@@ -5680,9 +5991,9 @@ var SheetLine = class {
   constructor(draw, clock = realClock, gap = LINE_GAP) {
     this.calm = new Calm(draw, clock, gap);
   }
-  say(rank, s) {
-    if (rank < this.rank) return false;
-    this.rank = rank;
+  say(rank2, s) {
+    if (rank2 < this.rank) return false;
+    this.rank = rank2;
     this.calm.set(s);
     return true;
   }
@@ -5727,6 +6038,70 @@ var Tally = class {
 };
 function fetchedLine(f, name = true) {
   return [`${f.done} fetched`, size(f.bytes), f.missing ? `${f.missing} not found` : "", name ? f.name : ""].filter(Boolean).join(" \xB7 ");
+}
+
+// viewer/src/ctxmenu.ts
+var MENU_CSS = `
+.phx-ctx { position: fixed; z-index: 32; min-width: 170px; padding: 4px; background: var(--ph-menu, var(--ph-bar)); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: 8px; box-shadow: 0 8px 24px rgb(15 25 40 / 22%); font: 13px/1.4 var(--ph-font, "Noto Sans", system-ui, sans-serif); text-align: left; }
+.phx-ctx button { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 5px 10px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.phx-ctx button:hover, .phx-ctx button:focus-visible { background: var(--ph-hover); outline: none; }
+.phx-ctx button.accept { color: var(--ph-success, #1a7f37); }
+.phx-ctx button.reject { color: var(--ph-danger, #c23a2f); }
+.phx-ctx hr { border: 0; border-top: 1px solid var(--ph-border); margin: 4px 2px; }
+`;
+var open = null;
+function closeMenu() {
+  open?.close();
+}
+function menuOpen() {
+  return !!open;
+}
+function contextMenu(host2, x, y, items, label = "Actions") {
+  closeMenu();
+  const el = html`<div class="phx-ctx" role="menu" aria-label="${label}">${items.map((it, i) => html`${it.sep ? html`<hr>` : ""}<button type="button" role="menuitem" class="${it.cls ?? null}" data-i="${String(i)}" tabindex="-1">${it.label}</button>`)}</div>`.firstElementChild;
+  host2.append(el);
+  const was = host2.getRootNode().activeElement;
+  const buttons = [...el.querySelectorAll("button")];
+  const w = el.offsetWidth, h = el.offsetHeight;
+  const left = Math.max(4, Math.min(innerWidth - w - 4, x)), top = Math.max(4, Math.min(innerHeight - h - 4, y));
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+  const at = el.getBoundingClientRect();
+  if (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5) el.style.left = `${2 * left - at.left}px`, el.style.top = `${2 * top - at.top}px`;
+  const close = (refocus = false) => {
+    if (open?.el !== el) return;
+    open = null;
+    el.remove();
+    document.removeEventListener("pointerdown", outside, true);
+    removeEventListener("scroll", gone2, true);
+    if (refocus) was?.focus?.({ preventScroll: true });
+  };
+  const outside = (e) => !e.composedPath().includes(el) && close();
+  const gone2 = (e) => !e.composedPath().includes(el) && close();
+  document.addEventListener("pointerdown", outside, true);
+  addEventListener("scroll", gone2, true);
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-i]");
+    if (!b) return;
+    e.stopPropagation();
+    close();
+    items[Number(b.dataset.i)].act();
+  });
+  el.addEventListener("keydown", (e) => {
+    const i = buttons.indexOf(e.target);
+    const to = (j) => buttons[(j + buttons.length) % buttons.length].focus();
+    if (e.key === "ArrowDown") to(i + 1);
+    else if (e.key === "ArrowUp") to(i - 1);
+    else if (e.key === "Home") to(0);
+    else if (e.key === "End") to(buttons.length - 1);
+    else if (e.key === "Escape" || e.key === "Tab") close(true);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+  open = { el, close: () => close() };
+  buttons[0]?.focus({ preventScroll: true });
 }
 
 // viewer/src/review.ts
@@ -5974,10 +6349,14 @@ var Review = class {
     });
     p.stage.addEventListener("keyup", (e) => e.shiftKey && setTimeout(() => this.offer(), 0));
     p.stage.addEventListener("click", (e) => void this.pageClick(e));
-    p.root.addEventListener("keydown", (e) => {
-      const k = e;
-      if (k.key !== "Escape") return;
-      if (this.compose || this.pop) this.closePop(), e.stopPropagation();
+    p.stage.addEventListener("contextmenu", (e) => this.markMenu(e));
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !(this.compose || this.pop)) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const ta = this.compose?.querySelector("textarea");
+      if (ta?.value.trim()) return void ta.blur();
+      this.closePop();
     }, { capture: true });
     void host2.request("review_state").then((r) => {
       if (r.ok && r.json) this.take(r.json);
@@ -6021,8 +6400,8 @@ var Review = class {
     this.count();
   }
   count() {
-    const open = this.s.notes.filter((n) => n.status === "open" && !n.draft && !n.hunk).length;
-    this.onCount?.(open, this.pendingCount());
+    const open2 = this.s.notes.filter((n) => n.status === "open" && !n.draft && !n.hunk).length;
+    this.onCount?.(open2, this.pendingCount());
   }
   /** Changes waiting for the user: the agent's hunks and the proposals' open ones. */
   pendingCount() {
@@ -6048,9 +6427,9 @@ var Review = class {
       const x0 = e.clientX, w0 = this.side.getBoundingClientRect().width;
       g.setPointerCapture(e.pointerId);
       const move = (m) => this.side.style.setProperty("--rv-w", `${Math.round(Math.max(260, w0 + x0 - m.clientX))}px`);
-      const up = () => (g.removeEventListener("pointermove", move), g.removeEventListener("pointerup", up), this.p.laidOut());
+      const up2 = () => (g.removeEventListener("pointermove", move), g.removeEventListener("pointerup", up2), this.p.laidOut());
       g.addEventListener("pointermove", move);
-      g.addEventListener("pointerup", up);
+      g.addEventListener("pointerup", up2);
     });
   }
   // ---- the side ----
@@ -6110,18 +6489,18 @@ var Review = class {
     const seg = (v, label, n) => html`<button type="button" data-filter="${v}" aria-pressed="${this.filter === v}">${label} ${n ? String(n) : ""}</button>`;
     const tools = html`<div class="rtools"><span class="seg" role="group" aria-label="Show">${seg("open", "Open", all.length - resolved)}${seg("resolved", "Resolved", resolved)}${seg("all", "All", 0)}</span><span class="grow"></span>${resolved ? html`<button type="button" class="btn" data-act="clear" title="Delete every resolved note">Clear resolved</button>` : ""}</div>`;
     if (!all.length)
-      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, note it, or comment for your agent. <b>Alt+click</b> notes a spot with no text, such as a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
+      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, add a note, or leave a comment for your agent. <b>Alt+click</b> to add a note where there is no text, such as on a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
     if (!shown.length)
-      return html`${tools}<div class="empty">${this.filter === "open" ? "Every note is resolved." : "No resolved notes."}</div>`;
+      return html`${tools}<div class="empty">${this.filter === "open" ? "All notes are resolved." : "No resolved notes."}</div>`;
     const order = this.numbers(this.rank);
     const placed = shown.filter((n) => !n.detached).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const detached = shown.filter((n) => n.detached);
-    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text is gone from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
+    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text was removed from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
   }
   /** The box editing note `n`'s words (post `i`; its kind with the first). */
   editBox(n, i) {
     const kinds = ["highlight", "note", "comment"].map((k) => html`<button type="button" data-kind="${k}" data-id="${n.id}" aria-pressed="${n.kind === k}">${KIND_WORD[k]}</button>`);
-    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit the words" placeholder="${i === 0 && n.kind === "highlight" ? "Words for this highlight (none: a plain highlight)" : "Your words"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
+    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit text" placeholder="${i === 0 && n.kind === "highlight" ? "Add text to this highlight (optional)" : "Your text"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
   }
   noteCard(n, inHunk = false) {
     const on = this.sel === n.id;
@@ -6133,9 +6512,9 @@ var Review = class {
     if (editingNote) thread.unshift(this.editBox(n, 0));
     const lastBy = n.thread.at(-1)?.by;
     const waiting = n.status === "open" && n.kind === "comment" && lastBy !== "agent" && !n.draft && !n.verdict;
-    const reply = on && !n.draft && !this.editing?.startsWith(n.id) ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note\u2026" : "Reply\u2026"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit its words or kind (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>` : "";
+    const reply = on && !n.draft && !this.editing?.startsWith(n.id) ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note\u2026" : "Reply\u2026"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit the text or type (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>` : "";
     const answered = (n.hunks ?? []).length;
-    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Its pin on the page says ${num}`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was edited away: shown where it was">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? "" : "s"} answer this note: see Changes</div>` : ""}${reply}</div>`;
+    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Marked ${num} on the page`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was removed. The note is shown where the text used to be.">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? " responds" : "s respond"} to this note. See Changes.</div>` : ""}${reply}</div>`;
   }
   post(p) {
     if (p.changes?.length)
@@ -6155,21 +6534,21 @@ var Review = class {
     const last = this.s.reviews.at(-1);
     const rec = last ? html`<div class="reviewrec">Last review: ${VERDICT_WORD[last.verdict]}${last.summary ? `: ${oneLine(last.summary, 80)}` : ""} · ${ago(last.at)}</div>` : "";
     const segb = (m, label, title) => html`<button type="button" data-mode="${m}" aria-pressed="${mode === m}" title="${title}">${label}</button>`;
-    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent's changes come">${segb("direct", "Edits", "It edits the files; its changes show on the pages, waiting for you")}${segb("propose", "Proposes", "Its changes are kept apart until you accept them; the pages show them only with Show diff")}</span></div>`;
+    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent submits changes">${segb("direct", "Edits", "Your agent edits the files directly. Its changes show on the pages and wait for your review.")}${segb("propose", "Proposes", "Your agent's changes are kept separate until you accept them. Use Show diff to see them on the pages.")}</span></div>`;
     const batch = this.s.hunks.length ? this.batchCard(props.find((x) => x.mode === "direct" && x.status !== "done")) : "";
     const live = props.filter((x) => x.mode === "propose" && (x.status === "open" || x.status === "changes_requested"));
     const decided = props.filter((x) => x.mode === "propose" && !live.includes(x));
-    const empty = !this.s.hunks.length && !live.length ? mode === "propose" ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its change in the workspace (<code>.phitex/work/</code>) and sends it with <code>phitex session propose -m "why"</code>. Your files and pages stay as they are until you accept it here.<br><br>Accept all, or change by change; <b>Show diff</b> typesets it against your text.</div>` : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show here, word by word, to accept or reject. ${this.s.git ? "Accepting one stages it in git; rejecting one puts the staged text back." : "Accepted text is kept in .phitex/baseline."}<br><br>Edits you type in an editor attached to this watch are yours and are accepted as you type.</div>` : "";
+    const empty = !this.s.hunks.length && !live.length ? mode === "propose" ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its changes in <code>.phitex/work/</code> and sends them with <code>phitex session propose -m "why"</code>. Your files and pages stay unchanged until you accept them here.<br><br>Accept everything at once or change by change. <b>Show diff</b> typesets the proposal against your text.</div>` : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show up here word by word, so you can accept or reject them. ${this.s.git ? "Accepting a change stages it in git. Rejecting it restores the staged text." : "Accepted text is kept in .phitex/baseline."}<br><br>Your own edits in an editor connected to this watch are accepted automatically.</div>` : "";
     return html`${bar2}${rec}${modes}${empty}${live.map((x) => this.propCard(x))}${batch}${decided.length ? html`<h3>Decided</h3>${decided.slice(0, 6).map((x) => this.propCard(x))}` : ""}${this.earlier(!this.s.hunks.length)}`;
   }
   /** The keys of a card's changes, said under its buttons. */
   keysHint() {
-    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next, previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
+    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next / previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
   }
   /** A card's buttons and its compose box (`id`: the proposal, "" the direct batch not named). */
-  cardTools(id, open, showing, propose) {
+  cardTools(id, open2, showing, propose) {
     const lines3 = this.lines.has(id);
-    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open}" title="Accept every change waiting${propose ? ": applied to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open}" title="${propose ? "Reject every change waiting: your files stay as they are" : "Reject every change: the files get the accepted text back"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent to change it (it is told at once)">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Typeset it against your text (latexdiff), on the pages"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="The source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines3}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines3}">Lines</button></span></div>${this.composeBox(id)}`;
+    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open2}" title="Accept all pending changes${propose ? " and apply them to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open2}" title="${propose ? "Reject all pending changes. Your files stay unchanged." : "Reject all changes and restore the accepted text"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent for changes. It is notified right away.">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Show the changes on the pages, typeset against your text with latexdiff"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="Show source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines3}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines3}">Lines</button></span></div>${this.composeBox(id)}`;
   }
   composeBox(id) {
     const c = this.pcompose;
@@ -6186,16 +6565,16 @@ var Review = class {
     const hs = this.s.hunks;
     const files = [...new Set(hs.map((h) => h.file))];
     const groups = groupHunks(this.s);
-    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so they show on the pages: <code>phitex session propose</code> makes them a proposal and puts the files back.</div>` : "";
+    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so the changes already show on the pages. Run <code>phitex session propose</code> to turn them into a proposal and restore the files.</div>` : "";
     return html`<div class="card pcard batch" data-p="${id}"><div class="top"><span class="chip st-${x?.status ?? "open"}">${STATUS_WORD[x?.status ?? "open"]}</span><span class="grow"></span><span>${x ? ago(x.updated) : ""}</span></div><div class="ptitle">${x?.title || "The agent's changes"}</div>${x?.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${files.join(", ")} · ${String(hs.length)} change${hs.length === 1 ? "" : "s"}${this.s.git ? " \xB7 accepting stages them in git" : ""}</div>${flash}${this.cardTools(id, hs.length, this.showing && this.showingP === "", false)}${(x?.thread ?? []).map((p) => this.post(p))}<div class="phunks">${groups.map((g) => html`${groups.length > 1 || g.note ? html`<h3>${g.title}${g.note ? html` <button type="button" class="place" data-note="${g.note.id}">${g.note.id}</button>` : ""}</h3>` : ""}${g.hunks.map((h) => this.hunkCard(h, this.lines.has(id)))}`)}</div>${this.keysHint()}</div>`;
   }
   /** A proposal: its title, why, files, hunks and thread, and what the user can do with it. */
   propCard(x) {
-    const open = openHunks(x).length;
+    const open2 = openHunks(x).length;
     const count = (st) => x.hunks.filter((h) => h.state === st).length;
     const said2 = [count("accepted") && `${count("accepted")} accepted`, count("rejected") && `${count("rejected")} rejected`, count("conflict") && `${count("conflict")} conflicting`].filter(Boolean).join(", ");
     const live = x.status === "open" || x.status === "changes_requested";
-    return html`<div class="card pcard" data-p="${x.id}"><div class="top"><span class="chip st-${x.status}">${STATUS_WORD[x.status]}</span><span>${x.id}${x.revision > 1 ? ` \xB7 revision ${x.revision}` : ""}</span><span class="grow"></span><span title="${x.updated}">${ago(x.updated)}</span></div><div class="ptitle">${x.title}</div>${x.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${x.files.join(", ")} · ${String(x.hunks.length)} change${x.hunks.length === 1 ? "" : "s"}${said2 ? ` (${said2})` : ""}</div>${live ? this.cardTools(x.id, open, this.showing && this.showingP === x.id, true) : ""}${x.thread.map((p) => this.post(p))}${live ? html`<div class="phunks">${x.hunks.map((h) => this.propHunk(x, h))}</div>${this.keysHint()}` : ""}</div>`;
+    return html`<div class="card pcard" data-p="${x.id}"><div class="top"><span class="chip st-${x.status}">${STATUS_WORD[x.status]}</span><span>${x.id}${x.revision > 1 ? ` \xB7 revision ${x.revision}` : ""}</span><span class="grow"></span><span title="${x.updated}">${ago(x.updated)}</span></div><div class="ptitle">${x.title}</div>${x.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${x.files.join(", ")} · ${String(x.hunks.length)} change${x.hunks.length === 1 ? "" : "s"}${said2 ? ` (${said2})` : ""}</div>${live ? this.cardTools(x.id, open2, this.showing && this.showingP === x.id, true) : ""}${x.thread.map((p) => this.post(p))}${live ? html`<div class="phunks">${x.hunks.map((h) => this.propHunk(x, h))}</div>${this.keysHint()}` : ""}</div>`;
   }
   /** The source of a change: its words (deleted and added in line), or its lines. */
   source(h, lines3) {
@@ -6209,8 +6588,8 @@ var Review = class {
   propHunk(x, h) {
     const st = h.state ?? "open";
     const what = h.whole === "added" ? " (new file)" : h.whole === "deleted" ? " (file deleted)" : "";
-    const open = st === "open";
-    return html`<div class="card hunk phunk st-${st}" data-ph="${h.id}" data-p="${x.id}" data-focus="ph:${h.id}" tabindex="0" aria-label="${`Proposed change at ${h.file} line ${h.line}${what}${st !== "open" ? `, ${STATE_WORD[st]}` : ""}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}${st !== "open" ? html`<span class="chip st-${st}">${STATE_WORD[st]}</span>` : ""}<span class="grow"></span><button type="button" class="btn accept" data-pact="accept" data-p="${x.id}" data-h="${h.id}" disabled="${!open}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-pact="reject" data-p="${x.id}" data-h="${h.id}" disabled="${!open}" aria-label="Reject this change">Reject</button><button type="button" class="ib" data-pact="comment" data-p="${x.id}" data-h="${h.id}" title="Comment on this change" aria-label="Comment on this change">${icon("comment", 16)}</button></div>${this.source(h, this.lines.has(x.id))}</div>`;
+    const open2 = st === "open";
+    return html`<div class="card hunk phunk st-${st}" data-ph="${h.id}" data-p="${x.id}" data-focus="ph:${h.id}" tabindex="0" aria-label="${`Proposed change at ${h.file} line ${h.line}${what}${st !== "open" ? `, ${STATE_WORD[st]}` : ""}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}${st !== "open" ? html`<span class="chip st-${st}">${STATE_WORD[st]}</span>` : ""}<span class="grow"></span><button type="button" class="btn accept" data-pact="accept" data-p="${x.id}" data-h="${h.id}" disabled="${!open2}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-pact="reject" data-p="${x.id}" data-h="${h.id}" disabled="${!open2}" aria-label="Reject this change">Reject</button><button type="button" class="ib" data-pact="comment" data-p="${x.id}" data-h="${h.id}" title="Comment on this change" aria-label="Comment on this change">${icon("comment", 16)}</button></div>${this.source(h, this.lines.has(x.id))}</div>`;
   }
   /** The comments on changes accepted or rejected since, with their verdicts: a review's history. */
   earlier(top = false) {
@@ -6235,8 +6614,8 @@ var Review = class {
     });
     const what = h.whole === "added" ? " (new file)" : h.whole === "deleted" ? " (file deleted)" : "";
     const diff2 = lines3 ? this.source(h, true) : h.whole ? html`<div class="diff">${h.whole === "added" ? html`<ins data-at="${String(h.now[0])}">${oneLine(h.new, 600)}</ins>` : html`<del>${oneLine(h.old, 600)}</del>`}</div>` : html`<div class="diff" data-hunk="${h.id}"><span class="ctx">${h.before}</span>${parts}<span class="ctx">${h.after}</span></div>`;
-    const box = on ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change (select words in it to comment on them)…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Gather it with others and submit them as one review">Add to review</button></div>` : "";
-    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="Accept: ${this.s.git ? "staged in git" : "kept as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject: the file gets the accepted text back" aria-label="Reject this change">Reject</button></div>${diff2}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
+    const box = on ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change, or select words in it to comment on them…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Add this comment to a review and submit them all together">Add to review</button></div>` : "";
+    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="${this.s.git ? "Accept and stage in git" : "Accept and keep as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject and restore the accepted text" aria-label="Reject this change">Reject</button></div>${diff2}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
   }
   // ---- what the user does in the side ----
   keyed(e) {
@@ -6327,7 +6706,7 @@ var Review = class {
   /** The review mode: this watch's (and said). */
   async setMode(m) {
     if ((this.s.mode ?? "direct") === m) return;
-    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now come as proposals: your files stay as they are until you accept one" : "Your agent edits the files; its changes wait for you here");
+    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now arrive as proposals. Your files stay unchanged until you accept one." : "Your agent now edits the files directly. Its changes wait for your review here.");
   }
   /** Show diff of proposal `id` ("" the direct batch): typeset, or back to the pages. */
   pshow(id, on) {
@@ -6370,14 +6749,14 @@ var Review = class {
         if (!r) return;
         this.drafts.delete(`p:${id}`);
         this.pcompose = null;
-        this.p.msg(c?.request ? "Changes requested: your agent is told" : "Comment sent to your agent");
+        this.p.msg(c?.request ? "Changes requested. Your agent has been notified." : "Comment sent to your agent");
         return this.render();
       }
       case "accept-all":
       case "reject-all": {
         const n = direct ? this.s.hunks.length : x ? openHunks(x).length : 0;
         const yes = act === "accept-all";
-        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The files get the accepted text back." : " Your files stay as they are."}`)) return;
+        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The accepted text will be restored." : " Your files stay unchanged."}`)) return;
         if (direct && !id) return this.verdict(yes ? "accept" : "reject", "all");
         const r = await this.req(`review_proposal_${yes ? "accept" : "reject"}`, { id, hunks: "all" });
         if (r) this.p.msg(`${yes ? "Accepted" : "Rejected"} ${String(r.done ?? n)} change${Number(r.done ?? n) === 1 ? "" : "s"}${yes && !direct ? ": applied to your files" : ""}`);
@@ -6394,7 +6773,7 @@ var Review = class {
         else {
           const r = await this.req(`review_proposal_${act}`, { id, hunks: [h] });
           if (!r) return;
-          this.p.msg(act === "accept" ? direct ? "Accepted" : "Accepted: applied to your file" : "Rejected");
+          this.p.msg(act === "accept" ? direct ? "Accepted" : "Accepted and applied to your file" : "Rejected");
         }
         await this.afterDecision(id);
         const el = next ? this.body.querySelector(`[data-ph="${CSS.escape(next)}"], .card.hunk[data-id="${CSS.escape(next)}"]`) : null;
@@ -6482,7 +6861,7 @@ var Review = class {
       }
       case "delete": {
         const n = this.s.notes.find((x) => x.id === id);
-        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note with its thread? Your agent's replies go too.")) return;
+        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note and its thread? Your agent's replies will be deleted too.")) return;
         const g = await r("review_delete", { id });
         if (!g) return;
         this.select(null);
@@ -6496,7 +6875,7 @@ var Review = class {
       case "accept-all":
       case "reject-all": {
         const n = this.s.hunks.length;
-        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The files get the accepted text back.`)) return;
+        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The accepted text will be restored.`)) return;
         await this.verdict(act === "accept-all" ? "accept" : "reject", "all");
         return;
       }
@@ -6547,7 +6926,7 @@ var Review = class {
     const { id, ...rest } = params ?? {};
     const r = await this.host.request(op, id === void 0 ? rest : { ...rest, target: id });
     if (!r.ok) {
-      this.p.msg(r.error ?? "The watch did not answer", true);
+      this.p.msg(r.error ?? "phitex watch did not respond", true);
       return null;
     }
     return r.json ?? {};
@@ -6588,7 +6967,7 @@ var Review = class {
     if (n && !n.anchor.quote && n.anchor.point && n.anchor.page !== void 0) return void this.p.viewer.scrollToPlace(n.anchor.page, n.anchor.point[1]);
     const at = n ? await this.host.extent(file, a, b, n.anchor.page) : await this.host.boxes(file, a, Math.max(b, a + 1));
     if (at.length) this.p.viewer.scrollToPlace(at[0].k, at[0].boxes[0][1]);
-    else this.p.msg("Not on the pages (none of its text is typeset)");
+    else this.p.msg("Not on the pages. None of its text was typeset.");
   }
   /** Bytes [a, b) of `file` shown on the pages a moment (an edit a thread recorded). */
   async reveal(file, a, b) {
@@ -6659,19 +7038,19 @@ var Review = class {
       const l = place4.line, [x0, x1] = char(l, place4.off);
       v.place(h, { x: end ? x1 : x0, y: l.y - 8, h: 11 });
     };
-    const up = async (u) => {
+    const up2 = async (u) => {
       if (u.pointerId !== e.pointerId) return;
       removeEventListener("pointermove", move);
-      removeEventListener("pointerup", up);
+      removeEventListener("pointerup", up2);
       if (!place4) return void this.marks();
       const l = place4.line, [x0, x1] = char(l, place4.off), n0 = l.text.length;
       const at = await this.host.source([{ k: place4.k, rects: [], from: [end ? l.xs?.[0] ?? l.x : x0, l.y], to: [end ? x1 : l.rs?.[n0 - 1] ?? l.x + l.w, l.y] }]);
-      if (!at || at.file !== n.anchor.file) return void (this.p.msg("Not in the note's file there", true), this.marks());
+      if (!at || at.file !== n.anchor.file) return void (this.p.msg("That spot is not in the note's file", true), this.marks());
       if (await this.req("review_anchor", end ? { id: n.id, end: Math.max(at.end, n.anchor.start + 1), snap: true } : { id: n.id, start: Math.min(at.start, n.anchor.end - 1), snap: true })) this.select(n.id);
       else this.marks();
     };
     addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
+    addEventListener("pointerup", up2);
   }
   // ---- the marks on the pages ----
   async marks() {
@@ -6680,13 +7059,13 @@ var Review = class {
     if (this.showing) return void (this.p.scrollMarks?.([]), this.p.viewer.reviewMarks([]));
     const out = [];
     const cls = (n) => n.status === "resolved" ? "n-resolved" : `n-${n.kind}`;
-    const rank = /* @__PURE__ */ new Map();
+    const rank2 = /* @__PURE__ */ new Map();
     for (const n of this.s.notes) {
       if (n.hunk || n.draft || n.detached) continue;
       const spot = !n.anchor.quote && n.anchor.point && n.anchor.page !== void 0;
       const at = await this.host.extent(n.anchor.file, n.anchor.start, spot ? n.anchor.start + 1 : n.anchor.end, n.anchor.page);
       if (turn !== this.drawn) return;
-      if (at[0]?.order !== void 0) rank.set(n.id, [at[0].k, at[0].order]);
+      if (at[0]?.order !== void 0) rank2.set(n.id, [at[0].k, at[0].order]);
       if (spot) {
         const [x, y] = n.anchor.point;
         out.push({ k: n.anchor.page, boxes: [[x - 4, y - 4, 8, 8]], cls: cls(n), id: n.id });
@@ -6703,7 +7082,7 @@ var Review = class {
     }
     const where = /* @__PURE__ */ new Map();
     for (const m of out) if (!where.has(m.id)) where.set(m.id, [m.k, m.boxes[0]?.[1] ?? 0]);
-    const num = this.numbers(rank), pinned = /* @__PURE__ */ new Set();
+    const num = this.numbers(rank2), pinned = /* @__PURE__ */ new Set();
     for (const m of out) {
       const n = this.s.notes.find((x) => x.id === m.id);
       if (!n || n.hunk || pinned.has(n.id)) continue;
@@ -6718,11 +7097,54 @@ var Review = class {
     this.lastOut = out;
     this.handles(out);
     this.outline();
-    const moved = [...rank].some(([id, w]) => this.rank.get(id)?.join() !== w.join()) || rank.size !== this.rank.size;
+    const moved = [...rank2].some(([id, w]) => this.rank.get(id)?.join() !== w.join()) || rank2.size !== this.rank.size;
     this.where = where;
-    this.rank = rank;
+    this.rank = rank2;
     this.scrollbar(where);
     if (moved && this.isOpen && this.tab === "notes") this.render();
+  }
+  /**
+   * The mark of the pages under a point, read when asked (a click, a
+   * right-click): no work as the pointer moves. Of the items marked there,
+   * the smallest (its marks' area on the page): a note made inside an
+   * agent's pending change is the note where its own mark is, the change
+   * anywhere else in it (the change's mark, drawn last, took every click).
+   * The same size: the last drawn, on top. `only`: of those that pass it.
+   */
+  markAt(slot, cx, cy, only) {
+    const all = [...slot.querySelectorAll(".rv:not(.rv-pin):not(.rv-h)")];
+    const area = /* @__PURE__ */ new Map();
+    for (const m of all) {
+      const b = m.getBoundingClientRect();
+      area.set(m.dataset.id ?? "", (area.get(m.dataset.id ?? "") ?? 0) + b.width * b.height);
+    }
+    let best;
+    for (const m of all) {
+      const b = m.getBoundingClientRect();
+      if (cx < b.left - 1 || cx > b.right + 1 || cy < b.top - 1 || cy > b.bottom + 1 || only && !only(m)) continue;
+      if (!best || area.get(m.dataset.id ?? "") <= area.get(best.dataset.id ?? "")) best = m;
+    }
+    return best;
+  }
+  /**
+   * A right-click on an agent's change on the pages (its green text, its
+   * red caret): a menu to Accept or Reject it, the same as its card's
+   * buttons (the whole change, its card's unit), Show in the list, Go to
+   * source. Anything else keeps the browser's menu.
+   */
+  markMenu(e) {
+    if (!this.enabled || this.showing) return;
+    const slot = e.target.closest(".slot");
+    const id = slot && this.markAt(slot, e.clientX, e.clientY, (m) => this.s.hunks.some((x) => x.id === m.dataset.id))?.dataset.id;
+    const h = id ? this.s.hunks.find((x) => x.id === id) : void 0;
+    if (!h) return;
+    e.preventDefault();
+    contextMenu(this.p.win, e.clientX, e.clientY, [
+      { label: "Accept", cls: "accept", act: () => void this.act("accept", h.id) },
+      { label: "Reject", cls: "reject", act: () => void this.act("reject", h.id) },
+      { label: "Show in the list", sep: true, act: () => (this.tab = "changes", this.open(true, "changes"), this.select(h.id, true)) },
+      { label: "Go to source", act: () => this.host.goto(h.file, h.line) }
+    ], `Change at ${h.file} line ${h.line}`);
   }
   /** A click on the pages: a pin or a mark selects its note or hunk; Alt+click notes a spot. */
   async pageClick(e) {
@@ -6746,13 +7168,10 @@ var Review = class {
     if (e.altKey) {
       e.preventDefault();
       const at = await this.host.spot(k, x, y);
-      if (!at) return this.p.msg("No source near that spot (nothing typeset from a file there)", true);
+      if (!at) return this.p.msg("No source near that spot. Nothing there comes from a project file.", true);
       return this.openCompose(e.clientX, e.clientY, { kind: "note", anchor: { file: at.file, start: at.start, end: at.start, page: k, point: [x, y] } }, "A spot on this page");
     }
-    const hit = [...slot.querySelectorAll(".rv:not(.rv-pin):not(.rv-h)")].reverse().find((m) => {
-      const b = m.getBoundingClientRect();
-      return e.clientX >= b.left - 1 && e.clientX <= b.right + 1 && e.clientY >= b.top - 1 && e.clientY <= b.bottom + 1;
-    });
+    const hit = this.markAt(slot, e.clientX, e.clientY);
     if (hit) this.select(hit.dataset.id, false, false);
   }
   // ---- making a note ----
@@ -6775,7 +7194,7 @@ var Review = class {
     if (this.pop?.dataset.sig === sig) return;
     this.closePop();
     const picked = this.picked;
-    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="A note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="A request for your agent (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild;
+    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="Add a note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="Ask your agent to do something (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild;
     pop.dataset.sig = sig;
     const first = rects[0] ?? end;
     this.place(pop, first.left + first.width / 2, first.top - 6, true, true);
@@ -6820,7 +7239,7 @@ var Review = class {
   /** A note of `kind` on the selection `picked` (its source looked up now). */
   async make(kind, picked, end) {
     const src = await this.host.source(picked);
-    if (!src) return void (this.closePop(), this.p.msg("That text came from no file of the project (a header, a number the class made): Alt+click notes a spot instead", true));
+    if (!src) return void (this.closePop(), this.p.msg("That text doesn't come from a project file. It may be a header or a number added by the document class. Alt+click to add a note to that spot instead.", true));
     const anchor = { file: src.file, start: src.start, end: src.end, page: picked[0].k };
     const sel = this.p.root.getSelection?.() ?? document.getSelection();
     const seen = sel?.toString() ?? "";
@@ -6835,7 +7254,7 @@ var Review = class {
   /** The box to write a note in, at (x, y). */
   openCompose(x, y, note, quote) {
     this.closePop();
-    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note\u2026"}" aria-label="Its text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild;
+    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note\u2026"}" aria-label="Text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild;
     const ta = c.querySelector("textarea");
     const save2 = async () => {
       const text = ta.value.trim();
@@ -6873,7 +7292,7 @@ var Review = class {
     const on = new Set(drafts.map((n2) => n2.hunk?.id).filter(Boolean));
     const n = this.s.hunks.filter((h) => on.has(h.id)).length;
     const opt = (v, label, help, checked = false) => html`<label><input type="radio" name="rv-verdict" value="${v}" checked="${checked}"><span>${label}<small>${help}</small></span></label>`;
-    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments; decide later", true)}${opt("request_changes", "Request changes", "Your agent revises them; nothing is applied")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild;
+    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments and decide later", true)}${opt("request_changes", "Request changes", "Your agent revises the changes. Nothing is applied.")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild;
     c.querySelector("[data-x]").onclick = () => this.closePop();
     c.querySelector("[data-go]").onclick = async () => {
       const verdict = c.querySelector("input[name=rv-verdict]:checked")?.value ?? "comment";
@@ -6902,7 +7321,6 @@ var AGE = [
 ];
 var AUTHOR_COLORS = ["#E69F00", "#56B4E9", "#009E73", "#CC79A7", "#0072B2", "#D55E00"];
 var OVERFLOW = "#8A8F98";
-var SINCE = ["#5B2A86", "#C7A6F0"];
 function ageStep(days) {
   return AGE.findIndex((a) => days < a.days);
 }
@@ -6982,8 +7400,8 @@ function floats(file, text) {
     let caption = null;
     const c = /\\caption\*?\s*(?:\[[^\]]*\]\s*)?\{/.exec(body);
     if (c) {
-      const open = m.index + c.index + c[0].length - 1;
-      const close = group(text, open);
+      const open2 = m.index + c.index + c[0].length - 1;
+      const close = group(text, open2);
       if (close > 0) caption = [bytes[m.index + c.index], bytes[close]];
     }
     out.push({ file, from: bytes[m.index], to: bytes[end + `\\end{${m[1]}}`.length], caption, images, inputs });
@@ -7025,6 +7443,53 @@ function bibEntries(text) {
   });
   return out;
 }
+var WORD2 = /[\p{L}\p{N}\p{M}_@\\']/u;
+function wordRuns(text, runs2, newer) {
+  const at = new Int32Array(text.length);
+  for (const [a, b, c] of runs2) at.fill(c, a, b);
+  for (let i = 0; i < text.length; ) {
+    if (!WORD2.test(text[i])) {
+      i++;
+      continue;
+    }
+    let j = i, c = at[i];
+    while (j < text.length && WORD2.test(text[j])) c = newer(c, at[j++]);
+    at.fill(c, i, j);
+    i = j;
+  }
+  return compress(at);
+}
+function compress(at) {
+  const out = [];
+  for (let i = 0; i < at.length; i++) {
+    const r = out.at(-1);
+    if (r && r[2] === at[i] && r[1] === i) r[1] = i + 1;
+    else out.push([i, i + 1, at[i]]);
+  }
+  return out;
+}
+function linesOf(text, runs2, ws, newer) {
+  const at = new Int32Array(text.length);
+  for (const [a, b, c] of runs2) at.fill(c, a, b);
+  const out = [];
+  let start = 0;
+  const end = (i) => {
+    let c, any;
+    for (let k = start; k < i; k++) {
+      any = any === void 0 ? at[k] : newer(any, at[k]);
+      if (ws === "ignore" && /\s/.test(text[k])) continue;
+      c = c === void 0 ? at[k] : newer(c, at[k]);
+    }
+    out.push(c ?? any ?? -1);
+  };
+  for (let i = 0; i < text.length; i++)
+    if (text[i] === "\n") {
+      end(i + 1);
+      start = i + 1;
+    }
+  if (start < text.length) end(text.length);
+  return out;
+}
 var Model = class {
   commits = [];
   refs = [];
@@ -7034,7 +7499,14 @@ var Model = class {
   byId = /* @__PURE__ */ new Map();
   bib = /* @__PURE__ */ new Map();
   bbls = /* @__PURE__ */ new Map();
-  /** `d` taken in: its commits merged with those already here by id. */
+  /** The detail lines are looked up at, and spacing's. */
+  detail = "line";
+  ws = "ignore";
+  /** Commit `id`'s index here, or -1. */
+  indexOf(id) {
+    return this.byId.get(id) ?? -1;
+  }
+  /** `d` taken in: its commits merged with those already here by id; a file blamed again replaces its own. */
   add(d) {
     const map = d.commits.map((c) => {
       let k = this.byId.get(c.id);
@@ -7044,8 +7516,23 @@ var Model = class {
     const re = (i) => i === void 0 ? void 0 : i < 0 ? -1 : map[i] ?? -1;
     if (d.now) this.now = d.now;
     if (d.refs) this.refs = d.refs;
+    const newer = (a, b) => this.newer(a, b);
     for (const [name, f] of Object.entries(d.files)) {
-      const g = { ...f, lines: f.lines?.map((l) => re(l)), last: re(f.last) };
+      if (this.files.has(name)) {
+        this.floats = this.floats.filter((x) => x.file !== name);
+        this.bbls.delete(name);
+        for (const [k, e] of this.bib) if (e.file === name) this.bib.delete(k);
+      }
+      const g = { ...f, lines: f.lines?.map((l) => re(l)), runs: f.runs?.map(([a, b, c]) => [a, b, re(c)]), last: re(f.last) };
+      if (g.text !== void 0 && g.runs) {
+        g.lines ??= linesOf(g.text, g.runs, this.ws, newer);
+        if (this.detail !== "line") {
+          const runs2 = this.detail === "word" ? wordRuns(g.text, g.runs, newer) : g.runs;
+          g.units = runs2;
+          const bytes = byteIndex(g.text);
+          g.br = { at: Uint32Array.from(runs2, (r) => bytes[r[0]]), c: Int32Array.from(runs2, (r) => r[2]) };
+        }
+      }
       if (f.text !== void 0) g.starts = lineStarts(f.text);
       this.files.set(name, g);
       if (f.text !== void 0 && /\.tex$|\.ltx$/i.test(name)) this.floats.push(...floats(name, f.text));
@@ -7066,6 +7553,49 @@ var Model = class {
     for (const n of this.files.keys()) out.delete(n);
     return [...out];
   }
+  /**
+   * Who wrote the sources, counted in the detail's units as a reader counts
+   * them (readerWords: runs of letters, never numbers, control sequences,
+   * comments or option and key=value text): the lines with a word in them,
+   * the words, or their letters; each commit's count, a word's its first
+   * letter's. A .bbl is the build's, not a source: not counted; nor an
+   * image (no text).
+   */
+  counts() {
+    const out = /* @__PURE__ */ new Map();
+    const add = (c, n) => n && out.set(c, (out.get(c) ?? 0) + n);
+    for (const [name, f] of this.files) {
+      if (f.text === void 0 || f.error || /\.bbl$/i.test(name)) continue;
+      const t = f.text;
+      let ws = this.words.get(name);
+      if (!ws || ws.text !== t) this.words.set(name, ws = { text: t, at: readerWords(t) });
+      const w = ws.at;
+      if (this.detail === "line" || !f.units) {
+        const ls = f.lines ?? [];
+        const starts = f.starts ?? lineStarts(t);
+        let line = 0, last = -1;
+        for (let i = 0; i < w.length; i += 2) {
+          while (line + 1 < starts.length && starts[line + 1] <= w[i]) line++;
+          const c = ls[line];
+          if (c === void 0) continue;
+          if (this.detail === "line") line !== last && (last = line, add(c, 1));
+          else add(c, this.detail === "word" ? 1 : w[i + 1] - w[i]);
+        }
+      } else {
+        const u = f.units;
+        let k = 0;
+        for (let i = 0; i < w.length; i += 2) {
+          while (k + 1 < u.length && u[k][1] <= w[i]) k++;
+          const unit = u[k];
+          if (!unit || unit[0] > w[i]) continue;
+          add(unit[2], this.detail === "word" ? 1 : w[i + 1] - w[i]);
+        }
+      }
+    }
+    return out;
+  }
+  /** Each file's reader words, worked out once per text. */
+  words = /* @__PURE__ */ new Map();
   time(c) {
     return c < 0 ? Infinity : this.commits[c]?.time ?? -Infinity;
   }
@@ -7095,6 +7625,15 @@ var Model = class {
     const f = this.files.get(g.file);
     if (!f?.lines || !f.starts) return null;
     const line = lineOf(f.starts, g.start);
+    if (f.br) {
+      let lo = 0, hi = f.br.at.length;
+      while (hi - lo > 1) {
+        const m = lo + hi >> 1;
+        if (f.br.at[m] <= g.start) lo = m;
+        else hi = m;
+      }
+      return { c: f.br.c[lo] ?? -1, file: g.file, line, last: line };
+    }
     return { c: f.lines[line] ?? -1, file: g.file, line, last: line };
   }
   /** The commit a float's picture is blamed on: its images' last changes, its inputs' lines, else the float's own lines but its caption's. */
@@ -7161,7 +7700,7 @@ function mapPage(gs, m, size2) {
   for (const line of printedLines(gs)) {
     if (line.length <= 4 && line.every((g) => g.synth)) continue;
     let c, file = "", l0 = 0, l1 = 0;
-    const runs = [];
+    const runs2 = [];
     line.forEach((g, i) => {
       const at = m.of(g);
       const next = line[i + 1];
@@ -7170,13 +7709,13 @@ function mapPage(gs, m, size2) {
       c = m.newer(c, at.c);
       if (!file) file = at.file, l0 = at.line, l1 = at.last;
       else if (file === at.file) l0 = Math.min(l0, at.line), l1 = Math.max(l1, at.last);
-      const r = runs.at(-1);
+      const r = runs2.at(-1);
       if (r && r[2] === at.c && g.x - r[1] < 6) r[1] = g.x + w;
-      else runs.push([g.x, g.x + w, at.c]);
+      else runs2.push([g.x, g.x + w, at.c]);
     });
     if (c === void 0) continue;
     const x0 = line[0].x, last = line.at(-1);
-    raw.push({ x0, x1: last.x + 5, y0: line[0].y - 8, y1: line[0].y + 3, bx: 0, c, file, l0, l1, runs, para: 0, glyphs: line, srcs: line.filter((g) => g.file).map((g) => ({ file: g.file, start: g.start })) });
+    raw.push({ x0, x1: last.x + 5, y0: line[0].y - 8, y1: line[0].y + 3, bx: 0, c, file, l0, l1, runs: runs2, para: 0, glyphs: line, srcs: line.filter((g) => g.file).map((g) => ({ file: g.file, start: g.start })) });
   }
   const cols = columnStarts(raw.map((s) => s.x0));
   const colOf = (x) => cols.filter((c) => c <= x + 1).at(-1) ?? x;
@@ -7222,73 +7761,163 @@ function agoWords(t, now) {
     }
   return "just now";
 }
-function lookOf2(m, c, mode, dark, since, colors) {
-  if (c < 0) return { color: UNCOMMITTED, tint: 0.12, hatch: true };
+var BLAME_LOOK = { color: "author", detail: "word", ws: "ignore", moved: "keep", wip: "show", skip: [], since: "off", style: "highlight", bars: "left", width: 4, people: "okabe", ages: "violet" };
+var AGE_RAMPS = {
+  violet: { name: "Violet", light: ["#5B2A86", "#7B4FAE", "#A07CC9", "#C9B5E2"], dark: ["#C7A6F0", "#AE8AD8", "#8E6CB8", "#6B5390"] },
+  warm: { name: "Warm", light: ["#b91c1c", "#ea580c", "#f59e0b", "#fde68a"], dark: ["#fca5a5", "#fdba74", "#fcd34d", "#a16207"] },
+  grey: { name: "Grey", light: ["#222222", "#555555", "#888888", "#bbbbbb"], dark: ["#eeeeee", "#bbbbbb", "#888888", "#555555"] }
+};
+var OVERLEAF_COLORS = ["#3e9cdb", "#e26a6a", "#43b581", "#a776d9", "#e0a030", "#2bb3b1"];
+function lookOf2(m, c, look2, dark, colors) {
+  if (c < 0) return look2.wip === "hide" ? null : { color: UNCOMMITTED, tint: 0.12, hatch: true };
   const x = m.commits[c];
   if (!x) return null;
-  if (mode === "age") {
-    const a = AGE[ageStep((m.now - x.time) / 86400)];
-    return a?.bar ? { color: a.bar[dark ? 1 : 0], tint: a.tint } : null;
+  if (look2.color === "age") {
+    const i = ageStep((m.now - x.time) / 86400);
+    const ramp = AGE_RAMPS[look2.ages] ?? AGE_RAMPS.violet;
+    const col = (dark ? ramp.dark : ramp.light)[i];
+    return col ? { color: col, tint: AGE[i].tint } : null;
   }
-  if (mode === "author") return { color: colors.get(authorKey(x)) ?? OVERFLOW, tint: 0.16 };
-  return x.time > since ? { color: SINCE[dark ? 1 : 0], tint: 0.18 } : null;
+  return { color: colors.get(authorKey(x)) ?? OVERFLOW, tint: 0.16 };
 }
+function highlightOf(l, dark) {
+  const a = Math.min(1, l.tint / 0.16 * (dark ? 0.34 : 0.3));
+  const hex = /^#([0-9a-f]{6})$/i.exec(l.color);
+  if (hex) return `#${hex[1]}${Math.round(a * 255).toString(16).padStart(2, "0")}`;
+  return `color-mix(in srgb, ${l.color} ${Math.round(a * 100)}%, transparent)`;
+}
+var sinceTime = (since) => since && since !== "off" ? Number(since.split(":")[0]) : null;
+var SVG_NS = "http://www.w3.org/2000/svg";
 var BLAME_CSS = `
-.blamebar { display: none; flex: none; align-items: center; gap: 6px 14px; padding: 4px 8px 4px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--ph-border); background: var(--ph-bar); color: var(--ph-fg); font-size: 12.5px; }
-.blamebar.on { display: flex; }
-.blamebar .grp { display: inline-flex; align-items: center; gap: 6px; }
-.blamebar .lbl { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ph-fg2); }
-.blamebar .seg { display: inline-flex; border: 1px solid var(--ph-border); border-radius: var(--ph-radius); overflow: hidden; }
-.blamebar .seg button { all: unset; cursor: pointer; padding: 2px 9px; color: var(--ph-fg); }
-.blamebar .seg button + button { border-left: 1px solid var(--ph-border); }
-.blamebar .seg button[aria-pressed=true] { background: var(--ph-accent); color: var(--ph-accent-fg, #fff); }
-.blamebar .seg button:focus-visible, .blamebar select:focus-visible, .blamebar .x:focus-visible { outline: 2px solid var(--ph-accent); outline-offset: 1px; }
-.blamebar select { font: inherit; padding: 1px 4px; border-radius: var(--ph-radius); border: 1px solid var(--ph-border); background: var(--ph-bar); color: var(--ph-fg); max-width: 260px; }
-.blamebar .legend { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
-.blamebar .lg { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.blamebar .lg small { color: var(--ph-fg2); font-variant-numeric: tabular-nums; font-size: inherit; }
-.blamebar .sw { width: 18px; height: 11px; border-radius: 2px; position: relative; overflow: hidden; border: 1px solid var(--ph-border); }
-.blamebar .sw i { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
-.blamebar .say { color: var(--ph-fg2); }
-.blamebar .grow { flex: 1; }
-.blamebar .x { all: unset; cursor: pointer; padding: 0 6px; color: var(--ph-fg2); border-radius: var(--ph-radius); }
-.blamebar .x:hover { background: var(--ph-hover); color: var(--ph-fg); }
-.slot .bl { position: absolute; pointer-events: none; }
-.slot .bl-bar { border-radius: 1px; width: 3px; }
-.slot .bl-bar.bl-on { width: 4px; }
-.slot .bl-tint { border-radius: 1px; }
-.slot .bl-hatch { background-image: repeating-linear-gradient(45deg, rgb(154 160 166 / 85%) 0 1.5px, rgb(154 160 166 / 18%) 1.5px 4px) !important; }
-.blcard { position: fixed; z-index: 30; width: min(320px, 86vw); background: var(--ph-menu, var(--ph-bar)); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: 8px; box-shadow: 0 6px 24px rgb(20 24 33 / 22%); padding: 9px 12px 9px 16px; font-size: 13px; line-height: 1.35; }
+.slot svg.bl { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+/* (the highlight behind the words: multiply on a light page, its ink stays ink; screen on a dark one) */
+.slot svg.bl-paint { mix-blend-mode: multiply; }
+/* (the words' own colour: lighten on a light page, the ink takes the colour and the paper stays; darken on a dark one) */
+.slot svg.bl-paint.s-text { mix-blend-mode: lighten; }
+.win.dark-pdf .slot svg.bl-paint, .win.docked.pdf-dark .slot svg.bl-paint, .win.paged-dark .slot svg.bl-paint { mix-blend-mode: screen; }
+.win.dark-pdf .slot svg.bl-paint.s-text, .win.docked.pdf-dark .slot svg.bl-paint.s-text, .win.paged-dark .slot svg.bl-paint.s-text { mix-blend-mode: darken; }
+/* (the veil that sets lines back, in the page's own colour; drawn only where it is up: a highlight's others, lines older than "changed since") */
+.slot svg.bl-marks { --bl-veil: #fff; }
+.win.paged .slot svg.bl-marks { --bl-veil: var(--ph-sheet, #fff); }
+.win.dark-pdf .slot svg.bl-marks, .win.docked.pdf-dark .slot svg.bl-marks { --bl-veil: #2c2e33; }
+/* (by its opacity alone, not its visibility: an SVG shape's visibility changed lays it out again, its opacity only paints it) */
+.slot svg.bl .v { fill: var(--bl-veil); fill-opacity: 0; }
+.slot svg.bl .v.o, .slot svg.bl.hl g:not(.on) .v { fill-opacity: .55; }
+.slot svg.bl.hl g:not(.on) .v.o { fill-opacity: .7; }
+.slot svg.bl-paint.hl g:not(.on) { fill-opacity: .35; }
+.slot svg.bl-marks.hl g:not(.on) .b { stroke-opacity: .3; }
+.blcard { position: fixed; z-index: 30; width: min(300px, 86vw); background: var(--ph-menu, var(--ph-bar)); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: 10px; box-shadow: 0 10px 30px rgb(15 25 40 / 18%); padding: 10px 12px; font-size: 13px; line-height: 1.45; }
 .blcard[hidden] { display: none; }
-.blcard .strip { position: absolute; left: 0; top: 0; bottom: 0; width: 5px; border-radius: 8px 0 0 8px; }
-.blcard .sub { font-weight: 600; }
-.blcard .meta { color: var(--ph-fg2); margin-top: 3px; }
+.blcard .h { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+.blcard .av { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; font: 700 8px system-ui, sans-serif; color: #fff; flex: none; }
+.blcard .meta { color: var(--ph-fg2); font-size: 12px; }
+.blcard .sub { margin-top: 2px; }
 .blcard code, .blcard .src { font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; font-size: 11.5px; }
-.blcard .src { color: var(--ph-fg2); margin-top: 6px; overflow-wrap: anywhere; }
-.blcard .acts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
-.blcard .acts button { all: unset; cursor: pointer; color: var(--ph-link, var(--ph-accent)); font-size: 12.5px; }
-.blcard .acts button:hover, .blcard .acts button:focus-visible { text-decoration: underline; }
-@media (prefers-reduced-motion: no-preference) { .slot .bl-tint { transition: opacity .12s; } }
+.blcard .src { color: var(--ph-fg2); margin-top: 4px; overflow-wrap: anywhere; }
+.blcard .via { color: var(--ph-fg2); font-size: 12px; margin-top: 4px; }
+.blcard .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.blcard .acts button { font: inherit; font-size: 12px; background: var(--ph-hover); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.blcard .acts button:hover, .blcard .acts button:focus-visible { border-color: var(--ph-accent); }
 `;
-var HATCH_SWATCH = "repeating-linear-gradient(45deg,#9AA0A6 0 1.5px,transparent 1.5px 4px)";
+var NOT_TEXT = /* @__PURE__ */ new Set(["begin", "end", "label", "ref", "eqref", "pageref", "autoref", "cref", "Cref", "nameref", "cite", "citep", "citet", "citealt", "citeauthor", "citeyear", "nocite", "parencite", "textcite", "autocite", "footcite", "input", "include", "includeonly", "subfile", "import", "subimport", "includegraphics", "includepdf", "usepackage", "RequirePackage", "documentclass", "bibliography", "bibliographystyle", "addbibresource", "usetikzlibrary", "usepgfplotslibrary", "pgfplotsset", "tikzset", "tikzstyle", "definecolor", "colorlet", "color", "textcolor", "colorbox", "pagecolor", "setlength", "addtolength", "setcounter", "addtocounter", "newcounter", "hspace", "vspace", "newcommand", "renewcommand", "providecommand", "newenvironment", "renewenvironment", "DeclareMathOperator", "def", "let", "url", "href", "hyperref", "pagestyle", "thispagestyle", "bibitem", "newlength", "graphicspath", "lstinputlisting", "inputminted", "pgfplotstableread", "table", "csname", "fontsize", "selectfont", "fontspec", "setmainfont", "setsansfont", "setmonofont"]);
+function readerWords(t) {
+  const out = [];
+  const n = t.length;
+  const letter = (c) => c !== void 0 && /\p{L}/u.test(c);
+  const space = (j) => {
+    while (j < n && /\s/.test(t[j])) j++;
+    return j;
+  };
+  const group2 = (j, open2, close, max) => {
+    let d = 0;
+    for (let k = j; k < n && k - j < max; k++) {
+      const c = t[k];
+      if (c === "\\") k++;
+      else if (c === "%") {
+        const e = t.indexOf("\n", k);
+        k = e < 0 ? n : e;
+      } else if (c === open2) d++;
+      else if (c === close && --d === 0) return k + 1;
+    }
+    return null;
+  };
+  let i = 0, tikz = false, depth = 0;
+  while (i < n) {
+    const c = t[i];
+    if (c === "{" || c === "}") depth += c === "{" ? 1 : -1, i++;
+    else if (c === "%") {
+      const e = t.indexOf("\n", i);
+      i = e < 0 ? n : e + 1;
+    } else if (c === "\\") {
+      let j = i + 1;
+      if (j < n && /[A-Za-z@]/.test(t[j])) while (j < n && /[A-Za-z@]/.test(t[j])) j++;
+      else j++;
+      const name = t.slice(i + 1, j);
+      if (t[j] === "*") j++;
+      i = j;
+      if (NOT_TEXT.has(name)) {
+        let k = space(i);
+        for (let g2; t[k] === "[" && (g2 = group2(k, "[", "]", 2e3)) !== null; ) k = space(i = g2);
+        const g = t[k] === "{" ? group2(k, "{", "}", 4e3) : null;
+        if (g !== null) {
+          const env = t.slice(k, g);
+          if (/^\{tikzpicture\}$/.test(env)) name === "begin" ? (tikz = true, depth = 0) : name === "end" && (tikz = false);
+          i = g;
+          const specs = name === "begin" ? /^\{(tabular\*|tabularx|tabulary)\}$/.test(env) ? 2 : /^\{(tabular|array|longtable|supertabular)\}$/.test(env) ? 1 : 0 : 0;
+          for (let s = 0; s < specs; s++) {
+            const at = space(i);
+            const e = t[at] === "{" ? group2(at, "{", "}", 2e3) : null;
+            if (e === null) break;
+            i = e;
+          }
+        }
+      }
+    } else if (c === "[") {
+      const g = group2(i, "[", "]", 2e3);
+      i = g ?? i + 1;
+    } else if (c === "=") {
+      const e = out.length ? out[out.length - 1] : -1;
+      if (e >= 0 && !t.slice(e, i).trim()) out.length -= 2;
+      let j = space(i + 1);
+      if (t[j] === "{") j = group2(j, "{", "}", 4e3) ?? j + 1;
+      else while (j < n && !/[,\]};\n]/.test(t[j])) j += t[j] === "\\" ? 2 : 1;
+      i = j;
+    } else if (letter(c)) {
+      let j = i + 1;
+      while (j < n && (letter(t[j]) || (t[j] === "'" || t[j] === "\u2019") && letter(t[j + 1]))) j++;
+      if (!/\d/.test(t[i - 1] ?? "") && !/\d/.test(t[j] ?? "") && !(tikz && depth <= 0)) out.push(i, j);
+      i = j;
+    } else i++;
+  }
+  return out;
+}
 var Blame = class {
   p;
   host;
   on = false;
-  mode = "age";
-  tint = "hover";
-  /** Changed since: seconds since the epoch, and the choice's value in the list. */
-  since = null;
+  look = { ...BLAME_LOOK };
+  /** One person's lines picked out (an author key), or one commit's (an index; -1 not committed). */
+  focusP = null;
+  focusC = null;
   m = null;
   error = "";
-  busy = false;
+  busy = "";
+  progress;
   segs = /* @__PURE__ */ new Map();
+  /** Printed lines whose files are still being read: a quiet placeholder. */
+  waits = /* @__PURE__ */ new Map();
   colors = /* @__PURE__ */ new Map();
   hover = null;
   pinned = null;
   card;
   turn = 0;
   again;
+  /** The history's head the blame was worked out at (the host's, where it says). */
+  head;
+  abort;
+  listeners = [];
+  /** The last look the blame was worked out with (its host's part): another one reads again. */
+  worked = "";
   constructor(p, host2) {
     this.p = p;
     this.host = host2;
@@ -7296,7 +7925,7 @@ var Blame = class {
     this.card.className = "blcard";
     this.card.hidden = true;
     this.card.setAttribute("role", "dialog");
-    this.card.setAttribute("aria-label", "Commit");
+    this.card.setAttribute("aria-label", "Who wrote this");
     (p.stage.closest(".win") ?? p.root).append(this.card);
     p.stage.addEventListener("pointermove", (e) => this.move(e));
     const gone2 = (e, to) => !this.pinned && !(e.relatedTarget instanceof Node && to.contains(e.relatedTarget)) && this.over(null);
@@ -7304,223 +7933,683 @@ var Blame = class {
     this.card.addEventListener("pointerleave", (e) => gone2(e, p.stage));
     p.stage.addEventListener("click", (e) => this.click(e));
     this.card.addEventListener("click", (e) => this.act(e));
-    p.root.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && (this.pinned || this.hover)) this.pinned = null, this.over(null), e.stopPropagation();
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && (this.pinned || this.hover) && !this.card.hidden) this.pinned = null, this.over(null), e.stopPropagation(), e.preventDefault();
     }, { capture: true });
-    p.bar.addEventListener("click", (e) => this.barClick(e));
-    p.bar.addEventListener("change", (e) => {
-      const t = e.target;
-      if (t.id !== "bl-since") return;
-      this.since = { t: Number(t.value.split(":")[0]), v: t.value };
-      this.draw();
-    });
   }
-  toggled = [];
-  /** `cb(on)` whenever blame is shown or hidden (a host's own toggle: Overleaf's toolbar). */
-  onToggle(cb) {
-    this.toggled.push(cb);
+  /** `f()` whenever what the popover shows changes (progress, a file read, a focus). */
+  onState(f) {
+    this.listeners.push(f);
   }
-  /** Blame shown or not (the bar's toggle). */
+  /** The host's word for a commit, and whether it has hashes. */
+  get words() {
+    return { commit: this.host.words?.commit ?? "commit", hashes: this.host.words?.hashes !== false };
+  }
+  /** Each page's glyphs the segments were mapped from (the session's own array: the same one, the page unchanged). */
+  mapped = /* @__PURE__ */ new Map();
+  /** Each page's lookup for the pointer: its segments by their top, each column's right edge. */
+  index = /* @__PURE__ */ new Map();
+  slots = null;
+  /** Files still being worked out (a quiet placeholder on their lines), in the first blame only. */
+  pending = /* @__PURE__ */ new Set();
+  /** The files the last full blame took in (its sources). */
+  fileTotal = 0;
+  /** The summary as last emitted: emitted again only when it changes. */
+  said = "";
+  sum = null;
+  /** Each file's text the blame was worked out on: blamed again only once it changed. */
+  texts = /* @__PURE__ */ new Map();
+  /**
+   * Blame shown or not. Shown, what is known is drawn at once and the
+   * sources are read again quietly (only what changed is blamed again); the
+   * first time, the sources are blamed from the history: no page needed.
+   */
+  warmed = false;
+  /**
+   * The card laid out once, unseen, when the main thread is next idle after
+   * Blame turns on: its first layout finds its fonts and shapes its words
+   * (15 ms on a 16-page paper, 1 ms every time after), work the first
+   * hover's task would otherwise do.
+   */
+  warm() {
+    if (this.warmed) return;
+    this.warmed = true;
+    const go = () => {
+      const c = document.createElement("div");
+      c.className = "blcard";
+      c.setAttribute("aria-hidden", "true");
+      c.style.cssText = "visibility:hidden;left:-10000px;top:0";
+      c.replaceChildren(html`<div class="h"><span class="av">AB</span>A writer</div><div class="meta">now · <code>0123abc</code></div><div class="sub">A subject</div><div class="via">via a branch</div><div class="src">main.tex:1–2</div><div class="acts"><button type="button">Show in editor</button></div>`);
+      this.card.after(c);
+      void c.offsetWidth;
+      c.remove();
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(go);
+    else setTimeout(go, 0);
+  }
   toggle(on = !this.on) {
+    if (on === this.on) return;
     this.on = on;
-    this.p.pressed(on);
-    for (const f of this.toggled) f(on);
+    this.slots?.disconnect();
     if (!on) {
       this.pinned = this.hover = null;
       this.card.hidden = true;
+      clearTimeout(this.dwell);
+      this.hl = null;
+      this.hlKey = "";
       this.clear();
-      this.p.bar.className = "blamebar";
-      this.p.bar.replaceChildren();
+      this.mapped.clear();
       return;
     }
-    this.p.bar.className = "blamebar on";
-    void this.load();
+    const ours = (n) => n instanceof Element && n.classList.contains("bl");
+    this.slots = new MutationObserver((recs) => {
+      if (recs.every((r) => [...r.addedNodes, ...r.removedNodes].every(ours))) return;
+      this.redrawBare();
+      this.pagesSoon();
+    });
+    this.slots.observe(this.p.stage, { childList: true, subtree: true });
+    this.warm();
+    if (this.m && this.worked === this.workKey()) {
+      void this.mapPages();
+      this.checkTexts(true, true);
+    } else void this.work();
   }
-  /** The pages changed (a build, new origins): blamed again, a moment after the last change. */
+  /** The look changed: drawn again, or worked out again where the host's part changed. */
+  setLook(l) {
+    this.look = { ...this.look, ...l };
+    this.colorsOf();
+    this.sum = null;
+    if (this.on && this.workKey() !== this.worked) void this.work();
+    else this.drawAll();
+    this.emit();
+  }
+  /** One person's lines, or one commit's, picked out (again: none). */
+  focus(kind, key) {
+    if (kind === "person") this.focusP = this.focusP === key ? null : key, this.focusC = null;
+    else this.focusC = this.focusC === key ? null : key, this.focusP = null;
+    this.highlight();
+    this.emit(true);
+    if (kind === "commit" && this.focusC !== null) this.reveal(this.focusC);
+  }
+  /** The person or commit picked out in the lists let go (Esc): whether one was. */
+  unfocus() {
+    if (this.focusP === null && this.focusC === null) return false;
+    this.focusP = this.focusC = null;
+    this.highlight();
+    this.emit(true);
+    return true;
+  }
+  /** The first printed line of commit `c` brought into view. */
+  reveal(c) {
+    for (const [k, segs] of this.segs) {
+      const s = segs.find((s2) => s2.c === c);
+      if (!s) continue;
+      const slot = this.slot(k);
+      if (!slot) return;
+      const { h } = this.p.pageSize();
+      const r = slot.getBoundingClientRect(), box = this.p.stage.getBoundingClientRect();
+      const y = r.top + s.y0 / h * r.height;
+      if (y < box.top + 40 || y > box.bottom - 40) this.p.stage.scrollBy({ top: y - (box.top + box.height / 3), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      return;
+    }
+  }
+  /**
+   * A build done, new origins: the pages mapped again (no blame), and the
+   * files whose text changed blamed again, each alone, once typing pauses.
+   */
   refresh() {
     if (!this.on) return;
+    this.pagesSoon();
+    this.checkTexts(false);
+  }
+  /**
+   * The files whose text is not the one blamed, or every file once the
+   * history moved (the host's head): blamed again, quietly, each alone. A
+   * host that can say neither: every file asked again (its answer applied
+   * only where it differs). `now`: at once (Blame shown again), else once
+   * typing pauses. `head`: the host's history asked too (one small read:
+   * never on a build, only when Blame is shown, refreshHistory).
+   */
+  checkTexts(now, head = false) {
+    if (!this.m || !this.on) return;
     clearTimeout(this.again);
-    this.again = setTimeout(() => void this.load(), 300);
+    this.againHead ||= head;
+    this.again = setTimeout(() => {
+      const h = this.againHead;
+      this.againHead = false;
+      void this.recheck(h);
+    }, now ? 0 : 700);
+  }
+  againHead = false;
+  /**
+   * Blame shown to the user again (its tab, the popover opened,
+   * the browser tab back): the texts compared, and the history asked once
+   * whether it moved ("not saved yet" saved since); nothing more when not.
+   */
+  refreshHistory() {
+    this.checkTexts(true, true);
+  }
+  async recheck(askHead) {
+    if (!this.on || !this.m) return;
+    const turn = this.turn, files = [...this.texts.keys()];
+    let changed = files;
+    if (this.host.text) {
+      const host2 = this.host;
+      const texts = await Promise.all(files.map((f) => Promise.resolve(host2.text(f)).catch(() => void 0)));
+      changed = files.filter((f, i) => texts[i] !== void 0 && texts[i] !== this.texts.get(f));
+      if (askHead && this.head !== void 0 && host2.head) {
+        const h = await host2.head().catch(() => null);
+        if (h !== null && h !== this.head) changed = files;
+      }
+    }
+    if (turn !== this.turn || !this.on || !this.m) return;
+    if (changed.length) void this.work(changed, true);
   }
   /** The pages drawn again (a new look: dark pages). */
   redraw() {
-    if (this.on) this.draw();
+    if (this.on) this.drawAll();
   }
-  pages() {
-    return this.p.stage.querySelectorAll(".slot").length;
+  /** The reads stopped (the project left). */
+  stop() {
+    this.abort?.abort();
+    this.turn++;
   }
-  async load() {
-    const turn = ++this.turn;
-    this.busy = true;
-    this.bar();
-    try {
-      const n = this.pages();
-      const glyphs3 = [];
-      for (let k = 0; k < n; k++) glyphs3.push(await this.host.glyphs(k));
-      if (turn !== this.turn) return;
-      const files = /* @__PURE__ */ new Set();
-      for (const gs of glyphs3) for (const g of gs) if (g.file) files.add(g.file);
-      const m = new Model();
-      const d = await this.host.blame([...files]);
-      if (turn !== this.turn) return;
-      if (typeof d === "string") throw new Error(d);
-      m.add(d);
-      const more = m.wanted();
-      if (more.length) {
-        const d2 = await this.host.blame(more);
-        if (turn !== this.turn) return;
-        if (typeof d2 !== "string") m.add(d2);
-      }
-      this.m = m;
-      this.error = "";
-      this.colors = authorColors(m.commits.map(authorKey));
-      if (this.host.color) for (const c of m.commits) {
-        const h = this.host.color(c);
-        if (h) this.colors.set(authorKey(c), h);
-      }
-      const size2 = this.p.pageSize();
-      this.segs.clear();
-      glyphs3.forEach((gs, k) => this.segs.set(k, mapPage(gs, m, size2)));
-      if (!this.since) this.since = this.sinceChoices()[0] ?? null;
-    } catch (e) {
-      if (turn !== this.turn) return;
-      this.m = null;
-      this.error = e.message || String(e);
-    }
-    this.busy = false;
-    this.draw();
+  slot(k) {
+    return this.p.stage.querySelector(`.slot[data-k="${k}"]`);
   }
-  /** "Changed since" choices: the tags (newest first), then a day, a week, a month and three months ago, then the commits shown. */
-  sinceChoices() {
+  workKey() {
+    const l = this.look;
+    return JSON.stringify([l.detail, l.ws, l.moved, [...l.skip].sort()]);
+  }
+  colorsOf() {
     const m = this.m;
-    if (!m) return [];
+    if (!m) return;
+    const keys = m.commits.map(authorKey);
+    if (this.look.people === "overleaf") {
+      this.colors = /* @__PURE__ */ new Map();
+      for (const c of m.commits) {
+        const k = authorKey(c);
+        if (this.colors.has(k)) continue;
+        this.colors.set(k, this.host.color?.(c) ?? OVERLEAF_COLORS[fnv(k) % OVERLEAF_COLORS.length]);
+      }
+    } else this.colors = authorColors(keys);
+  }
+  /** An author's colour. */
+  colorOf(c) {
+    return this.colors.get(authorKey(c)) ?? (this.look.people === "overleaf" ? this.host.color?.(c) ?? OVERLEAF_COLORS[fnv(authorKey(c)) % OVERLEAF_COLORS.length] : authorColors([authorKey(c)]).get(authorKey(c)));
+  }
+  /** The files to blame: the host's sources; none known (a host without them): those the pages show. */
+  async sourceList() {
+    if (!this.host.sources) return null;
+    const s = await this.host.sources();
+    if (s.length) return s;
     const out = [];
-    for (const r of [...m.refs].filter((r2) => r2.kind === "tag").sort((a, b) => b.time - a.time)) out.push({ t: r.time, v: `${r.time}:tag:${r.name}`, label: `${r.name} \xB7 ${agoWords(r.time, m.now)}` });
-    for (const [d, w] of [[1, "yesterday"], [7, "a week ago"], [30, "a month ago"], [91, "three months ago"]]) out.push({ t: m.now - d * 86400, v: `${m.now - d * 86400}:days:${d}`, label: w });
-    const word = this.host.words?.commit ?? "commit";
-    for (const c of [...m.commits].sort((a, b) => b.time - a.time).slice(0, 12)) out.push({ t: c.time, v: `${c.time}:c:${c.id}`, label: `${word} ${c.short} \xB7 ${c.subject.slice(0, 40)}` });
+    for (let k = 0, n = this.p.stage.querySelectorAll(".slot").length; k < n; k++) for (const g of await this.host.glyphs(k)) if (g.file && !out.includes(g.file)) out.push(g.file);
     return out;
   }
-  look(c) {
-    return this.m ? lookOf2(this.m, c, this.mode, this.p.dark(), this.since?.t ?? Infinity, this.colors) : null;
+  /**
+   * Blamed from the sources and the history, no page needed: each file as
+   * it comes, the people and the commits counted from the sources. `only`:
+   * just those files, into the blame known (an edit; shown again: `quiet`,
+   * no progress said, the lists changed only if their numbers do). A newer
+   * work or a stop drops this one's results, never the blame drawn already.
+   */
+  async work(only, quiet = false) {
+    const turn = ++this.turn;
+    this.abort?.abort();
+    const abort = this.abort = new AbortController();
+    let doing = ["Reading the history\u2026", void 0];
+    const say = (text, progress) => {
+      if (quiet || turn !== this.turn) return;
+      this.busy = text;
+      this.progress = progress;
+      this.emit(true);
+    };
+    const opts = {
+      detail: this.look.detail,
+      ws: this.look.ws,
+      moved: this.look.moved,
+      skip: this.look.skip,
+      signal: abort.signal,
+      // (the host's own reads said while under way; read to its end, or quiet: what Blame is doing, "Matching 25 files…")
+      progress: (text, done, total) => text && !(total && done !== void 0 && done >= total) ? say(text, done !== void 0 && total ? [done, total] : void 0) : say(...doing)
+    };
+    const key = this.workKey();
+    const fresh = !only || !this.m || this.worked !== key;
+    const unit = this.look.detail === "line" ? "line" : this.look.detail === "word" ? "word" : "character";
+    say("Reading the history\u2026");
+    try {
+      const m = fresh ? new Model() : this.m;
+      if (fresh) {
+        m.detail = this.look.detail;
+        m.ws = this.look.ws;
+        m.refs = this.m?.refs ?? [];
+      }
+      const take = async (d) => {
+        m.add(d);
+        for (const [f, x] of Object.entries(d.files)) if (x.text !== void 0) this.texts.set(f, x.text);
+        if (d.head !== void 0) this.head = d.head;
+        if (fresh || this.m !== m) {
+          if (!await this.swapIn(m, key, turn)) return false;
+        }
+        this.sum = null;
+        return true;
+      };
+      let files = only ?? await this.sourceList();
+      if (turn !== this.turn) return;
+      if (files === null) {
+        say(`Working out who wrote each ${unit}\u2026`);
+        const d = await this.host.blame([], opts);
+        if (turn !== this.turn) return;
+        if (typeof d === "string") throw new Error(d);
+        if (!await take(d)) return;
+        files = Object.keys(d.files);
+        await this.mapPages();
+        if (turn !== this.turn) return;
+      } else {
+        if (fresh) this.pending = new Set(files), this.fileTotal = files.length, void this.mapPages();
+        if (fresh && this.m !== m && this.m) this.texts.clear();
+        let i = 0;
+        for (const file of files) {
+          const left = files.length - i;
+          doing = [`Matching ${left === 1 ? file : `${left.toLocaleString()} files`} to the history\u2026`, files.length > 1 ? [i, files.length] : void 0];
+          say(...doing);
+          const d = await this.host.blame([file], opts);
+          if (turn !== this.turn) return;
+          if (typeof d === "string") throw new Error(d);
+          if (!await take(d)) return;
+          this.pending.delete(file);
+          i++;
+          await this.mapPages();
+          if (turn !== this.turn) return;
+          this.emit();
+        }
+      }
+      const more = m.wanted();
+      if (more.length) {
+        say("Reading the history of figures and the bibliography\u2026");
+        const d2 = await this.host.blame(more, opts);
+        if (turn !== this.turn) return;
+        if (typeof d2 !== "string" && !await take(d2)) return;
+      }
+      if (!this.m) this.m = m, this.worked = key;
+      this.error = "";
+    } catch (e) {
+      if (turn !== this.turn) return;
+      if (!quiet) this.error = abort.signal.aborted ? "" : e.message || String(e);
+    }
+    this.busy = "";
+    this.progress = void 0;
+    this.pending.clear();
+    await this.mapPages(true);
+    this.emit(true);
+  }
+  /** Read again (Try again). */
+  retry() {
+    this.error = "";
+    void this.work();
+  }
+  /**
+   * Blame `m` made the one shown: every page on the stage worked out in it
+   * (their glyphs asked first), then in one task the model, the pages'
+   * segments and the lists swapped together; a page whose glyphs are not
+   * made yet keeps its segments, renumbered to `m`'s commits (one `m` no
+   * longer has shows nothing there till it is mapped). False: a newer
+   * work took over meanwhile.
+   */
+  async swapIn(m, key, turn) {
+    const size2 = this.p.pageSize();
+    const got = /* @__PURE__ */ new Map();
+    for (const slot of [...this.p.stage.querySelectorAll(".slot")]) {
+      const k = Number(slot.dataset.k);
+      const gs = await this.host.glyphs(k).catch(() => []);
+      if (turn !== this.turn) return false;
+      if (gs.length) got.set(k, { gs, segs: mapPage(gs, m, size2) });
+    }
+    const old = this.m;
+    this.m = m;
+    this.worked = key;
+    this.colorsOf();
+    this.mapped.clear();
+    for (const [k, segs] of this.segs)
+      if (!got.has(k) && old && old !== m) {
+        const kept = segs.flatMap((x) => x.c < 0 ? [x] : old.commits[x.c] && m.indexOf(old.commits[x.c].id) >= 0 ? [{ ...x, c: m.indexOf(old.commits[x.c].id) }] : []);
+        this.segs.set(k, kept);
+        this.indexPage(k, kept);
+      }
+    for (const [k, { gs, segs }] of got) this.segs.set(k, segs), this.mapped.set(k, gs), this.indexPage(k, segs);
+    this.sum = null;
+    this.drawAll();
+    return true;
+  }
+  /** The pages on the stage with no marks but a mapping known: drawn from it now. */
+  redrawBare() {
+    if (!this.on || !this.m) return;
+    for (const slot of this.p.stage.querySelectorAll(".slot")) {
+      const k = Number(slot.dataset.k);
+      if (this.segs.has(k) && !slot.querySelector(".bl")) this.drawPage(k);
+    }
+  }
+  pagesT;
+  /** The pages changed: mapped again a moment after the last change (one pass for a stream of them). */
+  pagesSoon() {
+    if (!this.on || !this.m && !this.pending.size) return;
+    clearTimeout(this.pagesT);
+    this.pagesT = setTimeout(() => void this.mapPages(), 80);
+  }
+  /**
+   * The blame known mapped onto each page shown: a page whose glyphs are
+   * the ones mapped already is left as it is; a new or changed one gets its
+   * bars (no blame again). `all`: every page (the blame changed).
+   */
+  async mapPages(all = false) {
+    const m = this.m;
+    if (!this.on || !m && !this.pending.size) return;
+    const size2 = this.p.pageSize();
+    const ks = [...this.p.stage.querySelectorAll(".slot")].map((s) => Number(s.dataset.k));
+    const live = new Set(ks);
+    for (const k of [...this.mapped.keys()]) if (!live.has(k)) this.mapped.delete(k);
+    for (const k of ks) {
+      const gs = await this.host.glyphs(k).catch(() => []);
+      if (!this.on || this.m !== m) return;
+      if (!all && m && this.mapped.get(k) === gs && this.slot(k)?.querySelector(".bl")) continue;
+      if (m && !gs.length) continue;
+      if (m) this.mapped.set(k, gs);
+      const segs = m ? mapPage(gs, m, size2) : [];
+      this.segs.set(k, segs);
+      this.waits.set(k, this.pending.size ? printedLines(gs).filter((l) => l.some((g) => g.file && this.pending.has(g.file)) && !l.some((g) => g.file && !this.pending.has(g.file))).map((l) => ({ x: l[0].x, y0: l[0].y - 8, y1: l[0].y + 3 })) : []);
+      this.indexPage(k, segs);
+      this.drawPage(k);
+    }
+  }
+  /** Page `k`'s lookup: its segments by top, and each column's right edge (a line hit anywhere across its column). */
+  indexPage(k, segs) {
+    const right = /* @__PURE__ */ new Map();
+    for (const s of segs) right.set(s.bx, Math.max(right.get(s.bx) ?? 0, s.x1));
+    this.index.set(k, { rows: [...segs].sort((a, b) => a.y0 - b.y0), right });
+  }
+  /** "Changed since" choices: off, the tags (newest first), then a day, a week, a month and three months ago. */
+  sinceChoices() {
+    const m = this.m;
+    const now = m?.now ?? Date.now() / 1e3;
+    const out = [];
+    for (const r of [...m?.refs ?? []].filter((r2) => r2.kind === "tag").sort((a, b) => b.time - a.time).slice(0, 6)) out.push({ v: `${r.time}:${r.name}`, label: r.name });
+    for (const [d, w] of [[1, "Yesterday"], [7, "A week ago"], [30, "A month ago"]]) out.push({ v: `${Math.round(now - d * 86400)}:${w}`, label: w });
+    return out;
+  }
+  /** The commits blamed so far (skip offers them). */
+  commitsKnown() {
+    return this.m ? [...this.m.commits].sort((a, b) => b.time - a.time) : [];
+  }
+  /** `f()` called when what the popover shows changed (`force`: progress or a focus, said even if the counts are the same). */
+  emit(force = false) {
+    const s = this.summary();
+    const sig = JSON.stringify([s.busy, s.error, s.lines, s.unit, s.waiting, s.people.map((p) => [p.key, p.n, p.color]), s.commits.map((c) => [c.c, c.n, c.color]), this.focusP, this.focusC, this.look.color]);
+    if (!force && sig === this.said) return;
+    this.said = sig;
+    for (const f of this.listeners) f();
+  }
+  /** What the popover shows: who wrote the sources as they are, counted in the detail's units; the pages are not needed. */
+  summary() {
+    const m = this.m;
+    const unit = this.look.detail === "line" ? "lines" : this.look.detail === "word" ? "words" : "characters";
+    const base = { busy: this.busy, progress: this.progress, error: this.error, waiting: this.pending.size, files: Math.max(this.fileTotal, this.texts.size), unit, since: this.sinceChoices() };
+    if (!m) return { ...base, lines: 0, people: [], commits: [] };
+    if (!this.sum || this.sum.unit !== unit) {
+      const counts2 = m.counts();
+      const people = /* @__PURE__ */ new Map();
+      const commits = /* @__PURE__ */ new Map();
+      const dark = this.p.dark();
+      let total = 0;
+      for (const [k, n] of counts2) {
+        if (k < 0 && this.look.wip !== "show") continue;
+        total += n;
+        const c = k >= 0 ? m.commits[k] : null;
+        const key = c ? authorKey(c) : "";
+        const p = people.get(key) ?? { key, name: c ? c.author || c.email : this.words.commit === "version" ? "Not saved yet" : "Not committed", color: c ? this.colorOf(c) : UNCOMMITTED, n: 0 };
+        p.n += n;
+        people.set(key, p);
+        commits.set(k, { c: k, commit: c, n, color: lookOf2(m, k, this.look, dark, this.colors)?.color ?? "transparent", via: c ? this.host.via?.(c) ?? null : null });
+      }
+      this.sum = {
+        ...base,
+        lines: total,
+        people: [...people.values()].sort((a, b) => b.n - a.n),
+        commits: [...commits.values()].sort((a, b) => (a.commit ? a.commit.time : Infinity) > (b.commit ? b.commit.time : Infinity) ? -1 : 1)
+      };
+    }
+    return { ...this.sum, ...base };
+  }
+  shade(c) {
+    return this.m ? lookOf2(this.m, c, this.look, this.p.dark(), this.colors) : null;
+  }
+  /** Whether commit `c`'s lines are older than "changed since" (set back, uncoloured). */
+  old(c) {
+    const x = c >= 0 ? this.m?.commits[c] : null;
+    const since = sinceTime(this.look.since);
+    return since !== null && !!x && x.time <= since;
+  }
+  /** The person (an author key, "" not committed) commit `c` is. */
+  personOf(c) {
+    const x = c >= 0 ? this.m?.commits[c] : null;
+    return x ? authorKey(x) : "";
   }
   clear() {
-    for (const e of this.p.stage.querySelectorAll(".slot .bl")) e.remove();
+    for (const e of this.p.stage.querySelectorAll(".slot > .bl")) e.remove();
+    this.groups.clear();
   }
-  /** The bars and tints on every page, and the bar's legend. */
-  draw() {
-    this.clear();
-    this.bar();
-    if (!this.on || !this.m) return;
+  /** Every page drawn again (a look, the pages' colours). */
+  drawAll() {
+    if (!this.on || !this.m) return this.clear();
+    for (const k of this.segs.keys()) this.drawPage(k);
+  }
+  /** Each page's SVGs and their groups by commit (a highlight toggles their classes). */
+  groups = /* @__PURE__ */ new Map();
+  /**
+   * Page `k`'s colours, drawn once (its blame come, a look changed): the
+   * highlight or the words' colour in one SVG blended with the page, the veil,
+   * bars and placeholders in another, each run's rects in its commit's
+   * group. The highlight in force put on at once.
+   */
+  drawPage(k) {
+    const slot = this.slot(k);
+    if (!slot) return;
+    for (const e of slot.querySelectorAll(":scope > .bl")) e.remove();
+    this.groups.delete(k);
+    const segs = this.segs.get(k);
+    if (!this.on || !this.m && !this.waits.get(k)?.length || !segs) return;
     const { w, h } = this.p.pageSize();
     const dark = this.p.dark();
-    const focus = this.pinned ?? this.hover;
-    const pct = (v, of) => `${v / of * 100}%`;
-    for (const [k, segs] of this.segs) {
-      const slot = this.p.stage.querySelector(`.slot[data-k="${k}"]`);
-      if (!slot) continue;
-      const frag = document.createDocumentFragment();
-      for (const s of segs) {
-        const lk = this.look(s.c);
+    const style = this.look.style === "text" || this.look.style === "bar" ? this.look.style : "highlight";
+    const f = (v) => (Math.round(v * 100) / 100).toString();
+    const rect = (x, y, rw, rh, rest) => `<rect x="${f(x)}" y="${f(y)}" width="${f(Math.max(0, rw))}" height="${f(Math.max(0, rh))}" ${rest}/>`;
+    const bar2 = (cx, y0, y1, rest) => `<line x1="${f(cx)}" x2="${f(cx)}" y1="${f(y0)}" y2="${f(Math.max(y0, y1))}" stroke-width="${f(bpx)}" vector-effect="non-scaling-stroke" ${rest}/>`;
+    const paint = /* @__PURE__ */ new Map(), marks = /* @__PURE__ */ new Map();
+    const put = (to, c, r) => (to.get(c) ?? to.set(c, []).get(c)).push(r);
+    const right = this.index.get(k)?.right ?? /* @__PURE__ */ new Map();
+    const bw = Math.max(1, this.look.width);
+    const bpx = bw * 1.5;
+    const hatch = `url(#blh-${k})`;
+    let hatched = false;
+    for (const s of segs) {
+      const y0 = s.y0 - 0.5, y1 = s.y1 + 0.5;
+      if (style === "bar") {
+        put(marks, s.c, rect(s.x0 - 1, y0, s.x1 - s.x0 + 2, y1 - y0, `class="${this.old(s.c) ? "v o" : "v"}"`));
+        const lk = this.old(s.c) ? null : this.shade(s.c);
         if (!lk) continue;
-        const lit = !!focus && focus.k === k && focus.s.para === s.para;
-        const tinted = this.tint === "all" || this.tint === "hover" && lit;
-        if (tinted) {
-          const runs = s.fig || !s.runs.length ? [[s.x0, s.x1, s.c]] : s.runs;
-          for (const [a, b2, c] of runs) {
-            const l = this.look(c);
-            if (!l) continue;
-            const t = document.createElement("div");
-            t.className = `bl bl-tint${l.hatch ? " bl-hatch" : ""}`;
-            Object.assign(t.style, { left: pct(a - 1, w), top: pct(s.y0, h), width: pct(b2 - a + 2, w), height: pct(s.y1 - s.y0, h), background: l.color, opacity: String(l.hatch ? 1 : dark ? l.tint * 1.3 : l.tint) });
-            frag.append(t);
-          }
-        }
-        const b = document.createElement("div");
-        b.className = `bl bl-bar${lk.hatch ? " bl-hatch" : ""}${lit ? " bl-on" : ""}`;
-        Object.assign(b.style, { left: pct(s.bx, w), top: pct(s.y0 + 0.5, h), height: pct(s.y1 - s.y0 - 1, h), background: lk.color });
-        frag.append(b);
+        hatched ||= !!lk.hatch;
+        const x = this.look.bars === "right" ? (right.get(s.bx) ?? s.x1) + 4 : s.bx + 4 - bw;
+        put(marks, s.c, bar2(x + bw / 2, s.y0 + 0.5, s.y1 - 0.5, `class="b" stroke="${lk.hatch ? hatch : lk.color}"`));
+        continue;
       }
-      slot.append(frag);
+      const runs2 = s.fig || !s.runs.length ? [[s.x0, s.x1, s.c]] : s.runs;
+      for (const [a, b, c] of runs2) {
+        const old = this.old(c);
+        put(marks, c, rect(a - 1, y0, b - a + 2, y1 - y0, `class="${old ? "v o" : "v"}"`));
+        const lk = old ? null : this.shade(c);
+        if (!lk) continue;
+        hatched ||= !!lk.hatch;
+        put(paint, c, rect(a - 1, y0, b - a + 2, y1 - y0, `fill="${lk.hatch ? hatch : style === "text" ? lk.color : highlightOf(lk, dark)}"`));
+      }
+    }
+    for (const l of this.waits.get(k) ?? []) put(marks, -2, bar2((this.look.bars === "right" ? l.x + 4 : l.x - 7 + 4 - bw) + bw / 2, l.y0 + 0.5, l.y1 - 0.5, `class="w" stroke="${UNCOMMITTED}" stroke-opacity=".45"`));
+    const defs = hatched ? `<defs><pattern id="blh-${k}" patternUnits="userSpaceOnUse" width="3" height="3" patternTransform="rotate(45)"><rect width="1.3" height="3" fill="${UNCOMMITTED}"${style === "highlight" ? ` fill-opacity="${dark ? 0.5 : 0.6}"` : ""}/></pattern></defs>` : "";
+    const by = /* @__PURE__ */ new Map();
+    const svg2 = (cls, groups, withDefs) => {
+      const el = document.createElementNS(SVG_NS, "svg");
+      el.setAttribute("class", cls);
+      el.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      el.setAttribute("preserveAspectRatio", "none");
+      el.setAttribute("aria-hidden", "true");
+      el.innerHTML = (withDefs ? defs : "") + [...groups].map(([c, rs]) => `<g data-c="${c}">${rs.join("")}</g>`).join("");
+      for (const g of el.querySelectorAll(":scope > g")) {
+        const c = Number(g.dataset.c);
+        (by.get(c) ?? by.set(c, []).get(c)).push(g);
+      }
+      return el;
+    };
+    const svgs = [...paint.size ? [svg2(`bl bl-paint s-${style}`, paint, style !== "bar")] : [], svg2("bl bl-marks", marks, style === "bar")];
+    slot.append(...svgs);
+    this.groups.set(k, { svgs, by });
+    this.lit(k);
+  }
+  /** The lines picked out now: a person's or a commit's in Changes' lists (kept), else the hovered line's (its card up). */
+  picked() {
+    if (this.focusP !== null) return { person: this.focusP };
+    if (this.focusC !== null) return { commit: this.focusC };
+    return this.hl;
+  }
+  /** The hovered line's commit or writer picked out (by the colour shown: Age a commit's, Author a person's), while its card is up. */
+  hl = null;
+  hlKey = "";
+  /** Pages whose highlight is still to be marked (the ones out of view), a few at each idle moment. */
+  unlit = /* @__PURE__ */ new Set();
+  idle = 0;
+  /**
+   * The highlight changed: every page's groups marked, nothing drawn
+   * again. The pages in view at once (in the hover's own task: its card's
+   * budget), the others when the main thread is idle, before they can be
+   * scrolled to: restyling every page's rects at once cost a hover 50 ms
+   * on a 16-page paper.
+   */
+  highlight() {
+    const key = JSON.stringify(this.picked());
+    if (key === this.hlKey) return;
+    this.hlKey = key;
+    const box = this.p.stage.getBoundingClientRect();
+    this.unlit.clear();
+    for (const k of this.groups.keys()) {
+      const slot = this.slot(k);
+      const r = slot ? this.rectOf(slot, k) : null;
+      if (r && r.bottom >= box.top - 200 && r.top <= box.bottom + 200) this.lit(k);
+      else this.unlit.add(k);
+    }
+    if (!this.unlit.size || this.idle) return;
+    const ric = (f) => typeof requestIdleCallback === "function" ? requestIdleCallback(f) : setTimeout(() => f({ timeRemaining: () => 8 }), 0);
+    const step = (d) => {
+      this.idle = 0;
+      for (const k of this.unlit) {
+        if (d.timeRemaining() < 2) break;
+        this.unlit.delete(k);
+        this.lit(k);
+      }
+      if (this.unlit.size) this.idle = ric(step);
+    };
+    this.idle = ric(step);
+  }
+  /** Page `k`'s groups as the highlight says: the picked ones `on`, the SVGs `hl` (the rest set back) while one is. */
+  lit(k) {
+    const g = this.groups.get(k);
+    if (!g) return;
+    const p = this.picked();
+    for (const s of g.svgs) s.classList.toggle("hl", !!p);
+    for (const [c, gs] of g.by) {
+      const on = !!p && ("commit" in p ? c === p.commit : c >= -1 && this.personOf(c) === p.person);
+      for (const x of gs) x.classList.toggle("on", on);
     }
   }
-  /** The row under the bar: Colour by, Since (its choice), Word tint, the legend. */
-  bar() {
-    if (!this.on) return;
-    const seg = (id, cur, opts) => html`<span class="seg" role="group" id="${id}">${opts.map(([v, t]) => html`<button type="button" data-v="${v}" aria-pressed="${String(cur === v)}">${t}</button>`)}</span>`;
-    const choices = this.sinceChoices();
-    const since = this.mode === "since" ? html`<span class="grp"><span class="lbl">Since</span><select id="bl-since" aria-label="Changed since">${choices.map((c) => html`<option value="${c.v}" selected="${c.v === this.since?.v}">${c.label}</option>`)}</select></span>` : "";
-    const say = this.busy ? html`<span class="say">Reading the history…</span>` : this.error ? html`<span class="say">${this.error}</span>` : this.legend();
-    this.p.bar.replaceChildren(
-      html`<span class="grp"><span class="lbl">Colour by</span>${seg("bl-mode", this.mode, [["age", "Age"], ["author", "Author"], ["since", "Since\u2026"]])}</span>${since}<span class="grp"><span class="lbl">Word tint</span>${seg("bl-tint", this.tint, [["off", "Off"], ["hover", "Paragraph under pointer"], ["all", "All"]])}</span>${say}<span class="grow"></span><button type="button" class="x" data-a="close" title="Hide blame" aria-label="Hide blame">✕</button>`
-    );
+  /** Whether a press is Blame's own (on the pages while it is on: a line's card; on the card): Changes stays open for it. */
+  takesPress(path) {
+    return this.on && (path.includes(this.p.stage) || path.includes(this.card));
   }
-  /** The legend: each colour's meaning and how many printed lines have it. */
-  legend() {
-    const m = this.m;
-    if (!m) return html``;
-    const all = [...this.segs.values()].flat();
-    const dark = this.p.dark();
-    const row = (color, name, n, hatch = false) => html`<span class="lg"><span class="sw" style="${hatch ? `background:${HATCH_SWATCH}` : `background:${color}${dark ? "33" : "26"}`}"><i style="${`background:${hatch ? UNCOMMITTED : color}`}"></i></span><span>${name}</span><small>${n}</small></span>`;
-    const unc = all.filter((s) => s.c < 0).length;
-    const lines3 = (f) => all.filter((s) => s.c >= 0 && f(m.commits[s.c])).length;
-    let rows = [];
-    if (this.mode === "age") {
-      rows = [row("", "Not committed", unc, true), ...AGE.map((a, i) => row(a.bar ? a.bar[dark ? 1 : 0] : "transparent", a.name, lines3((c) => ageStep((m.now - c.time) / 86400) === i)))];
-    } else if (this.mode === "author") {
-      const who = /* @__PURE__ */ new Map();
-      for (const s of all) {
-        if (s.c < 0) continue;
-        const c = m.commits[s.c];
-        const k = authorKey(c);
-        const e = who.get(k) ?? { name: c.author || c.email, n: 0 };
-        e.n++;
-        who.set(k, e);
-      }
-      rows = [...[...who].sort((a, b) => b[1].n - a[1].n).map(([k, e]) => row(this.colors.get(k) ?? OVERFLOW, e.name, e.n)), row("", "Not committed", unc, true)];
-    } else {
-      const t = this.since?.t ?? Infinity;
-      rows = [row(SINCE[dark ? 1 : 0], "Changed since then", lines3((c) => c.time > t)), row("", "Not committed", unc, true)];
+  /** Each page's box, read once after a scroll or a resize (not on every pointer move). */
+  rects = /* @__PURE__ */ new Map();
+  rectsFresh = false;
+  watching = false;
+  rectOf(slot, k) {
+    if (!this.watching) {
+      this.watching = true;
+      const stale = () => (this.rectsFresh = false, this.rects.clear());
+      this.p.stage.addEventListener("scroll", stale, { passive: true, capture: true });
+      addEventListener("resize", stale, { passive: true });
+      new MutationObserver(stale).observe(this.p.stage, { attributes: true, attributeFilter: ["style", "class"], subtree: false });
     }
-    return html`<span class="legend" aria-label="Legend">${rows}</span>`;
+    let r = this.rectsFresh ? this.rects.get(k) : void 0;
+    if (!r) {
+      r = slot.getBoundingClientRect();
+      this.rects.set(k, r);
+      this.rectsFresh = true;
+    }
+    return r;
   }
-  barClick(e) {
-    const t = e.target;
-    const b = t.closest("button");
-    if (!b) return;
-    if (b.dataset.a === "close") return this.toggle(false);
-    const g = b.closest(".seg")?.id;
-    if (g === "bl-mode") this.mode = b.dataset.v;
-    else if (g === "bl-tint") this.tint = b.dataset.v;
-    else return;
-    this.draw();
-  }
-  /** The printed line (or picture) under a pointer, by its page's slot. */
-  at(e) {
-    const slot = e.target.closest?.(".slot");
+  /** The printed line (or picture) under a point, by its page's slot: a binary search by its top, then its column. */
+  atPoint(target, cx, cy) {
+    const slot = target?.closest?.(".slot");
     if (!slot) return null;
     const k = Number(slot.dataset.k);
-    const r = slot.getBoundingClientRect();
+    const ix = this.index.get(k);
+    if (!ix) return null;
+    const r = this.rectOf(slot, k);
     const { w, h } = this.p.pageSize();
-    const x = (e.clientX - r.left) / r.width * w, y = (e.clientY - r.top) / r.height * h;
-    const segs = this.segs.get(k) ?? [];
-    const right = /* @__PURE__ */ new Map();
-    for (const s2 of segs) right.set(s2.bx, Math.max(right.get(s2.bx) ?? 0, s2.x1));
-    const s = segs.find((s2) => x >= Math.min(s2.bx - 4, s2.x0) && x <= (right.get(s2.bx) ?? s2.x1) && y >= s2.y0 && y <= s2.y1);
-    return s ? { k, s } : null;
+    const x = (cx - r.left) / r.width * w, y = (cy - r.top) / r.height * h;
+    const rows = ix.rows;
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const m = lo + hi >> 1;
+      if (rows[m].y0 <= y) lo = m + 1;
+      else hi = m;
+    }
+    for (let i = lo - 1; i >= 0 && i >= lo - 40; i--) {
+      const s = rows[i];
+      if (y <= s.y1 && x >= Math.min(s.bx - 4, s.x0) && x <= (ix.right.get(s.bx) ?? s.x1) + 8) return { k, s };
+    }
+    return null;
   }
+  at(e) {
+    return this.atPoint(e.target, e.clientX, e.clientY);
+  }
+  /** The pointer's last place, hit-tested once a frame at most. */
+  moved = null;
+  frame = 0;
+  dwell;
   move(e) {
     if (!this.on || this.pinned) return;
-    const a = this.at(e);
-    if (a?.s === this.hover?.s) return;
-    this.over(a, e);
+    this.moved = { t: e.target, x: e.clientX, y: e.clientY };
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      const p = this.moved;
+      if (!p || !this.on || this.pinned) return;
+      const a = this.atPoint(p.t, p.x, p.y);
+      if (a?.s === this.hover?.s) return;
+      this.over(a, p.x, p.y);
+    });
   }
-  over(a, e) {
-    const was = this.hover;
+  /** The line under the pointer changed: its paragraph's tint (only when that changes), the card after a short dwell. */
+  over(a, x, y) {
     this.hover = a;
+    clearTimeout(this.dwell);
     if (!a) this.card.hidden = true;
-    else if (e) this.show(a, e);
-    if (was?.s.para !== a?.s.para || was?.k !== a?.k) this.draw();
+    else if (x !== void 0 && y !== void 0) {
+      if (!this.card.hidden) this.show(a, x, y);
+      else this.dwell = setTimeout(() => this.hover === a && this.show(a, x, y), 180);
+    }
+    if (!a) this.pick(null);
+  }
+  /** The line whose card is up picked out with its kind (`a`; null: none): its commit's lines by Age, its writer's by Author. */
+  pick(a) {
+    this.hl = !a ? null : this.look.color === "age" ? { commit: a.s.c } : { person: this.personOf(a.s.c) };
+    this.highlight();
   }
   click(e) {
     if (!this.on) return;
@@ -7532,34 +8621,58 @@ var Blame = class {
     }
     this.pinned = a;
     this.hover = a;
-    this.show(a, e);
-    this.draw();
+    clearTimeout(this.dwell);
+    this.show(a, e.clientX, e.clientY);
   }
-  /** The card for line `a`, near the pointer. */
-  show(a, e) {
+  /** What the card shows now (its line's commit and source): drawn again only when that changes. */
+  cardFor = "";
+  /** The card for line `a`, near the pointer: its words drawn only when its line's commit or source changes. */
+  show(a, px, py) {
     const m = this.m;
     if (!m) return;
     const c = a.s.c >= 0 ? m.commits[a.s.c] : null;
-    const lk = this.look(a.s.c) ?? { color: UNCOMMITTED, tint: 0 };
     const src = a.s.fig ? `${a.s.fig}` : `${a.s.file}:${a.s.l0 + 1}${a.s.l1 > a.s.l0 ? `\u2013${a.s.l1 + 1}` : ""}`;
-    const hashes = this.host.words?.hashes !== false;
-    const word = this.host.words?.commit ?? "commit";
-    this.card.replaceChildren(
-      html`<span class="strip" style="${`background:${lk.hatch ? HATCH_SWATCH : lk.color}`}"></span><div class="sub">${c ? c.subject || "(no subject)" : "Not committed yet"}</div><div class="meta">${c ? html`${hashes ? html`<code>${c.short}</code> · ` : ""}${c.author || c.email} · ${agoWords(c.time, m.now)}` : "Your changes since the last " + word}</div><div class="src">${src}</div><div class="acts">${this.host.compare ? html`<button type="button" data-a="cmp">${c ? `Compare with before this ${word}` : `Compare with the last ${word}`}</button>` : ""}<button type="button" data-a="src">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy">Copy hash</button>` : ""}</div>`
-    );
-    this.card.hidden = false;
-    const W2 = this.card.offsetWidth || 320, H2 = this.card.offsetHeight || 120;
-    const box = this.p.stage.getBoundingClientRect();
-    const x = Math.max(box.left + 6, Math.min(box.right - W2 - 6, e.clientX + 14));
-    const y = e.clientY + H2 + 20 > box.bottom ? Math.max(box.top + 6, e.clientY - H2 - 12) : e.clientY + 16;
-    this.card.style.left = `${x}px`;
-    this.card.style.top = `${y}px`;
-    const at = this.card.getBoundingClientRect();
-    if (Math.abs(at.left - x) > 0.5 || Math.abs(at.top - y) > 0.5) {
-      this.card.style.left = `${2 * x - at.left}px`;
-      this.card.style.top = `${2 * y - at.top}px`;
+    const id = `${a.s.c}|${src}`;
+    if (id !== this.cardFor || this.card.hidden) {
+      this.cardFor = id;
+      const { commit: word, hashes } = this.words;
+      const color = c ? this.colorOf(c) : UNCOMMITTED;
+      const via = c ? this.host.via?.(c) ?? null : null;
+      this.card.replaceChildren(
+        html`<div class="h"><span class="av" style="${`background:${color}`}">${c ? (c.author || c.email).trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() : "Y"}</span>${c ? c.author || c.email : "You"}</div><div class="meta">${c ? html`${agoWords(c.time, m.now)} · <code>${c.short}</code>` : `now \xB7 ${word === "version" ? "not saved to the history yet" : "not committed"}`}</div><div class="sub">${c ? c.subject || "(no subject)" : word === "version" ? "Typed since the last version" : "Typed since the last commit"}</div>${via ? html`<div class="via">${via}</div>` : ""}<div class="src">${src}</div><div class="acts">${this.host.compare && c ? html`<button type="button" data-a="cmp" title="${`Compare this ${word} with the one before it`}">${`What this ${word} changed`}</button>` : ""}<button type="button" data-a="src" title="Open this line in the editor">Show in editor</button>${c && hashes ? html`<button type="button" data-a="copy" title="Copy the full hash">Copy hash</button>` : ""}</div>`
+      );
+      this.card.hidden = false;
+      this.cardSize = [this.card.offsetWidth || 300, this.card.offsetHeight || 120];
+      this.stageBox = this.p.stage.getBoundingClientRect();
+      this.avoidBox = this.p.avoid?.() ?? null;
     }
+    const [W2, H2] = this.cardSize;
+    const box = this.stageBox ?? this.p.stage.getBoundingClientRect();
+    let x = Math.max(box.left + 6, Math.min(box.right - W2 - 6, px + 14));
+    let y = py + H2 + 20 > box.bottom ? Math.max(box.top + 6, py - H2 - 12) : py + 16;
+    const v = this.avoidBox, over = (l, t) => !!v && l < v.right && l + W2 > v.left && t < v.bottom && t + H2 > v.top;
+    if (v && over(x, y)) {
+      const tries = [[px - 14 - W2, y], [x, v.bottom + 8], [x, py + 16]];
+      const fit = tries.find(([l, t]) => l >= box.left + 6 && t + H2 <= box.bottom && !over(l, t));
+      if (fit) [x, y] = fit;
+    }
+    this.card.style.left = `${x + this.cardShift[0]}px`;
+    this.card.style.top = `${y + this.cardShift[1]}px`;
+    if (!this.cardPlaced) {
+      this.cardPlaced = true;
+      const at = this.card.getBoundingClientRect();
+      this.cardShift = [x - at.left + this.cardShift[0], y - at.top + this.cardShift[1]];
+      this.card.style.left = `${x + this.cardShift[0]}px`;
+      this.card.style.top = `${y + this.cardShift[1]}px`;
+    }
+    this.pick(a);
   }
+  cardSize = [300, 120];
+  avoidBox = null;
+  stageBox = null;
+  /** Where a fixed box lands against where it was put (its containing block's offset), measured once. */
+  cardShift = [0, 0];
+  cardPlaced = false;
   act(e) {
     e.stopPropagation();
     const a = e.target.closest("button")?.dataset.a;
@@ -7567,7 +8680,11 @@ var Blame = class {
     const m = this.m;
     if (!a || !cur || !m) return;
     const c = cur.s.c >= 0 ? m.commits[cur.s.c] : null;
-    if (a === "cmp") return this.host.compare?.(c);
+    if (a === "cmp") {
+      this.pinned = null;
+      this.over(null);
+      return this.host.compare?.(c);
+    }
     if (a === "src") return this.host.goto(cur.s.fig && !cur.s.fig.includes(":") ? cur.s.fig : cur.s.file.replace(/:.*$/, ""), cur.s.fig ? 1 : cur.s.l0 + 1);
     if (a === "copy" && c)
       void navigator.clipboard?.writeText(c.id).then(
@@ -7577,9 +8694,2262 @@ var Blame = class {
   }
 };
 
+// viewer/src/commits.ts
+function branches(cs) {
+  const by = new Map(cs.map((c) => [c.id, c]));
+  const out = /* @__PURE__ */ new Map();
+  let next = 0;
+  for (const c of cs) {
+    if (out.has(c.id)) continue;
+    const k = next++;
+    for (let h = c.id; h && by.has(h) && !out.has(h); h = by.get(h).parents[0]) out.set(h, k);
+  }
+  return out;
+}
+function layout(cs) {
+  const col = branches(cs);
+  const colOf = (id) => col.get(id) ?? 0;
+  const edge = (a, b) => colOf(a) === 0 && colOf(b) === 0 ? 0 : colOf(a) !== 0 ? colOf(a) : colOf(b);
+  const active = [];
+  const slotCol = [];
+  const rows = [];
+  let pending = [];
+  let width = 1;
+  for (const c of cs) {
+    let lane = active.indexOf(c.id);
+    if (lane < 0) {
+      lane = active.indexOf(null);
+      if (lane < 0) lane = active.push(null) - 1;
+    }
+    if (rows.length) rows[rows.length - 1].down = pending.map(([x, s, k]) => [x, active[s] === c.id ? lane : s, k]);
+    for (let s = 0; s < active.length; s++) if (active[s] === c.id) active[s] = null, slotCol[s] = void 0;
+    const by = active.map((id) => id !== null);
+    const from2 = /* @__PURE__ */ new Map();
+    const moved = /* @__PURE__ */ new Map();
+    c.parents.forEach((p, i) => {
+      let s = active.indexOf(p);
+      if (s > lane && i === 0 && active[lane] === null) {
+        const k = slotCol[s] ?? edge(c.id, p);
+        active[s] = null;
+        slotCol[s] = void 0;
+        moved.set(s, [lane, k]);
+        s = lane;
+        active[s] = p;
+        slotCol[s] = edge(c.id, p);
+      }
+      if (s < 0) {
+        s = i === 0 && active[lane] === null ? lane : active.indexOf(null);
+        if (s < 0) s = active.push(null) - 1;
+        active[s] = p;
+        slotCol[s] = edge(c.id, p);
+      }
+      from2.set(s, [lane, edge(c.id, p)]);
+    });
+    pending = [];
+    moved.forEach(([to, k], s) => {
+      if (by[s]) pending.push([s, to, k]);
+    });
+    while (active.length && active[active.length - 1] === null) active.pop();
+    active.forEach((id, s) => {
+      if (id === null) return;
+      if (by[s] && !moved.has(s)) pending.push([s, s, slotCol[s] ?? 0]);
+      const f = from2.get(s);
+      if (f !== void 0 && !(by[s] && f[0] === s && !moved.has(s))) pending.push([f[0], s, f[1]]);
+    });
+    width = Math.max(width, lane + 1, active.length);
+    rows.push({ lane, color: colOf(c.id), down: [] });
+  }
+  if (rows.length) rows[rows.length - 1].down = pending;
+  return { rows, width };
+}
+function ago2(t, now = Date.now() / 1e3) {
+  const s = Math.max(0, now - t);
+  const units = [[31536e3, "year"], [2592e3, "month"], [86400, "day"], [3600, "hour"], [60, "minute"]];
+  for (const [n, u] of units)
+    if (s >= n) {
+      const k = Math.floor(s / n);
+      return `${k} ${u}${k === 1 ? "" : "s"} ago`;
+    }
+  return "just now";
+}
+function mergedVia(cs, id) {
+  const by = new Map(cs.map((c) => [c.id, c]));
+  const main = /* @__PURE__ */ new Set();
+  for (let h = cs[0]?.id; h && by.has(h); h = by.get(h).parents[0]) main.add(h);
+  if (main.has(id) || !by.has(id)) return null;
+  for (const m of cs) {
+    if (!main.has(m.id) || m.parents.length < 2) continue;
+    const seen = /* @__PURE__ */ new Set();
+    const todo = m.parents.slice(1);
+    let found = false;
+    while (todo.length && !found) {
+      const h = todo.pop();
+      if (seen.has(h) || main.has(h) || !by.has(h)) continue;
+      seen.add(h);
+      if (h === id) found = true;
+      todo.push(...by.get(h).parents);
+    }
+    if (!found) continue;
+    const named = /Merge (?:remote-tracking )?branch '([^']+)'/.exec(m.subject)?.[1] ?? /Merge pull request #\d+ from (\S+)/.exec(m.subject)?.[1];
+    const ref = [...seen].flatMap((h) => by.get(h).refs).find((r) => r.kind === "branch" || r.kind === "remote")?.name;
+    return { merge: m, branch: named ?? ref ?? "a branch" };
+  }
+  return null;
+}
+var ROW = 40;
+var LANE = 16;
+var BRANCH_COLORS = ["var(--phc-g0, #2f6fd6)", "var(--phc-g1, #c2410c)", "var(--phc-g2, #0f8a6a)", "var(--phc-g3, #9333ea)", "var(--phc-g4, #b5700f)", "var(--phc-g5, #be185d)"];
+var bc = (k) => BRANCH_COLORS[k % BRANCH_COLORS.length];
+var COMMITS_CSS = `
+.phx-commits { overflow: auto; user-select: none; -webkit-user-select: none; padding: 2px 0 8px; }
+.phx-commits .row { display: flex; align-items: center; height: ${ROW}px; cursor: pointer; position: relative; transition: background .18s; }
+.phx-commits .row:hover { background: var(--phc-chip); }
+.phx-commits .row.inrange, .phx-commits .row.from, .phx-commits .row.to, .phx-commits .row.drag { background: var(--phc-sel); }
+.phx-commits .row::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--phc-aim); transform: scaleY(0); transform-origin: top; transition: transform .18s; }
+.phx-commits .row.aim::before { transform: none; }
+.phx-commits .row.new { animation: phc-in .2s ease-out both; }
+@keyframes phc-in { from { opacity: 0; transform: translateY(-4px); } }
+.phx-commits svg { flex: none; overflow: visible; }
+.phx-commits .t { min-width: 0; flex: 1; display: grid; padding-right: 10px; }
+.phx-commits .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.phx-commits .s i { color: var(--phc-muted); font-style: normal; }
+.phx-commits .m { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--phc-muted); white-space: nowrap; overflow: hidden; }
+.phx-commits code { font: 500 11px ui-monospace, "DM Mono", monospace; }
+.phx-commits .endtag { font-weight: 700; font-size: 9.5px; letter-spacing: .06em; color: #fff; background: var(--phc-focus); border-radius: 4px; padding: 1px 5px; margin-right: 6px; vertical-align: 1px; }
+.phx-commits .ref { font: 600 10.5px ui-monospace, monospace; border-radius: 5px; padding: 0 5px; border: 1px solid var(--phc-line); }
+.phx-commits .ref.tag { color: #b5700f; border-color: currentColor; }
+.phx-commits .ref.head { background: var(--phc-fg); color: var(--phc-bg); border-color: var(--phc-fg); }
+.phx-commits .ref.branch, .phx-commits .ref.remote { color: var(--phc-bcol); border-color: currentColor; }
+.phx-commits .ref.mark { color: var(--phc-muted); }
+.phx-commits .av { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font: 700 8px system-ui, sans-serif; color: #fff; flex: none; }
+.phx-commits .note { padding: 10px 14px; color: var(--phc-muted); }
+.phx-commits .note.err { color: var(--phc-danger, #c23a2f); }
+.phx-commits .more { display: block; margin: 6px auto; border: 1px solid var(--phc-line); background: none; color: inherit; border-radius: 999px; padding: 2px 12px; cursor: pointer; font: inherit; font-size: 12px; }
+.phx-commits .skel { cursor: default; }
+.phx-commits .skel:hover { background: none; }
+.phx-commits .skel .bone { display: block; height: 9px; border-radius: 4px; background: var(--phc-chip2); margin: 3px 0; }
+.phx-commits .skel circle { fill: var(--phc-chip2); }
+.phx-commits .skel .bone, .phx-commits .skel svg { animation: phc-shimmer 1.2s ease-in-out infinite; }
+@keyframes phc-shimmer { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .phx-commits .skel .bone, .phx-commits .skel svg, .phx-commits .row.new { animation: none; } .phx-commits .row, .phx-commits .row::before { transition: none; } }
+`;
+var KINDS2 = /* @__PURE__ */ new Set(["head", "branch", "remote", "tag"]);
+var initials = (n) => (n.trim().split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2) || "?").toUpperCase();
+var PressHold = class {
+  down = false;
+  owed = null;
+  constructor(el) {
+    el.addEventListener("pointerdown", (e) => void (e.button === 0 && (this.down = true)), { capture: true });
+    const up2 = () => {
+      if (!this.down) return;
+      this.down = false;
+      setTimeout(() => {
+        const f = this.owed;
+        this.owed = null;
+        f?.();
+      }, 0);
+    };
+    const win = globalThis;
+    win.addEventListener?.("pointerup", up2, { capture: true });
+    win.addEventListener?.("pointercancel", up2, { capture: true });
+    win.addEventListener?.("pointermove", (e) => void ((e.buttons & 1) === 0 && up2()), { capture: true });
+    win.addEventListener?.("blur", up2);
+  }
+  /** Whether a press holds redraws now: `redraw` is then made once it is let go (the last one asked). */
+  held(redraw) {
+    if (!this.down) return false;
+    this.owed = redraw;
+    return true;
+  }
+};
+var Commits = class _Commits {
+  el;
+  host;
+  commits = [];
+  more = true;
+  loading = false;
+  error = "";
+  /** The pair chosen (ids; `to` null: the working tree). */
+  from = null;
+  to = null;
+  /** A range's first end, clicked (a row; -1 the working tree), the second not yet: the rows to the pointer marked as it moves. */
+  anchor = null;
+  /** The row the pointer is on while a first end is clicked (its aim kept across a redraw), else null. */
+  aimOver = null;
+  hold;
+  page = 200;
+  /** Rows drawn before (the new ones slide in). */
+  seen = /* @__PURE__ */ new Set();
+  listeners = [];
+  constructor(root, host2) {
+    this.host = host2;
+    this.el = document.createElement("div");
+    this.el.className = "phx-commits";
+    root.append(this.el);
+    this.hold = new PressHold(this.el);
+    this.el.addEventListener("click", (e) => this.click(e));
+    this.el.addEventListener("pointerdown", (e) => this.dragFrom(e));
+    this.el.addEventListener("pointermove", (e) => {
+      if (this.anchor === null || this.drag) return;
+      const over = this.rowAt(e.clientX, e.clientY);
+      if (over !== null) this.aimOver = over, this.paintDrag({ from: this.anchor, over, moved: true }, "aim");
+    });
+    this.el.addEventListener("pointerleave", () => this.anchor !== null && !this.drag && (this.aimOver = null, this.paintDrag(null, "aim")));
+    this.el.addEventListener("dblclick", (e) => {
+      const c = this.at(e.target);
+      if (!c || !c.parents.length) return;
+      this.anchor = this.aimOver = null;
+      this.paintDrag();
+      this.choose(c.parents[0], c.id, false);
+    });
+    this.render();
+  }
+  get element() {
+    return this.el;
+  }
+  /** Called whenever the commits change (a page read). */
+  onChange(f) {
+    this.listeners.push(f);
+  }
+  /** Mark the pair shown (as the host has it: a commit id or its prefix, a ref's name, HEAD; `to` null: the working tree). */
+  mark(from2, to) {
+    this.from = from2;
+    this.to = to;
+    this.render();
+  }
+  /**
+   * The picker opened from From or To: from To, From is the first end
+   * already (the next click is To); from From, nothing is (the next click
+   * one end, then the other).
+   */
+  open(which) {
+    const fi = this.find(this.from);
+    this.aimOver = null;
+    this.anchor = which === "to" && fi >= 0 ? fi : null;
+    this.paintDrag(null, "aim");
+    this.render();
+  }
+  /** The pair the list shows now (From, and To: null the working tree), a first end clicked included. */
+  get shown() {
+    return { from: this.from, to: this.to };
+  }
+  /** Whether a first end is clicked, the second not yet. */
+  get aiming() {
+    return this.anchor !== null;
+  }
+  /** The first end let go (Esc). */
+  cancel() {
+    this.anchor = this.aimOver = null;
+    this.paintDrag(null, "aim");
+    this.render();
+  }
+  /** The commits: the first page now, more as asked. */
+  async load() {
+    if (this.loading || !this.more) return;
+    this.loading = true;
+    this.render();
+    const got = await this.host.load(this.commits.length, this.page);
+    this.loading = false;
+    if (typeof got === "string") {
+      this.error = got;
+      this.more = false;
+    } else {
+      const have = new Set(this.commits.map((c) => c.id));
+      this.commits.push(...got.filter((c) => !have.has(c.id)));
+      this.more = got.length > 0;
+    }
+    this.render();
+    for (const f of this.listeners) f();
+  }
+  /** The history changed (a commit made, a branch moved): read again. */
+  reload() {
+    this.commits = [];
+    this.more = true;
+    this.error = "";
+    return this.load();
+  }
+  /** Whether more commits can be read. */
+  get hasMore() {
+    return this.more;
+  }
+  /** Why the history could not be read (no repository here), else "". */
+  get failed() {
+    return this.error;
+  }
+  /** Whether a page is being read. */
+  get busy() {
+    return this.loading;
+  }
+  choose(from2, to, done) {
+    this.from = from2;
+    this.to = to;
+    this.render();
+    this.host.marked?.(from2, to);
+    if (from2) this.host.pick(from2, to, done);
+  }
+  /** The range between two rows (-1 the working tree), whichever order: the older end From, the newer To. */
+  range(a, b) {
+    const [newer, older] = a < b ? [a, b] : [b, a];
+    if (older < 0) return;
+    this.choose(this.commits[older].id, newer < 0 ? null : this.commits[newer].id, true);
+  }
+  at(t) {
+    const row = t.closest(".row[data-i]");
+    return row ? this.commits[Number(row.dataset.i)] : void 0;
+  }
+  /** The row of revision `rev` (a commit id or its prefix, a ref's name, HEAD), else -1. */
+  find(rev) {
+    if (!rev) return -1;
+    if (rev === "HEAD") return this.commits.findIndex((c) => c.refs.some((r) => r.kind === "head"));
+    return this.commits.findIndex((c) => c.id === rev || c.id.startsWith(rev) || c.refs.some((r) => r.name === rev));
+  }
+  /** A drag across the rows: where it began (a row's index; -1 the working tree), and whether it left that row. */
+  drag = null;
+  /** A drag just chose: the click that ends it is not a click. */
+  dragged = false;
+  /** The row under a point: a commit's index, -1 the working tree's, null none. */
+  rowAt(x, y) {
+    const root = this.el.getRootNode();
+    const row = (root.elementFromPoint?.(x, y) ?? document.elementFromPoint(x, y))?.closest(".row:not(.skel)");
+    if (!row || !this.el.contains(row)) return null;
+    return row.dataset.i === void 0 ? -1 : Number(row.dataset.i);
+  }
+  dragFrom(e) {
+    if (e.button !== 0 || e.shiftKey) return;
+    const at = this.rowAt(e.clientX, e.clientY);
+    if (at === null) return;
+    e.preventDefault();
+    this.drag = { from: at, over: at, moved: false };
+    const move = (m) => {
+      const over = this.rowAt(m.clientX, m.clientY);
+      if (!this.drag || over === null || over === this.drag.over) return;
+      this.drag.over = over;
+      if (!this.drag.moved && over !== this.drag.from) this.el.setPointerCapture?.(m.pointerId);
+      this.drag.moved ||= over !== this.drag.from;
+      this.paintDrag();
+    };
+    const up2 = () => {
+      this.el.removeEventListener("pointermove", move);
+      this.el.removeEventListener("pointerup", up2);
+      const d = this.drag;
+      this.drag = null;
+      this.paintDrag();
+      if (!d?.moved) return;
+      this.dragged = true;
+      setTimeout(() => this.dragged = false, 0);
+      this.anchor = this.aimOver = null;
+      this.range(d.from, d.over);
+    };
+    this.el.addEventListener("pointermove", move);
+    this.el.addEventListener("pointerup", up2);
+  }
+  /**
+   * The rows a drag spans, filled as it goes (`drag`), or those a second
+   * click would choose, from the first end to the pointer (`aim`: a bar at
+   * their edge only, growing as the pointer moves).
+   */
+  paintDrag(d = this.drag, kind = "drag") {
+    const [a, b] = d ? [Math.min(d.from, d.over), Math.max(d.from, d.over)] : [0, -2];
+    for (const r of this.el.querySelectorAll(".row:not(.skel)")) {
+      const i = r.dataset.i === void 0 ? -1 : Number(r.dataset.i);
+      const on = !!d?.moved && i >= a && i <= b;
+      r.classList.toggle("drag", kind === "drag" && on);
+      r.classList.toggle("aim", kind === "aim" && on);
+    }
+  }
+  click(e) {
+    if (this.dragged) return void (this.dragged = false);
+    const t = e.target;
+    if (t.closest("[data-more]")) return void this.load();
+    const row = t.closest(".row:not(.skel)");
+    if (!row || e.detail > 1) return;
+    const c = this.at(t), i = c ? this.commits.indexOf(c) : -1;
+    if (e.shiftKey) {
+      this.anchor = this.aimOver = null;
+      if (!c) return this.choose(this.from ?? this.commits[0]?.id ?? null, null, true);
+      const fi = this.find(this.from);
+      return this.choose(fi > i ? this.commits[fi].id : c.parents[0] ?? c.id, c.id, true);
+    }
+    if (this.anchor === null || this.anchor === i) {
+      this.anchor = this.anchor === i ? null : i;
+      this.aimOver = null;
+      if (this.anchor !== null && c) {
+        this.from = c.id;
+        this.to = null;
+        this.host.marked?.(this.from, null);
+        this.host.pick(c.id, null, false);
+      }
+      this.render();
+      this.paintDrag(null, "aim");
+      return;
+    }
+    const a = this.anchor;
+    this.anchor = this.aimOver = null;
+    this.paintDrag(null, "aim");
+    this.range(a, i);
+  }
+  seenMore = null;
+  render() {
+    if (this.hold.held(() => this.render())) return;
+    const scroll = this.el.scrollTop;
+    this.el.replaceChildren(this.html());
+    this.el.scrollTop = scroll;
+    if (this.drag) this.paintDrag();
+    else if (this.anchor !== null && this.aimOver !== null) this.paintDrag({ from: this.anchor, over: this.aimOver, moved: true }, "aim");
+    this.seenMore?.disconnect();
+    const more = this.el.querySelector("[data-more]");
+    if (more && typeof IntersectionObserver === "function") {
+      this.seenMore = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && void this.load());
+      this.seenMore.observe(more);
+    }
+  }
+  /** Rows shaped like the real ones while the first page is read: a lane's dot, an avatar, two lines. */
+  static skeleton(n = 6) {
+    return html`${Array.from({ length: n }, (_, i) => html`<div class="row skel" aria-hidden="true"><svg width="${2 * LANE}" height="${ROW}"><circle cx="${LANE / 2 + 4}" cy="${ROW / 2}" r="5"/></svg><span class="t"><span class="bone" style="${`width:${62 - i * 17 % 30}%`}"></span><span class="bone" style="${`width:${38 - i * 11 % 14}%`}"></span></span></div>`)}`;
+  }
+  html() {
+    if (this.error) return html`<div class="note err">${this.error}</div>`;
+    if (!this.commits.length) return this.loading || this.more ? _Commits.skeleton() : html`<div class="note">${this.host.words?.commit === "version" ? "No history yet: the project's versions show here once Overleaf has saved them" : "No commits in this repository yet"}</div>`;
+    const { rows, width } = layout(this.commits);
+    const W2 = (width + 1) * LANE;
+    const x = (l) => LANE / 2 + l * LANE + 4;
+    const fi = this.find(this.from);
+    const ti = this.to ? this.find(this.to) : -1;
+    const tree = this.from !== null && !this.to;
+    const color = (c) => this.host.color?.(c) ?? "#8a96a3";
+    const hashes = this.host.words?.hashes !== false;
+    const t = this.host.tree === void 0 ? { title: "Working tree", detail: "Your files, including uncommitted changes" } : this.host.tree;
+    const top = t ? html`<div class="${`row${tree ? " to" : ""}`}" title="${t.detail}"><svg width="${W2}" height="${ROW}"><circle cx="${x(0)}" cy="${ROW / 2}" r="5" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 2"/><line x1="${x(0)}" y1="${ROW / 2 + 5}" x2="${x(0)}" y2="${ROW * 1.5}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 3" stroke-width="1.6"/></svg><span class="t"><span class="s">${tree ? html`<span class="endtag">TO</span>` : ""}<i>${t.title}</i></span><span class="m">${t.detail}</span></span></div>` : "";
+    const fresh = this.seen.size > 0;
+    const lines3 = this.commits.map((c, i) => {
+      const r = rows[i];
+      const col = bc(r.color);
+      const marks = r.down.map(([a, b, k]) => svg`<path d="${`M${x(a)} ${ROW / 2} C${x(a)} ${ROW} ${x(b)} ${ROW} ${x(b)} ${ROW * 1.5}`}" stroke="${bc(k)}" fill="none" stroke-width="2"/>`);
+      marks.push(c.parents.length > 1 ? svg`<circle cx="${x(r.lane)}" cy="${ROW / 2}" r="5.5" fill="var(--phc-bg, Canvas)" stroke="${col}" stroke-width="2.4"/>` : svg`<circle cx="${x(r.lane)}" cy="${ROW / 2}" r="5" fill="${col}"/>`);
+      const pills = c.refs.map((f) => html`<span class="${`ref ${KINDS2.has(f.kind) ? f.kind : "branch"}`}" style="${`--phc-bcol:${col}`}">${f.name}</span>`);
+      const lo = this.to ? ti : -1;
+      const cls = i === fi ? " from" : i === ti ? " to" : fi >= 0 && i > lo && i < fi ? " inrange" : "";
+      const end = i === fi ? html`<span class="endtag">FROM</span>` : i === ti ? html`<span class="endtag">TO</span>` : "";
+      const isNew = fresh && !this.seen.has(c.id);
+      const title = `${c.subject}
+${c.author}, ${new Date(c.time * 1e3).toLocaleString()}
+Click to set one end \xB7 Shift-click to set To \xB7 Double-click to compare with its parent`;
+      return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W2}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>merge:</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago2(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
+    });
+    for (const c of this.commits) this.seen.add(c.id);
+    const more = this.loading ? _Commits.skeleton(2) : this.more ? html`<button type="button" class="more" data-more>${`Older ${this.host.words?.commit === "version" ? "versions" : "commits"}\u2026`}</button>` : "";
+    return html`${top}${lines3}${more}`;
+  }
+};
+
+// viewer/src/changes.ts
+var DIFF_COLORS = {
+  blue: ["#1347ae", "#bb1b1b", "Blue / red"],
+  green: ["#1a7f37", "#cf222e", "Green / red"],
+  safe: ["#0072B2", "#D55E00", "Blue / orange (colour-blind safe)"],
+  mono: ["#111111", "#7a7a7a", "Black / grey (print)"]
+};
+var DIFF_LOOK = { colors: "blue", ins: "wavy", del: "strike", fig: "side", bars: false };
+var CHANGES_TITLE = "Changes: see what changed between two versions and who wrote what";
+var KINDS3 = ["Text", "Section", "Citation", "Table", "Figure", "Equation", "Bibliography"];
+function words(src, n = 12) {
+  return src.replace(/%.*$/gm, " ").replace(/\\(?:cite[tp]?|ref|label|eqref|includegraphics)\*?(\[[^\]]*\])?\{[^}]*\}/g, (m) => /\\cite/.test(m) ? `[${m.replace(/.*\{|\}/g, "")}]` : " ").replace(/\\[a-zA-Z@]+\*?/g, " ").replace(/[{}$\\%&~^_#[\]]/g, " ").split(/\s+/).filter(Boolean).slice(0, n).join(" ");
+}
+function itemOf(c, k) {
+  const both = `${c.old_text}
+${c.new_text}`;
+  const kind = /\\(sub)*section\*?\{|\\chapter\*?\{|\\paragraph\{/.test(both) ? "Section" : /\\includegraphics|\\begin\{figure|\\begin\{tikzpicture/.test(both) ? "Figure" : /\\begin\{(tabular|table)|&.*\\\\/.test(both) ? "Table" : /\\(bibliography|printbibliography)\b|\\begin\{thebibliography\}/.test(both) ? "Bibliography" : /\\(cite[a-z]*|bibitem)\b/.test(both) && words(c.new_text.replace(/\\cite[a-z]*\{[^}]*\}/g, "")) === words(c.old_text.replace(/\\cite[a-z]*\{[^}]*\}/g, "")) ? "Citation" : /\\begin\{(equation|align|gather|multline)|\$\$|\\\[/.test(both) ? "Equation" : "Text";
+  const img = (t) => /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]*)\}/.exec(t)?.[1];
+  let old = words(c.old_text), neu = words(c.new_text);
+  if (kind === "Figure" && (img(c.old_text) || img(c.new_text))) old = img(c.old_text) ?? old, neu = img(c.new_text) ? `${img(c.new_text)}${img(c.old_text) ? " replaced" : ""}` : neu;
+  if (kind === "Section") old = old || "", neu = neu || "";
+  return { k, kind, sec: c.section ?? c.new.file ?? c.old.file, old: c.kind === "add" ? "" : old, neu: c.kind === "del" ? "" : neu, file: c.new.file, at: c.new.start, end: c.new.end, oldAt: c.old.start, oldEnd: c.old.end, was: c.kind === "add" ? "" : words(c.old_text, 70) };
+}
+var LOOK_MARK_MS = 1100;
+var CHANGES_CSS = `
+${COMMITS_CSS}
+.chg-pop { --phc-bg: var(--ph-menu, var(--ph-bar)); --phc-fg: var(--ph-fg); --phc-muted: var(--ph-fg2); --phc-line: var(--ph-border);
+  --phc-chip: var(--ph-hover); --phc-chip2: color-mix(in srgb, var(--ph-fg) 12%, var(--phc-bg)); --phc-focus: var(--ph-link, var(--ph-accent));
+  --phc-sel: color-mix(in srgb, var(--phc-focus) 13%, transparent); --phc-aim: color-mix(in srgb, var(--phc-focus) 60%, transparent);
+  --phc-danger: var(--ph-danger, #c23a2f);
+  position: fixed; z-index: 24; /* (under the panel's dialogs (25) and menus (31), over its pages) */ width: min(var(--chg-w, 380px), calc(100vw - 16px)); max-height: min(680px, var(--chg-h, calc(100vh - 70px))); display: flex; flex-direction: column;
+  /* (opaque whatever the host's menu colour is: one with alpha let the page show through it) */
+  background: linear-gradient(var(--phc-bg), var(--phc-bg)), var(--ph-stage-solid, Canvas); color: var(--phc-fg); border: 1px solid var(--phc-line); border-radius: 12px; box-shadow: 0 10px 30px rgb(15 25 40 / 22%);
+  font: 13px/1.4 var(--ph-font, "Noto Sans", system-ui, sans-serif); transform-origin: top right; transition: opacity .15s, transform .15s; }
+.chg-pop[hidden] { display: flex; opacity: 0; transform: scale(.97); pointer-events: none; visibility: hidden; }
+.chg-pop::before { content: ""; position: absolute; top: -6px; right: var(--chg-arrow, 40px); width: 10px; height: 10px; background: var(--phc-bg); border-left: 1px solid var(--phc-line); border-top: 1px solid var(--phc-line); transform: rotate(45deg); }
+/* (its placing's properties are its own and its pointer's: not inherited past its children, so a placing restyles
+   them, not Blame's lists in them, 25 ms of each placing under a moving pointer) */
+.chg-pop > * { flex: none; --chg-w: initial; --chg-h: initial; --chg-arrow: initial; }
+.chg-pop > .body { flex: 1 1 auto; min-height: 96px; overflow: auto; overscroll-behavior: contain; }
+.chg-pop { container: chgpop / inline-size; }
+.chg-pop button { font: inherit; color: inherit; }
+.chg-pop button:focus-visible, .chg-pop input:focus-visible, .chg-pop [tabindex]:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 1px; }
+.chg-pop .ph { padding: 10px 12px 12px; display: grid; gap: 10px; border-bottom: 1px solid var(--phc-line); }
+/* (the title centred over the popover, \u2699 and \u2715 at the right: two even sides, nothing held empty on the left) */
+.chg-pop .ttl { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 4px; }
+.chg-pop .ttl h2 { margin: 0; font-size: 14px; text-align: center; grid-column: 2; }
+.chg-pop .ttl .acts { grid-column: 3; justify-self: end; display: flex; gap: 4px; }
+.chg-pop .ib2 { border: 0; background: transparent; color: var(--phc-muted); width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 15px; display: grid; place-items: center; }
+.chg-pop .ib2:hover, .chg-pop .ib2[aria-pressed="true"] { background: var(--phc-chip); color: var(--phc-fg); }
+.chg-pop .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--phc-chip); border-radius: 8px; padding: 2px; }
+.chg-pop .seg button { font-size: 12.5px; font-weight: 600; border: 0; background: transparent; color: var(--phc-muted); padding: 6px 6px; border-radius: 6px; cursor: pointer; transition: background .15s, color .15s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chg-pop .seg button[aria-pressed="true"] { background: var(--phc-bg); color: var(--phc-fg); box-shadow: 0 1px 2px rgb(0 0 0 / 18%); }
+.chg-pop .seg.small button { font-weight: 500; font-size: 12px; padding: 4px 6px; }
+.chg-pop .ends { display: grid; grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr); align-items: end; gap: 6px; }
+.chg-pop .ends .arrow { text-align: center; color: var(--phc-muted); padding-bottom: 14px; }
+.chg-pop .end { display: grid; gap: 3px; min-width: 0; }
+.chg-pop .lab { font-weight: 600; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--phc-muted); }
+.chg-pop .field { display: flex; align-items: center; gap: 6px; border: 1px solid var(--phc-line); background: var(--phc-chip); border-radius: 7px; padding: 5px 6px 5px 8px; min-width: 0; cursor: pointer; height: 46px; transition: border-color .15s, box-shadow .15s; text-align: left; }
+.chg-pop .field:hover { border-color: var(--phc-focus); }
+.chg-pop .field.picking { border-color: var(--phc-focus); box-shadow: 0 0 0 2px var(--phc-sel); }
+.chg-pop .field .tx { display: grid; min-width: 0; flex: 1; }
+.chg-pop .field .tx b { font-weight: 500; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg-pop .field .tx code { font: 500 11px ui-monospace, "DM Mono", monospace; color: var(--phc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chg-pop .field.flash .tx { animation: chg-flash .25s ease-out; }
+@keyframes chg-flash { from { opacity: .2; transform: translateY(3px); } }
+.chg-pop .field .clr { border: 0; background: transparent; color: var(--phc-muted); width: 20px; height: 20px; border-radius: 4px; cursor: pointer; flex: none; }
+.chg-pop .field .clr:hover { background: var(--phc-chip2); color: var(--phc-fg); }
+.chg-pop .field .chev { color: var(--phc-muted); font-size: 11px; flex: none; }
+.chg-pop .field .ph2 { color: var(--phc-muted); font-weight: 500; }
+.chg-pop .sub { font-size: 12px; color: var(--phc-muted); margin: 0; text-align: center; }
+/* (the progress line floats over the bottom of the list: the rows under the pointer never move as it comes and goes) */
+.chg-pop .prog { position: absolute; z-index: 3; left: 8px; right: 8px; bottom: 8px; padding: 6px 10px 7px; border: 1px solid var(--phc-line); border-radius: 8px; background: var(--phc-bg); box-shadow: 0 4px 14px rgb(15 25 40 / 16%); font-size: 12px; color: var(--phc-muted); display: grid; gap: 5px; }
+.chg-pop:has(> .foot) .prog { bottom: 44px; }
+.chg-pop .prog:not(.err) { pointer-events: none; }
+.chg-pop:has(> .prog:not([hidden]):not(.err)) > .body { padding-bottom: 48px; }
+.chg-pop .prog[hidden] { display: none; }
+.chg-pop .track { height: 3px; border-radius: 2px; background: var(--phc-chip2); overflow: hidden; position: relative; }
+.chg-pop .track i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ph-progress, var(--phc-focus)); border-radius: 2px; transition: width .2s; }
+.chg-pop .track.ind i { width: 30%; animation: chg-ind 1.2s ease-in-out infinite; }
+@keyframes chg-ind { from { left: -30%; } to { left: 100%; } }
+/* (an error stays in the flow: it waits for Try again, its words never over the rows) */
+.chg-pop .prog.err { color: var(--phc-danger); position: static; order: 0; margin: 8px 8px 0; box-shadow: none; }
+.chg-pop .prog .again { justify-self: start; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 1px 10px; cursor: pointer; font-size: 12px; color: var(--phc-fg); }
+.chg-pop .foot { border-top: 1px solid var(--phc-line); padding: 6px 10px; height: 42px; box-sizing: border-box; display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; font-size: 12px; color: var(--phc-muted); }
+.chg-pop .foot .count { min-width: 76px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chg-pop .seg.tiny { justify-self: start; }
+.chg-pop .seg.tiny button { font-size: 11.5px; font-weight: 500; padding: 3px 8px; }
+.chg-pop .seg button:disabled { opacity: .45; cursor: default; }
+.chg-pop .primary { display: block; margin: 12px auto 0; border: 0; background: var(--phc-focus); color: #fff !important; border-radius: 7px; padding: 6px 14px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
+.chg-pop .primary:hover { filter: brightness(1.08); }
+/* (the look: the mode's few settings, at the top of its list, always open; \u2699 comes here and marks it a moment) */
+.chg-pop .look { padding: 10px 12px; border-bottom: 1px solid var(--phc-line); display: grid; gap: 7px; }
+.chg-pop .look.mark { animation: chg-mark ${LOOK_MARK_MS}ms ease-out; }
+@keyframes chg-mark { from, 35% { background: var(--phc-sel); box-shadow: inset 3px 0 0 var(--phc-focus); } }
+.chg-pop .look .opt2 { grid-template-columns: 92px minmax(0, 1fr); gap: 6px; }
+.chg-pop .look .lab2 { font-size: 12.5px; color: var(--phc-muted); }
+.chg-pop .look .all { justify-self: end; font-size: 12px; }
+.chg-pop .look .ramp { justify-content: flex-start; margin-left: 98px; }
+@container chgpop (max-width: 330px) { .chg-pop .look .opt2 { grid-template-columns: 1fr; } .chg-pop .look .ramp { margin-left: 0; } }
+.chg-pop .look .swatches { gap: 4px; }
+.chg-pop .look .swb { padding: 3px 6px; }
+/* (a commit's row and its Skip beside it; skipped: muted, struck, said, Skip pressed to take it back) */
+.chg-pop .crw { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.chg-pop .crw .crow { width: auto; min-width: 0; }
+.chg-pop .crow:disabled { cursor: default; }
+.chg-pop .skipb { border: 1px solid var(--phc-line); background: transparent; color: var(--phc-muted); border-radius: 999px; padding: 1px 8px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.chg-pop .skipb:hover { color: var(--phc-fg); border-color: var(--phc-focus); }
+.chg-pop .skipb[aria-pressed="true"] { background: var(--phc-chip2); color: var(--phc-fg); }
+.chg-pop .crw.skipped .crow { opacity: .6; }
+.chg-pop .crw.skipped .crow .s { text-decoration: line-through; }
+.chg-pop .crw .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--phc-muted); border: 1px solid var(--phc-line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.chg-pop .dls { display: flex; gap: 10px; }
+/* (under From \u2192 To while a diff is chosen: Stop comparing, a filled button in the diff's deletion colour, the row's
+   whole width; the diff's downloads in a row under it once it is made) */
+.chg-pop .cmpacts { display: grid; gap: 6px; margin-top: 2px; font-size: 12.5px; }
+.chg-pop .cmpacts .stop { width: 100%; border: 0; background: var(--chg-del, #bb1b1b); color: #fff; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; font-weight: 600; white-space: nowrap; transition: filter .12s; }
+.chg-pop .cmpacts .stop:hover { filter: brightness(1.12); }
+.chg-pop .cmpacts .stop:active { filter: brightness(.92); }
+.chg-pop .cmpacts .stop:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 2px; }
+.chg-pop .cmpacts .dls { justify-content: center; align-items: center; gap: 8px; color: var(--phc-muted); white-space: nowrap; }
+.chg-pop .lnk { border: 0; background: transparent; color: var(--phc-focus); padding: 0; cursor: pointer; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; }
+.chg-pop .lnk:disabled { color: var(--phc-muted); text-decoration: none; cursor: default; }
+.chg-pop .filters .hd { margin-left: auto; font-size: 12px; color: var(--phc-muted); white-space: nowrap; flex: none; }
+.chg-pop .preview.bars { box-shadow: inset 3px 0 0 var(--chg-add); padding-left: 14px; }
+.chg-pop .foot .r { justify-self: end; }
+.chg-pop .nav { display: inline-flex; gap: 2px; align-items: center; }
+.chg-pop .nav button { border: 0; background: transparent; width: 28px; height: 26px; border-radius: 6px; cursor: pointer; font-size: 15px; color: var(--phc-fg); }
+.chg-pop .nav button:hover { background: var(--phc-chip); }
+.chg-pop .nav button:disabled { opacity: .35; cursor: default; }
+.chg-pop .toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.chg-pop .pickhead { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 10px 12px 6px; }
+.chg-pop .pickhead b { font-size: 13px; }
+.chg-pop .look.folded { display: none; }
+.chg-pop .boff { display: flex; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); }
+/* (Stop Blame as Stop comparing: filled, the row's width) */
+.chg-pop .boff .stop { width: 100%; border: 0; background: var(--chg-del, #bb1b1b); color: #fff; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: filter .12s; }
+.chg-pop .boff .stop:hover { filter: brightness(1.12); }
+.chg-pop .boff .stop:active { filter: brightness(.92); }
+.chg-pop .boff .stop:focus-visible { outline: 2px solid var(--phc-focus); outline-offset: 2px; }
+.chg-pop .done { border: 1px solid var(--phc-line); background: var(--phc-chip); border-radius: 7px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
+.chg-pop .quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 12px 10px; border-bottom: 1px solid var(--phc-line); }
+.chg-pop .qb { font-size: 12px; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+.chg-pop .qb:hover { border-color: var(--phc-focus); }
+.chg-pop .hint { padding: 8px 12px; font-size: 12px; color: var(--phc-muted); border-bottom: 1px solid var(--phc-line); min-height: 34px; }
+.chg-pop .hint b { color: var(--phc-fg); font-weight: 600; }
+/* (wrapped, never scrolled: scrolled with its scrollbar hidden, Hide deletions was cut off at a narrow popover's edge) */
+.chg-pop .filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--phc-line); align-items: center; }
+.chg-pop .fchip { font-size: 12px; border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 999px; padding: 2px 9px; cursor: pointer; display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; flex: none; transition: opacity .15s; }
+.chg-pop .fchip[aria-pressed="false"] { opacity: .45; }
+.chg-pop .fchip small { color: var(--phc-muted); font-size: inherit; }
+.chg-pop .grp { padding: 10px 12px 2px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--phc-muted); display: flex; justify-content: space-between; gap: 8px; }
+.chg-pop .grp span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (the kinds one column as wide as the longest shown: a fixed 60 px put BIBLIOGRAPHY over its text) */
+.chg-pop .rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.chg-pop .rows > * { grid-column: 1 / -1; }
+.chg-pop .citem { display: grid; grid-template-columns: subgrid; gap: 2px 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid transparent; background: transparent; padding: 7px 12px 7px 9px; cursor: pointer; transition: background .15s; }
+.chg-pop .citem.new { animation: phc-in .2s ease-out both; }
+.chg-pop .citem:hover { background: var(--phc-chip); }
+.chg-pop .citem.cur { background: var(--phc-sel); border-left-color: var(--phc-focus); }
+.chg-pop .citem .k { font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--phc-muted); padding-top: 3px; }
+.chg-pop .citem .w { min-width: 0; overflow-wrap: anywhere; }
+.chg-pop .citem .w small { color: var(--phc-muted); display: flex; gap: 5px; align-items: center; flex-wrap: wrap; font-size: 11.5px; }
+.chg-pop .citem del { color: var(--chg-del, #bb1b1b); }
+.chg-pop .citem ins { color: var(--chg-add, #1347ae); text-decoration: none; }
+.chg-pop .hidedel .citem del { display: none; }
+.chg-pop .av { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font: 700 8px system-ui, sans-serif; color: #fff; flex: none; }
+.chg-pop .av.sm { width: 13px; height: 13px; font-size: 6px; }
+.chg-pop .refp { font: 600 10.5px ui-monospace, monospace; border-radius: 5px; padding: 0 5px; border: 1px solid currentColor; color: var(--phc-g1, #c2410c); }
+.chg-pop .empty { padding: 22px 14px; color: var(--phc-muted); text-align: center; }
+.chg-pop .empty b { display: block; color: var(--phc-fg); font-weight: 600; margin-bottom: 4px; }
+.chg-pop .skrow { display: grid; grid-template-columns: 60px 1fr; gap: 8px; padding: 9px 12px; }
+.chg-pop .bone { display: block; height: 9px; border-radius: 4px; background: var(--phc-chip2); margin: 3px 0; animation: phc-shimmer 1.2s ease-in-out infinite; }
+.chg-pop .sec { padding: 10px 12px; border-bottom: 1px solid var(--phc-line); display: grid; gap: 8px; }
+.chg-pop .sec:last-child { border-bottom: 0; }
+.chg-pop .sec h3 { margin: 0; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--phc-muted); display: flex; justify-content: space-between; }
+.chg-pop .prow, .chg-pop .crow { display: grid; gap: 8px; align-items: center; border: 0; background: transparent; text-align: left; padding: 5px 4px; border-radius: 6px; cursor: pointer; grid-template-columns: auto minmax(0, 1fr) auto; width: 100%; transition: background .15s; }
+.chg-pop .prow:hover, .chg-pop .crow:hover { background: var(--phc-chip); }
+.chg-pop .prow.sel, .chg-pop .crow.sel { background: var(--phc-sel); }
+.chg-pop .prow .nm { display: grid; gap: 3px; min-width: 0; font-size: 13px; }
+.chg-pop .bar6 { height: 6px; border-radius: 3px; background: var(--phc-chip2); overflow: hidden; }
+.chg-pop .bar6 i { display: block; height: 100%; transition: width .25s; }
+.chg-pop .ct { font: 500 12px ui-monospace, monospace; color: var(--phc-muted); font-variant-numeric: tabular-nums; }
+.chg-pop .crow .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.chg-pop .crow small { color: var(--phc-muted); font-size: 11.5px; }
+.chg-pop .crow code { font: 500 11px ui-monospace, monospace; }
+.chg-pop .sw { width: 4px; height: 28px; border-radius: 2px; }
+.chg-pop .sw.hatch { background: repeating-linear-gradient(0deg, #99a3ad 0 3px, transparent 3px 6px) !important; }
+.chg-pop .ramp { display: flex; gap: 4px; align-items: center; font-size: 11px; color: var(--phc-muted); justify-content: center; }
+.chg-pop .ramp i { width: 26px; height: 8px; border-radius: 2px; display: inline-block; }
+.chg-pop .set { padding: 2px 12px 12px; display: grid; gap: 10px; }
+.chg-pop .set h3 { margin: 10px 0 0; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--phc-muted); }
+.chg-pop .opt2 { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 12.5px; }
+.chg-pop .note2 { margin: -4px 0 0 116px; font-size: 12px; color: var(--phc-muted); }
+/* (the look's choices sized by their words, the spare width shared: "Underline", "Side by side" whole) */
+.chg-pop .opt2 .seg { grid-auto-columns: auto; }
+@container chgpop (max-width: 330px) { .chg-pop .opt2 { grid-template-columns: 1fr; gap: 4px; } .chg-pop .note2 { margin-left: 0; } }
+.chg-pop .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.chg-pop .swb { border: 1px solid var(--phc-line); background: var(--phc-bg); border-radius: 8px; padding: 4px 8px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; font-size: 12px; }
+.chg-pop .swb[aria-pressed="true"] { border-color: var(--phc-focus); box-shadow: 0 0 0 2px var(--phc-sel); }
+.chg-pop .swb i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.chg-pop .skips { display: grid; gap: 4px; font-size: 12px; max-height: 150px; overflow: auto; }
+.chg-pop .skips code { font: 500 11px ui-monospace, monospace; color: var(--phc-muted); }
+.chg-pop .skips small { color: var(--phc-muted); }
+.chg-pop .skips label { display: flex; gap: 6px; align-items: baseline; cursor: pointer; }
+/* (the list across the whole width, under its label; a long row wraps, its whole text in its title too) */
+.chg-pop .opt2.wide { grid-template-columns: 1fr; align-items: start; gap: 4px; }
+.chg-pop .skips label span { overflow-wrap: anywhere; }
+.chg-pop .preview { border: 1px solid var(--phc-line); border-radius: 8px; padding: 10px 12px; background: #fff; color: #111; font: 15px/1.5 "STIX Two Text", "Latin Modern Roman", "Times New Roman", serif; }
+.chg-pop .preview .ins { color: var(--chg-add); }
+.chg-pop .preview .dl { color: var(--chg-del); }
+.chg-pop .preview.i-wavy .ins { text-decoration: underline wavy 1px; text-underline-offset: 3px; }
+.chg-pop .preview.i-line .ins { text-decoration: underline 1.5px; text-underline-offset: 3px; }
+.chg-pop .preview.i-mark .ins { background: color-mix(in srgb, var(--chg-add) 16%, transparent); border-radius: 2px; }
+.chg-pop .preview.d-strike .dl { text-decoration: line-through; }
+.chg-pop .preview.d-mark .dl { text-decoration: line-through; background: color-mix(in srgb, var(--chg-del) 14%, transparent); border-radius: 2px; }
+.chg-pop .preview.d-caret .dl { font-size: 0; }
+.chg-pop .preview.d-caret .dl::after { content: "\u2038"; font-size: 15px; color: var(--chg-del); font-weight: 700; }
+.chg-pop .reset { justify-self: center; border: 0; background: transparent; color: var(--phc-focus); cursor: pointer; font-size: 12px; }
+.chg-pop .grip { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
+@media (prefers-reduced-motion: reduce) { .chg-pop, .chg-pop * { transition: none !important; animation: none !important; } }
+`;
+var DELETED_CSS = `
+.blcard.delcard .dtx { margin-top: 4px; color: var(--chg-del, #bb1b1b); text-decoration: line-through; text-decoration-thickness: 1px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+`;
+var CHANGES_BUTTON_CSS = `
+.chg-badge { font: 600 11px ui-monospace, monospace; background: var(--ph-link, var(--ph-accent)); color: #fff; border-radius: 999px; padding: 0 6px; line-height: 16px; display: inline-block; min-width: 8px; text-align: center; }
+.chg-badge:empty { display: none; }
+/* (a diff on the pages, the popover closed: a chip beside the button, "Comparing v8" (a click opens the popover) and
+   \u2715 Stop, filled in the diff's deletion colour as the popover's Stop comparing; narrow, \u2715 Stop alone) */
+.chg-chip { display: inline-flex; align-items: stretch; flex: none; height: 24px; margin-left: 4px; vertical-align: middle; border-radius: 7px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--chg-chip-line, color-mix(in srgb, currentColor 28%, transparent)); font-size: 12px; line-height: 1; white-space: nowrap; }
+.chg-chip[hidden] { display: none !important; }
+.chg-chip button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
+.chg-chip .chg-chip-open { color: inherit; max-width: 16em; }
+.chg-chip .chg-chip-open b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 10em; }
+.chg-chip .chg-chip-open:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.chg-chip .chg-chip-x { background: var(--chg-del, #bb1b1b); color: #fff; font-weight: 600; }
+.chg-chip .chg-chip-x:hover { filter: brightness(1.12); }
+.chg-chip button:focus-visible { outline: 2px solid var(--ph-link, var(--ph-accent, #1f6feb)); outline-offset: -2px; }
+/* (a diff left on the pages, the popover closed: the button says so, in the accent, till Stop comparing) */
+.chg-comparing { background: color-mix(in srgb, var(--ph-link, var(--ph-accent, #1f6feb)) 14%, transparent) !important; box-shadow: inset 0 0 0 1.5px var(--ph-link, var(--ph-accent, #1f6feb)) !important; border-radius: 6px; }
+.chg-badge.tick { animation: chg-tick .2s ease-out; }
+@keyframes chg-tick { from { transform: scale(1.35); } }
+@media (prefers-reduced-motion: reduce) { .chg-badge.tick { animation: none; } }
+`;
+function hashColor(key) {
+  let h = 2166136261;
+  for (const b of new TextEncoder().encode(key.toLowerCase())) h = Math.imul(h ^ b, 16777619) >>> 0;
+  return AUTHOR_COLORS[h % AUTHOR_COLORS.length];
+}
+var reduced3 = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+var Changes = class {
+  p;
+  host;
+  blame;
+  el;
+  /** The popover open (its button pressed): its mode's marks on the pages while it is. */
+  open = false;
+  mode;
+  look;
+  hide;
+  kinds;
+  /** The picker shown, opened from which field. */
+  pick = null;
+  pair = null;
+  /** The pair whose diff is shown (its changes), and the diff's state. */
+  ran = null;
+  items = [];
+  busy = "";
+  prog;
+  error = "";
+  cur = -1;
+  /** Which pages the diff shows: its marked-up document's, or the current version's (D). */
+  pages = "diff";
+  /** Blame asked for (its half clicked) in this visit: worked out again when the popover opens. */
+  blameAsked = false;
+  graph = null;
+  anchors = [];
+  anchor = null;
+  badges = [];
+  /** The chips beside the buttons while a diff is on the pages, the popover closed: "Comparing v8", ✕ Stop. */
+  chips = [];
+  attrAbort;
+  histProgress = null;
+  seenItems = /* @__PURE__ */ new Set();
+  lastCount = -1;
+  width = null;
+  /** Its right edge as dragged wider from the left (the grip): held there, the left edge at the pointer, until it closes. */
+  heldRight = null;
+  /** The look's options shown (⚙), else folded away. */
+  lookOpen = false;
+  /** When ⚙ last marked the look (performance.now()): a redraw within its mark marks the one drawn, where the mark was. */
+  lookMarked = -Infinity;
+  /** Redraws held while a press in it is down (its click kept). */
+  hold;
+  /** The pointer on it: not moved under the pointer (placed once it leaves; `placeOwed`). */
+  over = false;
+  placeOwed = false;
+  blameSig = "";
+  constructor(p, host2, blame2) {
+    this.p = p;
+    this.host = host2;
+    this.blame = blame2;
+    this.mode = host2.diff ? "diff" : "blame";
+    this.look = { ...DIFF_LOOK };
+    this.hide = false;
+    this.kinds = new Set(KINDS3);
+    const box = document.createElement("div");
+    box.id = "chg";
+    const shadow = box.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = CHANGES_CSS;
+    this.el = document.createElement("div");
+    this.el.className = "chg-pop";
+    this.el.hidden = true;
+    this.el.setAttribute("role", "dialog");
+    this.el.setAttribute("aria-label", "Changes");
+    shadow.append(style, this.el);
+    p.win.append(box);
+    this.hold = new PressHold(this.el);
+    this.el.addEventListener("pointerenter", () => void (this.over = true));
+    this.el.addEventListener("pointerleave", () => {
+      this.over = false;
+      if (!this.placeOwed || typeof ResizeObserver !== "function") return void (this.placeOwed && this.follow());
+      const once = new ResizeObserver(() => {
+        once.disconnect();
+        if (!this.over && this.placeOwed) this.follow();
+      });
+      once.observe(this.el);
+    });
+    blame2?.onState(() => {
+      if (this.mode === "blame") this.badge();
+      if (this.mode !== "blame" || !this.open) return;
+      this.renderProg();
+      const s = blame2.summary();
+      const sig = JSON.stringify([this.blameAsked, s.lines, s.unit, !!s.busy && !s.lines, !!s.error && !s.lines, s.waiting, s.files, s.people.map((p2) => [p2.key, p2.n, p2.color]), s.commits.map((c) => [c.c, c.n, c.color, c.via]), blame2.focusP, blame2.focusC, blame2.look.color, blame2.look.ages]);
+      if (sig === this.blameSig) return;
+      this.blameSig = sig;
+      const focus = this.focusKey();
+      this.renderBody();
+      this.refocus(focus);
+    });
+    host2.onProgress?.((text, done, total) => {
+      this.histProgress = text ? { text, done, total } : null;
+      if (this.open) this.renderProg();
+    });
+    p.root.addEventListener("keydown", (e) => this.key(e));
+    document.addEventListener("keydown", (e) => {
+      if (e.composedPath().includes(p.win)) return;
+      this.key(e);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.open) return;
+      const path = e.composedPath();
+      if (path.includes(this.el) || this.anchors.some((a) => path.includes(a))) return;
+      if (path.some((n) => n instanceof Element && (n.matches(".dialog, .blcard, .phx-ctx, .tip") || n.id === "chg"))) return;
+      if (this.mode === "blame" && this.blameAsked && this.blame?.takesPress(path)) return;
+      this.setOpen(false, void 0, false);
+    }, { capture: true });
+    addEventListener("resize", () => this.follow());
+    document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && this.historyMoved());
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.follow()).observe(p.win);
+    if (p.stage) this.pagesWired(p.stage);
+    this.applyColors();
+    this.kept(p.prefs());
+  }
+  /** The settings as kept (the panel's prefs, read once loaded). */
+  kept(k) {
+    if (!k) return;
+    if (k.mode) this.mode = k.mode === "blame" && this.blame ? "blame" : this.host.diff ? "diff" : "blame";
+    this.look = { ...DIFF_LOOK, ...k.diff };
+    this.hide = !!k.hide;
+    if ("folded" in k) queueMicrotask(() => this.save());
+    this.kinds = new Set(k.kinds?.length ? k.kinds : KINDS3);
+    if (this.blame && k.blame) {
+      const was = k.blame.style === "wash";
+      this.blame.look = { ...BLAME_LOOK, ...k.blame, ...was ? { style: "highlight" } : {}, skip: [...k.blame.skip ?? []] };
+      if (was) queueMicrotask(() => this.save());
+    }
+    this.applyColors();
+    if (this.open) this.render();
+  }
+  /** The look kept. */
+  save() {
+    this.p.savePrefs({ mode: this.mode, diff: this.look, blame: this.blame?.look ?? BLAME_LOOK, hide: this.hide, kinds: [...this.kinds] });
+  }
+  /**
+   * A ± Changes button (the panel's, a host's own): a click opens the
+   * popover, a second closes it; `badge` the count of changes beside it.
+   * Pointing at it does nothing but say what it is.
+   */
+  attach(btn, badge3) {
+    const was = this.anchor && !this.anchor.isConnected;
+    this.anchors = [...this.anchors.filter((a) => a.isConnected), btn];
+    this.badges = [...this.badges.filter((b) => b.isConnected), ...badge3 ? [badge3] : []];
+    btn.setAttribute("aria-haspopup", "dialog");
+    const chip2 = document.createElement("span");
+    chip2.className = "chg-chip";
+    chip2.hidden = true;
+    chip2.setAttribute("role", "group");
+    chip2.setAttribute("aria-label", "Comparing");
+    chip2.replaceChildren(html`<button type="button" class="chg-chip-open"></button><button type="button" class="chg-chip-x" aria-label="Stop comparing" title="Stop comparing and show the current version">✕ Stop</button>`);
+    chip2.querySelector(".chg-chip-open").onclick = (e) => {
+      e.stopPropagation();
+      this.setOpen(true, btn);
+    };
+    chip2.querySelector(".chg-chip-x").onclick = (e) => {
+      e.stopPropagation();
+      if (chip2.dataset.kind === "blame") this.stopBlame();
+      else this.stopComparing();
+      btn.focus({ preventScroll: true });
+    };
+    btn.after(chip2);
+    this.chips = [...this.chips.filter((c) => c.isConnected), chip2];
+    this.applyColors();
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => this.follow()).observe(btn);
+    if (was) {
+      this.anchor = btn;
+      this.follow();
+    }
+    this.badge();
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.setOpen(!this.open, btn);
+    });
+  }
+  /**
+   * The popover opened or closed: by its button, ✕ or Esc, nothing else (a
+   * pointer moving, a click on the pages beside it). Opened, it shows what is
+   * known already and starts nothing: a diff runs once a pair is chosen, Blame
+   * once its half is clicked. Its marks are on the pages while it is open.
+   */
+  setOpen(v, at, refocus = true) {
+    if (at) this.anchor = at;
+    if (v === this.open) return;
+    this.open = v;
+    this.el.hidden = !v;
+    this.heldRight = null;
+    this.over = this.placeOwed = false;
+    this.anchorState();
+    if (v) {
+      this.render();
+      this.place();
+      this.marks();
+      this.historyMoved();
+      if (at && document.activeElement === at) this.el.querySelector("[data-m][aria-pressed=true], button")?.focus({ preventScroll: true });
+    } else {
+      this.pick = null;
+      this.letGo();
+      this.marks();
+      if (refocus && this.el.contains(this.el.getRootNode() instanceof ShadowRoot ? this.el.getRootNode().activeElement : null)) (this.anchor ?? this.anchors[0])?.focus({ preventScroll: true });
+    }
+  }
+  /** Blame shown (opened, its tab, the browser tab back): the history asked whether it moved since, once (no polling). */
+  historyMoved() {
+    if (this.open && this.mode === "blame" && this.blameAsked) this.blame?.refreshHistory();
+  }
+  /** The popover's box while open (Blame's card keeps clear of it), else null. */
+  box() {
+    return this.open ? this.el.getBoundingClientRect() : null;
+  }
+  /** The diff's pages asked for last (the host's pages start as the current version's). */
+  diffShown = false;
+  /** Closed: ✕, Esc, a second click on the button. */
+  off() {
+    this.setOpen(false);
+  }
+  /** The marks of the mode shown on the pages while open (only what was asked for: a diff run, Blame clicked), else none. */
+  marks() {
+    const diff2 = this.mode === "diff" && !!this.ran;
+    const blame2 = this.mode === "blame" && this.blameAsked;
+    const pages2 = diff2 && this.pages === "diff";
+    if (pages2 !== this.diffShown) {
+      this.diffShown = pages2;
+      this.host.diff?.show(pages2);
+      this.marksGen++;
+      this.marksAhead();
+    }
+    this.blame?.toggle(blame2);
+    this.anchorState();
+  }
+  /** Blame's colours off the pages (the popover's Stop Blame, the chip's ✕): the pages as they are, Blame's lists kept. */
+  stopBlame() {
+    this.blameAsked = false;
+    this.marks();
+    if (this.open) this.render();
+  }
+  /**
+   * Placed again as its button, the pane or the window changes, but never
+   * moved under the pointer: while the pointer is on it, it stays where it
+   * is (its pointer turned to the button) and is placed once the pointer
+   * leaves. A double-click's first click in the
+   * picker starts a diff, whose count changes the button's size; placed at
+   * once, the popover moved under the pointer before the second click: by
+   * 153 px on CI's runner, where the toolbar laid out again had moved the
+   * button with no change of its size (so nothing placed the popover then),
+   * and the second click landed on the pages beside it, which closed it.
+   */
+  follow() {
+    if (!this.open) return;
+    this.placeOwed = this.over;
+    this.place(this.over);
+  }
+  /**
+   * One of its custom properties set, only if it changed: each is inherited, and setting one, even to the
+   * value it has, restyles everything in the popover (Blame's lists: 50 ms of a placing that moved it 12 px).
+   */
+  setVar(name, v) {
+    if (this.el.style.getPropertyValue(name) !== v) this.el.style.setProperty(name, v);
+  }
+  /** Under its button, within the pane (never over the button): as wide as the pane allows, its height the pane's below the button at most, scrolled inside. */
+  place(still2 = false) {
+    const a = this.anchor ?? this.anchors.find((x) => x.isConnected) ?? this.anchors[0];
+    if (!a) return;
+    const r = a.getBoundingClientRect();
+    const laid = () => {
+      const r0 = this.el.getBoundingClientRect(), W2 = this.el.offsetWidth;
+      const sc = W2 ? r0.width / W2 : 1, [ox, oy] = getComputedStyle(this.el).transformOrigin.split(" ").map(parseFloat);
+      return { left: r0.left - (ox || 0) * (1 - sc), top: r0.top - (oy || 0) * (1 - sc), width: W2 };
+    };
+    let left, w, at;
+    if (still2) {
+      at = laid();
+      left = at.left, w = at.width;
+    } else {
+      const pane2 = this.p.win.getBoundingClientRect();
+      const lo = Math.max(0, pane2.left), hi = Math.min(innerWidth, pane2.right > lo ? pane2.right : innerWidth);
+      w = Math.max(260, Math.min(this.width ?? Math.max(280, Math.min(340, (hi - lo) / 3)), hi - lo - 16));
+      this.setVar("--chg-w", `${w}px`);
+      left = Math.max(lo + 8, Math.min(hi - w - 8, this.heldRight !== null ? this.heldRight - w : r.left + r.width / 2 - w / 2));
+      const top = r.bottom + 8;
+      const bottom = Math.min(innerHeight, pane2.bottom > top ? pane2.bottom : innerHeight);
+      this.setVar("--chg-h", `${Math.max(220, bottom - top - 8)}px`);
+      this.el.style.left = `${left}px`;
+      this.el.style.top = `${top}px`;
+      at = laid();
+      if (at.width && (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5)) {
+        this.el.style.left = `${2 * left - at.left}px`;
+        this.el.style.top = `${2 * top - at.top}px`;
+      }
+    }
+    const cs = getComputedStyle(this.el), ps = getComputedStyle(this.el, "::before");
+    const half = (parseFloat(ps.width) + parseFloat(ps.borderLeftWidth) + parseFloat(ps.borderRightWidth)) / 2 || 5;
+    const inner = left + (at.width || w) - parseFloat(cs.borderRightWidth || "0");
+    this.setVar("--chg-arrow", `${Math.max(14, Math.min((at.width || w) - 24, inner - (r.left + r.width / 2) - half))}px`);
+  }
+  key(e) {
+    if (!this.open || e.defaultPrevented) return;
+    const t = e.composedPath()[0];
+    if (t?.closest?.("input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=true], .cm-editor")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const done = () => (e.preventDefault(), e.stopPropagation());
+    if (e.key === "Escape") {
+      if (this.p.root.querySelector(".dialog:not([hidden])")) return;
+      if (this.mode === "blame" && this.blame?.unfocus()) return done();
+      if (this.pick && this.graph?.aiming) this.letGo(), this.refreshHint();
+      else if (this.pick) this.pick = null, this.render(), this.el.querySelector("#chg-from")?.focus();
+      else this.off();
+      done();
+    } else if (this.mode === "diff" && (e.key === "]" || e.key === "[" || e.key === "n" || e.key === "N")) {
+      this.step(e.key === "]" || e.key === "n" ? 1 : -1);
+      done();
+    } else if (this.mode === "diff" && (e.key === "d" || e.key === "D") && this.ran) {
+      this.showPages(this.pages === "diff" ? "current" : "diff");
+      done();
+    }
+  }
+  // ---- the diff ----
+  /** The changes the filters let through. */
+  shown() {
+    return this.items.filter((c) => this.kinds.has(c.kind));
+  }
+  farKnown = null;
+  far = null;
+  /** The host's newest tag, older than the graph has read (a quick choice at once; the picker asked for it). */
+  farTag() {
+    this.far ??= (this.host.lastTag?.() ?? Promise.resolve(null)).then((t) => {
+      if (t) this.labels.set(t.id, t.name);
+      this.farKnown = t;
+      if (this.open && this.pick) this.render();
+      return t;
+    }).catch(() => null);
+    return this.far;
+  }
+  ensureGraph() {
+    if (this.graph) return this.graph;
+    const holder = document.createElement("div");
+    this.graph = new Commits(holder, {
+      load: (skip, limit) => this.host.log(skip, limit),
+      pick: (from2, to, done) => this.choose({ from: from2, to }, done),
+      marked: () => this.renderHead(),
+      color: (c) => this.host.color?.(c.author, c.email ?? "") ?? hashColor(c.email || c.author),
+      tree: this.host.tree,
+      words: this.host.words
+    });
+    this.graph.onChange(() => {
+      if (this.pair) this.graph.mark(this.pair.from, this.pair.to);
+      if (this.open) this.renderHead();
+      if (this.open && this.pick) this.refreshQuick();
+      else if (this.open && !this.ran && this.mode === "diff" && (this.graph.failed || this.graph.commits.length < 2)) this.render();
+    });
+    return this.graph;
+  }
+  /** The picker opened from From or To (the history read from here: asked for). */
+  openPicker(which) {
+    this.pick = this.pick === which ? null : which;
+    const g = this.ensureGraph();
+    if (this.pick) g.open(which);
+    this.render();
+    this.el.querySelector(".phx-commits .row[data-i], .qb, #chg-done")?.focus({ preventScroll: true });
+  }
+  /** A first end clicked let go (Esc, the popover closed): the list marks the pair compared again, nothing changed. */
+  letGo() {
+    this.graph?.cancel();
+    this.graph?.mark(this.pair?.from ?? null, this.pair?.to ?? null);
+  }
+  /** A pair chosen: the diff run; `done` closes the picker. */
+  choose(p, done) {
+    this.pair = p;
+    this.graph?.mark(p.from, p.to);
+    if (done) this.pick = null;
+    this.flashFields();
+    void this.run(p);
+    this.render();
+  }
+  turn = 0;
+  async run(p) {
+    const r = this.host.diff;
+    if (!r) return;
+    const turn = ++this.turn;
+    this.attrAbort?.abort();
+    this.ran = p;
+    this.items = [];
+    this.cur = -1;
+    this.error = "";
+    this.busy = "Reading the two versions\u2026";
+    this.prog = void 0;
+    this.pages = "diff";
+    this.diffShown = this.open && this.mode === "diff";
+    r.show(this.diffShown);
+    this.render();
+    if (p.to !== null && p.from === p.to) {
+      this.busy = "";
+      return this.render();
+    }
+    try {
+      const got = await r.start(
+        p,
+        this.look,
+        this.hide,
+        (busy2, done, total) => {
+          if (turn !== this.turn) return;
+          this.busy = busy2;
+          this.prog = done !== void 0 && total ? [done, total] : void 0;
+          this.renderProg();
+        },
+        (changes2) => {
+          if (turn !== this.turn) return;
+          this.setItems(changes2);
+        }
+      );
+      if (turn !== this.turn) return;
+      this.busy = "";
+      this.setItems(got);
+      this.marks();
+    } catch (e) {
+      if (turn !== this.turn) return;
+      this.busy = "";
+      this.error = `Couldn't compare: ${e.message ?? e}`;
+      this.render();
+    }
+  }
+  /** The diff's changes as the list's items, their authors filled in as the host knows them. */
+  setItems(changes2) {
+    const shown = this.delAt ? this.items[this.delAt.n - 1]?.was : void 0;
+    this.marksGen++;
+    const old = new Map(this.items.map((i) => [`${i.file}:${i.old}:${i.neu}`, i]));
+    this.items = changes2.map((c, i) => {
+      const it = itemOf(c, i + 1);
+      const was = old.get(`${it.file}:${it.old}:${it.neu}`);
+      if (was) it.who = was.who, it.wip = was.wip;
+      return it;
+    });
+    this.cur = Math.min(this.cur, this.shown().length - 1);
+    if (this.delAt && this.items[this.delAt.n - 1]?.was !== shown) this.marksStale();
+    this.delRetest();
+    this.marksAhead();
+    this.render();
+    const p = this.ran;
+    if (p && this.host.attribute && this.items.length) {
+      this.attrAbort?.abort();
+      const a = this.attrAbort = new AbortController();
+      void this.host.attribute(this.items, p, () => !a.signal.aborted && this.open && this.mode === "diff" && !this.pick && this.renderBody(), a.signal).catch(() => void 0);
+    }
+  }
+  /** Change `d` steps on (‹ ›, ] [, N Shift+N): the diff's pages shown at it. */
+  step(d) {
+    const v = this.shown();
+    if (!v.length) return;
+    this.cur = this.cur < 0 ? d > 0 ? 0 : v.length - 1 : (this.cur + d + v.length) % v.length;
+    this.pick = null;
+    if (this.host.diff && this.ran) {
+      if (this.pages !== "diff") this.showPages("diff");
+      this.host.diff.goto(v[this.cur].k);
+    }
+    this.render();
+    this.el.querySelector(".citem.cur")?.scrollIntoView({ block: "nearest", behavior: reduced3() ? "auto" : "smooth" });
+  }
+  /** The diff's pages or the current version's (the diff kept). */
+  showPages(w) {
+    this.pages = w;
+    this.marks();
+    this.render();
+  }
+  /** Ends the history does not list, named by the host ("What git has staged", "Proposal 3"). */
+  labels = /* @__PURE__ */ new Map();
+  /** Diff `p` shown, the popover open (the host's own ask: a review's changes), its ends named by `names` where the history does not list them. */
+  show(p, names = {}) {
+    if (names.from) this.labels.set(p.from, names.from);
+    if (names.to && p.to) this.labels.set(p.to, names.to);
+    this.mode = "diff";
+    this.setOpen(true);
+    this.choose(p, true);
+    this.marks();
+  }
+  /** What `c` changed: Diff against its first parent (Blame's card). */
+  diffCommit(c) {
+    const g = this.ensureGraph();
+    this.mode = "diff";
+    const id = c ? c.rev ?? c.id : null;
+    const at = id ? g.find(id) : -1;
+    const parent = c && id ? c.parent ?? (at >= 0 ? g.commits[at].parents[0] : void 0) ?? this.host.firstParentOf?.(id) ?? null : null;
+    this.save();
+    this.setOpen(true);
+    if (c && id && parent) {
+      this.choose({ from: parent, to: id }, true);
+      if (at < 0)
+        void (async () => {
+          while (g.find(id) < 0 && g.hasMore && this.pair?.to === id) await g.load();
+          this.renderHead();
+        })();
+    }
+    this.marks();
+    this.render();
+  }
+  /** The diff's colours on the list and the preview. */
+  applyColors() {
+    const [a, d] = DIFF_COLORS[this.look.colors] ?? DIFF_COLORS.blue;
+    this.el.style.setProperty("--chg-add", a);
+    this.el.style.setProperty("--chg-del", d);
+    for (const c of this.chips) c.style.setProperty("--chg-del", d);
+  }
+  /** The words of a version: its subject (a tag's name) and its short hash. */
+  name(id) {
+    if (id === null) return { b: this.host.tree?.title ?? "Working tree", k: "now" };
+    const g = this.graph;
+    const i = g ? g.find(id) : -1;
+    const c = i >= 0 ? g.commits[i] : null;
+    if (!c) return { b: this.labels.get(id) ?? id.slice(0, 12), k: this.labels.has(id) ? "" : "" };
+    const tag = c.refs.find((r) => r.kind === "tag");
+    const hashes = this.host.words?.hashes !== false;
+    return { b: tag ? tag.name : c.subject, k: `${c.short} \xB7 ${agoWords(c.time, Date.now() / 1e3)}${hashes ? "" : ` \xB7 ${c.author}`}` };
+  }
+  flashFields() {
+    if (reduced3()) return;
+    for (const f of this.el.querySelectorAll(".field")) {
+      f.classList.remove("flash");
+      void f.offsetWidth;
+      f.classList.add("flash");
+    }
+  }
+  // ---- drawing ----
+  /** The count beside ± Changes: the diff's changes, once one is known (never read for it). */
+  /**
+   * The count beside ± Changes, one meaning per mode, said in the button's
+   * title: Diff, the changes in the diff shown; Blame, the people who wrote
+   * this version. Nothing to count (no diff run, Blame not worked out): no
+   * number.
+   */
+  badge() {
+    let n = 0, says = "";
+    if (this.mode === "diff") {
+      n = this.ran && !this.busy ? this.shown().length : 0;
+      says = `${n} change${n === 1 ? "" : "s"} in this diff`;
+    } else if (this.blameAsked && this.blame) {
+      const s = this.blame.summary();
+      n = s.waiting || s.busy ? 0 : s.people.filter((p) => p.key).length;
+      says = `${n} ${n === 1 ? "person" : "people"} wrote this version`;
+    }
+    for (const b of this.badges) {
+      b.textContent = n > 0 ? String(n) : "";
+      b.title = n > 0 ? says : "";
+      if (n !== this.lastCount && n > 0 && !reduced3()) {
+        b.classList.remove("tick");
+        void b.offsetWidth;
+        b.classList.add("tick");
+      }
+    }
+    const cmp = this.comparing && this.ran ? `Comparing ${this.name(this.ran.from).b} \u2192 ${this.name(this.ran.to).b}. The pages show the diff until you stop comparing. ` : "";
+    for (const a of this.anchors) a.title = `${cmp}${CHANGES_TITLE}${n > 0 ? ` (${says})` : ""}`;
+    this.lastCount = n;
+    this.anchorState();
+  }
+  /** Whether a diff is on the pages (the popover open or not: closing it leaves the diff to be read). */
+  get comparing() {
+    return this.mode === "diff" && !!this.ran && this.pages === "diff";
+  }
+  /**
+   * The ± Changes buttons' state: expanded while the popover is open;
+   * pressed (on, active) while it is open or a diff is on the pages, so a
+   * comparison left on with the popover closed is plain to see.
+   */
+  anchorState() {
+    const on = this.open || this.comparing;
+    for (const a of this.anchors) {
+      a.setAttribute("aria-expanded", String(this.open));
+      a.setAttribute("aria-pressed", String(on));
+      a.classList.toggle("on", on);
+      a.classList.toggle("active", on);
+      a.classList.toggle("chg-comparing", this.comparing);
+    }
+    const blame2 = this.mode === "blame" && this.blameAsked;
+    const show = (blame2 || this.comparing) && !this.open;
+    const kind = blame2 ? "blame" : "diff";
+    const what = show && !blame2 ? this.shortRange() : "";
+    for (const c of this.chips) {
+      c.hidden = !show;
+      if (!show) continue;
+      c.dataset.kind = kind;
+      c.setAttribute("aria-label", blame2 ? "Blame" : "Comparing");
+      const x = c.querySelector(".chg-chip-x");
+      x.setAttribute("aria-label", blame2 ? "Stop Blame" : "Stop comparing");
+      x.title = blame2 ? "Stop Blame and remove its colours from the pages" : "Stop comparing and show the current version";
+      const o = c.querySelector(".chg-chip-open");
+      const key = `${kind}:${what}`;
+      if (o.dataset.what !== key) {
+        o.dataset.what = key;
+        if (blame2) o.replaceChildren(html`<b>Blame</b>`), o.title = "Blame is on. Click to open Changes.";
+        else o.replaceChildren(html`Comparing <b>${what}</b>`), o.title = `Comparing ${what}${this.ran?.to === null ? " with the current version" : ""}. Click to open Changes.`;
+      }
+    }
+  }
+  /** The diff's ends in a few letters, for the chip: the From version's short name (a tag, Overleaf's v8, git's short hash); a range "v5–v8". */
+  shortRange() {
+    const p = this.ran;
+    if (!p) return "";
+    const short = (id) => {
+      const g = this.graph;
+      const i = g ? g.find(id) : -1;
+      const c = i >= 0 ? g.commits[i] : null;
+      if (!c) return this.labels.get(id) ?? id.slice(0, 7);
+      return c.refs.find((r) => r.kind === "tag")?.name ?? c.short;
+    };
+    return p.to === null ? short(p.from) : `${short(p.from)}\u2013${short(p.to)}`;
+  }
+  render() {
+    if (!this.open) return this.badge();
+    if (this.hold.held(() => this.render())) return;
+    const keep = this.el.querySelector(".body")?.scrollTop ?? 0;
+    const focus = this.focusKey();
+    const was = this.el.dataset.view;
+    const view = `${this.mode}${this.pick ? "-pick" : ""}`;
+    this.el.dataset.view = view;
+    this.el.replaceChildren(html`<div class="grip" title="Drag to resize"></div>${this.head()}<div class="prog" hidden></div><div class="${`body${this.hide ? " hidedel" : ""}`}"></div>${this.foot()}`);
+    this.renderProg();
+    this.renderBody();
+    const body = this.el.querySelector(".body");
+    if (was === view) body.scrollTop = keep;
+    this.wire();
+    this.badge();
+    this.refocus(focus);
+  }
+  /** The control the keyboard was on, by what it is (drawn again, the focus kept on its like). */
+  focusKey() {
+    const a = this.el.getRootNode().activeElement;
+    if (!a || !this.el.contains(a)) return null;
+    if (a.id) return `#${a.id}`;
+    for (const k of ["m", "look", "i", "k", "col", "p", "c", "q", "reset", "skip"]) {
+      const v = a.dataset[k];
+      if (v !== void 0) return `[data-${k}="${CSS.escape(v)}"]${a.dataset.v !== void 0 ? `[data-v="${CSS.escape(a.dataset.v)}"]` : ""}`;
+    }
+    return null;
+  }
+  refocus(k) {
+    if (k) this.el.querySelector(k)?.focus({ preventScroll: true });
+  }
+  /** Just the head's fields (a first end clicked). */
+  renderHead() {
+    if (!this.open) return;
+    if (this.hold.held(() => this.render())) return;
+    const ph = this.el.querySelector(".ph");
+    if (!ph) return this.render();
+    const focus = this.focusKey();
+    ph.replaceWith(this.head());
+    this.wire();
+    this.refocus(focus);
+  }
+  head() {
+    const seg = html`<div class="seg" role="group" aria-label="Mode"><button type="button" data-m="diff" aria-pressed="${String(this.mode === "diff")}" disabled="${!this.host.diff}" title="Diff: see what changed between two versions, marked on the pages">Diff</button><button type="button" data-m="blame" aria-pressed="${String(this.mode === "blame")}" disabled="${!this.blame}" title="Blame: see who last changed each line">Blame</button></div>`;
+    const ttl = html`<div class="ttl"><h2>Changes</h2><span class="acts"><button type="button" class="ib2" id="chg-gear" aria-controls="chg-look" aria-expanded="${String(this.lookOpen)}" aria-label="${this.mode === "blame" ? "Blame style" : "Diff style"}" title="${this.mode === "blame" ? "Blame style: colours, highlighting and uncommitted lines" : "Diff style: colours and marks"}">⚙</button><button type="button" class="ib2" id="chg-x" aria-label="Close Changes" title="Close (Esc)">✕</button></span></div>`;
+    let below;
+    if (this.mode === "blame") below = html`<p class="sub">Who last changed each line</p>`;
+    else {
+      const p = this.pair;
+      const f = p ? this.name(p.from) : null, t = this.name(p ? p.to : null);
+      const field2 = (which, n, clear) => html`<div class="end"><span class="lab">${which === "from" ? "From" : "To"}</span><div class="${`field${this.pick === which ? " picking" : ""}`}" id="${`chg-${which}`}" tabindex="0" role="button" aria-expanded="${String(this.pick === which)}" aria-label="${`${which === "from" ? "From" : "To"}: ${n ? n.b : "choose a version"}`}" title="${which === "from" ? "The older version. Click to choose it from the history." : "The newer version. Click to choose it from the history."}"><span class="tx">${n ? html`<b>${n.b}</b><code>${n.k || "\xA0"}</code>` : html`<b class="ph2">Choose…</b><code>a version from the history</code>`}</span>${clear ? html`<button type="button" class="clr" data-clr="${which}" aria-label="${which === "from" ? "Stop comparing" : "Compare with the working tree"}" title="${which === "from" ? "Stop comparing and show the current version" : `Compare with ${this.host.tree?.title ?? "the working tree"} instead`}">×</button>` : html`<span class="chev" aria-hidden="true">▾</span>`}</div></div>`;
+      const can = !!this.host.diff?.download && !!this.ran && !this.busy && !this.error;
+      const off = !can, why = off ? " (available once the diff is ready)" : "";
+      const dl = this.host.diff?.download ? html`<span class="dls"><span aria-hidden="true">⤓</span><button type="button" class="lnk" data-dl="pdf" disabled="${off}" title="${`Download the diff's PDF${why}`}">PDF</button><button type="button" class="lnk" data-dl="tex" disabled="${off}" title="${`Download the marked-up source, diff.tex${why}`}">diff.tex</button></span>` : html``;
+      const acts = p ? html`<div class="cmpacts"><button type="button" class="stop" id="chg-stop" title="Stop comparing and show the current version">✕ Stop comparing</button>${dl}</div>` : html``;
+      below = html`<div class="ends">${field2("from", f, !!p)}<span class="arrow" aria-hidden="true">→</span>${field2("to", t, !!p?.to)}</div>${acts}`;
+    }
+    return html`<div class="ph">${ttl}${seg}${below}</div>`;
+  }
+  /** The progress line: the history's read, the diff's, the blame's; or an error with Try again. */
+  renderProg() {
+    const el = this.el.querySelector(".prog");
+    if (!el) return;
+    let text = "", prog, err = "", again = null;
+    const b = this.mode === "blame" && this.blameAsked ? this.blame?.summary() : null;
+    if (b) {
+      if (b.error) err = b.error, again = () => this.blame.retry();
+      else if (b.busy) {
+        const h = this.histProgress, live = !!h && /history/i.test(h.text) && !(h.total && (h.done ?? 0) >= h.total);
+        text = live ? h.text : b.busy;
+        prog = live && h.total ? [h.done ?? 0, h.total] : b.progress;
+      }
+    } else if (this.mode === "diff") {
+      if (this.error) err = this.error, again = () => this.ran && this.run(this.ran);
+      else if (this.busy) text = this.histProgress && /history/i.test(this.busy) ? this.histProgress.text : this.busy, prog = this.prog ?? (this.histProgress?.total ? [this.histProgress.done ?? 0, this.histProgress.total] : void 0);
+      else if (this.pick && this.histProgress) text = this.histProgress.text, prog = this.histProgress.total ? [this.histProgress.done ?? 0, this.histProgress.total] : void 0;
+    }
+    el.hidden = !text && !err;
+    el.className = `prog${err ? " err" : ""}`;
+    el.setAttribute("role", err ? "alert" : "status");
+    if (err) {
+      el.replaceChildren(html`<span>${err}</span><button type="button" class="again" title="Read it again">Try again</button>`);
+      el.querySelector(".again").onclick = () => again?.();
+      return;
+    }
+    if (!text) return el.replaceChildren();
+    el.replaceChildren(html`<span>${text}</span><span class="${`track${prog ? "" : " ind"}`}" role="progressbar" aria-valuemin="0" aria-valuemax="${prog ? String(prog[1]) : null}" aria-valuenow="${prog ? String(prog[0]) : null}"><i style="${prog ? `width:${Math.min(100, 100 * prog[0] / Math.max(1, prog[1]))}%` : null}"></i></span>`);
+  }
+  renderBody() {
+    const body = this.el.querySelector(".body");
+    if (!body) return;
+    if (this.hold.held(() => this.render())) return;
+    const keep = body.scrollTop;
+    if (this.mode === "blame") body.replaceChildren(this.blameBody());
+    else if (this.pick) {
+      body.replaceChildren(this.pickerHead());
+      const g = this.ensureGraph();
+      body.append(g.element);
+      g.render();
+      if (!g.commits.length && g.hasMore && !g.busy) void g.load();
+    } else body.replaceChildren(this.diffLook(), this.list());
+    body.scrollTop = keep;
+    const look2 = body.querySelector("#chg-look"), since = performance.now() - this.lookMarked;
+    if (look2 && since < LOOK_MARK_MS) look2.style.animationDelay = `${-Math.round(since)}ms`, look2.classList.add("mark");
+    this.wireBody();
+    this.badge();
+  }
+  /** The footer: Diff's, always there (no jump as a diff comes): the pages shown, n of m, ‹ ›. */
+  foot() {
+    if (this.mode !== "diff") return html``;
+    const n = this.shown().length;
+    const has = !!this.ran && !this.busy;
+    const say = !this.ran ? "No diff yet" : this.busy && !this.items.length ? "\u2026" : this.cur < 0 ? `${n} change${n === 1 ? "" : "s"}` : `${this.cur + 1} of ${n}`;
+    const pg = (w, l, t) => html`<button type="button" data-pg="${w}" aria-pressed="${String(this.pages === w)}" disabled="${!has}" title="${t}">${l}</button>`;
+    return html`<div class="foot"><div class="seg tiny" role="group" aria-label="Pages shown (D)">${pg("diff", "Diff", "Show the pages with the changes marked (D)")}${pg("current", "Current", "Show the current version and keep the diff for later (D)")}</div><span class="count" aria-live="polite">${say}</span><span class="r nav"><button type="button" id="chg-prev" aria-label="Previous change" title="Previous change ([ or Shift+N)" disabled="${!n}">‹</button><button type="button" id="chg-next" aria-label="Next change" title="Next change (] or N)" disabled="${!n}">›</button></span></div>`;
+  }
+  pickerHead() {
+    const w = this.pick;
+    const g = this.ensureGraph();
+    const cs = g.commits;
+    const word = this.host.words?.commit ?? "commit";
+    const q = [];
+    if (w === "from") {
+      const visit2 = this.host.lastVisit?.();
+      if (visit2 && g.find(visit2) >= 0) q.push([cs[g.find(visit2)].id, "Your last visit", "The version from when you last opened Changes here"]);
+      const tag = cs.find((c) => c.refs.some((r) => r.kind === "tag"));
+      const far = this.farKnown;
+      if (!tag && !far) void this.farTag();
+      const tagWord = word === "version" ? "label" : "tag";
+      if (tag) q.push([tag.id, `The last ${tagWord} \xB7 ${tag.refs.find((r) => r.kind === "tag").name}`, `Compare from the newest ${tagWord}`]);
+      else if (far) q.push([far.id, `The last ${tagWord} \xB7 ${far.name}`, `Compare from the newest ${tagWord}`]);
+      const merge2 = cs.find((c) => c.parents.length > 1);
+      if (merge2) q.push([merge2.parents[0], "Before the merge", "Compare from just before the newest merge"]);
+      if (cs[0] && !q.length) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit \xB7 HEAD", `Compare from the newest ${word}`]);
+    } else {
+      q.push([null, this.host.tree?.title ?? "Working tree", "Compare up to the current text"]);
+      if (cs[0]) q.push([cs[0].id, word === "version" ? "The last version" : "Last commit \xB7 HEAD", `Compare up to the newest ${word}`]);
+    }
+    const hint = g.aiming ? html`Compared with now. <b>Click another</b> to pick a range, then click Done.` : html`Click a ${word} to compare it with the current version.`;
+    const more = `Click a second ${word} or drag to pick a range. Shift-click sets To. Double-click shows only that ${word}'s changes.`;
+    return html`<div class="pickhead"><b>${w === "from" ? "Compare from\u2026" : "\u2026up to"}</b><button type="button" class="done" id="chg-done" title="Compare the selected versions (Esc cancels)">Done</button></div><div class="quick">${q.map(([h, l, t]) => html`<button type="button" class="qb" data-q="${h ?? ""}" title="${t}">${l}</button>`)}</div><div class="hint" id="chg-hint" title="${more}">${hint}</div>`;
+  }
+  /** A list's skeleton: rows shaped like the changes'. */
+  skeleton(n = 5) {
+    return html`${Array.from({ length: n }, (_, i) => html`<div class="skrow" aria-hidden="true"><span class="bone" style="width:70%"></span><span><span class="bone" style="${`width:${80 - i * 13 % 35}%`}"></span><span class="bone" style="${`width:${40 - i * 7 % 15}%`}"></span></span></div>`)}`;
+  }
+  list() {
+    const all = this.items;
+    const n = this.shown().length;
+    const word = this.host.words?.commit ?? "commit";
+    const chips = KINDS3.map((k) => {
+      const m = all.filter((c) => c.kind === k).length;
+      return m ? html`<button type="button" class="fchip" data-k="${k}" aria-pressed="${String(this.kinds.has(k))}" title="${this.kinds.has(k) ? `Hide ${k.toLowerCase()} changes` : `Show ${k.toLowerCase()} changes`}">${k} <small>${m}</small></button>` : "";
+    });
+    const filters = all.length ? html`<div class="filters" role="group" aria-label="Kinds of change">${chips}<label class="toggle hd" title="Hide deleted text in the list and on the pages"><input type="checkbox" id="chg-hide" checked="${this.hide}"> Hide deletions</label></div>` : html``;
+    if (!this.ran) {
+      const g = this.ensureGraph();
+      if (!g.commits.length && g.hasMore && !g.busy) void g.load();
+      if (g.failed && !g.commits.length) return html`<div class="empty"><b>${word === "version" ? "No history here" : "No git repository here"}</b>${word === "version" ? g.failed : "Changes compares versions from git history. Run git init and make a first commit, and later changes will show up here."}</div>`;
+      if (!g.commits.length && !g.hasMore) return html`<div class="empty"><b>No history yet</b>${word === "version" ? "The project's versions will show up here once Overleaf has saved them." : "Make a first commit, and later changes will show up here."}</div>`;
+      return html`<div class="empty"><b>Pick a version to compare with</b>Choose a ${word}, a ${word === "version" ? "label" : "tag"} or your last visit as the starting point. Everything that changed since then is listed here and marked on the pages.<button type="button" class="primary" id="chg-start" title="Open the history to choose a starting version">Choose a version…</button></div>`;
+    }
+    if (!all.length && this.busy) return this.skeleton();
+    if (!all.length && this.error) return html``;
+    if (!all.length) return html`<div class="empty"><b>No differences</b>The two versions have the same text. Choose a different starting version.</div>`;
+    if (!n) return html`${filters}<div class="empty"><b>No changes match these filters</b>Turn one of the filters above back on.</div>`;
+    const groups = /* @__PURE__ */ new Map();
+    this.shown().forEach((c, i) => (groups.get(c.sec) ?? groups.set(c.sec, []).get(c.sec)).push([c, i]));
+    const seen = this.seenItems;
+    const fresh = seen.size > 0;
+    const rows = [...groups].map(([s, arr]) => html`<div class="grp"><span>${s}</span><span>${arr.length}</span></div>${arr.map(([c, i]) => {
+      const key = `${c.file}:${c.old}:${c.neu}`;
+      const isNew = fresh && !seen.has(key);
+      seen.add(key);
+      const who = c.who;
+      const col = who?.color ?? (who ? hashColor(who.name) : UNCOMMITTED);
+      const mine = word === "version" ? "not saved yet" : "not committed";
+      const by = who ? html`<span class="av sm" style="${`background:${col}`}">${initials(who.name)}</span>${who.name}${who.time ? ` \xB7 ${agoWords(who.time, Date.now() / 1e3)}` : ""}${who.short ? html` · <code>${who.short}</code>` : ""}${who.via ? html` · <span class="refp">via merge</span>` : ""}${c.wip ? ` \xB7 plus your edits, ${mine}` : ""}` : c.wip ? html`<span class="av sm" style="${`background:${UNCOMMITTED}`}">Y</span>You · ${mine}` : html`<span>${c.file}</span>`;
+      return html`<button type="button" class="${`citem${i === this.cur ? " cur" : ""}${isNew ? " new" : ""}`}" data-i="${i}" title="Show this change on the pages"><span class="k">${c.kind}</span><span class="w"><div>${c.old ? html`<del>${c.old}</del> ` : ""}${c.neu ? html`<ins>${c.neu}</ins>` : ""}</div><small>${by}</small></span></button>`;
+    })}`);
+    return html`${filters}<div class="rows">${rows}</div>`;
+  }
+  /** Blame's commits as seen (a skipped one's name and subject kept). */
+  seenCommits = /* @__PURE__ */ new Map();
+  blameBody() {
+    const b = this.blame;
+    if (!b) return html`<div class="empty">Blame needs the project's history.</div>`;
+    const L = b.look;
+    const word = b.words.commit;
+    const look2 = this.blameLook();
+    if (!this.blameAsked)
+      return html`${look2}<div class="empty"><b>See who wrote each line</b>Each line on the pages is coloured by ${L.color === "age" ? "its age" : "who wrote it"}, and the people and ${word}s behind this version are listed here.<button type="button" class="primary" id="chg-blame-go" title="Read the history and colour each line by who wrote it">Show who wrote what</button></div>`;
+    const s = b.summary();
+    if (!s.lines && (s.busy || s.waiting)) return html`${look2}<div class="sec"><h3>Who wrote this version</h3>${this.skeleton(3)}</div>`;
+    if (!s.lines && s.error) return look2;
+    if (!s.lines) return html`${look2}<div class="empty"><b>No pages yet</b>Blame colours appear once the document is built.</div>`;
+    const people = s.people.map((p) => html`<button type="button" class="${`prow${b.focusP === p.key ? " sel" : ""}`}" data-p="${p.key}" aria-pressed="${String(b.focusP === p.key)}" title="${b.focusP === p.key ? "Show everyone's lines again (Esc)" : `Highlight ${p.name}'s lines on the pages`}"><span class="av" style="${`background:${p.color}`}">${p.key ? initials(p.name) : "Y"}</span><span class="nm"><span>${p.name}</span><span class="bar6"><i style="${`width:${Math.round(100 * p.n / s.lines)}%;background:${p.color}`}"></i></span></span><span class="ct">${p.n}</span></button>`);
+    const known2 = b.commitsKnown();
+    for (const c of known2) this.seenCommits.set(c.id, c);
+    const hashes = b.words.hashes !== false;
+    const rows = s.commits.map((c) => {
+      const x = c.commit;
+      const main = html`<button type="button" class="${`crow${b.focusC === c.c ? " sel" : ""}`}" data-c="${String(c.c)}" aria-pressed="${String(b.focusC === c.c)}" title="${b.focusC === c.c ? "Show all lines again (Esc)" : `Highlight this ${word}'s lines on the pages`}"><span class="${`sw${x ? "" : " hatch"}`}" style="${`background:${c.color}`}"></span><span style="min-width:0"><div class="s">${x ? x.subject || "(no subject)" : word === "version" ? "Not saved to the history yet" : "Not committed"}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1e3)}${hashes ? html` · <code>${x.short}</code>` : ""}${c.via ? html` · <span class="refp">${c.via.replace(/^On (\S+),.*/, "$1")}</span>` : ""}` : "You \xB7 now"}</small></span><span class="ct">${c.n}</span></button>`;
+      const skip = x ? html`<button type="button" class="skipb" data-skip="${x.id}" aria-pressed="false" title="${`Skip this ${word} (for example, a reformat or spell-check). Its lines are credited to whoever wrote them before.`}">Skip</button>` : html``;
+      return { time: x ? x.time : Infinity, row: html`<div class="crw">${main}${skip}</div>` };
+    });
+    for (const id of L.skip) {
+      const x = this.seenCommits.get(id) ?? this.commitOf(id);
+      const what = x ? x.subject || "(no subject)" : `${word === "version" ? "Version" : "Commit"} ${id.slice(0, 7)}`;
+      rows.push({
+        time: x ? x.time : -Infinity,
+        row: html`<div class="crw skipped"><button type="button" class="crow" disabled title="${`Skipped. Its lines are credited to whoever wrote them before.`}"><span class="sw" style="background:transparent"></span><span style="min-width:0"><div class="s">${what}</div><small>${x ? html`${x.author || x.email} · ${agoWords(x.time, Date.now() / 1e3)}${hashes ? html` · <code>${x.short}</code>` : ""}` : ""}<span class="tag">skipped</span></small></span><span class="ct">–</span></button><button type="button" class="skipb" data-skip="${id}" aria-pressed="true" title="${`Skipped. Click to include this ${word} again.`}">Skipped</button></div>`
+      });
+    }
+    rows.sort((a, b2) => b2.time - a.time);
+    const count = s.waiting ? `so far \xB7 ${(s.files - s.waiting).toLocaleString()} of ${s.files.toLocaleString()} files read` : `${s.lines.toLocaleString()} ${s.unit}`;
+    return html`${look2}<div class="boff"><button type="button" class="stop" id="chg-blame-off" title="Stop Blame and remove its colours from the pages">✕ Stop Blame</button></div><div class="sec"><h3><span title="${s.unit === "words" ? "Counts words as a reader would: no numbers, commands, comments or options" : ""}">Who wrote this version · ${count}</span></h3>${people}</div><div class="sec"><h3><span>${word === "version" ? "Versions" : "Commits"} that still own lines</span></h3>${rows.map((r) => r.row)}</div>`;
+  }
+  /** A commit by its id, from the history read (a skipped one, kept from before, named). */
+  commitOf(id) {
+    const g = this.graph;
+    const i = g ? g.find(id) : -1;
+    if (!g || i < 0) return null;
+    const c = g.commits[i];
+    return { id: c.id, short: c.short, author: c.author, email: c.email ?? "", time: c.time, subject: c.subject };
+  }
+  /** Blame's look, at the top of its list: Colour by, Style, Not committed; the rest in Settings. */
+  blameLook() {
+    const L = this.blame.look;
+    const word = this.blame.words.commit;
+    const ramp = AGE_RAMPS[L.ages] ?? AGE_RAMPS.violet;
+    return html`<div class="${`look${this.lookOpen ? "" : " folded"}`}" id="chg-look" role="group" aria-label="Blame's look">
+      <div class="opt2"><span class="lab2">Colour by</span>${this.segOf("color", L.color, [["author", "Author", "One colour per person"], ["age", "Age", "Newer lines are stronger"]])}</div>
+      ${L.color === "age" ? html`<div class="ramp">newer ${ramp.light.map((c) => html`<i style="${`background:${c}`}"></i>`)} older</div>` : ""}
+      <div class="opt2"><span class="lab2">Style</span>${this.segOf("style", L.style ?? "highlight", [["highlight", "Highlight", "A soft highlight behind the text"], ["text", "Text", "Colour the text itself"], ["bar", "Bar", "A bar in the margin next to each line"]])}</div>
+      <div class="opt2"><span class="lab2">${word === "version" ? "Not saved yet" : "Not committed"}</span>${this.segOf("wip", L.wip, [["show", "Hatched", "Grey stripes"], ["hide", "Hide", "No marking"]])}</div>
+      <button type="button" class="lnk all" id="chg-all" title="All Blame settings, including detail, spacing, moved text, age cutoff, bar position and width, and colours">All settings…</button></div>`;
+  }
+  /** Diff's look, at the top of its list: colours, added and deleted text; the rest in Settings. */
+  diffLook() {
+    const L = this.look;
+    return html`<div class="${`look${this.lookOpen ? "" : " folded"}`}" id="chg-look" role="group" aria-label="Diff's look">
+      <div class="opt2"><span class="lab2">Colours</span><div class="swatches">${Object.entries(DIFF_COLORS).map(([k, v]) => html`<button type="button" class="swb" data-look="colors" data-v="${k}" aria-pressed="${String(L.colors === k)}" title="${v[2]}" aria-label="${v[2]}"><i style="${`background:${v[0]}`}"></i><i style="${`background:${v[1]}`}"></i></button>`)}</div></div>
+      <div class="opt2"><span class="lab2">Added</span>${this.segOf("ins", L.ins, [["wavy", "Wavy", "A wavy underline"], ["line", "Underline", "A straight underline"], ["mark", "Marker", "A highlight behind the text"], ["colour", "Colour", "Colour only"]])}</div>
+      <div class="opt2"><span class="lab2">Deleted</span>${this.segOf("del", L.del, [["strike", "Struck", "Struck through"], ["mark", "Marker", "Struck through and highlighted"], ["caret", "Caret", "Hide the deleted text and show a caret where it was"]])}</div>
+      <button type="button" class="lnk all" id="chg-all" title="All Diff settings, including changed figures, change bars and hiding deletions">All settings…</button></div>`;
+  }
+  segOf(key, cur, opts) {
+    return html`<div class="seg small" role="group">${opts.map(([v, l, t]) => html`<button type="button" data-look="${key}" data-v="${String(v)}" aria-pressed="${String(cur === v)}" title="${t ?? null}">${l}</button>`)}</div>`;
+  }
+  /** The look changed, from the popover or the panel's Settings: kept, applied. */
+  setDiffLook(l) {
+    this.look = { ...this.look, ...l };
+    this.applyColors();
+    if (this.ran) this.host.diff?.restyle(this.look, this.hide);
+    this.save();
+    this.render();
+  }
+  setHide(v) {
+    this.hide = v;
+    this.save();
+    if (this.ran) this.host.diff?.restyle(this.look, this.hide);
+    this.render();
+  }
+  setBlameLook(l) {
+    this.blame?.setLook(l);
+    this.save();
+    this.render();
+  }
+  /**
+   * The panel's Settings, Changes: the same choices as the popover's look
+   * sections (one place or the other, the same prefs), Diff's and Blame's
+   * under a sub-heading each.
+   */
+  settingGroups() {
+    const groups = [];
+    const L = this.look;
+    if (this.host.diff) {
+      groups.push({ title: "Diff", rows: [
+        { id: "chg-colors", label: "Diff: colours", help: "Colours for added and deleted text", kind: "choice", options: Object.entries(DIFF_COLORS).map(([k, v]) => [k, v[2].replace(/ \(.*\)/, "")]), value: L.colors, set: (v) => this.setDiffLook({ colors: v }) },
+        { id: "chg-ins", label: "Diff: added text", kind: "choice", options: [["wavy", "Wavy"], ["line", "Underline"], ["mark", "Marker"], ["colour", "Colour"]], value: L.ins, set: (v) => this.setDiffLook({ ins: v }) },
+        { id: "chg-del", label: "Diff: deleted text", kind: "choice", options: [["strike", "Struck"], ["mark", "Marker"], ["caret", "Caret only"]], value: L.del, set: (v) => this.setDiffLook({ del: v }) },
+        { id: "chg-fig", label: "Diff: changed figure", kind: "choice", options: [["side", "Side by side"], ["over", "Overlay"], ["new", "New only"]], value: L.fig, set: (v) => this.setDiffLook({ fig: v }) },
+        { id: "chg-bars", label: "Diff: change bars", help: "Show a bar next to each changed line, like latexdiff", kind: "toggle", value: !!L.bars, set: (v) => this.setDiffLook({ bars: !!v }) },
+        { id: "chg-hide", label: "Diff: hide deletions", help: "Hide deleted text in the list and on the pages", kind: "toggle", value: this.hide, set: (v) => this.setHide(!!v) },
+        { id: "chg-reset", label: "Diff: restore default style", kind: "action", button: "Reset", set: () => this.setDiffLook({ ...DIFF_LOOK }) }
+      ] });
+    }
+    const b = this.blame;
+    if (b) {
+      const B = b.look;
+      groups.push({ title: "Blame", rows: [
+        { id: "bl-detail", label: "Blame: detail", kind: "choice", options: [["line", "Line"], ["word", "Word"], ["char", "Character"]], value: B.detail, set: (v) => this.setBlameLook({ detail: v }) },
+        { id: "bl-color", label: "Blame: colour lines by", kind: "choice", options: [["author", "Author"], ["age", "Age"]], value: B.color, set: (v) => this.setBlameLook({ color: v }) },
+        { id: "bl-ws", label: "Blame: spacing-only edits", kind: "choice", options: [["ignore", "Ignore"], ["count", "Count"]], value: B.ws, set: (v) => this.setBlameLook({ ws: v }) },
+        { id: "bl-moved", label: "Blame: moved text", kind: "choice", options: [["keep", "Keep its writer"], ["mover", "Credit the mover"]], value: B.moved, set: (v) => this.setBlameLook({ moved: v }) },
+        { id: "bl-style", label: "Blame: style", help: "How lines are coloured while Blame is on: a soft highlight behind the text, coloured text, or a bar in the margin", kind: "choice", options: [["highlight", "Highlight"], ["text", "Text"], ["bar", "Bar"]], value: B.style ?? "highlight", set: (v) => this.setBlameLook({ style: v }) },
+        { id: "bl-wip", label: b.words.commit === "version" ? "Blame: not saved yet" : "Blame: not committed", kind: "choice", options: [["show", "Hatched"], ["hide", "Hide"]], value: B.wip, set: (v) => this.setBlameLook({ wip: v }) },
+        { id: "bl-since", label: "Blame: changed since", help: "Lines older than this are not coloured", kind: "select", options: [["off", "Off"], ...b.summary().since.map((x) => [x.v, x.label]), ...B.since !== "off" && !b.summary().since.some((x) => x.v === B.since) ? [[B.since, B.since.split(":").slice(1).join(":")]] : []], value: B.since, set: (v) => this.setBlameLook({ since: String(v) }) },
+        { id: "bl-bars", label: "Blame: bars", help: "Only for the Bar style", kind: "choice", options: [["left", "Left margin"], ["right", "Right margin"]], value: B.bars, set: (v) => this.setBlameLook({ bars: v }) },
+        { id: "bl-width", label: "Blame: bar width", help: "Only for the Bar style", kind: "choice", options: [["2", "Thin"], ["4", "Medium"], ["7", "Wide"]], value: String(B.width), set: (v) => this.setBlameLook({ width: Number(v) }) },
+        { id: "bl-people", label: "Blame: people's colours", kind: "choice", options: [["okabe", "Okabe\u2013Ito"], ["overleaf", "Overleaf's"]], value: B.people, set: (v) => this.setBlameLook({ people: v }) },
+        { id: "bl-ages", label: "Blame: age colours", kind: "choice", options: Object.entries(AGE_RAMPS).map(([k, v]) => [k, v.name]), value: B.ages, set: (v) => this.setBlameLook({ ages: v }) },
+        { id: "bl-reset", label: "Blame: restore default style", help: "Skipped commits stay skipped", kind: "action", button: "Reset", set: () => this.setBlameLook({ ...BLAME_LOOK, skip: b.look.skip }) }
+      ] });
+    }
+    return groups;
+  }
+  wire() {
+    const $ = (s) => this.el.querySelector(s);
+    $("#chg-x").onclick = () => this.off();
+    $("#chg-gear").onclick = () => {
+      if (this.pick) this.pick = null, this.letGo();
+      this.lookOpen = !this.lookOpen;
+      this.render();
+      if (!this.lookOpen) return;
+      const body = this.el.querySelector(".body"), look2 = this.el.querySelector("#chg-look");
+      if (!body || !look2) return;
+      body.scrollTo({ top: 0, behavior: reduced3() ? "auto" : "smooth" });
+      this.lookMarked = performance.now();
+      look2.style.animationDelay = "";
+      look2.classList.remove("mark");
+      void look2.offsetWidth;
+      look2.classList.add("mark");
+      look2.querySelector("[aria-pressed=true]")?.focus({ preventScroll: true });
+    };
+    for (const b of this.el.querySelectorAll(".ph [data-m]"))
+      b.onclick = () => {
+        const m = b.dataset.m;
+        if (m === "blame") this.blameAsked = true, this.blame?.refreshHistory();
+        if (this.mode === m && m !== "blame") return;
+        this.mode = m;
+        this.pick = null;
+        this.cur = -1;
+        this.save();
+        this.marks();
+        this.render();
+      };
+    const field2 = (which) => {
+      const f = $(`#chg-${which}`);
+      if (!f) return;
+      f.onclick = (e) => !e.target.closest(".clr") && this.openPicker(which);
+      f.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), this.openPicker(which));
+    };
+    field2("from");
+    field2("to");
+    for (const b of this.el.querySelectorAll("[data-clr]"))
+      b.onclick = (e) => {
+        e.stopPropagation();
+        if (b.dataset.clr === "from") this.stopComparing();
+        else if (this.pair) this.choose({ from: this.pair.from, to: null }, false);
+      };
+    const stop = $("#chg-stop");
+    if (stop) stop.onclick = () => this.stopComparing();
+    for (const x of this.el.querySelectorAll(".cmpacts [data-dl]")) x.onclick = () => this.host.diff?.download?.(x.dataset.dl);
+    for (const b of this.el.querySelectorAll("[data-pg]")) b.onclick = () => this.showPages(b.dataset.pg);
+    const prev = $("#chg-prev"), next = $("#chg-next");
+    if (prev) prev.onclick = () => this.step(-1);
+    if (next) next.onclick = () => this.step(1);
+    const grip = $(".grip");
+    if (grip)
+      grip.onpointerdown = (e) => {
+        grip.setPointerCapture(e.pointerId);
+        const right = this.heldRight = this.el.getBoundingClientRect().right;
+        grip.onpointermove = (m) => {
+          this.width = Math.max(300, Math.min(640, right - m.clientX));
+          this.place();
+        };
+        grip.onpointerup = () => grip.onpointermove = null;
+      };
+  }
+  /**
+   * Stop comparing: the diff ended, the pages back to the current version,
+   * its marks and count cleared, and the popover back at "Pick a version".
+   * Also the host's, where another view of the same pages takes the diff
+   * over (Overleaf's detached PDF tab opened: its own Changes starts it).
+   */
+  stopComparing() {
+    this.turn++;
+    this.attrAbort?.abort();
+    this.busy = "";
+    this.prog = void 0;
+    this.diffShown = false;
+    this.pair = null;
+    this.ran = null;
+    this.items = [];
+    this.cur = -1;
+    this.error = "";
+    this.pages = "diff";
+    this.host.diff?.stop();
+    this.marksStale();
+    this.graph?.mark(null, null);
+    this.marks();
+    this.render();
+  }
+  /** The look's controls (the block at the top of the list) and the commits' Skip. */
+  wireLook(body) {
+    const b = this.blame;
+    for (const x of body.querySelectorAll("#chg-look [data-look]"))
+      x.onclick = () => {
+        const k = x.dataset.look, v = x.dataset.v;
+        if (this.mode === "blame") this.setBlameLook({ [k]: v });
+        else this.setDiffLook({ [k]: v });
+      };
+    const all = body.querySelector("#chg-all");
+    if (all) {
+      all.hidden = !this.p.settings;
+      all.onclick = () => this.p.settings?.(this.mode === "blame" ? "Blame" : "Diff");
+    }
+    for (const x of body.querySelectorAll(".skipb[data-skip]"))
+      x.onclick = () => {
+        if (!b) return;
+        const id = x.dataset.skip, skip = new Set(b.look.skip);
+        if (skip.has(id)) skip.delete(id);
+        else skip.add(id);
+        this.setBlameLook({ skip: [...skip] });
+      };
+  }
+  wireBody() {
+    const body = this.el.querySelector(".body");
+    if (!body) return;
+    const $ = (s) => body.querySelector(s);
+    const done = $("#chg-done");
+    if (done)
+      done.onclick = () => {
+        const g2 = this.graph, s = g2?.shown;
+        g2?.cancel();
+        this.pick = null;
+        if (s?.from && (s.from !== this.pair?.from || s.to !== (this.pair?.to ?? null))) return this.choose({ from: s.from, to: s.to }, true);
+        this.render();
+        this.el.querySelector("#chg-from")?.focus();
+      };
+    const start = $("#chg-start");
+    if (start) start.onclick = () => this.openPicker("from");
+    const boff = $("#chg-blame-off");
+    if (boff)
+      boff.onclick = () => this.stopBlame();
+    const go = $("#chg-blame-go");
+    if (go)
+      go.onclick = () => {
+        this.blameAsked = true;
+        this.marks();
+        this.render();
+      };
+    for (const q of body.querySelectorAll(".qb[data-q]"))
+      q.onclick = () => {
+        const h = q.dataset.q || null;
+        const p = this.pair;
+        const g2 = this.ensureGraph();
+        if (this.pick === "from") {
+          if (!h) return;
+          const keepTo = p?.to && g2.find(p.to) >= 0 && g2.find(p.to) < g2.find(h) ? p.to : null;
+          this.choose({ from: h, to: keepTo }, true);
+        } else {
+          const from2 = p?.from ?? g2.commits[1]?.id ?? g2.commits[0]?.id;
+          if (from2) this.choose({ from: h === from2 ? g2.commits[g2.find(from2)]?.parents[0] ?? from2 : from2, to: h }, true);
+        }
+      };
+    for (const c of body.querySelectorAll(".fchip[data-k]"))
+      c.onclick = () => {
+        const k = c.dataset.k;
+        this.kinds.has(k) ? this.kinds.delete(k) : this.kinds.add(k);
+        this.cur = -1;
+        this.save();
+        this.render();
+      };
+    const hide = $("#chg-hide");
+    if (hide) hide.onchange = () => this.setHide(hide.checked);
+    for (const c of body.querySelectorAll(".citem"))
+      c.onclick = () => {
+        this.cur = Number(c.dataset.i);
+        const it = this.shown()[this.cur];
+        if (it && this.host.diff && this.ran) {
+          if (this.pages !== "diff") this.showPages("diff");
+          this.host.diff.goto(it.k);
+        }
+        this.render();
+      };
+    const b = this.blame;
+    this.wireLook(body);
+    for (const x of body.querySelectorAll(".prow")) x.onclick = () => b?.focus("person", x.dataset.p ?? "");
+    for (const x of body.querySelectorAll(".crow")) x.onclick = () => b?.focus("commit", Number(x.dataset.c));
+    const g = this.graph;
+    if (this.pick && g) g.element.onpointerup = () => setTimeout(() => this.open && this.pick && this.refreshHint(), 0);
+  }
+  /** The picker's quick choices, the history read further (a tag, a merge found): replaced where they changed, in place. */
+  refreshQuick() {
+    const q = this.el.querySelector(".quick");
+    const nq = this.pickerHead().querySelector(".quick");
+    if (!q || !nq || q.textContent === nq.textContent) return;
+    q.replaceWith(nq);
+    this.wireBody();
+  }
+  refreshHint() {
+    const h = this.el.querySelector("#chg-hint");
+    if (!h || !this.pick) return;
+    const fresh = this.pickerHead();
+    const nh = fresh.querySelector("#chg-hint");
+    if (nh) h.replaceWith(nh);
+    this.renderHead();
+  }
+  /** A merged commit's words for Blame's card ("On lina/related-work, merged into main (5d0a7e3)"), from the graph read so far. */
+  via(id) {
+    const g = this.graph;
+    if (!g?.commits.length) return null;
+    const m = mergedVia(g.commits, id);
+    if (!m) return null;
+    const main = g.commits[0]?.refs.find((r) => r.kind === "branch")?.name ?? "main";
+    return `On ${m.branch}, merged into ${main} (${m.merge.short})`;
+  }
+  /** The graph read (Blame's merges need it): its first page; Blame asked for, so the history is being read anyway. */
+  readHistory() {
+    if (!this.blameAsked) return;
+    const g = this.ensureGraph();
+    if (!g.commits.length && g.hasMore && !g.busy) void g.load();
+  }
+  /** The history changed (a commit, a new version): read again, if it was read. */
+  historyChanged() {
+    if (!this.graph?.commits.length) return;
+    void this.graph.reload();
+  }
+  // ---- the diff's marks on its pages: deleted text's card, the right-click menu ----
+  /** Each page's marks, asked once a diff and again when its changes come again. */
+  pageMarks = /* @__PURE__ */ new Map();
+  marksGen = 0;
+  delCard = null;
+  /** The mark whose card is up (`pinned`: by a click, till Esc or a press outside). */
+  delAt = null;
+  delPinned = false;
+  delDwell;
+  delMove = null;
+  delFrame = 0;
+  /** Whether deleted text is not shown on the diff's pages (Caret only, Hide deletions): its card offered there. */
+  get delHidden() {
+    return this.comparing && (this.look.del === "caret" || this.hide);
+  }
+  /**
+   * The marks of every page on the stage asked while the diff is on them:
+   * when its changes come, when its pages are shown, when a page comes. A
+   * right-click must be answered at once (the change's menu, else the
+   * browser's), so they are known before a press can land on a page, never
+   * asked first by the press itself (with the default look, which offers no
+   * card on a move, a page's first right-click found none and fell through).
+   */
+  marksAhead() {
+    if (!this.comparing || !this.diffShown || !this.p.stage) return;
+    for (const s of this.p.stage.querySelectorAll(".slot")) this.pageMarksOf(Number(s.dataset.k));
+  }
+  /** Page `k`'s marks entry, asked of the diff if it does not answer its changes yet (none known meanwhile: the last ones, else none). */
+  pageMarksOf(k) {
+    const marks = this.host.diff?.marks;
+    if (!marks || !Number.isInteger(k) || k < 0) return null;
+    const got = this.pageMarks.get(k);
+    if (got && (got.gen === this.marksGen || got.asked)) return got;
+    const gen = this.marksGen;
+    const e = { gen: got?.gen ?? -1, ms: got?.ms ?? [], asked: true };
+    this.pageMarks.set(k, e);
+    e.coming = Promise.resolve(marks(k)).then((m) => {
+      if (this.pageMarks.get(k) !== e) return;
+      this.pageMarks.set(k, { gen, ms: m, asked: false });
+      if (gen !== this.marksGen) this.marksAhead();
+      this.delRetest();
+    }, () => void (e.failed = true, this.pageMarks.get(k) === e && this.pageMarks.delete(k)));
+    return e;
+  }
+  /**
+   * Page `k`'s marks as they answer the changes now: asked if they do not,
+   * and waited for, again while the changes come again meanwhile (the
+   * answer landing for the changes before, asked once more); null: none to
+   * ask (no diff), or the asking failed.
+   */
+  async marksNow(k) {
+    for (; ; ) {
+      const e = this.pageMarksOf(k);
+      if (!e || !this.comparing) return null;
+      if (!e.asked && e.gen === this.marksGen) return e.ms;
+      await e.coming;
+      if (e.failed) return null;
+    }
+  }
+  /** The pages' events for the diff's marks: a move hit-tests the marks known (once a frame, its page's box read in it: the pages refit, zoom and scroll), a right-click opens the menu. */
+  pagesWired(stage) {
+    let held = null;
+    document.addEventListener("pointerdown", () => void (held = null), { capture: true });
+    document.addEventListener("keydown", () => void (held = null), { capture: true });
+    if (typeof MutationObserver === "function")
+      new MutationObserver((recs) => {
+        if (recs.some((r) => [...r.addedNodes].some((n) => n instanceof Element && n.classList.contains("slot")))) this.marksAhead();
+      }).observe(stage, { childList: true, subtree: true });
+    stage.addEventListener("pointermove", (e) => {
+      if (!this.delHidden || this.delPinned) return;
+      this.delMove = { t: e.target, x: e.clientX, y: e.clientY };
+      if (this.delFrame) return;
+      this.delFrame = requestAnimationFrame(() => {
+        this.delFrame = 0;
+        const m = this.delMove;
+        if (!m || !this.delHidden || this.delPinned) return;
+        const at = this.markAt(m.t, m.x, m.y, true);
+        if (at?.n === this.delAt?.n) return;
+        this.delOver(at, m.x, m.y);
+      });
+    }, { passive: true });
+    stage.addEventListener("pointerleave", (e) => {
+      this.delMove = null;
+      if (!this.delPinned && !(e.relatedTarget instanceof Node && this.delCard?.contains(e.relatedTarget))) this.delOver(null);
+    });
+    let press = [0, 0];
+    stage.addEventListener("pointerdown", (e) => void (press = [e.clientX, e.clientY]), { passive: true });
+    stage.addEventListener("click", (e) => {
+      if (!this.delHidden) return;
+      const [x, y] = Math.abs(press[0] - e.clientX) < 1 && Math.abs(press[1] - e.clientY) < 1 ? press : [e.clientX, e.clientY];
+      const at = this.markAt(e.target, x, y, true);
+      if (at) this.delPinned = true, clearTimeout(this.delDwell), this.delShow(at, x, y);
+      else if (this.delPinned) this.delPinned = false, this.delOver(null);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.delPinned || !this.delCard || e.composedPath().includes(this.delCard) || e.composedPath().includes(stage)) return;
+      this.delPinned = false;
+      this.delOver(null);
+    }, { capture: true });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !this.delCard || this.delCard.hidden) return;
+      this.delPinned = false;
+      this.delOver(null);
+      e.stopPropagation();
+      e.preventDefault();
+    }, { capture: true });
+    stage.addEventListener("contextmenu", (e) => {
+      if (!this.comparing) return;
+      const menu = (at2) => {
+        const it = this.items[at2.n - 1];
+        const items = [{ label: "Show in the list", act: () => this.showItem(at2.n) }];
+        if (this.host.diff?.source && it) items.push({ label: "Go to source", act: () => this.host.diff?.source?.(at2.n) });
+        this.delOver(null);
+        contextMenu(this.p.win, e.clientX, e.clientY, items, `Change ${at2.n}`);
+      };
+      held = null;
+      const slot = e.target?.closest?.(".slot");
+      const k = Number(slot?.dataset.k);
+      const got = slot ? this.pageMarksOf(k) : null;
+      const at = got && !got.asked && got.gen === this.marksGen ? this.markAt(e.target, e.clientX, e.clientY, false) : null;
+      if (at) return e.preventDefault(), menu(at);
+      if (!got || !got.asked && got.gen === this.marksGen) return;
+      e.preventDefault();
+      const t = e.target, x = e.clientX, y = e.clientY;
+      const press2 = held = {};
+      void this.marksNow(k).then((ms) => {
+        if (!ms || held !== press2) return;
+        held = null;
+        const at2 = this.markAt(t, x, y, false);
+        if (at2) menu(at2);
+      });
+    });
+  }
+  /** The change under a point of the pages: its deleted part (`del`; with Hide deletions, the change's box), else its box. Its page's marks asked the first time (none yet: null). */
+  markAt(target, cx, cy, del) {
+    if (!target?.isConnected) target = this.p.win.getRootNode().elementFromPoint(cx, cy);
+    const slot = target?.closest?.(".slot");
+    const stage = this.p.stage, size2 = this.p.pageSize?.();
+    if (!slot || !stage || !size2 || !this.host.diff?.marks) return null;
+    const got = this.pageMarksOf(Number(slot.dataset.k));
+    if (!got) return null;
+    const ms = got.ms;
+    const r = slot.getBoundingClientRect();
+    const x = (cx - r.left) / r.width * size2.w, y = (cy - r.top) / r.height * size2.h;
+    const pad = Math.max(2, 4 * size2.w / r.width);
+    for (const m of ms) {
+      const it = this.items[m.n - 1];
+      const b = del ? m.del ?? (this.hide && it?.was ? m.box : void 0) : m.box;
+      if (!b || del && !it?.was) continue;
+      if (x >= b[0] - pad && x <= b[2] + pad && y >= b[1] - pad && y <= b[3] + pad) return m;
+    }
+    return null;
+  }
+  /** The pointer resting on the pages hit-tested again (the marks changed, not it): the card changed only if another change is under it. */
+  delRetest() {
+    const p = this.delMove;
+    if (!p || !this.delHidden || this.delPinned) return;
+    p.t = null;
+    const at = this.markAt(p.t, p.x, p.y, true);
+    if (at?.n !== this.delAt?.n) this.delOver(at, p.x, p.y);
+  }
+  /** The mark under the pointer changed: its card after Blame's dwell (one up already follows at once), or none. */
+  delOver(at, x, y) {
+    this.delAt = at;
+    clearTimeout(this.delDwell);
+    if (!at) {
+      if (this.delCard) this.delCard.hidden = true;
+      return;
+    }
+    if (x === void 0 || y === void 0) return;
+    if (this.delCard && !this.delCard.hidden) this.delShow(at, x, y);
+    else this.delDwell = setTimeout(() => this.delAt?.n === at.n && this.delShow(at, x, y), 180);
+  }
+  /** The card for change `at`'s deleted text, near the pointer: drawn once a change. */
+  delShow(at, px, py) {
+    const it = this.items[at.n - 1];
+    if (!it?.was) return;
+    if (!this.delCard) {
+      const c2 = this.delCard = document.createElement("div");
+      c2.className = "blcard delcard";
+      c2.setAttribute("role", "tooltip");
+      c2.hidden = true;
+      this.p.win.append(c2);
+      c2.addEventListener("pointerleave", (e) => !this.delPinned && !(e.relatedTarget instanceof Node && this.p.stage?.contains(e.relatedTarget)) && this.delOver(null));
+    }
+    const c = this.delCard;
+    if (c.dataset.n !== String(at.n) || c.hidden) {
+      c.dataset.n = String(at.n);
+      const [, d] = DIFF_COLORS[this.look.colors] ?? DIFF_COLORS.blue;
+      c.style.setProperty("--chg-del", d);
+      const long = it.was.split(" ").length >= 70;
+      const p = this.ran;
+      const range = p ? `${this.name(p.from).b} \u2192 ${this.name(p.to).b}` : "";
+      c.replaceChildren(html`<div class="h">Deleted</div><div class="dtx">${it.was}${long ? " \u2026" : ""}</div><div class="meta">${`Change ${at.n} of ${this.items.length}`}${range ? ` \xB7 ${range}` : ""}</div>`);
+      c.hidden = false;
+    }
+    const W2 = c.offsetWidth || 300, H2 = c.offsetHeight || 80;
+    const box = this.p.stage.getBoundingClientRect();
+    const x = Math.max(box.left + 6, Math.min(box.right - W2 - 6, px + 14));
+    const y = py + H2 + 20 > box.bottom ? Math.max(box.top + 6, py - H2 - 12) : py + 16;
+    c.style.left = `${x}px`;
+    c.style.top = `${y}px`;
+    const got = c.getBoundingClientRect();
+    if (Math.abs(got.left - x) > 0.5 || Math.abs(got.top - y) > 0.5) c.style.left = `${2 * x - got.left}px`, c.style.top = `${2 * y - got.top}px`;
+  }
+  /** Change `n` shown in the list: the popover open on Diff, the change current, scrolled to. */
+  showItem(n) {
+    this.mode = "diff";
+    this.pick = null;
+    if (!this.kinds.has(this.items[n - 1]?.kind ?? "")) this.kinds = new Set(KINDS3);
+    this.cur = this.shown().findIndex((c) => c.k === n);
+    this.setOpen(true);
+    this.render();
+    this.el.querySelector(".citem.cur")?.scrollIntoView({ block: "center" });
+  }
+  /** The diff gone or its changes other ones: its marks asked again when the pointer comes, the card and the menu put away. */
+  marksStale() {
+    this.pageMarks.clear();
+    this.delPinned = false;
+    this.delOver(null);
+    closeMenu();
+  }
+};
+
+// viewer/src/scrollbars.ts
+var MIN = 24;
+var reduced4 = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+var ScrollBars = class {
+  stage;
+  box;
+  y;
+  x;
+  /** Whether the vertical bar stays for its marks with nothing to scroll (marks: shown even then, without a thumb). */
+  marked = false;
+  frame = 0;
+  /** A click the browser sends after a press it already answered (a mark under the thumb, tapped): not answered twice. */
+  swallow = 0;
+  /**
+   * `stage` the scroller; `box` the element the bars are placed in (the
+   * stage's own box: .stagebox), holding `.sbar.v` and `.sbar.h`;
+   * `content` what the stage scrolls (its size changing moves the
+   * thumbs); `moved` told after each measure (the marks' places depend on
+   * the content's height); `held` elements whose classes can hold an axis
+   * still (overflow hidden: the window's sheet up) with no change of size.
+   */
+  constructor(stage, box, content, moved, held = []) {
+    this.stage = stage;
+    this.box = box;
+    const axis = (sel) => {
+      const bar2 = box.querySelector(sel);
+      return { bar: bar2, thumb: bar2.querySelector(".sthumb"), can: false, shown: false, total: 0, view: 0, track: 0, len: 0, at: 0 };
+    };
+    this.y = axis(".sbar.v");
+    this.x = axis(".sbar.h");
+    stage.addEventListener("scroll", () => this.soon(), { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => (this.measure(), moved?.()));
+      ro.observe(stage);
+      ro.observe(content);
+    }
+    if (typeof MutationObserver === "function") {
+      const mo = new MutationObserver(() => this.measureSoon());
+      for (const el of [stage, ...held]) mo.observe(el, { attributes: true, attributeFilter: ["class"] });
+    }
+    for (const a of [this.y, this.x]) this.wire(a, a === this.y);
+    this.measure();
+  }
+  /** Whether the vertical track stays shown for marks when nothing scrolls. */
+  marks(any) {
+    if (any === this.marked) return;
+    this.marked = any;
+    this.measure();
+  }
+  /** The bars' sizes measured again: whether each axis scrolls, the track's and the thumb's lengths. */
+  measure() {
+    const s = this.stage;
+    const cs = getComputedStyle(s);
+    const y = this.y, x = this.x;
+    y.total = s.scrollHeight;
+    y.view = s.clientHeight;
+    x.total = s.scrollWidth;
+    x.view = s.clientWidth;
+    y.can = y.total > y.view + 1 && cs.overflowY !== "hidden";
+    x.can = x.total > x.view + 1 && cs.overflowX !== "hidden";
+    y.shown = y.can || this.marked;
+    x.shown = x.can;
+    y.bar.hidden = !y.shown;
+    x.bar.hidden = !x.shown;
+    y.bar.classList.toggle("still", !y.can);
+    this.box.classList.toggle("sb-both", y.shown && x.shown);
+    for (const a of [y, x]) {
+      if (!a.shown) continue;
+      a.track = a === y ? a.bar.clientHeight : a.bar.clientWidth;
+      a.len = a.can ? Math.min(a.track, Math.max(MIN, a.track * a.view / a.total)) : 0;
+      a.thumb.style[a === y ? "height" : "width"] = `${a.len}px`;
+    }
+    this.draw();
+  }
+  measuring = 0;
+  measureSoon() {
+    if (this.measuring) return;
+    this.measuring = requestAnimationFrame(() => (this.measuring = 0, this.measure()));
+  }
+  /** The thumbs moved to the scroll, at the next frame. */
+  soon() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => (this.frame = 0, this.draw()));
+  }
+  /** Where the thumb is along its track for a scroll of `pos`. */
+  thumbAt(a, pos) {
+    const room = a.total - a.view;
+    return room > 0 ? (a.track - a.len) * Math.max(0, Math.min(room, pos)) / room : 0;
+  }
+  /** The scroll that puts the thumb at `at`. */
+  scrollFor(a, at) {
+    const free = a.track - a.len;
+    return free > 0 ? at * (a.total - a.view) / free : 0;
+  }
+  draw() {
+    for (const a of [this.y, this.x]) {
+      if (!a.shown || !a.can) continue;
+      const v = a === this.y;
+      a.at = this.thumbAt(a, v ? this.stage.scrollTop : this.stage.scrollLeft);
+      a.thumb.style.transform = v ? `translateY(${a.at}px)` : `translateX(${a.at}px)`;
+    }
+  }
+  scrollTo(a, pos, smooth = false) {
+    const v = a === this.y;
+    this.stage.scrollTo({ [v ? "top" : "left"]: pos, behavior: smooth && !reduced4() ? "smooth" : "auto" });
+  }
+  /** A bar's pointer and wheel. */
+  wire(a, v) {
+    const bar2 = a.bar;
+    const along = (e) => {
+      const r = bar2.getBoundingClientRect();
+      return v ? e.clientY - r.top : e.clientX - r.left;
+    };
+    bar2.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.ctrlKey) return;
+        e.preventDefault();
+        const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? a.view : 1;
+        this.stage.scrollBy({ left: e.deltaX * k, top: e.deltaY * k });
+      },
+      { passive: false }
+    );
+    bar2.addEventListener("click", (e) => e.isTrusted && performance.now() < this.swallow && (e.stopPropagation(), e.preventDefault()), true);
+    bar2.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !a.can) return;
+      const at = along(e);
+      const mark = e.target.closest?.(".smarks i");
+      const onThumb = at >= a.at && at <= a.at + a.len;
+      if (mark && !onThumb) return;
+      e.preventDefault();
+      bar2.setPointerCapture(e.pointerId);
+      const done = () => {
+        bar2.classList.remove("drag");
+        bar2.onpointermove = bar2.onpointerup = bar2.onpointercancel = bar2.onlostpointercapture = null;
+        clearTimeout(hold);
+      };
+      let hold;
+      if (onThumb || e.shiftKey) {
+        if (!onThumb) {
+          this.scrollTo(a, this.scrollFor(a, at - a.len / 2));
+          a.at = Math.max(0, Math.min(a.track - a.len, at - a.len / 2));
+        }
+        const from2 = at, start = a.at;
+        let moved = false;
+        bar2.classList.add("drag");
+        bar2.onpointermove = (m) => {
+          const d = along(m) - from2;
+          if (Math.abs(d) > 2) moved = true;
+          this.scrollTo(a, this.scrollFor(a, start + d));
+        };
+        bar2.onpointerup = () => {
+          done();
+          if (!moved && mark) {
+            this.swallow = performance.now() + 400;
+            mark.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+          }
+        };
+        bar2.onpointercancel = bar2.onlostpointercapture = done;
+        return;
+      }
+      let to = v ? this.stage.scrollTop : this.stage.scrollLeft;
+      let point = at;
+      const dir = at < a.at ? -1 : 1;
+      const page = () => {
+        const tAt = this.thumbAt(a, to);
+        if (dir < 0 ? point >= tAt : point <= tAt + a.len) return false;
+        to = Math.max(0, Math.min(a.total - a.view, to + dir * Math.max(a.view * 0.875, a.view - 40)));
+        this.scrollTo(a, to, true);
+        return true;
+      };
+      page();
+      const beat = () => hold = setTimeout(() => page() && beat(), 60);
+      hold = setTimeout(() => page() && beat(), 350);
+      bar2.onpointermove = (m) => point = along(m);
+      bar2.onpointerup = bar2.onpointercancel = bar2.onlostpointercapture = done;
+    });
+  }
+};
+
+// viewer/src/machine.ts
+var HINTS2 = ["platformVersion", "architecture", "bitness", "model", "fullVersionList"];
+function systemOf(platform, version) {
+  const v = version.replace(/(\.0)+$/, "");
+  const major = Number(version.split(".")[0]);
+  if (platform === "Windows" && version) return `${major >= 13 ? "Windows 11" : major >= 1 ? "Windows 10" : "Windows 7, 8 or 8.1"} (${version})`;
+  return v ? `${platform} ${v}` : platform;
+}
+function archOf(architecture, bitness) {
+  if (!architecture) return "";
+  if (architecture === "x86") return bitness === "64" ? "x86-64" : `x86${bitness ? ` (${bitness}-bit)` : ""}`;
+  return `${architecture}${bitness === "64" ? "64" : bitness ? ` (${bitness}-bit)` : ""}`;
+}
+function machineText(cores, userAgent, hints) {
+  const n = `${cores ?? "?"} cores`;
+  if (!hints?.platform) return `machine: ${n}; the browser's reported user agent, which may not name this machine's system or chip: ${userAgent}`;
+  const browser = (hints.fullVersionList ?? []).filter((b) => !/not.?a.?brand/i.test(b.brand)).map((b) => `${b.brand} ${b.version}`).join(", ");
+  const parts = [n, systemOf(hints.platform, hints.platformVersion ?? ""), archOf(hints.architecture ?? "", hints.bitness ?? ""), hints.model ?? ""].filter(Boolean);
+  return `machine: ${parts.join(", ")}${browser ? `; ${browser}` : ""} (the browser's client hints)`;
+}
+async function machineLine(nav = navigator) {
+  const hints = await nav.userAgentData?.getHighEntropyValues?.(HINTS2).catch(() => void 0);
+  return machineText(nav.hardwareConcurrency, nav.userAgent, hints);
+}
+
 // viewer/src/panel.ts
-var STALE_GRACE_MS = 1e3;
-var MAKING = "Making the format, once per PhiTeX update";
+var MAKING = "Preparing the format (once per PhiTeX update)";
 var PKG_QUIET = 600;
 var KIND_HELP = {
   error: "LaTeX errors and files not found",
@@ -7587,35 +10957,48 @@ var KIND_HELP = {
   underfull: "Lines spread too far apart",
   reference: "Undefined references and citations",
   font: "Missing characters and substituted fonts",
-  other: "Every other warning"
+  other: "All other warnings"
 };
+var SECTIONS = [
+  ["View", ["Preview", "Links", "Loading"]],
+  ["Colours", ["Page colours", "Colour lines"]],
+  ["Build", ["Project", "Builds", "Packages", "Warnings and errors"]],
+  ["Changes", ["Diff", "Blame"]],
+  ["General", ["Updates and tips"]]
+];
+var OLD_GROUPS = { Build: "Builds", "Warnings/Errors": "Warnings and errors", Appearance: "Page colours" };
+function settingsSection(title) {
+  const t = OLD_GROUPS[title] ?? title;
+  return SECTIONS.find(([s, subs]) => s === t || subs.includes(t))?.[0] ?? "General";
+}
 var OVERLEAF_WORDS = {
   badge: "Unofficial \xB7 experimental",
-  badgeTitle: "An unofficial extension, not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser; Overleaf's PDF is the real one.",
+  badgeTitle: "An unofficial extension that is not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser. Overleaf's own PDF is the official one.",
   byline: "Unofficial PhiTeX extension \xB7 experimental",
   // (made when a panel reads it, not when this module loads: nothing of the DOM before a page)
   get about() {
-    return html`<b>⚡ Instant is not part of Overleaf.</b> It is added by the <b>unofficial PhiTeX</b> browser extension, not made,
-      endorsed or supported by Overleaf: an experimental incremental TeX engine that runs entirely in your browser. Nothing is
-      sent anywhere; Overleaf's own PDF is on the <b>PDF</b> tab.
-      <div class="about-foot">LaTeX, with TeX Live's packages fetched as needed. Free software (AGPL-3.0-only,
+    return html`<b>⚡ Instant is not part of Overleaf.</b> It comes from the <b>unofficial PhiTeX</b> browser extension and is not made,
+      endorsed or supported by Overleaf. PhiTeX is an experimental incremental TeX engine that runs entirely in your browser. Nothing is
+      sent anywhere. Overleaf's own PDF is on the <b>PDF</b> tab.
+      <div class="about-foot">PhiTeX fetches TeX Live packages as needed. It is free software (AGPL-3.0-only,
       <a id="license" target="_blank" rel="noopener">full license</a>), provided as is, without any warranty.
-      To turn it off: <code>chrome://extensions</code>.</div>`;
+      To turn it off, go to <code>chrome://extensions</code>.</div>`;
   },
-  preparing: "Getting ready for instant edits\u2026 {s} s (pages still scroll)",
+  preparing: "Getting ready for instant edits\u2026 {s} s. You can still scroll the pages.",
   license: "LICENSE.txt",
-  realPdf: "Overleaf's PDF is the real one.",
-  stopped: "Open \u24D8 diagnostics for the details. Overleaf's PDF is one click away (PDF).",
-  notReady: "Use Overleaf's PDF for it",
-  openFailed: "Overleaf's PDF is one click away. Reload the tab to try again.",
-  reading: "Your project's files stay in this browser: read from Overleaf, typeset here.",
+  realPdf: "Overleaf's own PDF is the official one.",
+  stopped: "Open \u24D8 diagnostics for details. Overleaf's own PDF is still on the PDF tab.",
+  notReady: "Use Overleaf's PDF for this project.",
+  openFailed: "Overleaf's own PDF is still on the PDF tab. Reload the tab to try again.",
+  reading: "Your project's files stay in this browser. PhiTeX reads them from Overleaf and typesets them here.",
   keptIn: "this browser",
   steps: ["Reading the project", "Fetching packages", "Typesetting"]
 };
 function safeColor(c, or) {
   return typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c : or;
 }
-var DEFAULTS = { x: null, y: null, w: 440, h: 620, zoom: "fit", collapsed: false, details: false, peeks: true, backs: true, flashes: true, newTabs: true, wasp: false, waspColours: "classic", waspCustom: ["#1747d6", "#d0202a"], waspStrength: 100, waspLength: 100, waspText: "body", margin: 20 };
+var MARK3 = "#ffd600";
+var DEFAULTS = { x: null, y: null, w: 440, h: 620, zoom: "fit", collapsed: false, details: false, peeks: true, backs: true, flashes: true, newTabs: true, wasp: false, waspColours: "classic", waspCustom: ["#1747d6", "#d0202a"], waspStrength: 100, waspLength: 100, waspText: "body", margin: 20, pageColours: "paper", pageCustom: ["#fbf6e9", "#2a2a2a"], markColour: "" };
 function pageBox(d, cssWidth, dpr = globalThis.devicePixelRatio || 1) {
   const snap = (x) => Math.ceil(x * dpr) / dpr;
   return [snap(cssWidth), snap(d.h * cssWidth / d.w)];
@@ -7640,6 +11023,8 @@ var PATHS2 = {
   history: "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z",
   copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
   close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  timer: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61 1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.96 8.96 0 0 0 12 4a9 9 0 1 0 9 9c0-2.12-.74-4.07-1.97-5.61zM12 20a7 7 0 1 1 0-14 7 7 0 0 1 0 14z",
+  content_copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
   log: "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z",
   toc: "M3 9h14V7H3v2zm0 4h14v-2H3v2zm0 4h14v-2H3v2zm16 0h2v-2h-2v2zm0-10v2h2V7h-2zm0 6h2v-2h-2v2z",
   dark: "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z",
@@ -7648,7 +11033,7 @@ var PATHS2 = {
   rate_review: "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 14v-2.47l6.88-6.88c.2-.2.51-.2.71 0l1.77 1.77c.2.2.2.51 0 .71L8.47 14H6zm12 0h-7.5l2-2H18v2z",
   tips: "M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7z"
 };
-var copyBtn = (i) => html`<button type="button" class="copyai" data-i="${i}" title="Copy for an AI assistant: this problem with its source around it, the preamble, the other problems and the log, to paste into the assistant you use (nothing is sent anywhere)" aria-label="Copy for an AI assistant">${icon2("copy", 16)}</button>`;
+var copyBtn = (i) => html`<button type="button" class="copyai" data-i="${i}" title="Copy this problem for an AI assistant, with the source around it, the preamble, the other problems and the log. Nothing is sent anywhere." aria-label="Copy for an AI assistant">${icon2("copy", 16)}</button>`;
 var icon2 = (name, size2 = 18) => html`<svg class="icon" viewBox="0 0 24 24" width="${size2}" height="${size2}" aria-hidden="true"><path fill="currentColor" d="${PATHS2[name]}"/></svg>`.firstElementChild;
 function zoomToward(f, goal, dt) {
   if (!(f > 0) || !Number.isFinite(f)) return goal;
@@ -7660,14 +11045,17 @@ function zoomOf(z) {
   const n = typeof z === "number" ? z : typeof z === "string" && z.trim() ? Number(z) : NaN;
   return Number.isFinite(n) ? String(Math.min(8, Math.max(0.25, n))) : "fit";
 }
-var ZOOMS = [["fit", "Page width"], ["page", "Whole page"], ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"]];
+function asProblem(d) {
+  return { severity: d.severity === "info" ? "note" : d.severity, code: "", message: d.message, notes: d.detail ? [d.detail] : [], help: [], suggestions: [], file: d.file ?? null, line: d.line ?? null, col: null, excerpt: null, context: [], included: [], box: null };
+}
+var ZOOMS = [["fit", "Page width"], ["page", "Fit page"], ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"]];
 var dur = (ms) => ms < 10 ? `${ms.toFixed(1)} ms` : ms < 1e3 ? `${Math.round(ms)} ms` : `${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
 var bars = (parts, cycle = Infinity) => html`<div class="tbar">${parts.map(([, ms], i) => html`<i class="c${i % cycle}" style="flex-grow:${Math.max(ms, 0.05)}"></i>`)}</div><div class="legend">${parts.map(([n, ms], i) => html`<span><i class="c${i % cycle}"></i>${n} ${dur(ms)}</span>`)}</div>`;
 function framePart(json) {
   if (!json) return "";
   const f = JSON.parse(json);
   const split = [["finding what changed", f.probe], ["drawing", f.draw], ["waiting for the engine", Math.max(0, f.request - f.watch)], ["decoding", f.decode]];
-  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page drawn, ${f.kept} kept from before</span></div>`;
+  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">Drew ${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page and reused ${f.kept}</span></div>`;
 }
 function frameText(json) {
   const f = JSON.parse(json);
@@ -7681,8 +11069,8 @@ var PART_NAMES = {
   batching: "Edits batched"
 };
 var PART_NOTES = {
-  "first paint": "in the engine",
-  "fixed point": "the whole document, references and contents included",
+  "first paint": "Time spent in the engine",
+  "fixed point": "The whole document, including references and the table of contents",
   rebuilt: "",
   batching: ""
 };
@@ -7715,38 +11103,31 @@ var TIPS = [
     id: "live",
     at: "#st",
     title: "Typeset as you type",
-    text: "No compile button: change the source and only what you touched is typeset again. The page follows in milliseconds.",
+    text: "No need to compile. The pages update as you type, and only what you changed is built again, in milliseconds. Click the status to see how long the last build and your last keystroke took.",
     // (a heading typed in the editor, the page's heading following it letter by letter, the time it took)
     demo: () => html`<div class="demo live" aria-hidden="true"><div class="ed"><span class="k">\\section{</span><span class="ty">Results</span><span class="car"></span><span class="k">}</span><i style="width:80%"></i><i style="width:60%"></i></div><div class="pg"><b>1&nbsp;&nbsp;<span class="ty">Results</span></b>${lines(95, 90, 70)}</div><span class="ms">${icon2("bolt", 11)}12 ms</span></div>`
   },
   {
-    id: "compare",
-    at: "#b-compare",
-    title: "Compare versions",
+    id: "changes",
+    at: "#b-changes",
+    title: "Changes",
     fresh: true,
-    text: "See what changed since an earlier version, marked as latexdiff marks it: additions in blue, deletions struck out.",
+    text: "Click \xB1 Changes to see what changed since an earlier version, marked on the pages. Switch to Blame to see who wrote each line. Click the button again to close it.",
     // (a sentence changes, then the change marked, then the navigator; Overleaf's compare tip had it first)
     demo: () => html`<div class="demo cmp" aria-hidden="true">The results are <span class="del">good</span><span class="add">&nbsp;excellent</span>.<span class="ver"><i class="v0">Submitted v1</i><i class="v1">Now vs Submitted v1</i></span><span class="tag">‹ 1 / 1 ›</span></div>`
-  },
-  {
-    id: "timing",
-    at: "#st",
-    title: "How long it took",
-    text: "Click the status for the last build's times and how long a keystroke takes to reach the page.",
-    demo: () => html`<div class="demo tim" aria-hidden="true"><div class="mbar"><span class="mst">Built · 42 ms</span></div><div class="mpop"><b>Keystroke to page</b><p><span>edit</span><i style="--w:30%"></i><em>11 ms</em></p><p><span>typeset</span><i style="--w:55%"></i><em>25 ms</em></p><p><span>paint</span><i style="--w:18%"></i><em>6 ms</em></p></div></div>`
   },
   {
     id: "rebuild",
     at: "#b-rec",
     title: "Clean rebuild",
-    text: "Builds run by themselves as you type. Start over from a clean slate here, or clear what PhiTeX keeps.",
+    text: "PhiTeX builds automatically as you type. Use this menu to start a clean build or to clear PhiTeX's cache.",
     demo: () => html`<div class="demo reb" aria-hidden="true"><div class="mbar"><span class="msplit"><span class="go">${icon2("refresh", 12)}Rebuild</span><span class="dd">${icon2("expand_more", 12)}</span></span></div><div class="mmenu"><span>Rebuild</span><span class="pick">Clean rebuild</span></div><div class="pg">${lines(60, 95, 90, 70, 92, 50)}</div></div>`
   },
   {
     id: "more",
     at: "#b-more",
     title: "Dark PDF and more",
-    text: "The pages in dark mode, the log, the contents and the keys are in this menu.",
+    text: "Dark PDF, the log, the table of contents and keyboard shortcuts are in this menu.",
     demo: () => html`<div class="demo drk" aria-hidden="true"><div class="mbar"><span class="dots">${icon2("more_horiz", 14)}</span></div><div class="mmenu"><span class="pick">${icon2("dark", 11)}Dark PDF<b>✓</b></span><span>View log</span></div><div class="pg">${lines(55, 95, 88, 92, 60, 85)}</div></div>`
   },
   {
@@ -7754,7 +11135,7 @@ var TIPS = [
     at: "#b-side",
     title: "Contents",
     fresh: true,
-    text: "The document's sections beside the pages: click one to go there. This button (or t) shows or hides them.",
+    text: "Shows the document's sections next to the pages. Click a section to jump to it. Press this button (or t) to show or hide them.",
     demo: () => html`<div class="demo toc" aria-hidden="true"><div class="col"><span>1 Introduction</span><span>2 Method</span><span>3 Results</span><i class="at"></i></div><div class="pg"><div class="roll">${lines(45, 95, 90, 70)}<s></s>${lines(40, 92, 85, 60)}<s></s>${lines(42, 90, 94, 75)}</div></div></div>`
   }
 ];
@@ -7769,9 +11150,13 @@ var Panel = class {
   last = null;
   /** A page drawn in this page's life: the engine is up, a rebuild's opening starts past loading it. */
   drewOnce = false;
-  /** The step an opening says first: the one now, else loading the engine (or, once it ran here, the packages). */
+  /**
+   * The step an opening says first: the one now, else loading the engine, or, once it ran here, typesetting.
+   * (Packages fetched say their own step as they come, `packages`: a rebuild's opening said "Fetching packages"
+   * before any was asked for, in a watch with TeX Live's files too, which fetches none.)
+   */
   firstStep() {
-    return this.stepNow || this.words.steps[this.drewOnce ? 1 : 0];
+    return this.stepNow || this.words.steps[this.drewOnce ? 2 : 0];
   }
   url = null;
   lastStatus = null;
@@ -7779,6 +11164,7 @@ var Panel = class {
   speed;
   debugOn = false;
   ev;
+  ownChanges = false;
   /** A page that came while text in the shown one was selected: shown once the selection ends. */
   viewer;
   /** The host's look, and whether the panel has a bar of its own (VS Code, the watch, floating). */
@@ -7797,19 +11183,18 @@ var Panel = class {
     this.root = host2.attachShadow({ mode: "open" });
     const item2 = (id, name, label, sub = "", cls = "") => html`<button type="button" role="menuitem" id="${id}" class="${cls || null}">${name ? html`<span class="icon">${name}</span>` : html`<span class="check"></span>`}<span>${label}</span>${sub ? html`<span class="sub">${sub}</span>` : ""}</button>`;
     const style = document.createElement("style");
-    style.textContent = VIEWER_CSS + PROBLEMS_CSS + OUTLINE_CSS + PRINT_CSS + (opts.review ? REVIEW_CSS : "") + (opts.blame ? BLAME_CSS : "");
+    style.textContent = VIEWER_CSS + PROBLEMS_CSS + OUTLINE_CSS + PRINT_CSS + (opts.review ? REVIEW_CSS : "") + (opts.blame || opts.changes ? BLAME_CSS + CHANGES_BUTTON_CSS + DELETED_CSS : "") + (opts.blame || opts.changes || opts.review ? MENU_CSS : "");
     const skeleton = html`<div class="win ${this.kind}" role="dialog" aria-label="PhiTeX preview">
   <header><span>PhiTeX</span><span class="grow"></span><button class="ib" id="min" title="Collapse (Alt+Shift+P)" aria-label="Collapse"><span class="icon">close_fullscreen</span></button></header>
   <div class="bar" role="toolbar" aria-label="PhiTeX">
     <button type="button" class="ib" id="b-side" title="Contents (t)" aria-label="Contents" aria-pressed="false"><span class="icon">toc</span></button>
-    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again with the files as they are (builds run by themselves as you type)"><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
-    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="The last build's times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
+    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again now. PhiTeX also builds automatically as you type."><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
+    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="Build times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
     <span class="grow"></span>
     <span class="find" id="find" hidden><input id="findq" type="search" placeholder="Find" spellcheck="false" aria-label="Find in the pages"><span id="findn"></span></span>
     <button type="button" class="ib wide" id="b-find" title="Find in the pages (Ctrl+F)" aria-label="Find"><span class="icon">search</span></button>
-    <button type="button" class="ib wide" id="b-compare" title="Compare with an earlier version (latexdiff)" aria-label="Compare"><span class="icon">compare</span></button>
-    <button type="button" class="ib wide" id="b-blame" title="Blame: who last changed each line, from the history" aria-label="Blame" aria-pressed="false" hidden><span class="icon">history</span></button>
-    <button type="button" class="ib wide" id="pdf" title="Download the PDF" aria-label="Download the PDF"><span class="icon">download</span></button>
+    <button type="button" class="ib chg-btn" id="b-changes" title="Changes: see what changed between two versions and who wrote what" aria-label="Changes" aria-pressed="false" hidden><span class="chg-glyph" aria-hidden="true">±</span><span class="wide">Changes</span><span class="chg-badge" id="chg-n"></span></button>
+    <button type="button" class="ib wide" id="pdf" title="Download PDF" aria-label="Download PDF"><span class="icon">download</span></button>
     <span class="pageno"><input id="pgin" value="–" aria-label="Page" inputmode="numeric" autocomplete="off"><span>/&nbsp;<span id="pgn">0</span></span></span>
     <button type="button" class="ib zoomb wide" id="b-zoom" aria-haspopup="menu" aria-expanded="false" title="Zoom"><span id="zl">Page width</span><span id="zs">Fit</span><span class="icon">expand_more</span></button>
     <button type="button" class="ib rvb" id="b-review" title="Notes and changes (m)" aria-label="Notes and changes" aria-pressed="false" hidden><span class="icon">rate_review</span><span id="rvcount"></span></button>
@@ -7817,10 +11202,10 @@ var Panel = class {
     <button type="button" class="ib" id="b-more" aria-haspopup="menu" aria-expanded="false" title="More" aria-label="More"><span class="icon">more_horiz</span></button>
     <span class="progress" id="prog"></span>
     <div class="menu" id="m-rec" role="menu" hidden style="left:6px;top:calc(100% + 4px)">
-      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the files as they are</span></span></button>
-      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Start over: the project read again, built from the start</span></span></button>
-      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Compare with an earlier version…<span class="desc">latexdiff against a saved version</span></span></button>
-      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">The packages and formats PhiTeX keeps</span></span></button>
+      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the current files</span></span></button>
+      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Read the project again and build from scratch</span></span></button>
+      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Changes…<span class="desc">See what changed since an earlier version and who wrote what</span></span></button>
+      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">Delete the packages and formats PhiTeX has stored</span></span></button>
     </div>
     <div class="menu timing" id="m-time" role="dialog" aria-label="Timing" hidden style="left:6px;top:calc(100% + 4px)"></div>
     <div class="menu" id="m-zoom" role="menu" hidden style="right:60px;top:calc(100% + 4px);min-width:170px">
@@ -7829,11 +11214,12 @@ var Panel = class {
     <div class="menu" id="m-more" role="menu" hidden style="right:6px;top:calc(100% + 4px);min-width:250px">
       ${item2("x-pdf", "download", "Download PDF")}
       ${item2("x-log", "log", "View log")}
+      ${item2("x-timings", "timer", "Build timings")}
+      ${item2("x-debug", "content_copy", "Copy debug info")}
       ${item2("x-contents", "toc", "Contents", "t")}
       ${item2("x-review", "rate_review", "Notes and changes", "m")}
       ${item2("x-find", "search", "Find", "Ctrl+F", "narrow")}
-      ${item2("x-compare", "compare", "Compare\u2026", "", "narrow")}
-      ${item2("x-blame", "history", "Blame", "", "narrow")}
+      ${item2("x-compare", "compare", "Changes\u2026", "", "narrow")}
       <hr>
       ${item2("x-settings", "tips", "Settings\u2026")}
       ${item2("x-tips", "tips", "What's new")}
@@ -7843,10 +11229,9 @@ var Panel = class {
     <div class="tip" id="tip" role="dialog" aria-live="polite" hidden></div>
   </div>
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="Diff"></div>
-  <div class="blamebar" id="blamebar" role="toolbar" aria-label="Blame"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="Contents"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Dismiss: keep viewing these pages (Esc)" aria-label="Dismiss">✕</button></div><div class="strip approx" id="approx"></div><div class="strip banner" id="banner"></div></div><div class="smarks" id="smarks" aria-hidden="true"></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages without dimming (Esc or click the pages)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="Diff style"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="Problems" hidden><header><span id="logshead">Problems</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="Close (Esc)" aria-label="Close"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -7854,14 +11239,13 @@ var Panel = class {
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <div class="dialog keys" id="keyhelp" role="dialog" aria-label="Keys" hidden></div>
     <div class="dialog small about" id="about" role="dialog" aria-label="About the PhiTeX preview" hidden><header>About PhiTeX<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><div>${typeof w.about === "string" ? rich(w.about) : w.about.cloneNode(true)}</div></div>
-    <div class="dialog" id="logview" role="dialog" aria-label="The build's log" hidden><header>The last build's log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
+    <div class="dialog" id="logview" role="dialog" aria-label="Build log" hidden><header>Build log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
     <div class="dialog" id="report" role="dialog" aria-label="Debug report" hidden>
       <header>Debug report</header>
-      <p>Anonymized: no document text, nothing you typed, no file names (file1.tex, …), no project id. Read it before you send it.</p>
+      <p>This report is anonymized. It contains no document text, nothing you typed, no file names (they appear as file1.tex, …) and no project ID. Please read it before you send it.</p>
       <textarea id="reporttext" readonly spellcheck="false"></textarea>
       <div class="btns"><button type="button" class="btn" id="reportcopy">Copy</button><button type="button" class="btn" id="reportmail">Email</button><button type="button" class="btn" id="reportclose">Close</button></div>
     </div>
-    <div class="offpill" id="offpill">Disconnected</div>
     <button type="button" class="byline" id="byline" title="About this preview">${w.byline}</button>
   </div>
 </div>`;
@@ -7873,13 +11257,15 @@ var Panel = class {
     (document.body ?? document.documentElement).append(host2);
     this.win = this.$(".win");
     const offer = (sel, on) => this.root.querySelectorAll(sel).forEach((e) => e.hidden = !on);
-    offer(".if-compare, #b-compare, #x-compare", !!ev.onCompare);
+    const changes2 = !!(opts.changes || opts.blame);
+    this.ownChanges = !!opts.ownChangesButton;
+    offer(".if-compare, #x-compare", changes2);
+    offer("#b-changes", changes2 && !opts.ownChangesButton);
     offer(".if-cache", !!ev.onClearCache);
     offer("#x-log", !!ev.onLog);
     offer("#x-contents, #b-side", !!opts.outline);
-    offer("#x-keys", !!opts.keys);
+    offer("#x-keys", true);
     offer("#x-review, #b-review", !!opts.review);
-    offer("#x-blame, #b-blame", !!opts.blame);
     offer("#b-find, #x-find", !!ev.onFind);
     const menus = [["#b-rec", "#m-rec"], ["#st", "#m-time"], ["#b-zoom", "#m-zoom"], ["#b-more", "#m-more"], ["#b-probs", "#logs"]];
     this.menus = menus;
@@ -7887,6 +11273,7 @@ var Panel = class {
       this.$(b).addEventListener("click", (e) => {
         e.stopPropagation();
         if (m === "#logs") return this.diagnostics();
+        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden && !e.target.closest?.("#stmore")) return this.diagnostics();
         this.menu(m);
       });
     this.root.addEventListener("click", (e) => {
@@ -7897,10 +11284,15 @@ var Panel = class {
     this.$("#go").onclick = () => this.rebuild();
     this.$("#r-rebuild").onclick = () => (this.menu(null), this.rebuild());
     this.$("#r-clean").onclick = () => (this.menu(null), this.clean());
-    this.$("#r-compare").onclick = this.$("#b-compare").onclick = this.$("#x-compare").onclick = () => (this.menu(null), ev.onCompare?.());
+    this.$("#r-compare").onclick = this.$("#x-compare").onclick = () => (this.menu(null), this.changes?.setOpen(true));
     this.$("#r-cache").onclick = () => (this.menu(null), ev.onClearCache?.());
     this.$("#pdf").onclick = this.$("#x-pdf").onclick = () => (this.menu(null), ev.onPdf());
     this.$("#x-log").onclick = () => (this.menu(null), void this.showLog());
+    this.$("#x-timings").onclick = (e) => (e.stopPropagation(), this.menu(null), this.timingsOpen());
+    this.$("#x-debug").onclick = () => {
+      this.menu(null);
+      void this.debugInfo().then((t) => navigator.clipboard.writeText(t)).then(() => this.msg("Debug info copied", false, true), () => this.msg("Couldn't copy the debug info", true, true));
+    };
     this.$("#x-contents").onclick = this.$("#b-side").onclick = () => (this.menu(null), this.side());
     this.$("#x-find").onclick = this.$("#b-find").onclick = () => (this.menu(null), this.find(true));
     this.$("#x-tips").onclick = () => (this.menu(null), ev.onNews ? ev.onNews() : this.tips("fresh"));
@@ -7943,30 +11335,71 @@ var Panel = class {
       const at = e.target.closest(".phx-place[data-file]");
       if (at) {
         e.preventDefault();
-        return ev.onGoto(at.dataset.file, Number(at.dataset.line) || 1);
+        return ev.onGoto(at.dataset.file, Number(at.dataset.line) || 1, Number(at.dataset.col) || void 0);
       }
       const d = e.target.closest(".diag[data-line]");
-      if (d) return ev.onGoto(d.dataset.file, Number(d.dataset.line));
-      const card = e.target.closest(".phx-card[data-key]");
-      const place4 = card && this.culpritPlaces.get(card.dataset.key);
-      if (place4) this.viewer.mark(place4.k, [place4.box]);
-      else if (card) this.msg("Not on the pages (no text of it was typeset)", false, true);
+      if (d) return ev.onGoto(d.dataset.file, Number(d.dataset.line), Number(d.dataset.col) || void 0);
+      if (e.target.closest(".timingsln")) return void this.timingsOpen();
+      const card = e.target.closest(".phx-card");
+      const i = card ? Number(card.dataset.i) : NaN;
+      if (card && this.listed[i]) {
+        const d2 = this.listed[i];
+        if (d2.file && d2.line) ev.onGoto(d2.file, d2.line, d2.problem?.col ?? void 0);
+      }
+      if (card?.dataset.key)
+        void this.placeOf(card.dataset.key).then((place4) => {
+          if (place4) this.viewer.mark(place4.k, [place4.box]);
+          else this.msg("Not on the pages. None of its text was typeset.", false, true);
+        });
     };
-    this.$("#stage").addEventListener("pointerdown", () => {
-      this.menu(null);
-      this.diagnostics(false);
-      this.settings(false);
-      this.$("#about").hidden = true;
-    });
-    this.root.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      const open = this.root.querySelector(".dialog:not([hidden])");
-      if (open) open.hidden = true;
-      else if (this.menus.some(([, m]) => !this.$(m).hidden)) this.menu(null);
+    document.addEventListener("pointerdown", (e) => {
+      const path = e.composedPath();
+      this.pressClosed = null;
+      if (path.some((n) => n instanceof Element && n.classList.contains("tip"))) return;
+      for (const [b, m] of this.menus) {
+        const el = this.$(m);
+        if (el.hidden || path.includes(el) || path.includes(this.$(b))) continue;
+        if (m === "#logs") this.diagnostics(false);
+        else el.hidden = true, this.$(b).setAttribute("aria-expanded", "false");
+      }
+      for (const d of this.root.querySelectorAll(".dialog:not([hidden])")) {
+        if (path.includes(d)) continue;
+        this.pressClosed = d;
+        if (d.id === "settings") void this.settings(false);
+        else d.hidden = true;
+      }
+    }, { capture: true });
+    addEventListener("click", () => this.pressClosed = null);
+    const esc = (e, inside) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const t = e.composedPath()[0];
+      if (t?.matches?.("textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]), [contenteditable=true]")) {
+        if (t.closest(".rside")) t.blur(), e.preventDefault();
+        return;
+      }
+      const open2 = this.root.querySelector(".dialog:not([hidden])");
+      if (!open2 && this.changes?.open) return;
+      if (open2) open2.id === "settings" ? void this.settings(false) : open2.hidden = true, e.preventDefault();
+      else if (this.menus.some(([, m]) => !this.$(m).hidden)) this.menu(null), this.diagnostics(false), e.preventDefault();
+      else if (!inside) return;
+      else if (this.review?.isOpen) this.review.open(false), e.preventDefault();
+      else if (this.contents && this.win.classList.contains("side-on")) this.side(false), e.preventDefault();
       else if (!this.escapeProblems()) this.unmark();
-    });
+    };
+    this.root.addEventListener("keydown", (e) => esc(e, true));
+    document.addEventListener("keydown", (e) => !e.composedPath().includes(this.root.host) && esc(e, !document.activeElement || document.activeElement === document.body));
     this.$("#gonex").onclick = () => this.dismissOffline();
-    addEventListener("keydown", (e) => e.key === "Escape" && this.$("#stage").classList.contains("offline") && this.dismissOffline());
+    addEventListener("keydown", (e) => e.key === "Escape" && this.$("#stage").classList.contains("unacked") && this.dismissOffline());
+    this.$("#stage").addEventListener(
+      "click",
+      (e) => {
+        if (!this.$("#stage").classList.contains("unacked")) return;
+        e.stopPropagation();
+        e.preventDefault();
+        this.dismissOffline();
+      },
+      { capture: true }
+    );
     window.addEventListener("keydown", (e) => {
       if (e.altKey && e.shiftKey && e.code === "KeyP") {
         e.preventDefault();
@@ -7975,11 +11408,13 @@ var Panel = class {
     });
     this.$("#stage").addEventListener("wheel", (e) => e.ctrlKey && !e.target.closest?.(".peek") && this.ownZoom(), { capture: true, passive: true });
     this.drag();
+    let atFrame = 0;
+    this.$("#stage").addEventListener("scroll", () => this.contents && !atFrame && (atFrame = requestAnimationFrame(() => (atFrame = 0, this.contentsAt()))), { passive: true });
     this.viewer = new Viewer(this.$("#viewer"), this.$("#stage"), {
       need: (k) => ev.onNeed?.(k),
       inView: (k) => {
         this.at = k;
-        this.contents?.at(k);
+        this.contentsAt();
         this.nav();
         ev.onPage(k);
       },
@@ -8002,14 +11437,21 @@ var Panel = class {
     });
     this.extras(opts);
     if (opts.blame) {
-      const b = this.$("#b-blame");
-      const bl = this.blame = new Blame(
-        { root: this.root, stage: this.$("#stage"), bar: this.$("#blamebar"), pageSize: () => this.viewer.pageSize(), dark: () => this.sheetDark(), msg: (t, err) => this.msg(t, !!err, true), pressed: (on) => b.setAttribute("aria-pressed", String(on)) },
-        opts.blame
+      const host3 = { ...opts.blame, compare: opts.changes?.diff ? (c) => this.changes?.diffCommit(c) : opts.blame.compare, via: opts.blame.via ?? ((c) => this.changes?.via(c.id) ?? null) };
+      const bl = this.blame = new Blame({ root: this.root, stage: this.$("#stage"), pageSize: () => this.viewer.pageSize(), dark: () => this.sheetDark() || this.win.classList.contains("paged-dark"), msg: (t, err) => this.msg(t, !!err, true), avoid: () => this.changes?.box() ?? null }, host3);
+      const darkNow = () => this.sheetDark() || this.win.classList.contains("paged-dark");
+      let dark = darkNow();
+      new MutationObserver(() => dark !== darkNow() && (dark = darkNow(), bl.redraw())).observe(this.win, { attributes: true, attributeFilter: ["class"] });
+    }
+    if (opts.changes || opts.blame) {
+      const host3 = opts.changes ?? { log: async () => "No history here" };
+      this.changes = new Changes(
+        { win: this.win, root: this.root, prefs: () => this.prefs.changes, savePrefs: (c) => (this.prefs.changes = c, this.save()), msg: (t, err) => this.msg(t, !!err, true), settings: (at) => void this.settings(true, at), stage: this.$("#stage"), pageSize: () => this.viewer.pageSize() },
+        host3,
+        this.blame ?? null
       );
-      b.onclick = this.$("#x-blame").onclick = () => (this.menu(null), bl.toggle());
-      let dark = this.sheetDark();
-      new MutationObserver(() => dark !== this.sheetDark() && (dark = this.sheetDark(), bl.redraw())).observe(this.win, { attributes: true, attributeFilter: ["class"] });
+      if (!opts.ownChangesButton) this.changes.attach(this.$("#b-changes"), this.$("#chg-n"));
+      if (this.blame && opts.changes) this.blame.onState(() => this.blame?.on && this.changes?.readHistory());
     }
     if (opts.review) {
       const rv = this.review = new Review(
@@ -8019,10 +11461,10 @@ var Panel = class {
       const b = this.$("#b-review");
       rv.onEnabled((on) => offer("#x-review, #b-review", on));
       b.onclick = this.$("#x-review").onclick = () => (this.menu(null), rv.open());
-      rv.counts((open, pending) => {
-        const n = open + pending;
+      rv.counts((open2, pending) => {
+        const n = open2 + pending;
         this.$("#rvcount").textContent = n ? String(n) : "";
-        b.title = `Notes and changes (m): ${open} open note${open === 1 ? "" : "s"}, ${pending} change${pending === 1 ? "" : "s"} to review`;
+        b.title = `Notes and changes (m): ${open2} open note${open2 === 1 ? "" : "s"}, ${pending} change${pending === 1 ? "" : "s"} to review`;
       });
       new MutationObserver(() => b.setAttribute("aria-pressed", String(rv.isOpen))).observe(this.win, { attributes: true, attributeFilter: ["class"] });
       window.addEventListener("keydown", (e) => {
@@ -8033,8 +11475,14 @@ var Panel = class {
     }
     this.darkPdf("off");
     window.addEventListener("resize", () => this.place());
+    document.addEventListener("visibilitychange", () => {
+      const now = performance.now();
+      if (document.hidden) this.hiddenSince ??= now;
+      else if (this.hiddenSince !== null) this.hiddenMs += now - this.hiddenSince, this.hiddenSince = null;
+    });
     const stage = this.$("#stage");
-    new ResizeObserver(() => (this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }, this.drawScrollMarks())).observe(stage);
+    new ResizeObserver(() => (this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }, this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
+    this.bars = new ScrollBars(stage, this.$(".stagebox"), this.$("#viewer"), () => this.drawScrollMarks(), [this.win]);
     new ResizeObserver(() => {
       this.fitSheet();
       if (this.docked) return this.prefs.zoom === "fit" || this.zoomNow ? this.redraw() : void 0;
@@ -8056,16 +11504,22 @@ var Panel = class {
       if (this.prefs.zoom !== zoomOf(this.prefs.zoom)) this.prefs.zoom = zoomOf(this.prefs.zoom), this.save();
       if (this.prefs.w < 300 || this.prefs.h < 180) Object.assign(this.prefs, { w: DEFAULTS.w, h: DEFAULTS.h });
       this.place();
+      this.changes?.kept(this.prefs.changes);
+      if (p.side !== void 0 && p.side !== this.sideWant) this.sideWant = p.side, this.drawer = null, this.sideFit();
       this.linksShown();
       this.marginApply();
     });
   }
   /** The menus and popovers by their buttons. */
   menus = [];
+  /** The dialog the current press closed (outside it), till its click is done: a toggle pressed then leaves it shut. */
+  pressClosed = null;
   /** Notes and changes (opts.review). */
   review;
-  /** Blame over the pages (opts.blame): its toggle is the bar's, or the host's (Overleaf's toolbar). */
+  /** Blame over the pages (opts.blame): shown by Changes' Blame. */
   blame;
+  /** Changes (opts.changes): the ± Changes popover; a host's own button attaches to it. */
+  changes;
   /** Open the menu `m` (closing the others; open already: closed), or close all (null). */
   menu(m) {
     for (const [b, el] of this.menus) {
@@ -8078,7 +11532,10 @@ var Panel = class {
     if (m !== "#logs" && m !== null) this.diagnostics(false);
   }
   /** Rebuild: the host's (the files as they are), or its reload. */
+  /** A Rebuild asked for: its build is said as one ("Rebuilt"). */
+  rebuildAsked = false;
   rebuild() {
+    this.rebuildAsked = true;
     this.again();
     (this.ev.onRebuild ?? this.ev.onReload).call(this.ev);
   }
@@ -8098,6 +11555,7 @@ var Panel = class {
     this.paints = 0;
     this.walk = null;
     this.opened = false;
+    this.asked = true;
     this.sheetUp(true);
     this.win.classList.toggle("reopening", !!this.anim);
   }
@@ -8113,8 +11571,6 @@ var Panel = class {
     this.speed = void 0;
     this.built = void 0;
     this.at = 0;
-    clearTimeout(this.staleTimer);
-    this.staleSince = 0;
     this.$("#stage").classList.remove("stale");
     this.viewer.layout([]);
     this.again();
@@ -8171,7 +11627,10 @@ var Panel = class {
     this.wasShown = on;
     this.host.style.display = display;
     if (on && !was) this.redraw();
-    if (on && !this.last) this.step(this.firstStep(), this.lineNow?.pct, this.lineNow?.detail ?? "", false);
+    if (on && !this.last) {
+      this.step(this.firstStep(), this.lineNow?.pct, this.lineNow?.detail ?? "", true);
+      if (this.firstPending()) this.sheetUp(), this.anim && this.hints(true);
+    }
   }
   wasShown;
   save() {
@@ -8238,11 +11697,16 @@ var Panel = class {
   streaming(s) {
     this.streamed = s ? s.pages : void 0;
     this.making = s?.phase === "format";
+    this.queued = s?.phase === "queued";
     if (s && this.firstPending()) this.typesetting = true, this.sayTypesetting();
     this.activity();
   }
+  /** A folder watch's build waits for another document's (`queued`). */
+  queued = false;
   busy(on) {
+    if (!on) this.queued = false;
     this.buildSince = on ? this.buildSince || performance.now() : 0;
+    if (on && this.lastStatus) this.stale(this.lastStatus);
     this.activity();
   }
   /** The bar's status, the progress line, and in a host without the bar the corner's note: never silent while the writer waits. */
@@ -8268,12 +11732,12 @@ var Panel = class {
   }
   /** The bar's status: what is running, or how the last build went and how fast. */
   renderStatus() {
-    const st = this.$("#st"), text = this.$("#sttext"), more = this.$("#stmore");
     const now = performance.now();
-    const running = !!this.buildSince && now - this.buildSince > 400 || !!this.prepSince && now - this.prepSince > 400 || !!this.pkgNow;
+    const running = !!this.buildSince && (now - this.buildSince > 400 || !!this.streamed) || !!this.prepSince && now - this.prepSince > 400 || !!this.pkgNow;
     const errs = this.lastStatus?.diagnostics?.filter((d) => d.severity === "error").length ?? 0;
     let t, m = "", err = false;
     if (this.offline) t = "Disconnected", err = true;
+    else if (this.queued) t = "Waiting for another document's build\u2026";
     else if (this.firstPending() && this.stepNow) t = this.stepNow;
     else if (this.pkgNow) t = "Fetching packages\u2026", m = `${this.pkgNow.fetched.done} fetched`;
     else if (running) {
@@ -8283,19 +11747,31 @@ var Panel = class {
     } else if (this.warm) t = "Preparing instant typing\u2026", m = `${Math.round((Date.now() - this.warm.since) / 1e3)} s`;
     else if (!this.last && this.viewer.pages === 0 && !this.$("#empty").hidden) t = errs ? `Stopped with ${errs} error${errs === 1 ? "" : "s"}` : "No page yet", err = !!errs;
     else if (this.reopen || !this.last && this.viewer.pages === 0) t = this.stepNow || "Opening\u2026";
-    else if (errs) t = `Built with ${errs} error${errs === 1 ? "" : "s"}`, m = this.latest() ? dur(this.latest().ms) : "", err = true;
-    else t = this.latest()?.label ?? "Built", m = this.latest() ? dur(this.latest().ms) : "";
-    text.textContent = t;
-    more.textContent = m ? `\xB7 ${m}` : "";
+    else if (errs) {
+      const e = this.lastStatus.diagnostics.find((d) => d.severity === "error");
+      t = `${errs} error${errs === 1 ? "" : "s"} \xB7 ${e.message}${e.file && e.line ? `, ${e.file.split("/").pop()}:${e.line}` : ""}`;
+      m = this.latest() ? dur(this.latest().ms) : "";
+      err = true;
+    } else if (!this.drewOnce && this.viewer.pages > 0 && !this.reopen) t = "Drawing pages\u2026", m = "";
+    else t = this.latest()?.label ?? "Built", m = this.latest() && !this.latest().still ? dur(this.latest().ms) : "";
+    this.stLine.set({ t, m, err });
     const was = this.statusNow;
     if (was.text !== t || was.more !== m || was.err !== err || was.busy !== running) {
       this.statusNow = { text: t, more: m, err, busy: running };
       queueMicrotask(() => this.emit());
     }
-    st.classList.toggle("err", err);
     this.$("#prog").classList.toggle("on", running || !this.last && this.viewer.pages === 0 && !this.offline && this.$("#empty").hidden === true);
     this.$("#split").classList.toggle("busy", running);
   }
+  /** The status's words on the bar, drawn calmly (sheetline.ts's Calm); its slot is a fixed width (print.ts), so nothing beside it moves. */
+  stLine = new Calm(({ t, m, err }) => {
+    this.$("#sttext").textContent = t;
+    this.$("#stmore").textContent = m ? `\xB7 ${m}` : "";
+    const st = this.$("#st");
+    st.classList.toggle("err", err);
+    st.title = err && m ? `${t}. Click to see the problems` : `${m ? `${t} \xB7 ${m}` : t}. Click for build times`;
+    this.$("#stmore").title = m ? "Build times" : "";
+  });
   /** The status as last said (ViewState.status: a host's toolbar shows it). */
   statusNow = { text: "", more: "", err: false, busy: false };
   /** Packages still on their way before the first page, so a stop reads as one only once they are in. */
@@ -8315,14 +11791,19 @@ var Panel = class {
     if (e.code === "engine") {
       card.querySelector("h3").textContent = "PhiTeX's engine stopped";
       card.querySelector(".count").textContent = e.message;
-      card.querySelector(".note").textContent = "Your document is probably fine. Save again to retry.";
+      card.querySelector(".note").textContent = "Your document is probably fine. Save again to try again.";
       if (e.detail) card.append(foldedDetail(e.detail, "Engine details"));
       this.reportLink(card);
       return true;
     }
-    card.querySelector("h3").textContent = "The build stopped before a page could be shown";
+    card.querySelector("h3").textContent = "The build stopped before the first page";
     card.querySelector(".count").textContent = e.message + (e.file && e.line ? ` (${e.file}:${e.line})` : "");
     card.querySelector(".note").textContent = this.words.stopped;
+    if (this.mainFiles.names.length > 1 && this.mainFiles.main) {
+      const row = html`<div class="btns mainrow"><span>Not the main file?</span></div>`.firstElementChild;
+      row.append(this.mainSelect());
+      card.append(row);
+    }
     this.reportLink(card);
     return true;
   }
@@ -8354,7 +11835,7 @@ var Panel = class {
     const a = this.$("#approx");
     a.classList.toggle("on", this.approx);
     this.placeStrips();
-    a.textContent = `Approximate: needs ${ENGINES[e.engine].label}, shown with pdfLaTeX (fonts substituted, breaks may differ). ${this.words.realPdf}`;
+    a.textContent = `Approximate preview: this project needs ${ENGINES[e.engine].label}, so it is shown with pdfLaTeX. Fonts are substituted and line breaks may differ. ${this.words.realPdf}`;
     if (!e.ready) this.stopped();
     else if (this.$("#empty").querySelector(".engine")) this.$("#empty").hidden = true;
   }
@@ -8369,15 +11850,15 @@ var Panel = class {
     card.style.setProperty("--sev", "var(--ph-info)");
     card.insertAdjacentHTML("beforeend", `<div class="btns"></div>`);
     card.querySelector("h3").textContent = error ? `This project needs ${want === "lualatex" ? "LuaLaTeX" : "XeLaTeX or LuaLaTeX"}` : `This project runs with ${ENGINES[want].label}`;
-    card.querySelector(".count").textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (fontspec, unicode-math, polyglossia, \u2026), or the engine was chosen for it.";
-    card.querySelector(".note").textContent = ready2 ? `Run it with ${ENGINES[want].label}?` : `\u26A1 Instant doesn't run ${ENGINES[want].label} yet: only pdfLaTeX. ${this.words.notReady}, or try pdfLaTeX if the project can do without those packages.`;
+    card.querySelector(".count").textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (such as fontspec, unicode-math or polyglossia), or this engine was chosen for it.";
+    card.querySelector(".note").textContent = ready2 ? `Run it with ${ENGINES[want].label}?` : `PhiTeX doesn't support ${ENGINES[want].label} here yet, only pdfLaTeX.${this.words.notReady ? ` ${this.words.notReady}` : ""} You can also try pdfLaTeX if the project works without those packages.`;
     const btns = card.querySelector(".btns");
     const offer = this.engineNow?.engine === want ? ["pdflatex"] : want === "xelatex" ? ["xelatex", "lualatex"] : [want];
     for (const e of offer) {
       const b = document.createElement("button");
       b.className = "btn";
-      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming)"}`;
-      b.title = e === "pdflatex" ? "For this project: pdfLaTeX, whatever its preamble loads" : `For this project from now on (Settings \u2192 Engine for every project)`;
+      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming soon)"}`;
+      b.title = e === "pdflatex" ? "Use pdfLaTeX for this project, whatever its preamble loads" : `Use it for this project from now on. To change it for every project, go to Settings \u2192 Build \u2192 Engine.`;
       b.onclick = () => this.ev.onEngine?.(e);
       btns.append(b);
     }
@@ -8391,6 +11872,8 @@ var Panel = class {
   culpritsOn = true;
   culpritDiags = [];
   culpritsDrawn = [];
+  /** Their places as drawn (by data-i): each one's boxes on the pages. */
+  culpritsFound = [];
   /** What the underlines drawn (or being looked up) are of: the problems and the pages' hashes. A build's every status repeats them. */
   culpritsOf = "";
   /** The pages' hashes as last laid out. */
@@ -8398,7 +11881,7 @@ var Panel = class {
   async underline(diags) {
     if (!this.ev.onBoxes) return;
     this.culpritDiags = diags;
-    if (!this.culpritsOn) return void (++this.culpritsSeq, this.culpritsOf = "", this.viewer.culprits([]), this.$("#ctip").hidden = true, this.problemMarks = [], this.drawScrollMarks());
+    if (!this.culpritsOn) return void (++this.culpritsSeq, this.culpritsOf = "", this.culpritsFound = [], this.viewer.culprits([]), this.$("#ctip").hidden = true, this.problemMarks = [], this.drawScrollMarks());
     const want = diags.filter((d) => !!d.problem?.file && !!d.problem.range && d.problem.severity !== "note").filter((d) => !this.hiddenKinds.has(kindOf(d))).map((d) => {
       const k = kindOf(d);
       const amount = Number(/\(([\d.]+)pt too (?:wide|high)\)/.exec(d.message)?.[1]) || void 0;
@@ -8408,13 +11891,29 @@ var Panel = class {
     if (of === this.culpritsOf) return;
     this.culpritsOf = of;
     const seq = ++this.culpritsSeq;
-    const found = await Promise.all(want.map((w, i) => this.ev.onBoxes(w.file, w.range[0], w.range[1]).then((hits) => hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
-    if (seq !== this.culpritsSeq) return;
+    let looked = () => {
+    };
+    this.placesLooked = new Promise((ok) => looked = ok);
+    const asked = await Promise.all(want.map((w, i) => this.ev.onBoxes(w.file, w.range[0], w.range[1]).then((hits) => hits && hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
+    if (seq !== this.culpritsSeq) return looked();
+    const was = new Map(this.culpritsDrawn.map((w, i) => [JSON.stringify(w), this.culpritsFound[i] ?? []]));
+    const found = asked.map((f, i) => f ?? (was.get(JSON.stringify(want[i])) ?? []).map((h) => ({ ...h, i })));
+    this.culpritsFound = found;
     this.culpritsDrawn = want;
     this.viewer.culprits(found.flat());
     this.culpritPlaces = new Map(want.map((w, i) => [`${w.file}\0${w.range[0]}`, found[i][0] ? { k: found[i][0].k, box: found[i][0].boxes[0] } : null]));
+    looked();
     this.problemMarks = want.flatMap((w, i) => found[i][0]?.boxes[0] ? [{ k: found[i][0].k, y: found[i][0].boxes[0][1], cls: w.severity, title: w.message, p: w, box: found[i][0].boxes[0] }] : []);
     this.drawScrollMarks();
+  }
+  /** The latest lookup of the problems' places, done (a newer one replaces it while it runs). */
+  placesLooked = Promise.resolve();
+  /** A problem's place (by its card's key) once the latest lookup is done, whatever replaced it meanwhile. */
+  async placeOf(key) {
+    for (let p = this.placesLooked; ; p = this.placesLooked) {
+      await p;
+      if (p === this.placesLooked) return this.culpritPlaces.get(key);
+    }
   }
   /** Each problem's first place on the pages, by its file and byte (a card's "on the page"). */
   culpritPlaces = /* @__PURE__ */ new Map();
@@ -8424,28 +11923,27 @@ var Panel = class {
   /** The review's notes and pending changes (review.ts), beside the scrollbar too. */
   noteMarks = [];
   /** The diff's changes' places (page from 0, height in PDF points), marked along the scrollbar; none: gone. */
-  diffMarks(changes) {
-    this.changeMarks = changes.map((c) => ({ ...c, cls: "change" }));
+  diffMarks(changes2) {
+    this.changeMarks = changes2.map((c) => ({ ...c, cls: "change" }));
     this.drawScrollMarks();
   }
   /**
-   * The marks along the pages' scrollbar, each where its place is in the
-   * whole scroll: hovered, what it is (a problem: the underline's tip, its
+   * The marks in the pages' scrollbar's track (scrollbars.ts), each at its
+   * place's share of the whole scroll, the thumb over them: hovered, what it is (a problem: the underline's tip, its
    * line and file:line; a change: its title) beside it; clicked, the pages
    * there, a problem's place flashed.
    */
   drawScrollMarks() {
     const el = this.$("#smarks");
     const marks = [...this.problemMarks, ...this.changeMarks, ...this.noteMarks];
+    const fr = marks.length ? this.viewer.fractions(marks) : [];
     el.replaceChildren();
-    el.hidden = !marks.length;
-    if (!marks.length) return;
-    const fr = this.viewer.fractions(marks);
     marks.forEach((m, i) => {
       if (fr[i] < 0) return;
       const t = document.createElement("i");
       t.className = m.cls;
       t.setAttribute("aria-label", m.title);
+      t.dataset.f = String(fr[i]);
       t.style.top = `${(fr[i] * 100).toFixed(3)}%`;
       t.onmouseenter = () => this.markTip(t, m);
       t.onmouseleave = () => this.$("#ctip").hidden = true;
@@ -8457,13 +11955,16 @@ var Panel = class {
       };
       el.append(t);
     });
+    this.bars?.marks(el.childElementCount > 0);
   }
+  /** The pages' scrollbars (scrollbars.ts). */
+  bars;
   /** A scrollbar mark's tip, left of the mark, at its height. */
   markTip(t, m) {
     const tip = this.$("#ctip");
     tip.dataset.i = "";
     tip.className = `ctip ${m.p?.severity ?? "change"}`;
-    if (m.p) tip.replaceChildren(icon2(m.p.severity, 14), culpritTip(m.p, "click to see it on the page"));
+    if (m.p) tip.replaceChildren(icon2(m.p.severity, 14), culpritTip(m.p, "click to show it on the page"));
     else tip.replaceChildren(html`<div class="txt"><div>${m.title}</div></div>`);
     tip.hidden = false;
     const body = this.$(".body").getBoundingClientRect(), r = t.getBoundingClientRect();
@@ -8529,6 +12030,7 @@ var Panel = class {
     else this.ev.onGoto(file, line ?? 1);
   }
   status(s) {
+    s = { ...s, diagnostics: plainDiagnostics(s.diagnostics ?? []) };
     this.lastStatus = s;
     queueMicrotask(() => this.stopped());
     const diags = s.diagnostics ?? [];
@@ -8538,7 +12040,7 @@ var Panel = class {
     this.chip = {
       level: worst === "error" ? "error" : partial || worst === "warning" ? "warning" : "ok",
       text: `${s.pages} page${s.pages === 1 ? "" : "s"}${s.pending ? " \xB7 partial" : ""}`,
-      title: (s.pending ? `${s.pending} parts not read (out of fuel or unsupported). ` : "") + (diags.length ? `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}` : "No problems found") + (s.file ? ` \xB7 editing ${s.file}` : "")
+      title: (s.pending ? `${s.pending} parts could not be read (unsupported, or they ran too long). ` : "") + (diags.length ? `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}` : "No problems found") + (s.file ? ` \xB7 editing ${s.file}` : "")
     };
     const list = this.$("#diags");
     list.innerHTML = "";
@@ -8566,17 +12068,23 @@ var Panel = class {
     this.listed = shown.slice(0, this.listedMax);
     for (const [i, d] of this.listed.entries()) {
       const copy = d.severity === "error" || d.severity === "warning" ? copyBtn(i) : null;
-      if (d.problem) {
+      const prob = d.problem ?? (d.code === "engine" ? null : asProblem(d));
+      if (prob) {
         const card = document.createElement("ol");
         card.className = "phx-card phx-inline";
+        card.dataset.i = String(i);
         card.setAttribute("role", "listitem");
-        card.replaceChildren(problemNode(d.problem));
+        card.replaceChildren(problemNode(prob));
         if (copy) card.firstElementChild.prepend(copy);
-        if (d.problem.file && d.problem.range) {
-          card.dataset.key = `${d.problem.file}\0${d.problem.range[0]}`;
-          card.title = "Show it on the page (its file:line opens it in the editor)";
+        if (prob.file && prob.range) {
+          card.dataset.key = `${prob.file}\0${prob.range[0]}`;
+          card.title = "Click to show it on the page. Click file:line to open it in the editor.";
         }
         list.append(card);
+        for (const pre of card.querySelectorAll(".phx-excerpt")) {
+          const m = pre.querySelector("mark");
+          if (m) requestAnimationFrame(() => pre.scrollLeft = Math.max(0, m.offsetLeft - pre.offsetLeft - pre.clientWidth / 3));
+        }
         continue;
       }
       const row = document.createElement("div");
@@ -8605,7 +12113,7 @@ var Panel = class {
       more.className = "diag info more";
       const next = document.createElement("button");
       next.type = "button";
-      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show the other ${left}`;
+      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show ${left} more`;
       next.onclick = (e) => (e.stopPropagation(), this.listMore(50));
       more.append(next);
       if (left > 50) {
@@ -8617,6 +12125,11 @@ var Panel = class {
       }
       list.append(more);
     }
+    const tl = document.createElement("button");
+    tl.type = "button";
+    tl.className = "reportbtn timingsln";
+    tl.textContent = "Build timings\u2026";
+    list.append(tl);
     if (this.ev.onReport) {
       const b = document.createElement("button");
       b.className = "reportbtn";
@@ -8669,14 +12182,14 @@ var Panel = class {
     const source2 = async (f) => (await this.ev.onSource(f).catch(() => null))?.split("\n") ?? null;
     const numbered = (lines4, from2, to, at) => lines4.slice(from2 - 1, to).map((t, i) => `${String(from2 + i).padStart(4)}${from2 + i === at ? ">" : " "} ${t}`);
     const parts = [
-      `I'm writing a LaTeX document (typeset by PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
+      `I'm writing a LaTeX document (built with PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
       "",
       `## The ${d.severity}`,
       `${d.message}${file ? ` (${file}${line ? `, line ${line}${p?.col ? `, column ${p.col}` : ""}` : ""})` : ""}${p?.code ? ` [${p.code}]` : ""}`
     ];
     if (p?.notes.length) parts.push(...p.notes.map((n) => `- ${n}`));
-    if (p?.context.length) parts.push(`TeX was inside: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}\u2038${m.after})`).join(" \u2190 ")}`);
-    if (p?.included.length) parts.push(`Its file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" \u2190 ")}`);
+    if (p?.context.length) parts.push(`Inside these macros: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}\u2038${m.after})`).join(" \u2190 ")}`);
+    if (p?.included.length) parts.push(`This file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" \u2190 ")}`);
     if (p?.help.length || p?.suggestions.length) parts.push(`PhiTeX's hint: ${[...p?.help ?? [], ...p?.suggestions ?? []].join(" ")}`);
     const lines3 = file ? await source2(file) : null;
     if (lines3 && line) parts.push("", `## ${file}, lines around ${line}`, "```latex", ...numbered(lines3, Math.max(1, line - 15), Math.min(lines3.length, line + 15), line), "```");
@@ -8693,13 +12206,13 @@ var Panel = class {
     if (log2) {
       const key = d.message.replace(/^.*?:\s*/, "").slice(0, 40);
       const at = key ? log2.findIndex((l) => l.includes(key)) : -1;
-      if (at >= 0) parts.push("", "## The log where it was met", "```", ...log2.slice(Math.max(0, at - 10), at + 15), "```");
+      if (at >= 0) parts.push("", "## The log around it", "```", ...log2.slice(Math.max(0, at - 10), at + 15), "```");
       if (d.severity === "error" && (at < 0 || at + 15 < log2.length - 40)) parts.push("", "## The end of the log", "```", ...log2.slice(-40), "```");
     }
     const text = parts.join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      this.msg("Copied: paste it into your AI assistant", false, true);
+      this.msg("Copied. Paste it into your AI assistant.", false, true);
     } catch {
       this.msg("Couldn't copy to the clipboard", true, true);
     }
@@ -8745,7 +12258,7 @@ var Panel = class {
       this.pkgNow = void 0;
       this.toastLine.reset();
       const f = p.failed[0];
-      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. Asked again at the next build.`, pct: null, icon: "warning", err: true });
+      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. PhiTeX will try again at the next build.`, pct: null, icon: "warning", err: true });
       return this.activity();
     }
     if (p.loading.length) {
@@ -8760,7 +12273,7 @@ var Panel = class {
   /** Typesetting's detail, one shape: the page it is on (or the format made first), then the packages fetched for it. */
   sayTypesetting() {
     const f = this.tally.now;
-    const page = this.making ? MAKING : this.streamed !== void 0 ? `Page ${this.streamed + 1}` : "";
+    const page = this.queued ? "Waiting for another document's build" : this.making ? MAKING : this.streamed !== void 0 ? `Page ${this.streamed + 1}` : "";
     this.step(this.words.steps[2], void 0, [page, f.done ? fetchedLine(f, false) : ""].filter(Boolean).join(" \xB7 "));
   }
   /**
@@ -8811,12 +12324,18 @@ var Panel = class {
    */
   step(what, pct, detail = "", raise = true) {
     if (!this.firstPending()) return;
+    if (raise) this.asked = true;
     const k = !raise ? 0 : what === this.words.steps[2] ? 2 : what === this.words.steps[1] ? 1 : 0;
     if (!this.line.say(k, { what, pct, detail })) return;
     this.walkTo(what);
     if (raise) this.sheetUp();
     if (this.anim) this.hints(true);
   }
+  /**
+   * A build's step has been said for this opening (or a Rebuild asked for it): no page is ready, so
+   * the sheet goes up, its opening playing, as soon as it can, a panel shown only later included.
+   */
+  asked = false;
   /** The line said now (the step, the bar, the detail): an opening put up later says it too. */
   lineNow;
   drawLine(s) {
@@ -8846,7 +12365,6 @@ var Panel = class {
     el.hidden = false;
     el.classList.remove("in");
     this.win.classList.add("sheet-up");
-    if (this.prefs.zoom === "fit") this.zoomNow = "page";
     el.style.transition = "none";
     this.fitSheet();
     void el.offsetWidth;
@@ -8860,8 +12378,11 @@ var Panel = class {
   /** The opening for `look` played on `sheet`, in place of one playing there. */
   playOn(sheet, look2, first, dark) {
     this.anim?.stop();
-    sheet.replaceChildren();
-    const { id, anim } = play(look2, first, this.lastLook, sheet, dark, (this.mainFiles.main ?? this.doc ?? "document.tex").split("/").pop());
+    const art3 = document.createElement("div");
+    art3.className = "art";
+    sheet.replaceChildren(art3);
+    this.fitSheet();
+    const { id, anim } = play(look2, first, this.lastLook, sheet, dark, this.docShown());
     this.anim = anim;
     if (id !== "off") this.lastLook = id, this.seen(["opening"]);
     this.$("#opening").classList.toggle("owns", !!anim.step);
@@ -8882,20 +12403,58 @@ var Panel = class {
   }
   /** When the opening began: a page there within 400 ms (a project already built) is shown at once, no opening. */
   animSince = 0;
-  /** The sheet as the first page will be: an A4 page, whole in the stage, where the viewer puts page 1. */
+  /**
+   * The sheet as the first page will be: the page's own box at the user's zoom, where the viewer
+   * puts page 1, so the page that comes is under it at the hand-off, nothing jumping (an A4 sheet
+   * fitted whole, a Letter page at Page width after it: 562 px to 614, the zoom label from 100% to
+   * 42% and 68% as the opening's own zoom came and went). Cut to the part in view (the stage's
+   * client box, measured by getBoundingClientRect: beside the contents' or the files' column, its
+   * scrollbar out), so an opening centred on the sheet is centred in what is seen and never cut.
+   * The stage's offsetLeft and offsetTop were its .stagebox's, which the columns move: the sheet
+   * sat the column's width left of the pages, partly under it.
+   */
   fitSheet() {
     const el = this.$("#opening");
     if (el.hidden || this.ending) return;
+    const st = this.$("#stage"), s = st.getBoundingClientRect(), b = this.$(".body").getBoundingClientRect();
+    const view = { x: s.left - b.left + st.clientLeft, y: s.top - b.top + st.clientTop, w: st.clientWidth, h: st.clientHeight };
+    const put = (x, y, w2, h2) => {
+      const x0 = Math.max(x, view.x), y0 = Math.max(y, view.y), x1 = Math.min(x + w2, view.x + view.w), y1 = Math.min(y + h2, view.y + view.h);
+      const sw = Math.max(1, x1 - x0), sh = Math.max(1, y1 - y0);
+      Object.assign(el.style, { left: `${x0}px`, top: `${y0}px`, width: `${sw}px`, height: `${sh}px` });
+      el.querySelector(".sheet")?.style.setProperty("--phx-tall", String(h2 / Math.max(1, w2)));
+    };
     const slot = this.$("#viewer").querySelector(".slot");
     if (slot && slot.offsetWidth > 40) {
-      const r = slot.getBoundingClientRect(), b = this.$(".body").getBoundingClientRect();
-      return void Object.assign(el.style, { left: `${r.left - b.left}px`, top: `${r.top - b.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      const r = slot.getBoundingClientRect(), x = r.left - b.left, y = r.top - b.top;
+      const seen = Math.min(y + r.height, view.y + view.h) - Math.max(y, view.y);
+      if (seen >= Math.min(200, view.h * 0.6)) return put(x, y, r.width, r.height);
     }
-    const st = this.$("#stage");
-    const room = { w: st.clientWidth - 24, h: st.clientHeight - 24 };
-    let h = room.h, w = h * 210 / 297;
-    if (w > room.w) w = room.w, h = w * 297 / 210;
-    Object.assign(el.style, { left: `${st.offsetLeft + (st.clientWidth - w) / 2}px`, top: `${st.offsetTop + 12}px`, width: `${w}px`, height: `${h}px` });
+    const real = (v, or) => v !== void 0 && Number.isFinite(v) && v > 0 ? v : or;
+    const pw = real(this.last?.w, 595), ph = real(this.last?.h, 842);
+    const w = this.scale() * pw * (96 / 72), h = w * ph / pw;
+    const by = this.bylineRoom((view.w - Math.min(w, view.w)) / 2);
+    if (by === "tight") view.h = Math.max(1, view.h - 34);
+    put(view.x + (view.w - w) / 2, view.y + 12, w, h);
+  }
+  /**
+   * Where the byline (Overleaf's pane: "Unofficial PhiTeX extension · experimental") goes, given
+   * the margin beside the pages: in it, where it fits; else "tight": under the opening's sheet
+   * while it plays, then faded once the pages are in, back on a hover over its corner. Never over
+   * a page or the opening (it covered Windows 98's Start button and a short pane's page bottom).
+   */
+  bylineRoom(margin) {
+    const b = this.$("#byline");
+    if (!b.offsetParent) return "none";
+    const fits = margin >= b.offsetWidth + 20;
+    this.win.classList.toggle("byline-tight", !fits);
+    return fits ? "gutter" : "tight";
+  }
+  /** The byline's room beside the pages as they are laid out now. */
+  bylinePlace() {
+    const st = this.$("#stage").getBoundingClientRect(), slot = this.$("#viewer").querySelector(".slot");
+    if (!slot || this.anim) return;
+    this.bylineRoom(slot.getBoundingClientRect().left - st.left);
   }
   /**
    * The first page is in: the sheet eases to the page's box (its height
@@ -8991,64 +12550,56 @@ var Panel = class {
     el.title = t.err && !t.ms ? "Click to dismiss" : "";
     el.onclick = t.err && !t.ms ? () => this.toast(kind, null) : null;
   }
-  /** Keep the last good page when a build ships nothing (or not this page): dimmed, with why. */
-  /** When the page first went missing (a build that shipped none); its dimming waits. */
-  staleSince = 0;
-  staleTimer;
   /**
-   * Dim the last good page when a build ships none, but only once that has
-   * lasted STALE_GRACE_MS: typing `\section{B…` is an error at every
-   * keystroke until the `}`, and the page shouldn't flash grey for each.
+   * The last good page kept when a settled build shipped none (or not this
+   * page): shown as it is, crisp, scrollable, selectable, its links live (a
+   * ready page is never dimmed), under a strip saying it is the last
+   * complete render and why. While a build runs, or a rebuild's opening is
+   * up, no strip: the status says what runs, and the build's end says
+   * whether a page came (no timer: typing through `{` says it once the
+   * build settles without one).
    */
   stale(s) {
     const stage = this.$("#stage");
-    if (this.reopen) return void (clearTimeout(this.staleTimer), this.staleSince = 0, stage.classList.remove("stale"));
-    const gone2 = (s.pages === 0 || this.at >= s.pages) && !!this.last;
-    clearTimeout(this.staleTimer);
-    if (!gone2) {
-      this.staleSince = 0;
-      stage.classList.remove("stale");
-      return;
-    }
-    const now = performance.now();
-    this.staleSince ||= now;
-    const left = STALE_GRACE_MS - (now - this.staleSince);
-    if (left > 0) {
-      this.staleTimer = setTimeout(() => this.lastStatus && this.stale(this.lastStatus), left);
-      return;
-    }
-    stage.classList.add("stale");
+    const gone2 = (s.pages === 0 || this.at >= s.pages) && !!this.last && !this.reopen && !this.buildSince;
+    stage.classList.toggle("stale", gone2);
+    if (!gone2) return;
     this.placeStrips();
-    const why = s.diagnostics?.find((d) => d.severity !== "info" && d.code !== "no-pages");
-    this.$("#banner").textContent = `Showing the last complete render: ${why ? why.message + (why.line ? ` (${why.file}:${why.line})` : "") : "this build shipped no page"}.`;
+    const ds = s.diagnostics ?? [];
+    const why = ds.find((d) => d.severity === "error" && d.code !== "no-pages") ?? ds.find((d) => d.severity !== "info" && d.code !== "no-pages");
+    const b = this.$("#banner");
+    b.classList.toggle("err", why?.severity === "error");
+    b.textContent = why ? `${why.message}${why.line ? ` (${why.file}:${why.line})` : ""}. Showing the last complete version.` : "This build produced no pages. Showing the last complete version.";
   }
   /**
    * The connection to the engine lost (`up` false: the watch stopped or
-   * exited, the socket closed, the core trapped) or back: while it is lost
-   * the last pages stay, dimmed and inert, under a banner saying so and why.
+   * exited, the socket closed, the core trapped) or back. Lost: the last
+   * pages dimmed under a strip saying so and why, until the user takes it
+   * in (Dismiss, Esc, or a click on the pages, which does nothing else);
+   * then crisp and usable, the strip still there while the outage lasts,
+   * and not dimmed again for it. Back before that: undimmed by itself, the
+   * strip gone. (A watch restarted for a new version looks the same here
+   * as one that stopped: the tab learns which only once it joins again.)
    */
-  connection(up, why) {
+  connection(up2, why) {
     const was = this.offline;
-    this.offline = !up;
+    this.offline = !up2;
     this.renderStatus();
-    if (up) {
-      this.$("#stage").classList.remove("offline");
-      this.win.classList.remove("offline-quiet");
+    const stage = this.$("#stage");
+    if (up2) {
+      stage.classList.remove("offline", "unacked");
       return;
     }
-    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} The pages shown are from the last build.`;
+    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} These pages are from the last build.`;
     this.placeStrips();
     this.$("#gonewhy").textContent = text;
-    this.$("#offpill").title = text;
-    if (!was || !this.win.classList.contains("offline-quiet")) this.$("#stage").classList.add("offline");
+    stage.classList.add("offline");
+    if (!was) stage.classList.add("unacked");
   }
-  /** The disconnection's banner dismissed (✕ or Esc): the pages interactive again, a small pill saying so. */
+  /** The lost connection taken in (Dismiss, Esc, a click on the dimmed pages): the pages undimmed and usable, the strip kept. */
   dismissOffline() {
     if (!this.offline) return;
-    this.$("#stage").classList.remove("offline");
-    this.win.classList.add("offline-quiet");
-    const v = this.$("#viewer");
-    this.$("#offpill").style.right = `${Math.max(0, v.offsetWidth - v.clientWidth) + 8}px`;
+    this.$("#stage").classList.remove("unacked");
   }
   offline = false;
   /** The strips over the pages (engine lost, stale, approximate) clear of the pages' scrollbar, whatever its width. */
@@ -9075,10 +12626,22 @@ var Panel = class {
       // (the badge counts what needs a look: info is listed, not counted)
       diagCount: this.lastStatus?.diagnostics?.filter((d) => d.severity !== "info").length ?? 0,
       diagWorst: this.lastStatus?.diagnostics?.[0]?.severity ?? "",
-      percent: Math.round(this.scale() * 100),
+      percent: this.percent(),
       status: { ...this.statusNow },
       timing: { summary: this.lat?.summary ?? "", parts: this.timingParts(), message: this.msgText }
     };
+  }
+  /**
+  * The zoom's percentage as a host's toolbar shows it: while the opening plays, one value, the
+  * first the laid-out stage gives (it read 100% → 42% → 68% as the pane was laid out and the
+  * sheet fitted); the pages' own once they are in.
+  */
+  pctHeld = null;
+  percent() {
+    const now = Math.round(this.scale() * 100);
+    if (!this.anim) return this.pctHeld = null, now;
+    if (this.pctHeld === null && this.stageSize) this.pctHeld = now;
+    return this.pctHeld ?? now;
   }
   emit() {
     const s = this.state();
@@ -9126,7 +12689,6 @@ var Panel = class {
   outlineWanted() {
     return !!this.contents && this.win.classList.contains("side-on");
   }
-  /** The document's outline (its PDF's bookmarks), from the host after each build. */
   /** The session's citation lookup (PreviewSink.citesBy: the engine's `cites` op), the viewer's for its citation cards. */
   citesAsk;
   citesBy(ask2) {
@@ -9137,9 +12699,10 @@ var Panel = class {
   zoomBy(ask2) {
     this.zoomAsk = ask2;
   }
+  /** The document's outline (its PDF's bookmarks, else its .toc's entries), from the host after each build. */
   outline(items) {
     this.contents?.set(items);
-    this.contents?.at(this.at);
+    this.contentsAt();
     this.noOutline(!items.length);
   }
   /** No outline (none yet, or a PDF without one): the column hidden, the menu's Contents saying so. */
@@ -9149,23 +12712,170 @@ var Panel = class {
     if (was !== none && this.win.classList.contains("side-on") && this.prefs.zoom === "fit") this.redraw();
     const label = this.$("#x-contents").querySelector("span:not(.sub)");
     if (label) label.textContent = none ? "Contents (none)" : "Contents";
-    this.$("#x-contents").title = none ? "This PDF has no outline: hyperref makes one from the sections" : "";
+    this.$("#x-contents").title = none ? "The document has no sections" : "";
   }
-  /** The contents shown or hidden (remembered on this machine). */
+  /** The contents shown or hidden, the user's choice: kept (this browser's, and the host's with the panel's prefs). */
   side(on = !this.win.classList.contains("side-on")) {
     if (!this.contents) return;
+    this.sideWant = on;
     this.sideOn(on);
     if (on) this.ev.onContents?.();
     try {
       localStorage.setItem("phitex.side", on ? "1" : "0");
     } catch {
     }
+    if (this.prefs.side !== on) this.prefs.side = on, this.save();
     if (this.prefs.zoom === "fit") this.redraw();
+  }
+  /**
+   * The contents as the user wants them (true until they close them). Shown so beside the
+   * pages; in a narrow panel, where the column is a drawer over the pages, they start closed
+   * and open only when the user opens them: never by themselves, the panel narrowed or loaded.
+   */
+  sideWant = true;
+  drawer = null;
+  sideFit() {
+    if (!this.contents) return;
+    const drawer = this.win.clientWidth > 0 && this.win.clientWidth <= 560;
+    if (drawer === this.drawer) return;
+    const was = this.drawer;
+    this.drawer = drawer;
+    if (drawer) this.sideOn(false);
+    else if (was !== null || this.win.classList.contains("side-on") !== this.sideWant) this.sideOn(this.sideWant);
+    if (this.sideWant && !drawer && was !== null) this.ev.onContents?.();
+    if (this.prefs.zoom === "fit") this.redraw();
+  }
+  /** The contents' heading at the view's top: its page, and how far down it (points; a third of a line's slack). */
+  contentsAt() {
+    if (!this.contents) return;
+    const k = this.at, slot = this.$("#viewer").querySelector(`.slot[data-k="${k}"]`);
+    let top = 0;
+    if (slot) {
+      const r = slot.getBoundingClientRect(), v = this.$("#stage").getBoundingClientRect();
+      top = Math.max(0, (v.top + 24 - r.top) / Math.max(1, r.height) * this.viewer.pageSize().h);
+    }
+    this.contents.at(k, top);
   }
   /** The column's class and the bar's button pressed with it. */
   sideOn(on) {
     this.win.classList.toggle("side-on", on);
     this.$("#b-side").setAttribute("aria-pressed", String(on));
+  }
+  /**
+   * A column of the host's own at the pages' left (a folder watch's Files,
+   * files.ts): its style and element put in the panel, a button for it at
+   * the bar's start. The returned `shown(on)` shows or hides it, the pages
+   * fitted again to the width it leaves.
+   */
+  hostColumn(css, el, button) {
+    const style = document.createElement("style");
+    style.textContent = css;
+    this.root.prepend(style);
+    this.win.classList.add("has-side");
+    this.$(".body").prepend(el);
+    this.$("#b-side").before(button);
+    this.grip(el, "phitex.files.w");
+    return (on) => {
+      el.hidden = !on;
+      button.setAttribute("aria-pressed", String(on));
+      if (this.prefs.zoom === "fit") this.redraw();
+    };
+  }
+  /**
+   * A column beside the pages (the contents, a folder watch's Files) made resizable: a handle on
+   * its inner edge, dragged (a col-resize cursor, a line on hover), ← and → when it has the focus,
+   * a double-click back to the column's own width. From 160 px to half the panel; the width kept
+   * in this browser under `key`. The pages fitted to the width left as it moves (the stage's
+   * ResizeObserver refits the opening's sheet with it).
+   */
+  grip(col, key) {
+    const g = document.createElement("div");
+    g.className = "grip";
+    g.tabIndex = 0;
+    g.title = "Drag to resize. Double-click to reset the width.";
+    g.setAttribute("role", "separator");
+    g.setAttribute("aria-orientation", "vertical");
+    g.setAttribute("aria-label", `Resize ${col.getAttribute("aria-label") ?? "the column"}`);
+    const body = this.$(".body");
+    body.append(g);
+    const MIN2 = 160;
+    const max = () => Math.max(MIN2, Math.floor(this.win.clientWidth / 2));
+    const refit = () => this.fitPages();
+    const set = (w, keep = true) => {
+      if (w === null) col.style.removeProperty("width");
+      else col.style.width = `${Math.round(Math.min(max(), Math.max(MIN2, w)))}px`;
+      g.setAttribute("aria-valuenow", String(col.offsetWidth));
+      if (keep)
+        try {
+          if (w === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, String(parseInt(col.style.width)));
+        } catch {
+        }
+      place4();
+      refit();
+    };
+    const place4 = () => {
+      const on = col.offsetWidth > 0 && getComputedStyle(col).display !== "none";
+      g.hidden = !on;
+      if (!on) return;
+      if (parseInt(col.style.width) > max()) col.style.width = `${max()}px`;
+      const c = col.getBoundingClientRect(), b = body.getBoundingClientRect();
+      g.style.left = `${c.right - b.left}px`;
+      g.style.top = `${c.top - b.top}px`;
+      g.style.height = `${c.height}px`;
+      g.setAttribute("aria-valuemin", String(MIN2));
+      g.setAttribute("aria-valuemax", String(max()));
+    };
+    new ResizeObserver(place4).observe(col);
+    new ResizeObserver(place4).observe(body);
+    try {
+      const kept = Number(localStorage.getItem(key));
+      if (kept > 0) col.style.width = `${Math.max(MIN2, kept)}px`;
+    } catch {
+    }
+    g.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      g.setPointerCapture(e.pointerId);
+      g.classList.add("drag");
+      this.win.classList.add("resizing");
+      const x0 = e.clientX, w0 = col.offsetWidth;
+      const st = this.$("#stage"), view = this.$("#viewer");
+      this.colDrag = { w0: st.clientWidth };
+      let want = w0, frame = 0;
+      const apply2 = () => {
+        frame = 0;
+        set(want, false);
+        if (this.prefs.zoom !== "fit" || !this.colDrag) return;
+        const k = Math.max(0.05, (st.clientWidth - 40) / Math.max(1, this.colDrag.w0 - 40));
+        view.style.transformOrigin = `50% ${st.scrollTop}px`;
+        view.style.transform = `scale(${k.toFixed(4)})`;
+      };
+      g.onpointermove = (m) => (want = w0 + m.clientX - x0, frame || (frame = requestAnimationFrame(apply2)));
+      g.onpointerup = g.onpointercancel = () => {
+        g.onpointermove = g.onpointerup = g.onpointercancel = null;
+        cancelAnimationFrame(frame);
+        g.classList.remove("drag");
+        this.win.classList.remove("resizing");
+        set(want);
+        view.style.transform = view.style.transformOrigin = "";
+        this.colDrag = null;
+        this.stageSize = null;
+        this.redraw();
+      };
+    };
+    g.ondblclick = () => set(null);
+    g.onkeydown = (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      e.stopPropagation();
+      set(col.offsetWidth + (e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 64 : 16));
+    };
+  }
+  /** Keys of the host's own, listed after the viewer's in the keys' help (`?`). */
+  addKeys(rows) {
+    const t = this.$("#keyhelp table");
+    if (t) t.append(...rows.map(([k, w]) => html`<tr><td><kbd>${k}</kbd></td><td>${w}</td></tr>`));
   }
   /** A button of the host's in the bar, before find (the CLI's own). */
   headerButton(label, title, onclick) {
@@ -9188,24 +12898,28 @@ var Panel = class {
     if (opts.outline) {
       this.win.classList.add("has-side");
       this.contents = new Outline(this.$("#side"), { goToPlace: (k, top) => this.viewer.goToPlace(k, top) });
-      let on = true;
       try {
-        on = localStorage.getItem("phitex.side") !== "0";
+        this.sideWant = localStorage.getItem("phitex.side") !== "0";
       } catch {
       }
-      this.sideOn(on);
+      this.sideOn(false);
+      this.sideFit();
+      new ResizeObserver(() => this.sideFit()).observe(this.win);
       this.noOutline(true);
+      this.grip(this.$("#side"), "phitex.side.w");
     }
-    if (!opts.keys) return;
+    const keysOn = opts.keys ? window : this.host;
+    if (!opts.keys) this.$("#stage").tabIndex = -1;
     const help = this.$("#keyhelp");
-    const extra = [["e", "the build's errors and warnings"], ...opts.outline ? [["t", "the contents beside the pages"]] : []];
+    const extra = [["e / F8", "Go to the next error or warning"], ["Shift+E / Shift+F8", "Go to the previous error or warning"], ...opts.outline ? [["t", "Show or hide the table of contents"]] : []];
     help.replaceChildren(html`<header>Keyboard shortcuts<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close">${icon2("close")}</button></header><table>${[...KEYS, ...extra].map(([k, w]) => html`<tr><td><kbd>${k}</kbd></td><td>${w}</td></tr>`)}</table>`);
-    addEventListener(
+    keysOn.addEventListener(
       "keydown",
       (e) => {
-        if (e.ctrlKey || e.altKey || e.metaKey || typing(e)) return;
+        if (!(e instanceof KeyboardEvent) || e.ctrlKey || e.altKey || e.metaKey || typing(e)) return;
+        if (e.key === "Escape" && (this.changes?.open || menuOpen())) return;
         if (e.key === "Escape" && (this.escapeProblems() || this.unmark())) {
-        } else if (e.key === "e") this.diagnostics();
+        } else if (e.key === "e" || e.key === "E" || e.key === "F8") this.problemStep(e.shiftKey ? -1 : 1);
         else if (e.key === "t" && this.contents) this.side();
         else return;
         e.preventDefault();
@@ -9218,7 +12932,7 @@ var Panel = class {
       return (this.last?.h ?? 792) * (96 / 72);
     };
     const panel2 = this;
-    bindKeys(window, {
+    bindKeys(keysOn, {
       get pages() {
         return panel2.viewer.pages;
       },
@@ -9292,6 +13006,47 @@ var Panel = class {
     if (was && !on) this.dismissed = this.problemsKey();
     if (was !== on) this.emit();
   }
+  /** The keyboard shortcuts' help, from a host's own menu (Overleaf's ⋯). */
+  keyHelp() {
+    this.menu(null);
+    this.$("#keyhelp").hidden = false;
+  }
+  /** The last build has errors or warnings (what the status names; notes alone are not). */
+  /**
+   * Whether the status names the build's errors ("2 errors · Undefined control sequence, main.tex:13",
+   * "Stopped with 1 error"): its click then shows them. Warnings alone it does not name
+   * ("First page · 22 s"): its click shows the timings it says, as with none (renderStatus's errs).
+   */
+  statusNamesErrors() {
+    return (this.lastStatus?.diagnostics ?? []).some((d) => d.severity === "error");
+  }
+  /** The timings, from the problems' foot or the ⋯ menu: under the status. */
+  timingsOpen() {
+    this.diagnostics(false);
+    if (this.$("#st").offsetParent) this.menu("#m-time");
+    else this.timingAt(this.$(".bar"), true);
+  }
+  /** The next problem (e, F8) or the one before (Shift): its card in the list, its place on the pages, its source in the editor. */
+  problemStep(dir) {
+    const all = (this.lastStatus?.diagnostics ?? []).filter((d) => d.severity === "error" || d.severity === "warning");
+    if (!all.length) return;
+    this.probAt = (this.probAt + dir + all.length) % all.length;
+    if (this.$("#logs").hidden) this.diagnostics(true);
+    const cards = [...this.$("#diags").querySelectorAll(".phx-card, .diag:not(.more)")];
+    cards.forEach((c, i) => c.classList.toggle("at", i === this.probAt));
+    cards[this.probAt]?.scrollIntoView({ block: "nearest" });
+    this.problemGo(all[this.probAt]);
+  }
+  probAt = -1;
+  /** A problem's source (its line and column) in the editor, and its place on the pages marked. */
+  problemGo(d) {
+    const p = d.problem;
+    if (d.file && d.line) this.ev.onGoto(d.file, d.line, p?.col ?? void 0);
+    if (p?.file && p.range)
+      void this.placeOf(`${p.file}\0${p.range[0]}`).then((place4) => {
+        if (place4) this.viewer.mark(place4.k, [place4.box]);
+      });
+  }
   /** Esc on the problems: the list closed; false when it wasn't open. */
   /** The pages' highlights cleared (Esc), find's included: whether there were any. */
   unmark() {
@@ -9318,11 +13073,19 @@ var Panel = class {
     this.ev.onPdf();
   }
   zoomTo(z) {
+    const st = this.$("#stage");
+    const cx = (st.scrollLeft + st.clientWidth / 2) / Math.max(1, st.scrollWidth), cy = (st.scrollTop + st.clientHeight / 2) / Math.max(1, st.scrollHeight);
     this.zoomNow = null;
     this.prefs.zoom = zoomOf(z);
     this.zoomShown();
     this.save();
     this.redraw();
+    const keep = () => {
+      st.scrollLeft = Math.max(0, cx * st.scrollWidth - st.clientWidth / 2);
+      st.scrollTop = Math.max(0, cy * st.scrollHeight - st.clientHeight / 2);
+    };
+    keep();
+    requestAnimationFrame(keep);
     this.emit();
   }
   /** The zoom menu at the zoom now: a zoom not on it (a pinch's) by its percentage. */
@@ -9417,6 +13180,7 @@ var Panel = class {
     if (g.at) this.viewer.keepAt(g.at, g.x - dx, g.y - dy);
     if (dx || dy) g.at = this.viewer.pointAt(g.x, g.y);
     if (final) this.viewer.redraw();
+    this.emit();
   }
   /** The zoom gesture rested: its last frame laid out, the zoom saved and told. */
   zoomEnd() {
@@ -9562,7 +13326,8 @@ var Panel = class {
    * status, where the panel's bar is hidden): moved out of the bar into the
    * window, at the control's left, just under it. Again: closed.
    */
-  timingAt(anchor) {
+  timingAt(anchor, timings = false) {
+    if (!timings && this.statusNamesErrors()) return this.diagnostics();
     const el = this.$("#m-time");
     if (!el.hidden) return this.menu(null);
     if (el.parentElement !== this.win) this.win.append(el);
@@ -9574,9 +13339,15 @@ var Panel = class {
   // ---- Settings: the panel's own rows and the host's, one dialog in every host ----
   /** The rows drawn (by data-id): what a click or a change sets. */
   settingRows = /* @__PURE__ */ new Map();
-  /** The Settings dialog shown (drawn anew: the host's values as they are now) or hidden. */
-  async settings(on = this.$("#settings").hidden) {
+  /**
+   * The Settings dialog shown (drawn anew: the host's values as they are now)
+   * or hidden. `at`: the section to show (a sub-heading's title, or a tab's
+   * from before the sections, opens its section there); absent, the last one
+   * shown, else the first.
+   */
+  async settings(on, at) {
     const el = this.$("#settings");
+    on ??= el.hidden && this.pressClosed !== el;
     if (!on) {
       this.tilesGone();
       if (!el.hidden) el.hidden = true, this.emit();
@@ -9584,9 +13355,10 @@ var Panel = class {
     }
     const groups = this.ownSettings();
     for (const g of await this.ev.settings?.() ?? []) {
-      const same = groups.find((x) => x.title === g.title);
+      const title = OLD_GROUPS[g.title] ?? g.title;
+      const same = groups.find((x) => x.title === title);
       if (same) same.rows.push(...g.rows);
-      else groups.push({ title: g.title, rows: [...g.rows] });
+      else groups.push({ title, rows: [...g.rows], section: g.section });
     }
     for (const g of groups) {
       const m = g.rows.findIndex((r) => r.id === "margin"), f = g.rows.findIndex((r) => r.id === "follow");
@@ -9594,29 +13366,83 @@ var Panel = class {
     }
     this.settingRows.clear();
     this.tilesGone();
-    const shown = groups.filter((g) => g.rows.length);
-    const at = Math.max(0, shown.findIndex((g) => g.title === this.settingsTab));
-    el.replaceChildren(html`<header>Settings<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close">${icon2("close")}</button></header><nav class="stabs" role="tablist">${shown.map((g, i) => html`<button type="button" role="tab" data-tab="${i}" data-group="${g.title}" aria-selected="${i === at}">${g.title}</button>`)}</nav><div class="sbody"></div>`);
+    const sections = SECTIONS.map(([name, subs]) => {
+      const mine = groups.filter((g) => g.rows.length && (g.section ?? settingsSection(g.title)) === name);
+      return { name, groups: [...subs.map((t) => mine.find((g) => g.title === t)).filter((g) => !!g), ...mine.filter((g) => !subs.includes(g.title))] };
+    }).filter((x) => x.groups.length);
+    if (at) this.settingsTab = settingsSection(at);
+    const k0 = this.settingsTab ? Math.max(0, sections.findIndex((x) => x.name === settingsSection(this.settingsTab))) : 0;
+    el.replaceChildren(
+      html`<header>Settings<label class="sfind">${icon2("search", 16)}<input type="search" placeholder="Search" spellcheck="false" autocomplete="off" aria-label="Search the settings"></label><button type="button" class="ib" data-close aria-label="Close">${icon2("close")}</button></header><nav class="stabs" role="tablist" aria-label="Sections">${sections.map((x, i) => html`<button type="button" role="tab" id="${`st-${x.name}`}" data-tab="${i}" data-section="${x.name}" aria-selected="${i === k0}">${x.name}</button>`)}</nav><div class="sbody"></div><p class="snone" hidden>No setting matches</p>`
+    );
     const body = el.querySelector(".sbody");
-    shown.forEach((g, i) => {
+    for (const [i, x] of sections.entries()) {
       const sec = document.createElement("section");
       sec.setAttribute("role", "tabpanel");
-      sec.hidden = i !== at;
-      for (const r of g.rows) sec.append(this.settingRow(r));
+      sec.setAttribute("aria-labelledby", `st-${x.name}`);
+      sec.dataset.section = x.name;
+      sec.hidden = i !== k0;
+      for (const g of x.groups) {
+        const box = html`<div class="sgroup" data-group="${g.title}"><h3 class="ssub"><span class="ssec">${`${x.name} \xB7 `}</span>${g.title}</h3></div>`.firstElementChild;
+        for (const r of g.rows) box.append(this.settingRow(r));
+        sec.append(box);
+      }
       body.append(sec);
-    });
+    }
+    const tabs = [...el.querySelectorAll("[data-tab]")];
+    const q = el.querySelector(".sfind input");
+    const show = (k) => {
+      this.settingsTab = sections[k].name;
+      tabs.forEach((b, i) => b.setAttribute("aria-selected", String(i === k)));
+      body.querySelectorAll(":scope > section").forEach((s, i) => s.hidden = i !== k);
+      body.scrollTop = 0;
+    };
     el.querySelector(".stabs").onclick = (e) => {
       const t = e.target.closest("[data-tab]");
       if (!t) return;
-      const k = Number(t.dataset.tab);
-      this.settingsTab = shown[k].title;
-      el.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === t)));
-      body.querySelectorAll("section").forEach((s, i) => s.hidden = i !== k);
+      if (q.value) q.value = "", this.settingsFind(el, "");
+      show(Number(t.dataset.tab));
+    };
+    const find = () => (this.settingsFind(el, q.value), !q.value && show(Math.max(0, sections.findIndex((x) => x.name === this.settingsTab))));
+    q.oninput = find;
+    q.onkeydown = (e) => {
+      if (e.key !== "Escape" || !q.value) return;
+      q.value = "", find();
+      e.preventDefault();
+      e.stopPropagation();
     };
     el.hidden = false;
+    const sub = at && at !== this.settingsTab ? body.querySelector(`.sgroup[data-group="${CSS.escape(OLD_GROUPS[at] ?? at)}"]`) : null;
+    if (sub) body.scrollTop = sub.offsetTop;
     this.emit();
   }
-  /** The Settings tab last shown (its group's title). */
+  /** The Settings dialog's rows filtered by `text` (each word in a row's label, help or sub-heading), every section at once; empty, as it was. */
+  settingsFind(el, text) {
+    const words3 = text.toLowerCase().split(/\s+/).filter(Boolean);
+    el.classList.toggle("searching", words3.length > 0);
+    let any = false;
+    for (const sec of el.querySelectorAll(".sbody > section")) {
+      let inSec = false;
+      for (const g of sec.querySelectorAll(".sgroup")) {
+        let inGroup = false;
+        const head = `${sec.dataset.section} ${g.dataset.group}`.toLowerCase();
+        for (const row of g.querySelectorAll(":scope > .srow")) {
+          const r = this.settingRows.get(row.dataset.id);
+          const said2 = [head, r?.label, r?.help, r?.disabled, ...Object.values(r?.under ?? {}).flatMap((u) => [u.label, u.help])].join(" ").toLowerCase();
+          const hit = words3.every((w) => said2.includes(w));
+          row.hidden = words3.length > 0 && !hit;
+          inGroup ||= hit;
+        }
+        g.hidden = words3.length > 0 && !inGroup;
+        inSec ||= inGroup;
+      }
+      if (words3.length) sec.hidden = !inSec;
+      any ||= inSec;
+    }
+    el.querySelector(".snone").hidden = !words3.length || any;
+    if (words3.length) el.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", "false"));
+  }
+  /** The Settings section last shown. */
   settingsTab = "";
   /** One row: its label and help, its control, a line for the host's error. */
   settingRow(r) {
@@ -9645,19 +13471,42 @@ var Panel = class {
       row.querySelector(".help").after(grid);
       if (r.tile) for (const b of row.querySelectorAll(".pick")) this.tileShown(b.querySelector(".lk"), (box) => r.tile(b.dataset.v, box));
     } else if (r.kind === "swatches") {
-      const grid = html`<div class="tiles" role="group" aria-label="${r.label}">${(r.options ?? []).map(([v, l]) => html`<button type="button" class="sw" data-v="${v}" aria-pressed="${r.value === v}" disabled="${off}"><span class="art"><i></i><i></i><i></i><i></i></span>${l}</button>`)}</div>`;
+      const grid = html`<div class="tiles" role="group" aria-label="${r.label}">${(r.options ?? []).map(([v, l]) => html`<span class="swc"><button type="button" class="sw" data-v="${v}" aria-pressed="${r.value === v}" disabled="${off}"><span class="art"><i></i><i></i><i></i><i></i></span>${l}</button></span>`)}</div>`;
       row.querySelector(".help").after(grid);
-      for (const t of row.querySelectorAll(".sw")) this.waspSwatch(t, t.dataset.v);
+      for (const t of row.querySelectorAll(".sw")) {
+        r.paint ? r.paint(t.dataset.v, t.querySelector(".art")) : this.waspSwatch(t, t.dataset.v);
+        const u = r.under?.[t.dataset.v];
+        if (u) t.after(this.settingSub(u, r.value === t.dataset.v));
+      }
     } else if (r.kind === "range") ctl.replaceChildren(html`<input type="range" min="0" max="${String(r.max ?? 100)}" step="5" value="${String(r.value ?? "")}" aria-label="${r.label}" disabled="${off}">`);
     else if (r.kind === "colors") {
       const [a, b] = String(r.value ?? "").split(",");
       ctl.replaceChildren(html`<span class="cols"><input type="color" value="${a ?? "#000000"}" aria-label="${r.label}: the first" disabled="${off}"><input type="color" value="${b ?? "#000000"}" aria-label="${r.label}: the second" disabled="${off}"></span>`);
-    } else if (r.kind === "custom") {
+    } else if (r.kind === "color")
+      ctl.replaceChildren(
+        html`<span class="cols">${r.reset ? html`<button type="button" class="rst" title="${r.reset.help}" aria-label="${`${r.label}: ${r.reset.help}`}" hidden="${String(r.value ?? "").toLowerCase() === r.reset.to}" disabled="${off}">Reset</button>` : ""}<input type="color" value="${String(r.value || "#000000")}" aria-label="${r.label}" disabled="${off}"></span>`
+      );
+    else if (r.kind === "custom") {
       const made2 = r.make?.();
       if (made2) row.querySelector(".help").after(made2);
     } else if (r.kind === "action") ctl.replaceChildren(html`<button type="button" class="btn" disabled="${off}">${r.button ?? r.label}</button>`);
     else ctl.innerHTML = `<span class="val"></span>`, ctl.querySelector(".val").textContent = String(r.value ?? "");
     return row;
+  }
+  /** A swatches row's tiles' own rows shown with their tile picked, hidden with it not. */
+  subsShown(row) {
+    for (const c of row.querySelectorAll(".swc")) {
+      const sub = c.querySelector(":scope > .sub");
+      if (sub) sub.hidden = c.querySelector(".sw").getAttribute("aria-pressed") !== "true";
+    }
+  }
+  /** A tile's own row (SettingRow.under), compact under it: its pickers named by its label and help; `on` while its tile is picked. */
+  settingSub(r, on) {
+    this.settingRows.set(r.id, r);
+    const vals = String(r.value ?? "").split(",");
+    const names = (r.options ?? []).map(([, l]) => l);
+    const sub = html`<span class="srow ${r.kind} sub" data-id="${r.id}" title="${r.help ?? ""}" hidden="${!on}"><span class="cols">${vals.map((c, i) => html`<label><input type="color" value="${c || "#000000"}" aria-label="${`${r.label}: ${names[i] ?? i + 1}`}">${names[i] ?? ""}</label>`)}</span><span class="err" hidden></span></span>`;
+    return sub.firstElementChild;
   }
   /** A row's control used: its new value to the row's set, its error (if any) under it. */
   async settingClicked(e) {
@@ -9665,6 +13514,16 @@ var Panel = class {
     const row = t.closest(".srow");
     const r = row && this.settingRows.get(row.dataset.id);
     if (!row || !r?.set || r.disabled) return;
+    if (r.reset && e.type === "click" && t.closest(".rst")) {
+      const why2 = r.reset.set();
+      const err2 = row.querySelector(".err");
+      err2.hidden = !why2, err2.textContent = why2 || "";
+      if (why2) return;
+      r.value = r.reset.to;
+      row.querySelector("input[type=color]").value = r.reset.to;
+      row.querySelector(".rst").hidden = true;
+      return;
+    }
     let v;
     if (r.kind === "toggle" && e.type === "click" && t.closest(".switch")) v = r.value !== true;
     else if (r.kind === "choice" && e.type === "click") v = t.closest("[data-v]")?.dataset.v;
@@ -9672,6 +13531,7 @@ var Panel = class {
     else if (r.kind === "swatches" && e.type === "click") v = t.closest("[data-v]")?.dataset.v;
     else if (r.kind === "range" && e.type === "input") v = t.value;
     else if (r.kind === "colors" && e.type === "input") v = [...row.querySelectorAll("input")].map((i) => i.value).join(",");
+    else if (r.kind === "color" && e.type === "input") v = t.value;
     else if (r.kind === "picks" && e.type === "click") {
       const all = t.closest("[data-all]")?.dataset.all, one = t.closest(".pick")?.dataset.v;
       const on = new Set(String(r.value ?? "").split(",").filter(Boolean));
@@ -9690,6 +13550,8 @@ var Panel = class {
     r.value = v;
     if (r.kind === "toggle") row.querySelector(".switch").setAttribute("aria-checked", String(v === true));
     if (r.kind === "choice" || r.kind === "swatches") row.querySelectorAll("[data-v]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === v)));
+    if (r.kind === "swatches") this.subsShown(row);
+    if (r.reset) row.querySelector(".rst").hidden = String(v).toLowerCase() === r.reset.to;
     if (r.kind === "picks") {
       const on = new Set(String(v).split(","));
       row.querySelectorAll(".pick").forEach((b) => b.setAttribute("aria-checked", String(on.has(b.dataset.v))));
@@ -9725,26 +13587,27 @@ var Panel = class {
       if (!why) apply2(v);
       return why;
     };
-    const keep = ev.onPref ? void 0 : "This host doesn't keep it";
+    const keep = ev.onPref ? void 0 : "Not available here";
     const preview2 = [];
+    const opening2 = [];
+    const project = [];
     if (this.mainFiles.names.length)
-      preview2.push({ id: "main", label: "Main file", help: "The file PhiTeX typesets", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
+      project.push({ id: "main", label: "Main file", help: "The file PhiTeX builds", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
     preview2.push({
       id: "margin",
-      label: "Keep a margin",
-      help: "The highlight that follows your editor stays at least this far from the top and bottom of the view; the page scrolls just enough to keep it there. 0: it scrolls only once the highlight leaves the view",
+      label: "Scroll margin",
+      help: "How far the highlight that follows your editor stays from the top and bottom of the view. At 0, the page scrolls only when the highlight leaves the view.",
       kind: "range",
       max: 45,
       value: String(this.prefs.margin),
       set: (v) => (this.prefs.margin = Math.max(0, Math.min(45, Number(v) || 0)), this.marginApply(), this.save())
     });
-    const look2 = [];
-    look2.push(
-      { id: "dark-pdf", label: "Dark PDF", help: "Darker pages; it inverts figures and photos too", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) },
+    const dark = { id: "dark-pdf", label: "Dark PDF", help: "Shows the pages in dark colours. Figures and photos are inverted too.", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) };
+    opening2.push(
       {
         id: "opening",
         label: "Loading animation",
-        help: "Played on the first page while it is typeset: one of those picked, a different one each time. None: no animation",
+        help: "Plays while the first page is being built. If you pick several, a different one plays each time. Pick None to turn animations off.",
         kind: "picks",
         options: LOOKS.map((l) => [l.id, l.name]),
         value: looksIn(this.look).join(","),
@@ -9761,7 +13624,8 @@ var Panel = class {
         }
       }
     );
-    if (ev.onBoxes) look2.push({ id: "underline", label: "Show them on the PDF", help: "A wavy line under each one, and a mark beside the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
+    const underline = [];
+    if (ev.onBoxes) underline.push({ id: "underline", label: "Underline problems on the pages", help: "Draws a wavy line under each problem and a mark next to the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
     const problems = KINDS.map(([k, name]) => ({
       id: `kind-${k}`,
       label: name,
@@ -9770,21 +13634,23 @@ var Panel = class {
       value: !this.hiddenKinds.has(k),
       set: (on) => void (!!on === this.hiddenKinds.has(k) && this.toggleKind(k))
     }));
-    if (ev.onBoxes) problems.push(look2.splice(look2.findIndex((r) => r.id === "underline"), 1)[0]);
+    problems.push(...underline);
     const build2 = [];
-    if (ev.onDebug) build2.push({ id: "debug", label: "Debug check", help: "Compare with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
-    build2.push({ id: "reload", label: "Reload the files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
-    const tips = [{ id: "tips", label: "Feature tips", help: "Shown again, from the start", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
-    if (ev.onTour) tips.push({ id: "tour", label: "The tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour()) });
+    if (ev.onDebug) build2.push({ id: "debug", label: "Debug check", help: "Compares with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
+    build2.push({ id: "reload", label: "Reload files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
+    const tips = [{ id: "tips", label: "Feature tips", help: "Show all feature tips again from the beginning", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
+    if (ev.onTour) tips.push({ id: "tour", label: "Tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour()) });
     if (ev.onNews) tips.push({ id: "news", label: "What's new", kind: "action", button: "Show", set: () => (this.settings(false), ev.onNews()) });
     return [
       { title: "Preview", rows: preview2 },
-      { title: "Appearance", rows: look2 },
-      { title: "Colour lines", rows: this.waspRows() },
       { title: "Links", rows: this.linkRows() },
-      { title: "Warnings/Errors", rows: problems },
-      { title: "Build", rows: build2 },
-      { title: "Packages", rows: [] },
+      { title: "Loading", rows: opening2 },
+      { title: "Page colours", rows: [dark, ...this.pageRows()] },
+      { title: "Colour lines", rows: this.waspRows() },
+      { title: "Project", rows: project },
+      { title: "Builds", rows: build2 },
+      { title: "Warnings and errors", rows: problems },
+      ...this.changes?.settingGroups() ?? [],
       { title: "Updates and tips", rows: tips }
     ];
   }
@@ -9798,8 +13664,9 @@ var Panel = class {
     [v.peeks, v.backs, v.flashes, v.newTabs] = [p.peeks, p.backs, p.flashes, p.newTabs];
     if (!p.backs) v.backsOff();
     this.waspApply();
+    this.pageApply();
   }
-  // ---- Colour lines: the reading aid (wasp.ts), its own Settings tab ----
+  // ---- Colour lines: the reading aid (wasp.ts), in Settings' Colours ----
   /** The aid as the prefs say (values a store kept checked: an older one's, a hand-edited one's). */
   waspLook() {
     const p = this.prefs;
@@ -9841,7 +13708,7 @@ var Panel = class {
       box.querySelectorAll("i").forEach((band, k) => {
         const n = all ? k : k - 1, col = Math.floor(n / 2) % 2 ? b : a;
         const [i, k2] = stopsAt(n % 2 ? 1 : 0, l.length).map((x) => `${(x * 100).toFixed(1)}%`);
-        band.style.background = l.on && n >= 0 ? `linear-gradient(to right, ${n % 2 ? `${col} ${k2}, ${ink2} ${i}` : `${ink2} ${i}, ${col} ${k2}`})` : "none";
+        band.style.background = n >= 0 ? `linear-gradient(to right, ${n % 2 ? `${col} ${k2}, ${ink2} ${i}` : `${ink2} ${i}, ${col} ${k2}`})` : "none";
       });
     }
     this.$("#settings").querySelectorAll('.srow[data-id="wasp-colours"] .sw').forEach((t) => this.waspSwatch(t, t.dataset.v));
@@ -9857,6 +13724,128 @@ var Panel = class {
     const fades = [`${ink2}, ${a}`, `${a}, ${ink2}`, `${ink2}, ${b}`, `${b}, ${ink2}`];
     art3.querySelectorAll("i").forEach((line, n) => line.style.background = `linear-gradient(to right, ${fades[n]})`);
   }
+  // ---- Page colours: the pages recoloured by a filter over what is drawn (a GPU pass: nothing redrawn, no keystroke's cost) ----
+  /** The colours as the prefs say (values a store kept checked). */
+  pageLook() {
+    const p = this.prefs;
+    const hex = (c, d) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d;
+    const id = p.pageColours in PAGE_COLOURS || p.pageColours === "custom" ? p.pageColours : "paper";
+    const custom = Array.isArray(p.pageCustom) ? p.pageCustom : [];
+    const [page, text] = id === "custom" ? [hex(custom[0], DEFAULTS.pageCustom[0]), hex(custom[1], DEFAULTS.pageCustom[1])] : id === "paper" ? ["#ffffff", "#000000"] : PAGE_COLOURS[id];
+    return { id, page, text, mark: hex(p.markColour, "") };
+  }
+  /**
+   * The pages' colours put on: white to the page's colour and black to the
+   * text's, every shade between them by its lightness (an SVG colour
+   * matrix the canvases' CSS filter names: the GPU's, per frame, nothing
+   * drawn again); off for Paper, and under Dark PDF, whose own filter
+   * wins. A page darker than its text is a dark sheet: Colour lines'
+   * blend and an opening's art follow it. The marker's colour in the
+   * panel's variables.
+   */
+  /** What pageApply last put on (it runs at each of a host's layout passes: nothing written again for the same). */
+  pageKey = "";
+  pageApply() {
+    const l = this.pageLook();
+    const on = l.id !== "paper" && !this.sheetDarkPdf();
+    const key = `${on}|${l.page}|${l.text}|${l.mark}`;
+    if (key === this.pageKey) return;
+    this.pageKey = key;
+    const rgb2 = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+    const [bg, fg] = [rgb2(l.page), rgb2(l.text)];
+    const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    if (on) {
+      let svg2 = this.win.querySelector(":scope > svg.phx-theme");
+      if (!svg2) {
+        svg2 = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg2.setAttribute("class", "phx-theme");
+        svg2.setAttribute("aria-hidden", "true");
+        svg2.innerHTML = `<filter id="phx-page-colours" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"/></filter>`;
+        this.win.prepend(svg2);
+      }
+      const row = (c) => {
+        const d = bg[c] - fg[c];
+        return `${(d * 0.2126).toFixed(5)} ${(d * 0.7152).toFixed(5)} ${(d * 0.0722).toFixed(5)} 0 ${fg[c].toFixed(5)}`;
+      };
+      svg2.querySelector("feColorMatrix").setAttribute("values", `${row(0)} ${row(1)} ${row(2)} 0 0 0 1 0`);
+    }
+    this.win.classList.toggle("paged", on);
+    this.win.classList.toggle("paged-dark", on && lum(bg) < lum(fg));
+    const st = this.win.style;
+    if (on) st.setProperty("--ph-sheet", l.page);
+    else st.removeProperty("--ph-sheet");
+    if (l.mark) st.setProperty("--ph-mark-fill", `color-mix(in srgb, ${l.mark} 45%, transparent)`), st.setProperty("--ph-mark-line", `color-mix(in srgb, ${l.mark} 85%, transparent)`);
+    else st.removeProperty("--ph-mark-fill"), st.removeProperty("--ph-mark-line");
+    this.$("#settings")?.querySelectorAll('.srow[data-id="page-colours"] .sw').forEach((t) => this.pageSwatch(t.dataset.v, t.querySelector(".art")));
+  }
+  /** Dark PDF's filter on (the user's switch, or Overleaf's own dark PDF when docked). */
+  sheetDarkPdf() {
+    return this.win.classList.contains("dark-pdf") || this.win.classList.contains("docked") && this.win.classList.contains("pdf-dark");
+  }
+  /** A preset's tile: a page's corner in its colours, three lines of its text. */
+  pageSwatch(id, art3) {
+    const l = this.pageLook();
+    const [page, text] = id === "custom" ? [l.id === "custom" ? l.page : DEFAULTS.pageCustom[0], l.id === "custom" ? l.text : DEFAULTS.pageCustom[1]] : id === "paper" ? ["#ffffff", "#000000"] : PAGE_COLOURS[id];
+    art3.style.background = page;
+    art3.style.boxShadow = "inset 0 0 0 1px rgb(127 127 127 / 35%)";
+    art3.querySelectorAll("i").forEach((line, n) => line.style.background = n === 3 ? "transparent" : text);
+  }
+  /** Settings' Page colours: a preset or Custom's two, and the marker's colour. */
+  pageRows() {
+    const l = this.pageLook();
+    const kept = (f) => {
+      f();
+      this.pageApply();
+      this.save();
+    };
+    const opts = [["paper", "Paper"], ["sepia", "Sepia"], ["dark", "Dark"], ["contrast", "High contrast"], ["custom", "Custom"]];
+    return [
+      {
+        id: "page-colours",
+        label: "Page colours",
+        help: "Changes the colours of the page background, text and figures. Downloaded PDFs keep their original colours. Dark PDF overrides this setting while it is on.",
+        kind: "swatches",
+        options: opts,
+        value: l.id,
+        paint: (v, art3) => this.pageSwatch(v, art3),
+        set: (v) => kept(() => this.prefs.pageColours = String(v)),
+        // (Custom's two pickers under its tile, while it is picked)
+        under: {
+          custom: {
+            id: "page-custom",
+            label: "Custom page and text colours",
+            help: "The page colour and the text colour",
+            kind: "colors",
+            options: [["page", "Page"], ["text", "Text"]],
+            value: (l.id === "custom" ? [l.page, l.text] : DEFAULTS.pageCustom).join(","),
+            set: (v) => kept(() => {
+              const [a, b] = String(v).split(",");
+              this.prefs.pageCustom = [a, b];
+              this.prefs.pageColours = "custom";
+              this.customPicked("page-colours");
+            })
+          }
+        }
+      },
+      {
+        id: "mark-colour",
+        label: "Marker",
+        help: "The highlight that shows your editor's cursor position and where a link jumps to",
+        kind: "color",
+        value: l.mark || MARK3,
+        set: (v) => kept(() => this.prefs.markColour = String(v)),
+        reset: { to: MARK3, help: "Reset to the default amber", set: () => kept(() => this.prefs.markColour = "") }
+      }
+    ];
+  }
+  /** A swatches row's Custom picked by its pickers (Custom chosen with them): its tile pressed. */
+  customPicked(id) {
+    const r = this.settingRows.get(id);
+    if (r) r.value = "custom";
+    const row = this.$("#settings").querySelector(`.srow[data-id="${id}"]`);
+    row?.querySelectorAll(".sw").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.v === "custom")));
+    if (row) this.subsShown(row);
+  }
   /** Settings' Colour lines: on or off, the colours, the strength, which text, and a sample of them. */
   waspRows() {
     const p = this.prefs, l = this.waspLook();
@@ -9867,26 +13856,27 @@ var Panel = class {
     };
     const colours = [...WASP_PRESETS.map((x) => [x.id, x.name]), ["custom", "Custom"]];
     const sample = () => {
-      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of the text fades into a colour at its end,<i></i></span><span>and the next line starts with that same colour, so the<i></i></span><span>eye, going back across the page, lands on the right<i></i></span><span>line. The colour changes every two lines.<i></i></span></div>`.firstElementChild;
+      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of text fades into a colour at its end,<i></i></span><span>and the next line starts with the same colour. This<i></i></span><span>helps your eyes find the start of the next line as<i></i></span><span>you read. The colour changes every two lines.<i></i></span></div>`.firstElementChild;
       this.waspSample = box;
       queueMicrotask(() => this.waspApply());
       return box;
     };
     return [
-      { id: "wasp", label: "Colour lines", help: "A reading aid: each line of text shades into a colour, the next one starts with it, so the eye finds the next line", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
+      { id: "wasp", label: "Colour lines", help: "A reading aid. Each line fades into a colour and the next line starts with the same colour, which makes it easier to find the next line.", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
       {
         id: "wasp-colours",
         label: "Colours",
-        help: "Each pair of lines fades into one colour, the next pair into the other",
+        help: "Lines alternate between the two colours, two lines at a time",
         kind: "swatches",
         options: colours,
         value: l.colours,
-        set: (v) => kept("waspColours", String(v))
+        set: (v) => kept("waspColours", String(v)),
+        // (Custom's two pickers under its tile, while it is picked)
+        under: { custom: { id: "wasp-custom", label: "Custom colours", help: "Your two colours. With Dark PDF on, they are lightened.", kind: "colors", options: [["1", "First"], ["2", "Second"]], value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) } }
       },
-      { id: "wasp-custom", label: "Custom colours", help: "Custom's two colours; on Dark PDF, each lightened", kind: "colors", value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) },
-      { id: "wasp-strength", label: "Strength", help: "Left, a hint of the colour; the middle, as it comes; right, vivid blue and red (each preset's brightest)", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
-      { id: "wasp-length", label: "Fade length", help: "Left, the colour only near a line's ends; the middle, the whole line one fade; right, the colour held across most of the line", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
-      { id: "wasp-text", label: "Which text", help: "All text: headings, captions and footnotes too; never display maths", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
+      { id: "wasp-strength", label: "Strength", help: "How strong the colour is, from a faint tint on the left to the brightest version of each preset on the right", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
+      { id: "wasp-length", label: "Fade length", help: "How far along each line the colour reaches, from only the line ends on the left to most of the line on the right", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
+      { id: "wasp-text", label: "Which text", help: "All text includes headings, captions and footnotes. Display maths is never coloured.", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
       { id: "wasp-sample", label: "Sample", kind: "custom", make: sample }
     ];
   }
@@ -9895,9 +13885,7 @@ var Panel = class {
     const [a, b] = v.split(",");
     this.prefs.waspCustom = [a, b];
     this.prefs.waspColours = "custom";
-    const row = this.settingRows.get("wasp-colours");
-    if (row) row.value = "custom";
-    this.$("#settings").querySelectorAll('.srow[data-id="wasp-colours"] .sw').forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.v === "custom")));
+    this.customPicked("wasp-colours");
     this.waspApply();
     this.save();
   }
@@ -9909,11 +13897,11 @@ var Panel = class {
       this.save();
     };
     const rows = [
-      { id: "peeks", label: "Preview links on hover", help: "A window over a link shows where it goes: the page, a citation's works, an address. Its pin keeps it open, moved and resized as you like", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
-      { id: "backs", label: "Back and Forward after a jump", help: "A Back button in the corner once you follow a link, with the places before it; the mouse's back and forward buttons", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
-      { id: "flashes", label: "Light up where a jump lands", help: "What a link pointed at lit for a moment", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") }
+      { id: "peeks", label: "Preview links on hover", help: "Hover over a link to see where it goes: a page, a cited work or a web address. Pin the preview to keep it open, then move and resize it as you like.", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
+      { id: "backs", label: "Back and Forward after a jump", help: "After you follow a link, a Back button appears in the corner and lists the places you came from. Your mouse's back and forward buttons work too.", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
+      { id: "flashes", label: "Highlight link targets", help: "Briefly highlights the place a link takes you to", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") }
     ];
-    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "A link Ctrl+clicked (\u2318 on a Mac) or middle-clicked opens this preview in a new tab at its target", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
+    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "Ctrl+click (\u2318+click on a Mac) or middle-click a link to open its target in a new tab", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
     return rows;
   }
   /** The highlight's scroll margin as chosen, given to the viewer. */
@@ -9984,6 +13972,7 @@ var Panel = class {
   }
   applyDark() {
     this.win.classList.toggle("dark-pdf", this.dark === "on" || this.dark === "theme" && this.hostDark());
+    this.pageApply();
     if (this.waspSample?.isConnected) this.waspApply();
   }
   // ---- Feature tips, each once (own-bar hosts; Overleaf's toolbar has the extension's) ----
@@ -10004,6 +13993,10 @@ var Panel = class {
    * features' (What's new: `fresh`), or every one (the tour); `asked`: the
    * host's tour().
    */
+  /** A tip's id seen, or one merged into it since ("timing", the status's own tip, is "live" now: one tip per control). */
+  seenTip(id) {
+    return this.seenIds.has(id) || id === "live" && this.seenIds.has("timing");
+  }
   /** The tips seen: this browser's, and the host's (tipsSeen). */
   seenIds = (() => {
     try {
@@ -10015,7 +14008,7 @@ var Panel = class {
   /** The tips seen as the host keeps them (the watch: the user's phitex.toml, the same on every port): not offered by themselves again. */
   tipsSeen(ids) {
     for (const id of ids) this.seenIds.add(id);
-    if (!this.$("#tip").hidden && this.tipList.every((t) => this.seenIds.has(t.id))) this.tip(-1);
+    if (!this.$("#tip").hidden && this.tipList.every((t) => this.seenTip(t.id))) this.tip(-1);
   }
   /** Every tip unseen again (Settings' Show again): offered from the start at the next page. */
   tipsReset() {
@@ -10026,13 +14019,24 @@ var Panel = class {
     }
     this.tips("unseen", true);
   }
+  /** The tips `which` offers here: every one, the new ones, or the ones not seen; none where no tip is offered (another host's bar, the panel folded, the unseen ones not by themselves). */
+  offered(which, asked = false) {
+    if (!this.ownBar || this.prefs.collapsed || which === "unseen" && !asked && !this.autoTips) return [];
+    const offered = TIPS.filter((t) => !(t.id === "changes" && (!this.changes || this.ownChanges)) && !(t.id === "contents" && !this.contents) && !(t.id === "live" && this.kind === "overleaf"));
+    return which === "all" ? offered : which === "fresh" ? offered.filter((t) => t.fresh) : offered.filter((t) => !this.seenTip(t.id));
+  }
   tips(which, asked = false) {
     if (!this.ownBar || this.prefs.collapsed || which === "unseen" && !asked && !this.autoTips) return;
-    const seen = [...this.seenIds];
-    const offered = TIPS.filter((t) => !(t.id === "compare" && !this.ev.onCompare) && !(t.id === "contents" && !this.contents) && !(t.id === "live" && this.kind === "overleaf"));
-    this.tipList = which === "all" ? offered : which === "fresh" ? offered.filter((t) => t.fresh) : offered.filter((t) => !seen.includes(t.id));
+    if (which === "unseen" && !asked && this.toured) return;
+    this.freshUser ??= !TIPS.some((t) => this.seenIds.has(t.id));
+    this.tipList = this.offered(which, asked);
+    if (which === "unseen" && this.tipList.length) this.toured = true, this.seen(this.tipList.map((t) => t.id));
     this.tip(0);
   }
+  /** The tour shown by itself this visit. */
+  toured = false;
+  /** No tip ever seen before this visit: every feature is new to them, none said "New". */
+  freshUser = null;
   /** Tips seen: not offered by themselves again (What's new and the tour still show them). */
   seen(ids) {
     const before = this.seenIds.size;
@@ -10044,6 +14048,40 @@ var Panel = class {
     }
     this.ev.onTipsSeen?.([...this.seenIds]);
   }
+  /** The control tip `t` points at (one hidden at this width: the menu that holds it). */
+  tipTarget(t) {
+    const target = this.$(t.at);
+    return !target || !target.offsetParent ? this.$("#b-more") : target;
+  }
+  /** Tip `i` of `list` drawn in its card and placed under its control (shown: `hidden` off; nothing else of the tour). */
+  tipCard(list, i) {
+    const el = this.$("#tip");
+    const t = list[i];
+    el.replaceChildren(html`<h4>${t.fresh && !this.freshUser ? html`<span class="new">New</span>` : ""}${t.title}</h4>${t.demo()}<p>${t.text}</p><div class="acts"><span class="n">${i + 1} of ${list.length}</span><button type="button" data-t="skip">Skip</button><button type="button" class="primary" data-t="next">${i + 1 < list.length ? "Next" : "Got it"}</button></div>`);
+    el.hidden = false;
+    const bar2 = this.$(".bar").getBoundingClientRect(), r = this.tipTarget(t).getBoundingClientRect(), w = el.offsetWidth;
+    const cx = r.left + r.width / 2 - bar2.left;
+    let left = Math.max(8, Math.min(bar2.width - w - 8, cx - w / 2));
+    const st = this.$("#stage").getBoundingClientRect(), slots = [...this.$("#viewer").querySelectorAll(".slot")].map((e) => e.getBoundingClientRect()).filter((p) => p.bottom > st.top && p.top < st.bottom && p.width > 0);
+    el.classList.remove("compact", "open");
+    if (slots.length) {
+      const pl = Math.min(...slots.map((p) => p.left)) - bar2.left, pr = Math.max(...slots.map((p) => p.right)) - bar2.left, sl = st.left - bar2.left, sr = st.right - bar2.left - 14;
+      const over = left < pr && left + w > pl;
+      if (over && sr - pr >= w + 16 && (cx >= (pl + pr) / 2 || pl - sl < w + 16)) left = Math.min(sr - w - 8, Math.max(pr + 8, cx - w / 2));
+      else if (over && pl - sl >= w + 16) left = Math.max(sl + 8, Math.min(pl - w - 8, cx - w / 2));
+      else if (over) {
+        el.classList.add("compact");
+        const cw = el.offsetWidth;
+        left = Math.max(8, Math.min(bar2.width - cw - 8, cx - cw / 2));
+        Object.assign(el.style, { left: `${left}px`, top: `${r.bottom - bar2.top + 9}px` });
+        el.style.setProperty("--ax", `${Math.max(14, Math.min(cw - 14, cx - left))}px`);
+        return el;
+      }
+    }
+    Object.assign(el.style, { left: `${left}px`, top: `${r.bottom - bar2.top + 9}px` });
+    el.style.setProperty("--ax", `${Math.max(14, Math.min(w - 14, cx - left))}px`);
+    return el;
+  }
   tip(i) {
     const el = this.$("#tip");
     this.root.querySelectorAll(".ringed").forEach((e) => e.classList.remove("ringed"));
@@ -10053,19 +14091,15 @@ var Panel = class {
     const t = this.tipList[i];
     if (!t) return void (el.hidden = true);
     this.seen([t.id]);
-    let target = this.$(t.at);
-    if (!target || !target.offsetParent) target = this.$("#b-more");
+    const target = this.tipTarget(t);
+    if (target.getAttribute("aria-expanded") === "true") return this.tip(i + 1);
     target.classList.add("ringed");
     const used = this.tipUsed = new AbortController();
     target.addEventListener("click", () => this.tip(-1), { capture: true, once: true, signal: used.signal });
-    el.replaceChildren(html`<h4>${t.fresh ? html`<span class="new">New</span>` : ""}${t.title}</h4>${t.demo()}<p>${t.text}</p><div class="acts"><span class="n">${i + 1} of ${this.tipList.length}</span><button type="button" data-t="skip">Skip</button><button type="button" class="primary" data-t="next">${i + 1 < this.tipList.length ? "Next" : "Got it"}</button></div>`);
-    el.hidden = false;
-    const bar2 = this.$(".bar").getBoundingClientRect(), r = target.getBoundingClientRect(), w = el.offsetWidth;
-    const cx = r.left + r.width / 2 - bar2.left, left = Math.max(8, Math.min(bar2.width - w - 8, cx - w / 2));
-    Object.assign(el.style, { left: `${left}px`, top: `${r.bottom - bar2.top + 9}px` });
-    el.style.setProperty("--ax", `${cx - left}px`);
+    this.tipCard(this.tipList, i);
     el.onclick = (e) => {
       e.stopPropagation();
+      if (el.classList.contains("compact") && e.target.closest("h4")) return void el.classList.toggle("open");
       const a = e.target.closest("[data-t]")?.dataset.t;
       if (a === "skip") this.seen(this.tipList.map((t2) => t2.id));
       if (a) this.tip(a === "next" ? i + 1 : -1);
@@ -10085,7 +14119,7 @@ var Panel = class {
     }
     const n = d.busy ? html`<span class="n busy">${d.busy}</span>` : html`<span class="n">${d.changes ? `${d.at > 0 ? `${d.at} / ` : ""}${d.changes} change${d.changes === 1 ? "" : "s"}` : "no changes"}</span>`;
     const stuck = !!d.busy || !d.changes;
-    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "The diff is shown: its style (colors, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "The current version is shown" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colors, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
+    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "Showing the diff. Click for its style (colours, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "Showing the current version" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colours, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
     el.className = "diffbar on";
     el.onclick = (e) => {
       const a = e.target.closest("button[data-a]")?.dataset.a;
@@ -10132,7 +14166,7 @@ var Panel = class {
       const line = add && /^(underline|culinechbar)$/.test(look2.markup) ? `text-decoration: underline wavy ${c}; text-underline-offset: 3px;` : "";
       return `color:${c};${strike ? `text-decoration: line-through ${c};` : ""}${line}${look2.markup === "bold" && add ? "font-weight:700;" : ""}`;
     };
-    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars2}" aria-pressed="${bars2}" disabled="${!canBars}" title="${canBars ? null : "Not with this style"}">${bars2 ? "On" : "Off"}</button></div><h4>Colors</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look2.add_color === a && look2.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look2.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look2.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars2 ? `box-shadow: inset 3px 0 0 ${look2.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>As latexdiff's --type, --subtype</small><button data-reset="1">Reset</button></div>`);
+    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars2}" aria-pressed="${bars2}" disabled="${!canBars}" title="${canBars ? null : "Not available with this style"}">${bars2 ? "On" : "Off"}</button></div><h4>Colours</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look2.add_color === a && look2.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look2.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look2.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars2 ? `box-shadow: inset 3px 0 0 ${look2.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>Same as latexdiff's --type and --subtype options</small><button data-reset="1">Reset</button></div>`);
     el.className = "menu diffset on";
     const set = (l) => {
       const next = { ...look2, ...l };
@@ -10173,7 +14207,7 @@ var Panel = class {
       this.renderStatus();
       if (this.ownBar || !this.warm) return;
       const s = Math.round((Date.now() - this.warm.since) / 1e3);
-      this.toast("warm", { title: "Preparing instant typing\u2026", detail: `${s} s${w.slow ? " \xB7 edits are slower until it is ready" : ""}`, pct: null });
+      this.toast("warm", { title: "Preparing instant typing\u2026", detail: `${s} s${w.slow ? " \xB7 Edits are slower until this finishes" : ""}`, pct: null });
     };
     tick();
     this.warmTimer = setInterval(tick, 1e3);
@@ -10191,12 +14225,24 @@ var Panel = class {
    * first build's time as the writer waited for it, not the engine's part.
    */
   walk = null;
+  /** The tab's hidden time so far, and since when it is hidden now (null: shown). */
+  hiddenMs = 0;
+  hiddenSince = typeof document !== "undefined" && document.hidden ? performance.now() : null;
+  /**
+   * A clock that stops while the tab is hidden: the wait to the first page is the writer's, and a tab
+   * not on screen (a browser's restored tabs, one behind another) paints nothing till it is looked at:
+   * "First page · 423 s", "Reading the project 423 s", for a page drawn in 101 ms once the tab was shown.
+   */
+  shownNow() {
+    const now = performance.now();
+    return now - this.hiddenMs - (this.hiddenSince !== null ? now - this.hiddenSince : 0);
+  }
   /** The opening's step is now `what` (a step of the sheet's). */
   walkTo(what) {
-    const now = performance.now();
+    const now = this.shownNow();
     const w = this.walk ??= { since: now, parts: [], at: now };
     if (w.ms !== void 0) return;
-    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? this.making ? "Making the format" : what : this.words.steps[0];
+    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? this.making ? "Preparing the format" : what : this.words.steps[0];
     if (step === w.now) return;
     this.walkAdd(now);
     w.now = step, w.at = now;
@@ -10213,7 +14259,7 @@ var Panel = class {
   walkEnd() {
     const w = this.walk;
     if (!w || w.ms !== void 0) return;
-    const now = performance.now();
+    const now = this.shownNow();
     this.walkAdd(now);
     w.now = void 0;
     w.ms = now - w.since;
@@ -10239,7 +14285,7 @@ var Panel = class {
     const parts = p.parts.filter(([, ms]) => ms >= 1);
     if (!parts.length) return "";
     const beside = p.beside.filter(([, ms]) => ms >= 1).map(([n, ms]) => `${n} ${dur(ms)}`).join(", ");
-    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">Alongside: ${beside}</span>` : ""}</div>`;
+    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">At the same time: ${beside}</span>` : ""}</div>`;
   }
   /** The packages fetched since the project opened: how many, their bytes, and the time any was on its way (`since`: one is now). */
   downloads = { n: 0, bytes: 0, ms: 0 };
@@ -10249,15 +14295,20 @@ var Panel = class {
     if (!d.n && d.since === void 0) return "";
     const ms = d.ms + (d.since === void 0 ? 0 : performance.now() - d.since);
     const size2 = d.bytes ? ` \xB7 ${d.bytes < 1e6 ? `${Math.max(1, Math.round(d.bytes / 1e3))} kB` : `${(d.bytes / 1e6).toFixed(1)} MB`}` : "";
-    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size2}${d.since === void 0 ? "" : ", more on the way"}</span></div>`;
+    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size2}${d.since === void 0 ? "" : ", more downloading"}</span></div>`;
   }
   /** The first build's time and the edits' since (the watch's), for the popover's bars. */
   times = { edits: [] };
   /** A build's time: the first (cold) one's, or an edit's: drawn as bars beside each other in the timing popover. */
-  buildTime(ms, first) {
+  buildTime(ms, first, changed) {
+    ms = Number(ms.toFixed(2));
     if (first) this.times = { first: ms, edits: [] };
     else this.times.edits.push(ms);
-    this.built = { ms, at: performance.now(), first };
+    const now = performance.now();
+    this.built = { ms, at: now, first, changed, rebuilt: !first && this.rebuildAsked };
+    this.rebuildAsked = false;
+    if (this.buildSince) this.buildSince = now;
+    if (this.prepSince) this.prepSince = now;
     this.renderStatus();
     if (!this.$("#m-time").hidden) this.timing();
     this.emit();
@@ -10271,8 +14322,14 @@ var Panel = class {
    */
   latest() {
     const s = this.speed, b = this.built;
-    if (b && (!s || b.at > s.at)) return { label: b.first ? "First build" : b.joined ? "Last build" : "Built, no page changed", ms: b.ms, first: b.first };
-    if (s) return { label: s.first ? "First page" : "Built", ms: s.ms, first: !!s.first };
+    if (s?.first && (!b || (b.first || b.joined) && s.at > b.at)) return { label: "First page", ms: s.ms, first: true };
+    if (b) {
+      if (b.first || b.joined) return { label: b.first ? "First build" : "Last build", ms: b.ms, first: b.first };
+      if (b.rebuilt) return { label: "Rebuilt", ms: b.ms, first: false };
+      if (b.changed === 0) return { label: "Up to date", ms: b.ms, first: false, still: true };
+      return { label: "Built", ms: b.ms, first: false };
+    }
+    if (s) return { label: "Built", ms: s.ms, first: false };
     return void 0;
   }
   /**
@@ -10298,7 +14355,7 @@ var Panel = class {
     const rows = [
       ["First build", t.first, "first"],
       ["This edit", t.edits[t.edits.length - 1], "edit"],
-      ...t.edits.length > 2 ? [["Edits, median", sorted[sorted.length >> 1], "median"]] : []
+      ...t.edits.length > 2 ? [["Median edit", sorted[sorted.length >> 1], "median"]] : []
     ];
     const max = Math.max(...rows.map((r) => r[1]), 1e-3);
     const x = t.first / Math.max(t.edits[t.edits.length - 1], 1e-3);
@@ -10318,11 +14375,11 @@ var Panel = class {
     const rows = parts.map((p) => html`<div class="row"><span class="k">${p.label}</span><span class="v">${p.value}</span>${p.split?.length ? bars(p.split) : ""}${p.note ? html`<span class="note">${p.note}</span>` : ""}</div>`);
     const strips2 = framePart(this.$("#stripsline").dataset.frame);
     el.replaceChildren(html`${head ? html`<div class="head"><span>${String(head[0])}</span><b>${dur(head[1])}</b></div>` : html`<div class="head"><span>No build yet</span></div>`}${this.walkPart()}${this.phasesPart()}${this.timeBars()}${this.downloadsPart()}${rows}${strips2}<div class="foot"></div><div class="foot msg${this.msgErr ? " err" : ""}"></div><button type="button" class="reportbtn copydbg">Copy debug info</button>`);
-    el.querySelector(".copydbg").onclick = (e) => {
+    el.querySelector(".copydbg")?.addEventListener("click", (e) => {
       e.stopPropagation();
       const b = e.currentTarget;
       void this.debugInfo().then((t) => navigator.clipboard.writeText(t)).then(() => b.textContent = "Copied \u2713", () => b.textContent = "Couldn't copy");
-    };
+    });
     el.querySelector(".foot").textContent = parts.length || this.walk?.ms !== void 0 ? "" : this.lat?.summary ?? "";
     el.querySelector(".msg").textContent = this.msgText;
   }
@@ -10334,6 +14391,12 @@ var Panel = class {
    */
   async debugInfo() {
     const out = [...await this.ev.onDebugInfo?.().catch(() => []) ?? []];
+    if (this.lastStatus) {
+      const ds = this.lastStatus.diagnostics ?? [];
+      const n = (sev) => ds.filter((d2) => d2.severity === sev).length;
+      const say = (k, w2) => `${k} ${w2}${k === 1 ? "" : "s"}`;
+      out.push(`problems: ${say(n("error"), "error")}, ${say(n("warning"), "warning")}${n("info") ? `, ${say(n("info"), "note")}` : ""}`);
+    }
     const l = this.latest();
     if (l) out.push(`${l.label}: ${dur(l.ms)}`);
     if (this.lat?.summary) out.push(this.lat.summary);
@@ -10346,8 +14409,7 @@ var Panel = class {
     if (t.first !== void 0) out.push(`first build ${dur(t.first)}${t.edits.length ? `; edits ${t.edits.length}, last ${dur(t.edits[t.edits.length - 1])}, median ${dur([...t.edits].sort((a, b) => a - b)[t.edits.length >> 1])}` : ""}`);
     const f = this.$("#stripsline").dataset.frame;
     if (f) out.push(`last page drawn: ${frameText(f)}`);
-    const nav = navigator;
-    out.push(`machine: ${nav.hardwareConcurrency ?? "?"} cores, ${nav.userAgentData?.platform || nav.platform || "?"}; ${nav.userAgent}`);
+    out.push(await machineLine());
     return out.join("\n") + "\n";
   }
   /** The last message (connected, files read, a debug check's result), shown in the timing popover. */
@@ -10364,13 +14426,26 @@ var Panel = class {
     if (!this.$("#m-time").hidden) this.timing();
     if (shown) this.toast("msg", { title: t, pct: null, icon: err ? "warning" : "info", err, ms: err ? void 0 : 4e3 });
   }
-  error(t) {
+  /**
+   * `t` went wrong. Before any page, a card says so; `next`: what happens now
+   * in the host's own words (its note, in place of openFailed's) and a button
+   * that tries again at once (a host whose start goes on by itself when it
+   * can: Overleaf's, at the next edit).
+   */
+  error(t, next) {
     this.msg(t, true);
     if (!this.last && !this.pkgBusy) {
       const card = this.card();
-      card.querySelector("h3").textContent = "Couldn't open the project";
-      card.querySelector(".note").textContent = this.words.openFailed;
+      card.querySelector("h3").textContent = next?.title ?? "Couldn't open the project";
+      card.querySelector(".note").textContent = next?.note ?? this.words.openFailed;
       card.querySelector(".count").textContent = t;
+      if (next) {
+        const b = document.createElement("button");
+        b.className = "reportbtn";
+        b.textContent = "Try again";
+        b.onclick = () => (b.disabled = true, next.again());
+        card.append(b);
+      }
       if (this.ev.onReport) {
         const b = document.createElement("button");
         b.className = "reportbtn";
@@ -10384,7 +14459,7 @@ var Panel = class {
     if (this.ev.onReport) {
       const el = this.$("#toast");
       el.style.cursor = "pointer";
-      el.title = "Click for a debug report to send";
+      el.title = "Click to create a debug report";
       el.onclick = () => (el.onclick = null, el.style.cursor = "", el.title = "", void this.report());
     }
   }
@@ -10393,17 +14468,62 @@ var Panel = class {
     else this.error(`\u2717 mismatch vs fresh build: ${r.mismatch}`);
   }
   files(names, _skipped, took) {
-    this.msg(`${names.length} file${names.length === 1 ? "" : "s"} read ${took} \xB7 they stay in this browser`);
+    this.msg(`Read ${names.length} file${names.length === 1 ? "" : "s"} ${took}. Your files stay in this browser.`);
   }
-  /** The main files to pick from (Settings' Main file), and the one built. */
-  mains(names, main) {
+  /**
+   * The main files to pick from (Settings' Main file), and the one built.
+   * `ask`: the host has no main file chosen for this project yet (its first
+   * build, on a guess): a strip over the pages asks which file it is, the
+   * guess picked, until it is answered (picked, kept, or dismissed: the
+   * guess kept). With one .tex file there is nothing to ask.
+   */
+  mains(names, main, ask2) {
     this.mainFiles = { names, main };
+    this.anim?.rename?.(this.docShown());
+    if (ask2 !== void 0) this.mainAsk = ask2;
+    this.renderMainAsk();
     if (!this.$("#settings").hidden) void this.settings(true);
+  }
+  mainAsk = false;
+  /** A main-file picker: the .tex files, the one built selected; a pick is the host's (onMain) and ends the ask. */
+  mainSelect() {
+    const sel = document.createElement("select");
+    sel.className = "mainsel";
+    sel.setAttribute("aria-label", "Main file");
+    const { names, main } = this.mainFiles;
+    for (const n of names) sel.add(new Option(n, n, false, n === main));
+    sel.onchange = () => this.mainAnswered(sel.value);
+    return sel;
+  }
+  /** The main file answered (`m`, kept for the project by the host): the ask gone, the file built if it is another. */
+  mainAnswered(m) {
+    this.mainAsk = false;
+    this.renderMainAsk();
+    this.ev.onMain(m);
+  }
+  /** The strip asking for the main file, while the host asks and there is more than one to pick from. */
+  renderMainAsk() {
+    const el = this.$("#mainask");
+    const on = this.mainAsk && this.mainFiles.names.length > 1 && !!this.mainFiles.main;
+    el.classList.toggle("on", on);
+    this.placeStrips();
+    if (!on) return void el.replaceChildren();
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "keep";
+    keep.textContent = "Yes, build it";
+    keep.onclick = () => this.mainAnswered(this.mainFiles.main);
+    el.replaceChildren(html`<span class="q">Main file</span>`, this.mainSelect(), keep, html`<span class="why">PhiTeX chose this file. You can change it here or later in ⚙ Settings.</span>`);
   }
   mainFiles = { names: [], main: null };
   /** The document's main file as the host names it, where it has no Main file to pick (the watch): the openings that show it (a prompt's, a title bar's). */
   docName(name) {
     this.doc = name;
+    this.anim?.rename?.(this.docShown());
+  }
+  /** The main file's name as an opening shows it (a title bar's, a prompt's). */
+  docShown() {
+    return (this.mainFiles.main ?? this.doc ?? "document.tex").split("/").pop();
   }
   doc = null;
   /** What's new (the host's news, `text` as plain lines), in a dialog over the pages, with the new features' tips a click away. */
@@ -10416,7 +14536,7 @@ var Panel = class {
       b = document.createElement("button");
       b.id = "newstips";
       b.className = "btn";
-      b.textContent = "Show the new features";
+      b.textContent = "Show me the new features";
       b.onclick = () => (box.hidden = true, this.tips("fresh"));
       box.append(b);
     }
@@ -10428,17 +14548,37 @@ var Panel = class {
   async showLog() {
     const box = this.$("#logview"), pre = this.$("#logtext");
     pre.textContent = "Reading the log\u2026";
-    box.querySelector("header").firstChild.textContent = "The last build's log";
+    box.querySelector("header").firstChild.textContent = "Build log";
     const nb = box.querySelector("#newstips");
     if (nb) nb.hidden = true;
     box.hidden = false;
     box.querySelector("[data-close]")?.focus();
     const text = await this.ev.onLog?.().catch((e) => `Couldn't read the log: ${e instanceof Error ? e.message : String(e)}`);
-    pre.textContent = text ?? "No log yet: the first build hasn't finished.";
+    pre.textContent = text ?? "No log yet. The first build hasn't finished.";
   }
   redraw() {
+    this.laidScale = this.scale();
     this.viewer?.redraw();
     if (this.viewer) requestAnimationFrame(() => this.drawScrollMarks());
+  }
+  /** The zoom every page box was last laid out at (redraw). */
+  laidScale = 0;
+  /** A column's handle being dragged: the stage's width when it began (the pages shown scaled till it ends). */
+  colDrag = null;
+  fitFrame = 0;
+  /**
+   * The stage changed size (a column opened, closed or resized, the window): every page box laid
+   * out again at the one zoom it now gives, once a frame, when that zoom moved. A redraw made at
+   * once, before the stage's new size was read (a column closed), laid every box out at the old
+   * width; pages drawn after it took the new one: page 13 narrower and indented over page 14.
+   * Never during a column's drag: that is one redraw at its end.
+   */
+  fitPages() {
+    if (this.colDrag || this.fitFrame) return;
+    this.fitFrame = requestAnimationFrame(() => {
+      this.fitFrame = 0;
+      if (!this.colDrag && this.viewer?.pages && Math.abs(this.scale() - this.laidScale) > 1e-4) this.redraw();
+    });
   }
   /** The page box, for the page in view. */
   nav() {
@@ -10457,6 +14597,7 @@ var Panel = class {
     this.$("#stage").classList.remove("stale");
     this.viewer.layout(hashes, previews);
     this.fitSheet();
+    requestAnimationFrame(() => this.bylinePlace());
     if (this.at >= hashes.length) this.at = Math.max(0, hashes.length - 1);
     if (hashes.length) this.sheetDown();
     this.nav();
@@ -10485,7 +14626,7 @@ var Panel = class {
     const mail = this.$("#reportmail");
     mail.hidden = !REPORT_TO;
     mail.onclick = () => void copy().then(() => {
-      const body = "Please paste the debug report here (it is on your clipboard), and say what you were doing:\n\n";
+      const body = "Please paste the debug report here (it is on your clipboard) and tell us what you were doing:\n\n";
       window.open(`mailto:${REPORT_TO}?subject=${encodeURIComponent("PhiTeX Instant debug report")}&body=${encodeURIComponent(body)}`);
     });
     this.$("#reportclose").onclick = () => box.hidden = true;
@@ -10498,7 +14639,7 @@ var Panel = class {
     if (!img) {
       if (!this.last && !this.anim) {
         const empty = this.$("#empty");
-        empty.textContent = n ? "This page is empty." : "No page shipped yet.";
+        empty.textContent = n ? "This page is empty." : "No pages yet.";
         empty.hidden = false;
       }
       if (this.lastStatus) this.stale({ ...this.lastStatus, pages: n });
@@ -10508,7 +14649,7 @@ var Panel = class {
     this.drewOnce = true;
     this.walkEnd();
     this.$("#empty").hidden = true;
-    this.$("#stage").classList.remove("stale");
+    if (this.lastStatus?.pages !== 0) this.$("#stage").classList.remove("stale");
     this.$("#stage").classList.toggle("fit", (this.zoomNow ?? this.prefs.zoom) === "fit");
     if (this.viewer.pages <= k) this.viewer.layout(Array.from({ length: Math.max(n, k + 1) }, (_, i) => i === k && hash || `?${i}`));
     this.viewer.set(k, img, hash ?? null);
@@ -10516,6 +14657,11 @@ var Panel = class {
     this.renderStatus();
     this.nav();
   }
+};
+var PAGE_COLOURS = {
+  sepia: ["#f4ecd8", "#5b4636"],
+  dark: ["#1e1f22", "#d4d4d4"],
+  contrast: ["#000000", "#ffffff"]
 };
 function foldedDetail(text, label) {
   const d = document.createElement("details");
@@ -10549,15 +14695,997 @@ function culpritTip(p, click = "click to go there") {
   return html`<div class="txt"><div>${p.message}${named ? html` <code>${culprit}</code>` : ""}</div>${excerpt}<div class="at">${where} · ${click}</div></div>`.firstElementChild;
 }
 
+// viewer/src/folders.ts
+function crumbs(root, dir) {
+  const out = [{ name: root || "/", path: "" }];
+  let at = "";
+  for (const part3 of dir.split("/").filter(Boolean)) {
+    at = at ? `${at}/${part3}` : part3;
+    out.push({ name: part3, path: at });
+  }
+  return out;
+}
+function up(dir) {
+  if (!dir) return null;
+  const k = dir.lastIndexOf("/");
+  return k < 0 ? "" : dir.slice(0, k);
+}
+var collator = new Intl.Collator(void 0, { numeric: true, sensitivity: "base" });
+function sortEntries(entries, by, desc = false) {
+  const sign = desc ? -1 : 1;
+  return [...entries].sort((a, b) => {
+    const d = Number(b.kind === "dir") - Number(a.kind === "dir");
+    if (d) return d;
+    if (by === "mtime") {
+      const t = (a.mtime ?? 0) - (b.mtime ?? 0);
+      if (t) return sign * t;
+    }
+    return sign * collator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  });
+}
+function filterEntries(entries, q) {
+  const n = q.trim().toLowerCase();
+  return n ? entries.filter((e) => e.name.toLowerCase().includes(n)) : [...entries];
+}
+function untilWords(at, now = Date.now()) {
+  const s = Math.max(0, Math.round((at - now) / 1e3));
+  return s >= 60 ? `${Math.ceil(s / 60)} min` : `${s} s`;
+}
+function stateOf(d, now = Date.now()) {
+  if (!d) return null;
+  const where = d.tabs > 1 ? `Open in ${d.tabs} tabs` : d.tabs === 1 ? "Open in a tab" : d.live ? "Not open in any tab. It stays ready and builds again when you open it." : "Stopped. Opening it starts a new build.";
+  const s = (text, tone, more = "") => ({ text, tone, title: [more, where].filter(Boolean).join(" \xB7 ") });
+  if (!d.live) return s("Stopped", "none", d.message ?? "");
+  if (d.tabs === 0 && typeof d.stops_at === "number") return s(`Not open \xB7 stops in ${untilWords(d.stops_at, now)}`, "idle", "It stops on its own to free memory unless you open it first");
+  switch (d.build) {
+    case "building":
+      return s("Building\u2026", "busy");
+    case "waiting":
+      return s("Waiting\u2026", "busy", "Waiting for another document's build");
+    case "ok":
+      return s(d.pages === 1 ? "Built \xB7 1 page" : `Built \xB7 ${d.pages} pages`, "ok");
+    case "errors":
+      return d.errors <= 1 && d.message ? s("Failed", "bad", d.message) : s(d.errors === 1 ? "1 error" : `${d.errors} errors`, "bad", d.message ?? "");
+    default:
+      return s("Not built", "none", d.live ? "Starting" : "");
+  }
+}
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var two = (n) => String(n).padStart(2, "0");
+function when(mtime, now = Date.now()) {
+  if (mtime === null) return "";
+  const t = new Date(mtime), n = new Date(now);
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(n) - day(t)) / 864e5);
+  if (days === 0) return `${two(t.getHours())}:${two(t.getMinutes())}`;
+  if (days === 1) return "Yesterday";
+  if (t.getFullYear() === n.getFullYear()) return `${MONTHS[t.getMonth()]} ${t.getDate()}`;
+  return `${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())}`;
+}
+function whenFull(mtime) {
+  if (mtime === null) return "";
+  const t = new Date(mtime);
+  return `${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())} ${two(t.getHours())}:${two(t.getMinutes())}`;
+}
+function sizeOf(bytes) {
+  if (bytes < 1e3) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = bytes / 1e3, k = 0;
+  while (v >= 1e3 && k < units.length - 1) v /= 1e3, k++;
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[k]}`;
+}
+function counts(entries) {
+  const dirs = entries.filter((e) => e.kind === "dir").length, files = entries.length - dirs;
+  const p = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  return [dirs ? p(dirs, "folder") : "", files ? p(files, "file") : ""].filter(Boolean).join(" \xB7 ") || "Empty";
+}
+function fuzzy(q, path) {
+  const query = q.toLowerCase().replace(/\s+/g, "");
+  if (!query) return { path, score: 0, hits: [] };
+  const p = path.toLowerCase();
+  const nameAt = path.lastIndexOf("/") + 1;
+  const n = query.length, m = p.length;
+  if (n > m) return null;
+  const NEG = -1e9;
+  const best = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(NEG));
+  const take = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(false));
+  for (let j = 0; j <= m; j++) best[n][j] = 0;
+  const startOfWord = (j) => j === 0 || /[/_\-. ]/.test(p[j - 1]) || path[j] !== p[j] && path[j - 1] === p[j - 1];
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      let skip = best[i][j + 1];
+      let here = NEG;
+      if (p[j] === query[i] && best[i + 1][j + 1] > NEG) {
+        let s = 1;
+        if (j >= nameAt) s += 2;
+        if (startOfWord(j)) s += 3;
+        if (i + 1 < n && j + 1 < m && p[j + 1] === query[i + 1]) s += 2;
+        here = s + best[i + 1][j + 1];
+      }
+      if (here >= skip && here > NEG) {
+        best[i][j] = here;
+        take[i][j] = true;
+      } else best[i][j] = skip;
+    }
+  }
+  if (best[0][0] <= NEG) return null;
+  const hits = [];
+  for (let i = 0, j = 0; i < n && j < m; j++) {
+    if (take[i][j]) {
+      hits.push(j);
+      i++;
+    }
+  }
+  const score = best[0][0] * 100 - path.length - (m - nameAt);
+  return { path, score, hits };
+}
+function rank(q, paths, limit = 50) {
+  if (!q.trim()) return [...paths].sort((a, b) => collator.compare(a, b)).slice(0, limit).map((path) => ({ path, score: 0, hits: [] }));
+  const out = [];
+  for (const p of paths) {
+    const m = fuzzy(q, p);
+    if (m) out.push(m);
+  }
+  out.sort((a, b) => b.score - a.score || collator.compare(a.path, b.path));
+  return out.slice(0, limit);
+}
+function runs(s, hits, from2 = 0) {
+  const set = new Set(hits);
+  const out = [];
+  for (let k = 0; k < s.length; k++) {
+    const on = set.has(k + from2);
+    const last = out[out.length - 1];
+    if (last && last[1] === on) last[0] += s[k];
+    else out.push([s[k], on]);
+  }
+  return out;
+}
+
+// viewer/src/files.ts
+var ICONS = {
+  folder: "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
+  tex: "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z",
+  other: "M6 2c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z",
+  pdf: "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8.5 7.5c0 .83-.67 1.5-1.5 1.5H9v2H7.5V7H10c.83 0 1.5.67 1.5 1.5v1zm5 2c0 .83-.67 1.5-1.5 1.5h-2.5V7H15c.83 0 1.5.67 1.5 1.5v3zm4-3H19v1h1.5V11H19v2h-1.5V7h3v1.5zM9 9.5h1v-1H9v1zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm10 5.5h1v-3h-1v3z",
+  image: "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z",
+  open_in_new: "M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z",
+  up: "M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z",
+  search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  chevron: "M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z",
+  asc: "M7 14l5-5 5 5z",
+  desc: "M7 10l5 5 5-5z",
+  folder_open: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"
+};
+function fileIcon(name, size2 = 18) {
+  const ns = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(ns, "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("width", String(size2));
+  s.setAttribute("height", String(size2));
+  s.setAttribute("aria-hidden", "true");
+  s.setAttribute("focusable", "false");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", ICONS[name] ?? ICONS.other);
+  s.append(p);
+  return s;
+}
+var FolderLink = class {
+  ws;
+  wait = 400;
+  dir = null;
+  finds = [];
+  /** Whether it is joined now; whether it ever was. */
+  up = false;
+  everUp = false;
+  onHello = () => {
+  };
+  onFolder = () => {
+  };
+  onError = () => {
+  };
+  onState = () => {
+  };
+  url;
+  constructor(url) {
+    this.url = url;
+    this.open();
+  }
+  open() {
+    const ws = this.ws = new WebSocket(this.url);
+    ws.onopen = () => {
+      this.up = this.everUp = true;
+      this.wait = 400;
+      this.onState(true);
+      if (this.dir !== null) this.send({ op: "list", dir: this.dir });
+      if (this.finds.length) this.send({ op: "find" });
+    };
+    ws.onmessage = (m) => {
+      let e;
+      try {
+        e = JSON.parse(String(m.data));
+      } catch {
+        return;
+      }
+      if (e.event === "hello") this.onHello(e);
+      else if (e.event === "folder") this.onFolder(e);
+      else if (e.event === "error") this.onError(String(e.message ?? "refused"), String(e.dir ?? ""));
+      else if (e.event === "found") for (const f of this.finds.splice(0)) f(e.files);
+    };
+    ws.onclose = () => {
+      const was = this.up;
+      this.up = false;
+      if (was || !this.everUp) this.onState(false);
+      setTimeout(() => this.open(), this.wait);
+      this.wait = Math.min(this.wait * 2, 3e3);
+    };
+  }
+  send(op) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(op));
+  }
+  /** Folder `dir` (from the root), sent as it is and again as it changes. */
+  list(dir) {
+    this.dir = dir;
+    this.send({ op: "list", dir });
+  }
+  /** Document `path`'s session stopped (its memory freed); opened again, it starts again. */
+  stop(path) {
+    this.send({ op: "stop", path });
+  }
+  /** Every running document's session stopped. */
+  stopAll() {
+    this.send({ op: "stop-all" });
+  }
+  /** Every document of the folder (quick open). */
+  find() {
+    return new Promise((ok) => {
+      this.finds.push(ok);
+      if (this.finds.length === 1) this.send({ op: "find" });
+    });
+  }
+};
+var isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
+var MOD = isMac ? "\u2318" : "Ctrl";
+var wantsTab = (e) => e.ctrlKey || e.metaKey || e.shiftKey || "button" in e && e.button === 1;
+function marked(s, hits, from2 = 0) {
+  const f = document.createDocumentFragment();
+  for (const [t, on] of runs(s, hits, from2)) {
+    if (on) {
+      const b = document.createElement("b");
+      b.textContent = t;
+      f.append(b);
+    } else f.append(t);
+  }
+  return f;
+}
+function badge(e) {
+  const s = stateOf(e.doc);
+  if (!s) return null;
+  const b = document.createElement("span");
+  b.className = `fm-badge tone-${s.tone}${e.doc && e.doc.tabs > 0 ? " shown" : ""}${e.doc && !e.doc.live ? " ended" : ""}`;
+  b.title = s.title;
+  b.append(document.createElement("i"), s.text);
+  return b;
+}
+var FileList = class {
+  el;
+  list;
+  filter;
+  crumbsEl;
+  note;
+  empty;
+  foot;
+  upBtn;
+  head;
+  sortBtn;
+  folder = null;
+  shown = [];
+  sel = null;
+  by = "name";
+  desc = false;
+  root = "";
+  /** The folder to select once its parent is shown (going up). */
+  from = null;
+  lost = false;
+  /** The folder asked for, until it comes. */
+  dir = "";
+  /** The folder shown changed (the page keeps it in its address). */
+  onDir = () => {
+  };
+  host;
+  link;
+  constructor(host2, link, start = "") {
+    this.host = host2;
+    this.link = link;
+    const compact = !!host2.compact;
+    this.loadPrefs();
+    this.el = document.createElement("div");
+    this.el.className = `fm${compact ? " compact" : ""}`;
+    this.el.append(html`<div class="fm-bar">
+  <button type="button" class="fm-ib fm-up" title="Up a folder (Backspace)" aria-label="Up a folder">${fileIcon("up", 18)}</button>
+  <nav class="fm-crumbs" aria-label="Folder"></nav>
+  <span class="fm-grow"></span>
+  <label class="fm-filter">${fileIcon("search", 16)}<input type="search" placeholder="Filter" aria-label="Filter this folder" spellcheck="false" autocomplete="off"></label>
+  <button type="button" class="fm-ib fm-sort" title="Sort" aria-label="Sort"></button>
+</div>
+<div class="fm-note" role="status" hidden></div>
+<section class="fm-run" aria-label="Running" hidden><header><b>Running</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="Stop all documents and free their memory">Stop all</button></header><div class="fm-run-list"></div></section>
+<div class="fm-head" role="presentation">
+  <span class="fm-c-icon"></span>
+  <button type="button" class="fm-h" data-sort="name">Name<span class="fm-dir"></span></button>
+  <span class="fm-h fm-c-state">Status</span>
+  <button type="button" class="fm-h fm-c-time" data-sort="mtime">Modified<span class="fm-dir"></span></button>
+  <span class="fm-h fm-c-size">Size</span>
+</div>
+<div class="fm-list" aria-label="Files"></div>
+<div class="fm-empty" hidden></div>
+<div class="fm-foot"><span class="fm-count"></span><span class="fm-grow"></span><button type="button" class="fm-qo" title="Find a document by its name (${MOD}+P)">${fileIcon("search", 15)}<span>Find a document</span><kbd>${MOD}</kbd><kbd>P</kbd></button></div>`);
+    const $ = (s) => this.el.querySelector(s);
+    this.list = $(".fm-list");
+    this.filter = $(".fm-filter input");
+    this.crumbsEl = $(".fm-crumbs");
+    this.note = $(".fm-note");
+    this.empty = $(".fm-empty");
+    this.foot = $(".fm-count");
+    this.upBtn = $(".fm-up");
+    this.head = $(".fm-head");
+    this.sortBtn = $(".fm-sort");
+    this.upBtn.onclick = () => this.goUp();
+    $(".fm-stopall").onclick = () => this.link.stopAll();
+    $(".fm-qo").onclick = () => host2.quickOpen();
+    this.sortBtn.onclick = () => this.sortBy(this.by === "name" ? "mtime" : "name", this.by === "name");
+    this.head.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-sort]");
+      if (b) this.sortBy(b.dataset.sort, b.dataset.sort === this.by ? !this.desc : b.dataset.sort === "mtime");
+    });
+    this.crumbsEl.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-path]");
+      if (b) this.go(b.dataset.path);
+    });
+    this.filter.addEventListener("input", () => this.render());
+    this.filter.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        if (this.filter.value) this.filter.value = "", this.render();
+        else this.focus();
+        e.preventDefault();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        this.focus();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const r = this.rowEl(this.sel ?? this.shown[0]?.path ?? null);
+        if (r && wantsTab(e) && r instanceof HTMLAnchorElement) window.open(r.href, "_blank", "noopener");
+        else r?.click();
+      }
+    });
+    this.list.addEventListener("focusin", (e) => {
+      const r = e.target.closest(".fm-row");
+      if (r) this.select(r.dataset.path, false);
+    });
+    this.list.addEventListener("keydown", (e) => this.key(e));
+    this.list.addEventListener("click", (e) => this.click(e));
+    link.onFolder = (f) => this.show(f);
+    link.onError = (m, d) => this.refused(m, d);
+    link.onState = (on) => this.connection(on);
+    this.go(start);
+    this.renderSortButton();
+  }
+  loadPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(this.host.prefsKey) ?? "{}");
+      if (p.by === "name" || p.by === "mtime") this.by = p.by;
+      this.desc = !!p.desc;
+    } catch {
+    }
+  }
+  sortBy(by, desc) {
+    this.by = by;
+    this.desc = desc;
+    try {
+      localStorage.setItem(this.host.prefsKey, JSON.stringify({ by, desc }));
+    } catch {
+    }
+    this.renderSortButton();
+    this.render();
+  }
+  renderSortButton() {
+    this.sortBtn.textContent = this.by === "name" ? "A\u2013Z" : "Newest";
+    this.sortBtn.title = this.by === "name" ? "Sorted by name. Click to sort by date modified." : "Sorted by date modified, newest first. Click to sort by name.";
+    for (const h of this.head.querySelectorAll("[data-sort]")) {
+      const on = h.dataset.sort === this.by;
+      h.classList.toggle("on", on);
+      h.setAttribute("aria-sort", on ? this.desc ? "descending" : "ascending" : "none");
+      h.querySelector(".fm-dir").replaceChildren(on ? fileIcon(this.desc ? "desc" : "asc", 16) : "");
+    }
+  }
+  /** Into folder `dir` (the watch refuses one outside the folder watched). */
+  go(dir) {
+    if (dir !== this.dir) this.filter.value = "";
+    this.dir = dir;
+    this.link.list(dir);
+  }
+  goUp() {
+    const u = up(this.folder?.dir ?? this.dir);
+    if (u === null) return;
+    this.from = this.folder?.dir ?? this.dir;
+    this.go(u);
+  }
+  /** The list focused (the page's keys go to it). */
+  focus() {
+    const p = this.sel ?? this.shown[0]?.path ?? null;
+    if (p) this.select(p);
+    this.rowEl(p)?.focus({ preventScroll: true });
+  }
+  rowEl(path) {
+    if (path === null) return null;
+    return [...this.list.querySelectorAll(".fm-row")].find((r) => r.dataset.path === path) ?? null;
+  }
+  /** Whether a row of the list has the keyboard. */
+  hasFocus() {
+    const a = this.el.getRootNode().activeElement;
+    return !!a && this.list.contains(a);
+  }
+  focusFilter() {
+    this.filter.focus();
+    this.filter.select();
+  }
+  refused(message, dir) {
+    this.say(`${message}.`, "bad");
+    if (dir === this.dir) this.go(this.folder && this.folder.dir !== dir ? this.folder.dir : "");
+  }
+  connection(on) {
+    this.lost = !on;
+    if (on) this.say(null);
+    else this.say(this.link.everUp ? "phitex watch has stopped. Start it again in this folder and this page will reconnect automatically." : "Joining phitex watch\u2026", this.link.everUp ? "bad" : "info");
+    this.el.classList.toggle("lost", !on && this.link.everUp);
+  }
+  /** A line above the list (null: none). */
+  say(text, tone = "info") {
+    this.note.hidden = !text;
+    this.note.className = `fm-note ${tone}`;
+    this.note.textContent = text ?? "";
+  }
+  /** The running documents as last told, and the strip's clock (its "stops in" counted down while one has it). */
+  running = [];
+  runTick;
+  /** The Running strip (the index's): a row a running document, its state, its tabs, Stop; Stop all. Hidden with none. */
+  drawRunning() {
+    const box = this.el.querySelector(".fm-run");
+    const run = this.host.compact ? [] : this.running;
+    box.hidden = !run.length;
+    const counting = run.some((d) => d.tabs === 0 && typeof d.stops_at === "number");
+    if (counting && !this.runTick) this.runTick = setInterval(() => this.drawRunning(), 15e3);
+    if (!counting && this.runTick) clearInterval(this.runTick), this.runTick = void 0;
+    if (!run.length) return;
+    box.querySelector(".fm-run-n").textContent = String(run.length);
+    box.querySelector(".fm-run-list").replaceChildren(
+      ...run.map((d) => {
+        const st = stateOf(d);
+        const row = document.createElement("div");
+        row.className = "fm-run-row";
+        row.dataset.path = d.path;
+        const a = document.createElement("a");
+        a.className = "fm-run-name";
+        a.href = this.host.docHref(d.id, d.path);
+        a.title = `Open ${d.path} (${MOD}+click to open in a new tab)`;
+        a.append(fileIcon("tex", 16), Object.assign(document.createElement("span"), { textContent: d.path }));
+        const state = document.createElement("span");
+        state.className = `fm-badge tone-${st.tone}`;
+        state.title = st.title;
+        state.append(document.createElement("i"), st.text);
+        const tabs = document.createElement("span");
+        tabs.className = "fm-run-tabs";
+        tabs.textContent = d.tabs === 0 ? "no tabs" : d.tabs === 1 ? "1 tab" : `${d.tabs} tabs`;
+        const stop = document.createElement("button");
+        stop.type = "button";
+        stop.className = "fm-btn fm-stop";
+        stop.textContent = "Stop";
+        stop.title = `Stop ${d.path} and free its memory. Open it again to restart it.`;
+        stop.onclick = () => (stop.disabled = true, this.link.stop(d.path));
+        row.append(a, state, tabs, stop);
+        return row;
+      })
+    );
+  }
+  show(f) {
+    this.running = f.running ?? [];
+    this.drawRunning();
+    const moved = !this.folder || this.folder.dir !== f.dir;
+    this.folder = f;
+    this.root = f.root;
+    this.dir = f.dir;
+    if (!this.lost) this.say(null);
+    if (moved) {
+      this.sel = this.from && f.entries.some((e) => e.path === this.from) ? this.from : null;
+      this.from = null;
+      this.list.scrollTop = 0;
+      this.onDir(f.dir);
+    }
+    this.render();
+    if (moved && this.sel) this.reveal();
+  }
+  selected() {
+    return this.shown.find((e) => e.path === this.sel);
+  }
+  /** The folder drawn: crumbs, rows, the empty states, the foot. */
+  render() {
+    const f = this.folder;
+    if (!f) {
+      this.empty.hidden = false;
+      this.empty.replaceChildren(html`<div class="fm-e-title">Loading…</div>`);
+      return;
+    }
+    const c = crumbs(this.root, f.dir);
+    this.crumbsEl.replaceChildren(
+      ...c.flatMap((x, i) => {
+        const last = i === c.length - 1;
+        const b = document.createElement(last ? "span" : "button");
+        if (!last) b.type = "button", b.dataset.path = x.path, b.title = `Go to ${x.path || x.name}`;
+        else b.setAttribute("aria-current", "location");
+        b.className = `fm-crumb${i === 0 ? " root" : ""}`;
+        if (i === 0) b.append(fileIcon(c.length === 1 ? "folder_open" : "folder", 16));
+        b.append(Object.assign(document.createElement("span"), { className: "fm-ct", textContent: x.name }));
+        return i ? [Object.assign(document.createElement("span"), { className: "fm-sep", ariaHidden: "true" }), b] : [b];
+      })
+    );
+    for (const s of this.crumbsEl.querySelectorAll(".fm-sep")) s.replaceChildren(fileIcon("chevron", 14));
+    this.upBtn.disabled = !f.dir;
+    const all = sortEntries(f.entries, this.by, this.desc);
+    const q = this.filter.value;
+    this.shown = filterEntries(all, q);
+    if (this.sel && !this.shown.some((e) => e.path === this.sel)) this.sel = null;
+    const focused = this.hasFocus();
+    const rows = this.shown.map((e) => this.row(e, q));
+    this.list.replaceChildren(...rows);
+    (this.rowEl(this.sel) ?? rows[0])?.setAttribute("tabindex", "0");
+    if (focused) this.rowEl(this.sel)?.focus({ preventScroll: true });
+    const tex = f.entries.filter((e) => e.kind === "tex").length;
+    const dirs = f.entries.filter((e) => e.kind === "dir").length;
+    if (!f.entries.length) this.emptyState("This folder is empty", f.dir ? "Files you add here will show up right away." : "Add a .tex file here and it will show up right away.");
+    else if (!this.shown.length) this.emptyState(`Nothing here matches \u201C${q.trim()}\u201D`, "", true);
+    else this.empty.hidden = true;
+    const noTex = f.entries.length > 0 && !tex && !dirs && !q;
+    this.el.classList.toggle("no-tex", noTex);
+    let tip = this.list.querySelector(".fm-tip");
+    if (noTex) {
+      tip ??= this.list.insertBefore(document.createElement("div"), this.list.firstChild);
+      tip.className = "fm-tip";
+      tip.setAttribute("role", "presentation");
+      tip.replaceChildren(html`<b>No .tex files here.</b> Only .tex files can be opened. Other files are listed for reference.`);
+    }
+    this.foot.textContent = q ? `${this.shown.length} of ${f.entries.length} shown` : counts(f.entries);
+  }
+  emptyState(title, text, clear = false) {
+    this.empty.hidden = false;
+    this.empty.replaceChildren(html`<div class="fm-e-icon">${fileIcon(clear ? "search" : "folder_open", 40)}</div><div class="fm-e-title">${title}</div>${text ? html`<div class="fm-e-text">${text}</div>` : ""}${clear ? html`<button type="button" class="fm-btn">Clear the filter</button>` : ""}`);
+    const b = this.empty.querySelector(".fm-btn");
+    if (b) b.onclick = () => (this.filter.value = "", this.render(), this.filter.focus());
+  }
+  /** An entry's row: a link where it opens (a folder, a document, a PDF, a picture), so the browser's own ways of opening a link hold. */
+  row(e, q) {
+    const href = this.hrefOf(e);
+    const r = document.createElement(href ? "a" : "div");
+    r.className = `fm-row k-${e.kind}`;
+    r.dataset.path = e.path;
+    r.tabIndex = -1;
+    if (r instanceof HTMLAnchorElement && href) r.href = href;
+    r.setAttribute("aria-selected", String(e.path === this.sel));
+    if (e.path === this.host.current) r.setAttribute("aria-current", "page");
+    const name = document.createElement("span");
+    name.className = "fm-name";
+    const at = q ? e.name.toLowerCase().indexOf(q.trim().toLowerCase()) : -1;
+    name.append(at >= 0 ? marked(e.name, Array.from({ length: q.trim().length }, (_, k) => at + k)) : e.name);
+    const kindWord = { dir: "Folder", tex: "Document", pdf: "PDF", image: "Picture", other: "File" }[e.kind];
+    r.title = e.kind === "other" ? `${e.name}: only .tex files can be opened here` : e.path === this.host.current ? `${e.name}: open in this tab` : `${e.name}: click to open${e.kind === "dir" ? " the folder" : ""} (${MOD}+click to open in a new tab)`;
+    const sub = document.createElement("span");
+    sub.className = "fm-sub";
+    sub.textContent = [e.kind === "dir" ? kindWord : "", when(e.mtime), e.kind === "dir" ? "" : sizeOf(e.size)].filter(Boolean).join(" \xB7 ");
+    const nameBox = html`<span class="fm-c-name">${name}${sub}</span>`;
+    const st = document.createElement("span");
+    st.className = "fm-c-state";
+    const b = badge(e);
+    if (b) st.append(b);
+    const time = document.createElement("span");
+    time.className = "fm-c-time";
+    time.textContent = when(e.mtime);
+    time.title = whenFull(e.mtime);
+    const size2 = document.createElement("span");
+    size2.className = "fm-c-size";
+    size2.textContent = e.kind === "dir" ? "" : sizeOf(e.size);
+    const ic = document.createElement("span");
+    ic.className = "fm-c-icon";
+    ic.append(fileIcon(e.kind === "dir" ? "folder" : e.kind, 20));
+    r.append(ic, nameBox, st, time, size2);
+    if (!href) r.setAttribute("aria-disabled", "true");
+    return r;
+  }
+  hrefOf(e) {
+    if (e.kind === "dir") return this.host.dirHref(e.path);
+    if (e.kind === "tex" && e.id) return this.host.docHref(e.id, e.path);
+    if (e.kind === "pdf" || e.kind === "image") return this.host.rawHref(e.path);
+    return null;
+  }
+  rowOf(e) {
+    const r = e.target.closest(".fm-row");
+    return r ? this.shown.find((x) => x.path === r.dataset.path) : void 0;
+  }
+  /** A click on a row: a link's, the browser's own with Ctrl, ⌘, Shift or the middle button (a new tab); a plain one on a folder goes into it here, on the document shown does nothing. */
+  click(e) {
+    const row = this.rowOf(e);
+    if (!row) return;
+    this.select(row.path, false);
+    if (wantsTab(e) || e.button !== 0 || e.altKey) return;
+    if (row.kind === "dir") {
+      e.preventDefault();
+      this.go(row.path);
+    } else if (row.kind === "other" || row.path === this.host.current) e.preventDefault();
+  }
+  select(path, reveal = true) {
+    this.sel = path;
+    for (const r of this.list.querySelectorAll(".fm-row")) {
+      const on = r.dataset.path === path;
+      r.setAttribute("aria-selected", String(on));
+      r.tabIndex = on ? 0 : -1;
+    }
+    if (reveal) this.reveal();
+  }
+  reveal() {
+    this.list.querySelector('.fm-row[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+  /** The selection moved `by` rows (from none: the first). */
+  move(by) {
+    if (!this.shown.length) return;
+    const k = this.shown.findIndex((e) => e.path === this.sel);
+    const next = k < 0 ? by < 0 ? this.shown.length - 1 : 0 : Math.max(0, Math.min(this.shown.length - 1, k + by));
+    this.select(this.shown[next].path);
+    this.rowEl(this.shown[next].path)?.focus({ preventScroll: true });
+  }
+  page() {
+    const row = this.list.querySelector(".fm-row");
+    return Math.max(1, Math.floor(this.list.clientHeight / (row?.offsetHeight || 36)) - 1);
+  }
+  key(e) {
+    let done = true;
+    if (e.key === "ArrowDown" && !e.altKey) this.move(1);
+    else if (e.key === "ArrowUp" && e.altKey) this.goUp();
+    else if (e.key === "ArrowUp") this.move(-1);
+    else if (e.key === "Home") this.move(-Infinity);
+    else if (e.key === "End") this.move(Infinity);
+    else if (e.key === "PageDown") this.move(this.page());
+    else if (e.key === "PageUp") this.move(-this.page());
+    else if (e.key === "Backspace" || e.key === "ArrowLeft" && this.host.compact) this.goUp();
+    else if (e.key === "ArrowRight" && this.host.compact && this.sel && this.selected()?.kind === "dir") this.go(this.sel);
+    else if (e.key === "Escape" && this.filter.value) {
+      this.filter.value = "";
+      this.render();
+    } else if (e.key === "/") this.focusFilter();
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== " ") {
+      this.filter.focus();
+      this.filter.value += e.key;
+      this.render();
+    } else done = false;
+    if (done) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+};
+var QuickOpen = class {
+  back;
+  input;
+  listEl;
+  files = null;
+  shown = [];
+  at = 0;
+  hitsOf = /* @__PURE__ */ new Map();
+  /** Ctrl+P again while open (the viewer prints its PDF). */
+  onAgain;
+  host;
+  link;
+  constructor(mount, host2, link, hint = "") {
+    this.host = host2;
+    this.link = link;
+    this.back = document.createElement("div");
+    this.back.className = "qo-back";
+    this.back.hidden = true;
+    this.back.append(html`<div class="qo" role="dialog" aria-modal="true" aria-label="Open a document by its name">
+  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="Open a .tex file by name" aria-label="Document name" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
+  <div class="qo-list" id="qo-list" role="listbox" aria-label="Documents"></div>
+  <div class="qo-foot"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>${MOD}</kbd><kbd>Enter</kbd> new tab</span><span><kbd>Esc</kbd> close</span>${hint ? html`<span class="qo-hint">${hint}</span>` : ""}</div>
+</div>`);
+    this.input = this.back.querySelector("input");
+    this.listEl = this.back.querySelector(".qo-list");
+    this.back.addEventListener("mousedown", (e) => {
+      if (e.target === this.back) e.preventDefault(), this.close();
+    });
+    this.input.addEventListener("input", () => (this.at = 0, this.render()));
+    this.input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "ArrowDown") e.preventDefault(), this.step(1);
+      else if (e.key === "ArrowUp") e.preventDefault(), this.step(-1);
+      else if (e.key === "PageDown") e.preventDefault(), this.step(8);
+      else if (e.key === "PageUp") e.preventDefault(), this.step(-8);
+      else if (e.key === "Escape") e.preventDefault(), this.close();
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        const f = this.shown[this.at];
+        if (f) this.open(f, e.ctrlKey || e.metaKey || e.shiftKey);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (this.onAgain) this.close(), this.onAgain();
+      }
+    });
+    this.listEl.addEventListener("click", (e) => {
+      const r = e.target.closest(".qo-row");
+      if (!r) return;
+      e.preventDefault();
+      const f = this.shown[Number(r.dataset.k)];
+      if (f) this.open(f, wantsTab(e));
+    });
+    this.listEl.addEventListener("auxclick", (e) => {
+      const r = e.target.closest(".qo-row");
+      if (e.button !== 1 || !r) return;
+      e.preventDefault();
+      const f = this.shown[Number(r.dataset.k)];
+      if (f) this.open(f, true);
+    });
+    this.listEl.addEventListener("mousemove", (e) => {
+      const r = e.target.closest(".qo-row");
+      if (r && Number(r.dataset.k) !== this.at) this.at = Number(r.dataset.k), this.mark();
+    });
+    mount.append(this.back);
+  }
+  get isOpen() {
+    return !this.back.hidden;
+  }
+  open_() {
+    this.back.hidden = false;
+    this.input.value = "";
+    this.at = 0;
+    this.render();
+    this.input.focus();
+    void this.link.find().then((f) => {
+      this.files = f;
+      this.render();
+    });
+  }
+  close() {
+    this.back.hidden = true;
+  }
+  toggle() {
+    if (this.isOpen) this.close();
+    else this.open_();
+  }
+  open(f, newTab) {
+    this.close();
+    const href = this.host.docHref(f.id, f.path);
+    if (newTab) window.open(href, "_blank", "noopener");
+    else if (f.path !== this.host.current) location.assign(href);
+  }
+  step(by) {
+    if (!this.shown.length) return;
+    this.at = Math.max(0, Math.min(this.shown.length - 1, this.at + by));
+    this.mark();
+  }
+  mark() {
+    this.listEl.querySelectorAll(".qo-row").forEach((r, i) => r.setAttribute("aria-selected", String(i === this.at)));
+    this.listEl.querySelector('.qo-row[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    this.input.setAttribute("aria-activedescendant", `qo-r-${this.at}`);
+  }
+  render() {
+    if (!this.files) {
+      this.listEl.replaceChildren(html`<div class="qo-none">Looking for documents…</div>`);
+      return;
+    }
+    const q = this.input.value;
+    const ms = rank(q, this.files.map((f) => f.path), 60);
+    const byPath = new Map(this.files.map((f) => [f.path, f]));
+    this.shown = ms.map((m) => byPath.get(m.path));
+    this.hitsOf = new Map(ms.map((m) => [m.path, m.hits]));
+    if (!this.files.length) {
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>No .tex files in this folder</b>Add one and it will appear here.</div>`);
+      return;
+    }
+    if (!this.shown.length) {
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>No document matches “${q.trim()}”</b>Try fewer letters or part of the folder name.</div>`);
+      return;
+    }
+    this.at = Math.min(this.at, this.shown.length - 1);
+    this.listEl.replaceChildren(
+      ...this.shown.map((f, k) => {
+        const hits = this.hitsOf.get(f.path) ?? [];
+        const cut = f.path.lastIndexOf("/") + 1;
+        const r = document.createElement("a");
+        r.className = "qo-row";
+        r.id = `qo-r-${k}`;
+        r.dataset.k = String(k);
+        r.href = this.host.docHref(f.id, f.path);
+        r.tabIndex = -1;
+        r.setAttribute("role", "option");
+        r.setAttribute("aria-selected", String(k === this.at));
+        if (f.path === this.host.current) r.setAttribute("aria-current", "page");
+        r.append(fileIcon("tex", 18), html`<span class="qo-name">${marked(f.path.slice(cut), hits, cut)}</span><span class="qo-dir">${cut ? marked(f.path.slice(0, cut - 1), hits, 0) : ""}</span>${f.path === this.host.current ? html`<span class="qo-here">this tab</span>` : ""}`);
+        return r;
+      })
+    );
+    this.input.setAttribute("aria-activedescendant", `qo-r-${this.at}`);
+  }
+};
+var FILES_CSS = `
+.fm { --fm-row: 34px; display: flex; flex-direction: column; min-height: 0; height: 100%; container-type: inline-size; color: var(--ph-fg); font: var(--ph-size, 13px)/1.4 var(--ph-font, system-ui, sans-serif); background: var(--ph-bar); }
+.fm svg { fill: currentColor; flex: none; }
+.fm [hidden], .qo [hidden] { display: none !important; }
+.fm button, .qo button { font: inherit; color: inherit; }
+.fm kbd, .qo kbd { display: inline-block; min-width: 1.6em; padding: 0 4px; margin: 0 1px; border: 1px solid var(--ph-border); border-bottom-width: 2px; border-radius: 4px; font: 600 11px/1.5 var(--ph-font, system-ui, sans-serif); text-align: center; color: var(--ph-fg2); background: var(--ph-stage); }
+.fm-grow { flex: 1; }
+.fm-bar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--ph-border); min-height: 48px; flex-wrap: wrap; }
+.fm-ib { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 30px; padding: 0 6px; border-radius: var(--ph-radius, 6px); color: var(--ph-fg2); cursor: pointer; font: 600 12px/1 var(--ph-font, system-ui, sans-serif); }
+.fm-ib:hover:not(:disabled) { background: var(--ph-hover); color: var(--ph-fg); }
+.fm-ib:focus-visible { outline: 2px solid var(--ph-accent); outline-offset: 1px; }
+.fm-ib:disabled { opacity: .35; cursor: default; }
+.fm-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 0; min-width: 0; font-size: 14px; }
+.fm-crumb { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: var(--ph-radius, 6px); max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.fm-crumb { color: var(--ph-fg2); cursor: pointer; }
+button.fm-crumb:hover { background: var(--ph-hover); color: var(--ph-fg); }
+button.fm-crumb:focus-visible { outline: 2px solid var(--ph-accent); }
+span.fm-crumb { font-weight: 600; color: var(--ph-fg); }
+.fm-ct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fm-crumb.root svg { color: var(--fm-folder, #d69a2d); }
+.fm-sep { display: inline-flex; color: var(--ph-fg2); opacity: .6; }
+.fm-filter { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: 1px solid var(--ph-border); border-radius: var(--ph-radius, 6px); background: var(--ph-stage); color: var(--ph-fg2); width: 220px; max-width: 100%; }
+.fm-filter:focus-within { border-color: var(--ph-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ph-accent) 22%, transparent); }
+.fm-filter input { all: unset; flex: 1; min-width: 0; width: 100%; color: var(--ph-fg); font: inherit; }
+.fm-filter input::placeholder { color: var(--ph-fg2); opacity: .8; }
+.fm-sort { display: none; }
+.fm-note { padding: 8px 14px; font-size: 13px; border-bottom: 1px solid var(--ph-border); }
+.fm-note.info { background: color-mix(in srgb, var(--ph-info, #1d3e72) 10%, var(--ph-bar)); }
+.fm-note.bad { background: color-mix(in srgb, var(--ph-danger) 14%, var(--ph-bar)); color: var(--ph-fg); }
+.fm-head, .fm-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(130px, 220px) 92px 72px 0px; align-items: center; column-gap: 12px; padding: 0 14px; }
+.fm-head { height: 30px; border-bottom: 1px solid var(--ph-border); color: var(--ph-fg2); font-size: 12px; font-weight: 600; }
+.fm-h { all: unset; display: inline-flex; align-items: center; gap: 2px; cursor: default; white-space: nowrap; }
+button.fm-h { cursor: pointer; border-radius: 4px; padding: 2px 4px; margin: 0 -4px; }
+button.fm-h:hover { color: var(--ph-fg); background: var(--ph-hover); }
+button.fm-h:focus-visible { outline: 2px solid var(--ph-accent); }
+.fm-h.on { color: var(--ph-fg); }
+.fm-h .fm-dir { display: inline-flex; width: 16px; }
+.fm-c-time, .fm-c-size { text-align: right; justify-content: flex-end; }
+.fm-head .fm-c-time { justify-self: end; }
+.fm-head .fm-c-size { justify-self: end; }
+.fm-list { flex: 1; min-height: 0; overflow: auto; outline: none; padding: 4px 0 12px; overscroll-behavior: contain; }
+.fm-row { position: relative; height: var(--fm-row); cursor: default; user-select: none; border-left: 3px solid transparent; padding-left: 11px; color: inherit; text-decoration: none; outline: none; }
+a.fm-row { cursor: pointer; }
+.fm-row:hover { background: var(--ph-hover); }
+.fm-row[aria-selected=true] { background: color-mix(in srgb, var(--ph-accent) 12%, transparent); }
+.fm-row:focus-visible { background: color-mix(in srgb, var(--ph-accent) 20%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ph-accent) 55%, transparent); }
+.fm-row[aria-current=page] { border-left-color: var(--ph-accent); }
+.fm-row[aria-current=page] .fm-name { font-weight: 650; }
+.fm-c-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ph-fg2); }
+.k-dir .fm-c-icon { color: var(--fm-folder, #d69a2d); }
+.k-tex .fm-c-icon { color: var(--ph-link, var(--ph-accent)); }
+.k-pdf .fm-c-icon { color: var(--fm-pdf, #c8443a); }
+.k-image .fm-c-icon { color: var(--fm-image, #2f8a5b); }
+.k-other .fm-c-icon { opacity: .55; }
+.fm-c-name { display: flex; flex-direction: column; min-width: 0; }
+.fm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm-name b { font-weight: 700; background: color-mix(in srgb, var(--ph-progress, #f58f2d) 28%, transparent); border-radius: 2px; }
+.k-tex .fm-name { font-weight: 550; }
+.k-other .fm-name, .k-other .fm-c-time, .k-other .fm-c-size { color: var(--ph-fg2); opacity: .75; }
+.fm-sub { display: none; color: var(--ph-fg2); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm-c-time, .fm-c-size { color: var(--ph-fg2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fm-c-state { display: flex; min-width: 0; }
+.fm-badge { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: color-mix(in srgb, currentColor 11%, transparent); }
+.fm-badge i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.fm-badge.tone-ok { color: var(--fm-ok, #1f8a4c); }
+.fm-badge.tone-bad { color: var(--ph-danger); }
+.fm-badge.tone-busy { color: var(--ph-warning); }
+.fm-badge.tone-busy i { animation: fm-pulse 1s ease-in-out infinite; }
+.fm-badge.tone-none { color: var(--ph-fg2); }
+.fm-badge.tone-idle { color: var(--fm-idle, #5b7bb0); }
+.fm-run { margin: 10px 14px 4px; border: 1px solid var(--ph-border); border-radius: 8px; background: var(--ph-stage); overflow: hidden; }
+.fm-run header { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--ph-border); font-size: 12px; color: var(--ph-fg2); text-transform: uppercase; letter-spacing: .4px; }
+.fm-run header b { font-weight: 650; }
+.fm-run-n { min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--ph-hover); color: var(--ph-fg); font-weight: 650; text-align: center; letter-spacing: 0; }
+.fm-run .fm-btn { margin: 0; background: var(--ph-bar); padding: 3px 12px; font-size: 12px; text-transform: none; letter-spacing: 0; }
+.fm-run .fm-btn:disabled { opacity: .5; cursor: default; }
+.fm-run-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px auto; align-items: center; column-gap: 12px; padding: 5px 8px 5px 12px; border-top: 1px solid var(--ph-border); }
+.fm-run-row:first-child { border-top: 0; }
+.fm-run-name { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--ph-fg); text-decoration: none; font-weight: 550; }
+.fm-run-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm-run-name svg { color: var(--ph-link, var(--ph-accent)); }
+.fm-run-name:hover span { text-decoration: underline; }
+.fm-run-name:focus-visible { outline: 2px solid var(--ph-accent); border-radius: 4px; }
+.fm-run-tabs { color: var(--ph-fg2); font-size: 12px; white-space: nowrap; text-align: right; }
+.fm-badge.ended { opacity: .6; }
+.fm-badge.shown i { box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 30%, transparent); }
+@keyframes fm-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .fm-badge.tone-busy i { animation: none; } }
+.fm-tip { padding: 10px 14px 10px 17px; margin: 0 0 4px; color: var(--ph-fg2); font-size: 12.5px; border-bottom: 1px dashed var(--ph-border); }
+.fm-tip b { color: var(--ph-fg); font-weight: 600; }
+.fm-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 32px 20px 48px; text-align: center; color: var(--ph-fg2); }
+.fm-list:has(+ .fm-empty:not([hidden])) { flex: none; padding: 0; }
+.fm-e-icon { color: var(--ph-border); margin-bottom: 4px; }
+.fm-e-icon svg { fill: color-mix(in srgb, var(--ph-fg2) 45%, transparent); }
+.fm-e-title { color: var(--ph-fg); font-size: 15px; font-weight: 600; }
+.fm-e-text { max-width: 32em; font-size: 13px; }
+.fm-btn { all: unset; margin-top: 10px; padding: 6px 14px; border-radius: var(--ph-radius, 6px); border: 1px solid var(--ph-border); background: var(--ph-stage); cursor: pointer; font-weight: 600; color: var(--ph-fg); }
+.fm-btn:hover { border-color: var(--ph-accent); }
+.fm-btn:focus-visible { outline: 2px solid var(--ph-accent); }
+.fm-foot { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px 4px 14px; border-top: 1px solid var(--ph-border); color: var(--ph-fg2); font-size: 12px; }
+.fm-qo { all: unset; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--ph-radius, 6px); cursor: pointer; color: var(--ph-fg2); font-size: 12px; }
+.fm-qo span { margin: 0 6px 0 2px; }
+.fm-qo:hover { background: var(--ph-hover); color: var(--ph-fg); }
+.fm-qo:focus-visible { outline: 2px solid var(--ph-accent); }
+.fm.lost .fm-list, .fm.lost .fm-head { opacity: .55; }
+/* (narrow: name and state, the time and size under the name) */
+@container (max-width: 620px) {
+  .fm-head { display: none; }
+  .fm-row { grid-template-columns: 26px minmax(0, 1fr) auto; height: auto; min-height: 44px; padding-top: 5px; padding-bottom: 5px; }
+  .fm-row .fm-c-time, .fm-row .fm-c-size { display: none; }
+  .fm-sub { display: block; }
+  .fm-c-state { justify-content: flex-end; }
+  .fm-filter { width: auto; flex: 1 1 140px; }
+  .fm-sort { display: inline-flex; }
+  .fm-bar { gap: 4px; }
+  .fm-qo kbd { display: none; }
+  .fm-run-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+  .fm-run-row .fm-badge { grid-column: 1; justify-self: start; }
+  .fm-run-tabs { display: none; }
+  .fm-run-row .fm-stop { grid-row: 1 / span 2; grid-column: 2; }
+}
+/* (the viewer's Files column) */
+.fm.compact { --fm-row: 30px; }
+.fm.compact .fm-bar { padding: 6px 6px 8px 6px; gap: 4px 2px; min-height: 0; }
+.fm.compact .fm-up { order: 0; min-width: 28px; height: 28px; }
+.fm.compact .fm-crumbs { order: 1; flex: 1 1 calc(100% - 40px); flex-wrap: nowrap; overflow: hidden; font-size: 12.5px; }
+.fm.compact .fm-crumb { flex: 0 1 auto; min-width: 3ch; padding: 3px 4px; max-width: none; }
+.fm.compact span.fm-crumb { flex: 0 0 auto; max-width: 100%; }
+.fm.compact .fm-sep { flex: none; }
+.fm.compact .fm-filter { order: 2; height: 28px; flex: 1 1 0; width: auto; min-width: 0; }
+.fm.compact .fm-sort { order: 3; height: 28px; }
+.fm.compact .fm-grow { display: none; }
+.fm.compact .fm-head { display: none; }
+.fm.compact .fm-row { grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 8px; height: auto; min-height: var(--fm-row); padding: 3px 8px 3px 7px; }
+.fm.compact .fm-row .fm-c-time, .fm.compact .fm-row .fm-c-size { display: none; }
+.fm.compact .fm-sub { display: none; }
+.fm.compact .fm-badge { font-size: 0; gap: 0; padding: 4px; background: none; }
+.fm.compact .fm-badge i { width: 8px; height: 8px; }
+.fm.compact .fm-sort { display: inline-flex; }
+.fm.compact .fm-foot { padding-left: 8px; }
+.fm.compact .fm-tip { padding: 8px 10px; }
+.fm.compact .fm-empty { padding: 24px 12px; }
+
+.qo-back { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: center; align-items: flex-start; padding: min(12vh, 96px) 16px 16px; background: rgb(10 14 20 / 32%); }
+.qo-back[hidden] { display: none; }
+.qo { width: min(620px, 100%); max-height: min(70vh, 560px); display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; background: var(--ph-menu, var(--ph-bar)); color: var(--ph-fg); border: 1px solid var(--ph-border); box-shadow: 0 18px 48px rgb(0 0 0 / 30%); font: var(--ph-size, 13px)/1.4 var(--ph-font, system-ui, sans-serif); }
+.qo svg { fill: currentColor; flex: none; }
+.qo-in { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--ph-border); color: var(--ph-fg2); }
+.qo-in input { all: unset; flex: 1; min-width: 0; color: var(--ph-fg); font-size: 15px; }
+.qo-in input::placeholder { color: var(--ph-fg2); }
+.qo-list { overflow: auto; padding: 6px; }
+.qo-row { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border-radius: 6px; color: inherit; text-decoration: none; cursor: pointer; }
+.qo-row svg { align-self: center; color: var(--ph-link, var(--ph-accent)); }
+.qo-row[aria-selected=true] { background: color-mix(in srgb, var(--ph-accent) 16%, transparent); }
+.qo-name { font-weight: 600; white-space: nowrap; }
+.qo-dir { color: var(--ph-fg2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.qo-name b, .qo-dir b { color: var(--ph-accent); font-weight: 750; }
+.qo-here { flex: none; font-size: 11px; color: var(--ph-fg2); border: 1px solid var(--ph-border); border-radius: 999px; padding: 0 7px; }
+.qo-none { display: flex; flex-direction: column; gap: 2px; padding: 22px 12px; text-align: center; color: var(--ph-fg2); }
+.qo-none b { color: var(--ph-fg); font-weight: 600; }
+.qo-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 14px; border-top: 1px solid var(--ph-border); color: var(--ph-fg2); font-size: 12px; }
+.qo-hint { margin-left: auto; }
+@media (max-width: 520px) { .qo-foot span:nth-child(n+3) { display: none; } .qo-back { padding-top: 12px; } }
+`;
+
 // viewer/src/sync.ts
 function glyphs2(json, path) {
   if (!json?.n || !json.file || !json.start || !json.end || !json.synth || !json.x || !json.y) return [];
   const files = json.files.map(path);
-  const words2 = (b64) => {
+  const words3 = (b64) => {
     const b = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     return new DataView(b.buffer);
   };
-  const [file, start, end, synth, x, y] = [json.file, json.start, json.end, json.synth, json.x, json.y].map(words2);
+  const [file, start, end, synth, x, y] = [json.file, json.start, json.end, json.synth, json.x, json.y].map(words3);
   const out = [];
   for (let i = 0; i < json.n; i++) {
     const f = file.getUint32(4 * i, true);
@@ -10591,9 +15719,9 @@ function widths(all) {
   widthsOf.set(all, next);
   return next;
 }
-var linesOf = /* @__PURE__ */ new WeakMap();
+var linesOf2 = /* @__PURE__ */ new WeakMap();
 function lines2(all) {
-  let out = linesOf.get(all);
+  let out = linesOf2.get(all);
   if (out) return out;
   out = /* @__PURE__ */ new Map();
   const recent = [];
@@ -10609,7 +15737,7 @@ function lines2(all) {
     cur.x = Math.max(cur.x, g.x);
     out.set(g, cur.id);
   }
-  linesOf.set(all, out);
+  linesOf2.set(all, out);
   return out;
 }
 var LINE_GAP2 = 40;
@@ -10857,16 +15985,6 @@ function guessMain(files) {
   };
   return names.sort((a, b) => score(b) - score(a))[0] ?? null;
 }
-function diff(old, text) {
-  if (old === text) return null;
-  let a = 0;
-  while (a < old.length && a < text.length && old[a] === text[a]) a++;
-  let z = 0;
-  while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
-  if (a > 0 && /[\udc00-\udfff]/.test(old[a] ?? "")) a--;
-  if (z > 0 && /[\udc00-\udfff]/.test(old[old.length - z] ?? "")) z--;
-  return { from: a, to: old.length - z, text: text.slice(a, text.length - z) };
-}
 var PreviewSession = class {
   o;
   /** Each file's text as sent to the core (queued edits: in `batches`). */
@@ -10907,13 +16025,21 @@ var PreviewSession = class {
   onFetching(e) {
     this.tr("package: core fetches", e);
     this.pkg.source = this.source.label;
-    const prev = this.inBuild.at(-1);
-    if (prev) this.pkg.loading = this.pkg.loading.filter((n) => n !== prev);
-    if (prev) this.pkg.done = [...this.pkg.done ?? [], prev];
-    this.inBuild.push(e.pack);
-    this.pkg.loading = [...this.pkg.loading, e.pack];
+    const done = e.done ?? 0, total = e.total ?? 0;
+    const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
+    this.fetchSeen = { done, total };
+    if (arrived) {
+      this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
+      this.inBuild = this.inBuild.filter((n) => n !== e.pack);
+      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...this.pkg.done ?? [], e.pack];
+    } else if (!this.pkg.loading.includes(e.pack)) {
+      this.inBuild.push(e.pack);
+      this.pkg.loading = [...this.pkg.loading, e.pack];
+    }
     this.tellPackages();
   }
+  /** The last fetch record's packs done and asked in its build (a new build counts from none). */
+  fetchSeen = { done: 0, total: 0 };
   /**
    * A pack the host fetches for the core (a core that fetches its own: the
    * panel had said "0 package files" all through a cold build's downloads):
@@ -10928,7 +16054,7 @@ var PreviewSession = class {
       if (!p.done?.includes(e.id)) p.loading = [...p.loading, e.id];
     } else if (e.state === "done") {
       if (!p.done?.includes(e.id)) p.done = [...p.done ?? [], e.id], p.bytes = (p.bytes ?? 0) + (e.bytes ?? 0);
-    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "could not be fetched" }];
+    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "Download failed" }];
     this.tellPackages();
   }
   /** Core requests sent and not answered yet; of them, ones that may build. */
@@ -10948,7 +16074,7 @@ var PreviewSession = class {
       if (this.ended.length && (ev === "settled" || ev === "failed" || ev === "trapped")) for (const f of this.ended.splice(0)) f(e);
       if (ev === "settled") {
         const b = e;
-        if (typeof b.ms === "number" && !b.settling) this.sink.buildTime?.(b.ms, !!b.cold);
+        if (typeof b.ms === "number" && !b.settling) this.sink.buildTime?.(b.ms, !!b.cold, b.pages_changed);
       }
       if (e.event === "follow") return this.followBytes(e.file, e.at, e.word, e.line);
       if (e.event === "select") return void this.selectBytes(e.file, e.from, e.to);
@@ -10968,6 +16094,8 @@ var PreviewSession = class {
       }
       if (e.event === "pack") return this.onPack(e);
       if (e.event === "latexmkrc") return void (this.rcNotes = latexmkNotes(e.notes), this.statusSoon());
+      const shipped = e;
+      if (shipped.event === "page" && typeof shipped.k === "number" || shipped.event === "withdrawn") return this.onWatch(e);
       if (e.event === "page" || e.event === "progress" || e.event === "done") this.onStream(e);
     });
     this.core = {
@@ -11117,7 +16245,8 @@ var PreviewSession = class {
    * Clean recompile: the project's files as Overleaf has them now, packages
    * that failed or were not found asked for again, and a fresh core session
    * (discovery, first paint, then the incremental program), nothing kept from
-   * the last job but the packages already fetched.
+   * the last job but the packages already fetched: the document's saved graph
+   * not taken either (the open's `clean`), the build made from the start.
    */
   async clean(files) {
     for (const f of Object.keys(this.files)) if (!(f in files) && f !== this.open) delete this.files[f];
@@ -11127,13 +16256,16 @@ var PreviewSession = class {
     this.pkg.failed = [];
     this.texError = void 0;
     this.hashes = [];
+    this.fresh = true;
     return this.reopen();
   }
+  /** The next open from the start (a Clean recompile): the document's saved graph not taken, `{op: "open", clean}`. */
+  fresh = false;
   /** Whether the open's sources used minted (the worker then has its runner). */
   minted = false;
   /** A fresh core session from the texts with every queued edit in. */
   async reopen() {
-    if (!this.main) return this.sink.error("no main .tex file found");
+    if (!this.main) return this.sink.error("No main .tex file found");
     for (const [f, b] of this.batches) this.files[f] = b.text;
     this.batches.clear();
     const t = this.now();
@@ -11155,7 +16287,9 @@ var PreviewSession = class {
     this.rcFiles = new Set(Object.keys(rc ?? {}));
     this.rcNotes = [];
     const latexmk = rc && { files: rc, exact: false };
-    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files) });
+    const clean2 = this.fresh;
+    this.fresh = false;
+    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files), clean: clean2, rootOutDir: this.o.rootOutDir });
     if (!r.ok) return this.sink.error((typeof r.json?.error === "string" ? r.json.error : void 0) ?? r.error ?? "open failed");
     this.sink.connection?.(true);
     if (r.json.building) {
@@ -11166,7 +16300,7 @@ var PreviewSession = class {
       const d = await new Promise((res) => this.streamEnd = res);
       this.sink.busy?.(false);
       this.sink.streaming?.(null);
-      if (!d.ok || !d.json) return this.sink.error(d.error ?? "the build stopped");
+      if (!d.ok || !d.json) return this.sink.error(d.error ?? "The build stopped");
       r.json = d.json;
     }
     this.opened = true;
@@ -11424,9 +16558,10 @@ var PreviewSession = class {
   /** Page `k`, for a view that wants it. */
   async fetch(k) {
     if (!this.opened) return;
+    const asked = this.hashes[k] ?? null;
     const r = await this.core.request({ op: "png", page: k, dpi: this.dpi() });
     const img = image(r);
-    if (img) this.sink.page(img, k, this.pages, r.json?.hash ?? this.hashes[k] ?? null);
+    if (img) this.sink.page(img, k, this.pages, r.json?.hash ?? asked);
   }
   /** Part of page `k` (`view`, fractions of it) at `scale` pixels a point, for a link's window zoomed in: not the pages' drawing, which stays as it is. */
   async zoomed(k, scale, view) {
@@ -11530,6 +16665,10 @@ var PreviewSession = class {
   }
   glyphGen = 0;
   glyphsOf(k) {
+    return this.glyphsMade(k).then((gs) => gs ?? []);
+  }
+  /** Page `k`'s glyphs, or null while its origins are not made (asked again later: a page streaming, a diff's before its build is in). */
+  glyphsMade(k) {
     const key = `${k}:${this.hashes[k] ?? ""}`;
     const have = this.glyphCache.get(key);
     if (have) return Promise.resolve(have);
@@ -11579,8 +16718,8 @@ var PreviewSession = class {
     const seen = this.originsSeen;
     const gen = this.originsGen;
     const r = await this.untilMade({ op: "origins", page: k }, () => gen !== this.originsGen);
-    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsOf(k) : [];
-    if (!r || !r.ok || !r.json || r.json.pending) return [];
+    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsMade(k) : [];
+    if (!r || !r.ok || !r.json || r.json.pending) return null;
     const path = (n) => {
       n = n.replace(/^\.\//, "");
       if (this.o.remote) return n;
@@ -11616,20 +16755,44 @@ var PreviewSession = class {
    * Bytes [a, b) of `file`'s text selected (the glyph origins' offsets):
    * the glyphs that came from them, on every page, highlighted (an empty
    * selection clears them). [`selectSource`]'s, and an LSP editor's
-   * (`{event: "select"}`).
+   * (`{event: "select"}`). Drawn at once from the pages' glyphs here, then
+   * again as each page not here yet comes (the pages the selection's start
+   * was placed on first), so the whole range shows however many pages a
+   * long document has; a newer selection (or a clear) ends an older one's
+   * asks, which never draw over it.
    */
   async selectBytes(file, a, b) {
     if (!this.opened) return;
+    const gen = ++this.selectGen;
     if (a === b) return this.sink.marks?.([]);
-    const out = [];
-    for (let k = 0; k < Math.max(this.hashes.length, this.pages); k++) {
-      const all = this.cached(k) ?? await this.glyphsOf(k);
+    const hits = /* @__PURE__ */ new Map();
+    const look2 = (k, all) => {
       const hit = all.filter((g) => g.file === file && !g.synth && g.start < b && g.end > a);
-      if (hit.length) out.push({ k, boxes: boxes(hit, all) });
+      if (!hit.length) return false;
+      hits.set(k, boxes(hit, all));
+      return true;
+    };
+    const draw = () => this.sink.marks?.([...hits].sort((x, y) => x[0] - y[0]).map(([k, bx]) => ({ k, boxes: bx })));
+    const missing = [];
+    for (let k = 0; k < Math.max(this.hashes.length, this.pages); k++) {
+      const all = this.cached(k);
+      if (all) look2(k, all);
+      else missing.push(k);
     }
-    this.tr("select\u2192page", { file, a, b, pages: out.map((m) => m.k) });
-    this.sink.marks?.(out);
+    draw();
+    if (missing.length) {
+      const r = await this.untilMade({ op: "page_of", file, at: a }, () => gen !== this.selectGen);
+      if (gen !== this.selectGen) return;
+      const placed = (Array.isArray(r?.json?.pages) ? r?.json?.pages : []).filter((k) => missing.includes(k));
+      for (const k of [...placed, ...missing.filter((k2) => !placed.includes(k2))]) {
+        const all = await this.glyphsOf(k);
+        if (gen !== this.selectGen) return;
+        if (look2(k, all)) draw();
+      }
+    }
+    this.tr("select\u2192page", { file, a, b, pages: [...hits.keys()].sort((x, y) => x - y) });
   }
+  selectGen = 0;
   /**
    * Text selected on the pages ([x, y top, w, h] boxes in PDF points, by
    * page): the editor selects the source it came from (the file most of it
@@ -11857,15 +17020,29 @@ var PreviewSession = class {
    * none of it is typeset.
    */
   async boxesOf(file, start, end) {
+    return await this.placesOf(file, start, end) ?? [];
+  }
+  /**
+   * As [`boxesOf`], but null while the place is not known: not on the
+   * pages whose origins are made, and a page's not made yet (a build's pages
+   * streaming, a diff's before its build is in). A problem's place, which
+   * is not "nowhere" till every page has said so.
+   */
+  async placesOf(file, start, end) {
     if (!this.opened) return [];
     file = file.replace(/^\.\//, "");
     const n = Math.max(this.hashes.length, this.pages, 1);
     const order = [this.page, ...Array.from({ length: n }, (_, i) => i).filter((i) => i !== this.page)];
     const out = [];
     let near = null;
+    let unmade = false;
     for (const k of order) {
       if (k >= this.hashes.length) continue;
-      const all = this.cached(k) ?? await this.glyphsOf(k);
+      const all = this.cached(k) ?? await this.glyphsMade(k);
+      if (!all) {
+        unmade = true;
+        continue;
+      }
       const memo = this.culprits.get(all) ?? this.culprits.set(all, /* @__PURE__ */ new Map()).get(all);
       const id = `${file}\0${start}\0${end}`;
       let m = memo.get(id);
@@ -11884,6 +17061,7 @@ var PreviewSession = class {
       if (m.boxes) out.push({ k, boxes: m.boxes });
       if (m.g && (!near || m.d < near.d)) near = { k, g: m.g, d: m.d, all };
     }
+    if (!out.length && unmade) return null;
     if (!out.length && near && near.d <= NEAR_CULPRIT) {
       const mine = near.all.filter((x) => x.file === file && !x.synth).sort((x, y) => x.start - y.start);
       let i = mine.indexOf(near.g), j = i;
@@ -11919,6 +17097,17 @@ var PreviewSession = class {
     const r = await this.core.request({ op: "pdf" });
     this.sink.latency(`PDF made in ${(this.now() - t).toFixed(1)} ms`);
     return r.pdf;
+  }
+  /**
+   * The PDF's title (its Info dictionary's /Title, as the core read it from the last
+   * build's PDF): what its download is named (filename.ts' fileStem); null: none, or a
+   * core without the `title` op.
+   */
+  async title() {
+    await this.chain;
+    const r = await this.core.request({ op: "title" }).catch(() => null);
+    const t = r?.ok ? r.json?.title : null;
+    return typeof t === "string" ? t : null;
   }
   /** `file` is now `text`: only the differing middle is sent. */
   sync(file, text) {
@@ -11997,6 +17186,20 @@ var PreviewSession = class {
     });
     return this.chain;
   }
+  /**
+   * Every edit given so far sent, built and its pages laid out. flush()
+   * alone is not that: called while a send loop runs, it is that loop's
+   * end, and an edit given while the loop laid its pages out (after its
+   * last look at the batches) is sent only by the flush its end schedules,
+   * after: what was read then (Compare's marks of the diff's pages) was
+   * the build before it's, taken as the edit's.
+   */
+  async built() {
+    for (; ; ) {
+      await this.flush();
+      if (!this.opened || this.paused || ![...this.batches.values()].some((b) => b.size)) return;
+    }
+  }
   statusTimer = null;
   /**
    * The pending/undefined scan flattens the whole program (3 ms at 180 KB,
@@ -12022,17 +17225,22 @@ var PreviewSession = class {
     const r = await this.core.request({ op: "diagnostics" });
     if (r.ok) this.onWatch({ event: "diagnostics", items: r.json?.items ?? [] });
   }
-  /** The document's outline asked for now and given to the view (it shows the contents). */
+  /**
+   * The document's outline asked for now and given to the view (it shows the contents): the
+   * PDF's bookmarks, else the entries of its `.toc`, which the core makes when asked (the
+   * answer "pending" asked again; given up once a newer build's outline is asked).
+   */
   async outline() {
     if (!this.sink.outline) return;
-    const r = await this.core.request({ op: "outline" });
-    if (r.ok) this.sink.outline(r.json?.items ?? []);
+    const gen = ++this.outlineGen;
+    const r = await this.untilMade({ op: "outline" }, () => gen !== this.outlineGen).catch(() => null);
+    if (r?.ok && !r.json?.pending && gen === this.outlineGen) this.sink.outline(r.json?.items ?? []);
   }
+  outlineGen = 0;
   /** After a build: the outline, only while the view shows it (else asked when it does). */
   async watchOutline() {
     if (!this.sink.outline || this.sink.outlineWanted?.() === false) return;
-    const r = await this.core.request({ op: "outline" });
-    if (r.ok) this.sink.outline(r.json?.items ?? []);
+    await this.outline();
   }
   onWatch(e) {
     switch (e.event) {
@@ -12053,7 +17261,7 @@ var PreviewSession = class {
         this.chain = this.chain.then(() => this.layout());
         return;
       case "progress":
-        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack });
+        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack, done: e.done, total: e.total });
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
           this.pkg.done = [...this.pkg.done ?? [], ...this.pkg.loading];
           this.pkg.loading = [];
@@ -12144,7 +17352,7 @@ var PreviewSession = class {
     }
     const t0 = this.since.get(file) ?? this.now();
     const tSend = this.now();
-    const edits = b.take();
+    const e = b.take();
     this.files[file] = b.text;
     if (!this.minted && usesMinted(b.text)) {
       this.tr("minted: open again, with its runner", {});
@@ -12163,49 +17371,46 @@ var PreviewSession = class {
         }
       }
     }
-    for (const [i, e] of edits.entries()) {
-      const last = i === edits.length - 1;
-      this.builds++;
-      let done;
-      const ended = last ? new Promise((res) => (done = res, this.ended.push(res))) : null;
-      const unheard = () => this.ended = this.ended.filter((f) => f !== done);
-      const r = await this.core.request({ op: "edit", file, ...e, page: last ? this.page : -1, dpi: this.dpi() });
-      if (!r.ok) {
-        unheard();
-        this.sink.error((typeof r.json?.error === "string" ? r.json.error : void 0) ?? r.error ?? "edit failed");
-        if (r.error?.includes("trapped")) await this.reopen();
-        return false;
-      }
-      if (!last) continue;
-      if (!r.json?.queued) unheard();
-      const tBack = this.now();
-      const j = r.json;
-      if (j.queued) {
-        this.queued = { t0, tSend, tBack };
-        this.setPages(j.pages);
-        const end = await ended;
-        if (end.event === "settled") await this.layout(), this.queuedLatency(end);
-        continue;
-      }
-      this.setPages(j.pages);
-      this.noteError(j);
-      this.status(this.pending);
-      const img = image(r);
-      if (img) this.sink.page(img, this.page, this.pages, j.painted_hash ?? null);
-      else if (!this.sink.layout) await this.showPage();
-      const e2e = this.now() - t0;
-      this.sink.painted?.(e2e);
-      this.sink.latency(
-        `${e2e.toFixed(0)} ms keystroke\u2192page \xB7 core ${j.paint_ms.toFixed(1)} ms \xB7 ${this.keystrokes} edits \u2192 ${this.builds} builds`,
-        [
-          `first paint      ${j.paint_ms.toFixed(2)} ms (in the core: edit_view, the page painted)`,
-          `fixed point      ${j.total_ms.toFixed(2)} ms (every page, the .aux/.bbl loops)${j.wrong ? " \xB7 first paint was superseded" : ""}`,
-          `keystroke\u2192page   ${e2e.toFixed(1)} ms = queued ${(tSend - t0).toFixed(1)} + round trip ${(tBack - tSend).toFixed(1)} + paint ${(this.now() - tBack).toFixed(1)}`,
-          `rebuilt          ${j.stats.rebuilt} of ${j.stats.rebuilt + j.stats.reused} chunks, ${j.stats.passes} pass${j.stats.passes === 1 ? "" : "es"}`,
-          `batching         ${this.keystrokes} edits \u2192 ${this.builds} builds (one in flight; the rest merged)`
-        ].filter(Boolean).join("\n")
-      );
+    if (!e) return true;
+    this.builds++;
+    let done;
+    const ended = new Promise((res) => (done = res, this.ended.push(res)));
+    const unheard = () => this.ended = this.ended.filter((f) => f !== done);
+    const r = await this.core.request({ op: "edit", file, ...e, page: this.page, dpi: this.dpi() });
+    if (!r.ok) {
+      unheard();
+      this.sink.error((typeof r.json?.error === "string" ? r.json.error : void 0) ?? r.error ?? "edit failed");
+      if (r.error?.includes("trapped")) await this.reopen();
+      return false;
     }
+    if (!r.json?.queued) unheard();
+    const tBack = this.now();
+    const j = r.json;
+    if (j.queued) {
+      this.queued = { t0, tSend, tBack };
+      this.setPages(j.pages);
+      const end = await ended;
+      if (end.event === "settled") await this.layout(), this.queuedLatency(end);
+      return true;
+    }
+    this.setPages(j.pages);
+    this.noteError(j);
+    this.status(this.pending);
+    const img = image(r);
+    if (img) this.sink.page(img, this.page, this.pages, j.painted_hash ?? null);
+    else if (!this.sink.layout) await this.showPage();
+    const e2e = this.now() - t0;
+    this.sink.painted?.(e2e);
+    this.sink.latency(
+      `${e2e.toFixed(0)} ms keystroke\u2192page \xB7 core ${j.paint_ms.toFixed(1)} ms \xB7 ${this.keystrokes} edits \u2192 ${this.builds} builds`,
+      [
+        `first paint      ${j.paint_ms.toFixed(2)} ms (in the core: edit_view, the page painted)`,
+        `fixed point      ${j.total_ms.toFixed(2)} ms (every page, the .aux/.bbl loops)${j.wrong ? " \xB7 first paint was superseded" : ""}`,
+        `keystroke\u2192page   ${e2e.toFixed(1)} ms = queued ${(tSend - t0).toFixed(1)} + round trip ${(tBack - tSend).toFixed(1)} + paint ${(this.now() - tBack).toFixed(1)}`,
+        `rebuilt          ${j.stats.rebuilt} of ${j.stats.rebuilt + j.stats.reused} chunks, ${j.stats.passes} pass${j.stats.passes === 1 ? "" : "es"}`,
+        `batching         ${this.keystrokes} edits \u2192 ${this.builds} builds (one in flight; the rest merged)`
+      ].filter(Boolean).join("\n")
+    );
     return true;
   }
   /** PhiTeX's invariant: the incremental state = a fresh build of the same text. */
@@ -12409,399 +17614,10 @@ function textLayer(lines3, w, h) {
 }
 
 // viewer/src/compare.ts
-var LATEXDIFF_LOOK = { markup: "underline", subtype: "safe", add_color: "#1347ae", del_color: "#bb1b1b" };
-var DiffControls = class {
-  state = null;
-  panel;
-  run;
-  actions;
-  lookOpen = false;
-  constructor(panel2, run) {
-    this.panel = panel2;
-    this.run = run;
-    this.actions = {
-      prev: () => this.step(-1),
-      next: () => this.step(1),
-      toggle: () => {
-        const st = this.state;
-        if (!st || st.busy) return;
-        st.showing = st.showing === "diff" ? "current" : "diff";
-        run.show(st.showing);
-        this.bar();
-      },
-      pdf: () => run.download("pdf"),
-      tex: () => run.download("tex"),
-      settings: async () => {
-        if (this.lookOpen) return this.closeLook();
-        this.lookOpen = true;
-        panel2.diffSettings(await run.look(), (l) => run.restyle(l), LATEXDIFF_LOOK);
-      },
-      close: () => this.stop()
-    };
-  }
-  closeLook() {
-    this.lookOpen = false;
-    this.panel.diffSettings(null);
-  }
-  /** A compare is on (its bar shown). */
-  get active() {
-    return !!this.state;
-  }
-  bar() {
-    this.panel.diffBar(this.state, this.actions);
-  }
-  step(d) {
-    const st = this.state;
-    if (!st || st.busy || !st.changes) return;
-    st.at = (Math.max(st.at, d > 0 ? 0 : 1) - 1 + d + st.changes) % st.changes + 1;
-    if (st.showing === "current") this.actions.toggle();
-    this.run.goto(st.at);
-    this.bar();
-  }
-  /** Compare with `v`, named `title`, `when` it was ("3 h ago · v42"). */
-  async start(v, title, when) {
-    this.state = { title, when, changes: 0, at: 0, showing: "diff", busy: "Fetching that version\u2026" };
-    this.bar();
-    try {
-      const r = await this.run.start(
-        v,
-        (busy2) => {
-          if (this.state) this.state.busy = busy2, this.bar();
-        },
-        (n) => {
-          const st = this.state;
-          if (!st || st.busy) return;
-          st.changes = n;
-          st.at = Math.min(st.at, n);
-          this.bar();
-        }
-      );
-      if (!this.state) return;
-      this.state.busy = void 0;
-      this.state.changes = r.changes;
-    } catch (err) {
-      if (!this.state) return;
-      this.state.busy = `Couldn't compare: ${err.message ?? err}`;
-    }
-    this.bar();
-  }
-  stop() {
-    this.closeLook();
-    this.state = null;
-    this.run.stop();
-    this.bar();
-  }
-  /** A key while comparing (not in an editor or a field): handled, or false. */
-  key(e) {
-    if (!this.state || e.ctrlKey || e.metaKey || e.altKey) return false;
-    const t = e.target;
-    if (t?.closest?.("input, textarea, [contenteditable=true], .cm-editor")) return false;
-    if (e.key === "d" || e.key === "D") this.actions.toggle();
-    else if (e.key === "n") this.step(1);
-    else if (e.key === "N") this.step(-1);
-    else if (e.key === "Escape") this.lookOpen ? this.closeLook() : this.stop();
-    else return false;
-    e.preventDefault();
-    return true;
-  }
-};
-
-// viewer/src/commits.ts
-function layout(cs) {
-  const active = [];
-  const rows = [];
-  let pending = [];
-  let width = 1;
-  for (const c of cs) {
-    let lane = active.indexOf(c.id);
-    if (lane < 0) {
-      lane = active.indexOf(null);
-      if (lane < 0) lane = active.push(null) - 1;
-    }
-    if (rows.length) rows[rows.length - 1].down = pending.map(([x, s]) => [x, active[s] === c.id ? lane : s]);
-    for (let s = 0; s < active.length; s++) if (active[s] === c.id) active[s] = null;
-    const by = active.map((id) => id !== null);
-    const from2 = /* @__PURE__ */ new Map();
-    c.parents.forEach((p, i) => {
-      let s = active.indexOf(p);
-      if (s < 0) {
-        s = i === 0 && active[lane] === null ? lane : active.indexOf(null);
-        if (s < 0) s = active.push(null) - 1;
-        active[s] = p;
-      }
-      from2.set(s, lane);
-    });
-    while (active.length && active[active.length - 1] === null) active.pop();
-    pending = [];
-    active.forEach((id, s) => {
-      if (id === null) return;
-      if (by[s]) pending.push([s, s]);
-      const f = from2.get(s);
-      if (f !== void 0 && !(by[s] && f === s)) pending.push([f, s]);
-    });
-    width = Math.max(width, lane + 1, active.length);
-    rows.push({ lane, down: [] });
-  }
-  if (rows.length) rows[rows.length - 1].down = pending;
-  return { rows, width };
+function diffStyle(l, hide) {
+  const [add, del] = DIFF_COLORS[l.colors] ?? DIFF_COLORS.blue;
+  return { markup: l.bars ? "culinechbar" : "underline", subtype: "safe", add_color: add, del_color: del, ins_style: l.ins, del_style: hide ? "hide" : l.del, fig_style: l.fig };
 }
-function ago2(t, now = Date.now() / 1e3) {
-  const s = Math.max(0, now - t);
-  const units = [[31536e3, "year"], [2592e3, "month"], [86400, "day"], [3600, "hour"], [60, "minute"]];
-  for (const [n, u] of units)
-    if (s >= n) {
-      const k = Math.floor(s / n);
-      return `${k} ${u}${k === 1 ? "" : "s"} ago`;
-    }
-  return "just now";
-}
-var ROW = 24;
-var LANE = 12;
-var COLORS = ["#3e63dd", "#e5484d", "#30a46c", "#f5a524", "#8e4ec6", "#12a594", "#d6409f", "#978365"];
-var COMMITS_CSS = `
-.phx-commits { font: 12px system-ui, sans-serif; overflow: auto; user-select: none; -webkit-user-select: none; }
-.phx-commits .row.drag { background: rgba(62,99,221,.12); }
-.phx-commits .row { display: flex; align-items: center; height: ${ROW}px; cursor: pointer; white-space: nowrap; }
-.phx-commits .row:hover { background: rgba(127,127,127,.12); }
-.phx-commits .row.inrange { background: rgba(62,99,221,.10); }
-.phx-commits .row.from, .phx-commits .row.to { background: rgba(62,99,221,.22); }
-.phx-commits .row.drag { background: rgba(62,99,221,.16); }
-.phx-commits .row.aim { box-shadow: inset 3px 0 0 rgba(62,99,221,.55); }
-.phx-commits svg { flex: none; overflow: visible; }
-.phx-commits .txt { overflow: hidden; text-overflow: ellipsis; padding-left: 4px; }
-.phx-commits .sha { font: 11px ui-monospace, monospace; opacity: .65; margin-right: 6px; }
-.phx-commits .who { opacity: .65; margin-left: 6px; }
-.phx-commits .pill { display: inline-block; padding: 0 6px; margin-right: 4px; border-radius: 999px; font-size: 10.5px; line-height: 16px; }
-.phx-commits .pill.head { background: #3e63dd; color: #fff; }
-.phx-commits .pill.branch { background: rgba(48,164,108,.2); color: #18794e; }
-.phx-commits .pill.remote { background: rgba(127,127,127,.18); }
-.phx-commits .pill.tag { background: rgba(245,165,36,.25); color: #915930; }
-.phx-commits .end { font-size: 10px; font-weight: 600; color: #3e63dd; margin-right: 4px; }
-.phx-commits .note { padding: 6px 10px; opacity: .7; }
-.phx-commits .note.err { color: #e5484d; opacity: 1; }
-.phx-commits button { font: inherit; border: 1px solid rgba(127,127,127,.4); background: none; color: inherit; border-radius: 5px; padding: 2px 8px; cursor: pointer; }
-`;
-var KINDS2 = /* @__PURE__ */ new Set(["head", "branch", "remote", "tag"]);
-var Commits = class {
-  el;
-  host;
-  commits = [];
-  more = true;
-  loading = false;
-  error = "";
-  /** The pair chosen (ids; `to` null: the working tree). */
-  from = null;
-  to = null;
-  /** A range's first end, clicked (a row; -1 the working tree), the second not yet: the rows to the pointer marked as it moves. */
-  anchor = null;
-  page = 200;
-  constructor(root, host2) {
-    this.host = host2;
-    this.el = document.createElement("div");
-    this.el.className = "phx-commits";
-    root.append(this.el);
-    this.el.addEventListener("click", (e) => this.click(e));
-    this.el.addEventListener("pointerdown", (e) => this.dragFrom(e));
-    this.el.addEventListener("pointermove", (e) => {
-      if (this.anchor === null || this.drag) return;
-      const over = this.rowAt(e.clientX, e.clientY);
-      if (over !== null) this.paintDrag({ from: this.anchor, over, moved: over !== this.anchor }, "aim");
-    });
-    this.el.addEventListener("pointerleave", () => this.anchor !== null && !this.drag && this.paintDrag(null, "aim"));
-    this.el.addEventListener("dblclick", (e) => {
-      this.anchor = null;
-      this.paintDrag();
-      const c = this.at(e.target);
-      if (c && c.parents.length) this.choose(c.parents[0], c.id);
-    });
-    this.render();
-  }
-  get element() {
-    return this.el;
-  }
-  /** Mark the pair shown (as the host has it: a revision, a commit id or its prefix; `to` null: the working tree). */
-  mark(from2, to) {
-    this.from = from2;
-    this.to = to;
-    this.render();
-  }
-  /** The commits: the first page now, more as asked. */
-  async load() {
-    if (this.loading || !this.more) return;
-    this.loading = true;
-    this.render();
-    const got = await this.host.load(this.commits.length, this.page);
-    this.loading = false;
-    if (typeof got === "string") {
-      this.error = got;
-      this.more = false;
-    } else {
-      this.commits.push(...got);
-      this.more = got.length === this.page;
-    }
-    this.render();
-  }
-  /** The history changed (a commit made, a branch moved): read again. */
-  reload() {
-    this.commits = [];
-    this.more = true;
-    this.error = "";
-    return this.load();
-  }
-  /** Mark a pair: nothing compared until it is confirmed (run). */
-  choose(from2, to) {
-    this.from = from2;
-    this.to = to;
-    this.render();
-    const word = (rev, none) => {
-      if (!rev) return none;
-      const c = this.commits[this.find(rev)];
-      return c ? `${c.short} ${c.subject}` : rev.slice(0, 7);
-    };
-    this.host.marked?.(from2, to, { from: word(from2, ""), to: word(to, "the working tree") });
-  }
-  /** An end cleared (the host's ×): From, none marked; To, the working tree again. */
-  clear(end) {
-    this.anchor = null;
-    this.paintDrag();
-    if (end === "from") this.choose(null, null);
-    else this.choose(this.from, null);
-  }
-  /** The range between two rows (-1 the working tree), whichever order: the older end From, the newer To. */
-  range(a, b) {
-    const [newer, older] = a < b ? [a, b] : [b, a];
-    if (older < 0) return;
-    this.choose(this.commits[older].id, newer < 0 ? null : this.commits[newer].id);
-  }
-  /** The pair marked, compared (the host's Compare, Enter); false if no From is marked yet. */
-  run() {
-    if (!this.from) return false;
-    this.host.pick(this.from, this.to);
-    return true;
-  }
-  at(t) {
-    const row = t.closest(".row[data-i]");
-    return row ? this.commits[Number(row.dataset.i)] : void 0;
-  }
-  /** The row of revision `rev` (a commit id or its prefix, a ref's name, HEAD), else -1. */
-  find(rev) {
-    if (!rev) return -1;
-    if (rev === "HEAD") return this.commits.findIndex((c) => c.refs.some((r) => r.kind === "head"));
-    return this.commits.findIndex((c) => c.id.startsWith(rev) || c.refs.some((r) => r.name === rev));
-  }
-  /** A drag across the rows: where it began (a row's index; -1 the working tree), and whether it left that row. */
-  drag = null;
-  /** A drag just chose: the click that ends it is not a click. */
-  dragged = false;
-  /** The row under a point: a commit's index, -1 the working tree's, null none. */
-  rowAt(x, y) {
-    const root = this.el.getRootNode();
-    const row = (root.elementFromPoint?.(x, y) ?? document.elementFromPoint(x, y))?.closest(".row");
-    if (!row || !this.el.contains(row)) return null;
-    return row.dataset.i === void 0 ? -1 : Number(row.dataset.i);
-  }
-  dragFrom(e) {
-    if (e.button !== 0) return;
-    const at = this.rowAt(e.clientX, e.clientY);
-    if (at === null) return;
-    e.preventDefault();
-    this.drag = { from: at, over: at, moved: false };
-    const move = (m) => {
-      const over = this.rowAt(m.clientX, m.clientY);
-      if (!this.drag || over === null || over === this.drag.over) return;
-      this.drag.over = over;
-      if (!this.drag.moved && over !== this.drag.from) this.el.setPointerCapture(m.pointerId);
-      this.drag.moved ||= over !== this.drag.from;
-      this.paintDrag();
-    };
-    const up = () => {
-      this.el.removeEventListener("pointermove", move);
-      this.el.removeEventListener("pointerup", up);
-      const d = this.drag;
-      this.drag = null;
-      this.paintDrag();
-      if (!d?.moved) return;
-      this.dragged = true;
-      this.anchor = null;
-      this.range(d.from, d.over);
-    };
-    this.el.addEventListener("pointermove", move);
-    this.el.addEventListener("pointerup", up);
-  }
-  /**
-   * The rows a drag spans, marked as it goes (`drag`: filled, a range being chosen), or
-   * those a second click would choose, from the first end to the pointer (`aim`: a bar at
-   * their edge only). Filled as a drag's were, they read as a range chosen: with From
-   * clicked and To the working tree already, a pointer passing over the rows seemed to
-   * have selected them.
-   */
-  paintDrag(d = this.drag, kind = "drag") {
-    const [a, b] = d ? [Math.min(d.from, d.over), Math.max(d.from, d.over)] : [0, -2];
-    for (const r of this.el.querySelectorAll(".row")) {
-      const i = r.dataset.i === void 0 ? -1 : Number(r.dataset.i);
-      const on = !!d?.moved && i >= a && i <= b;
-      r.classList.toggle("drag", kind === "drag" && on);
-      r.classList.toggle("aim", kind === "aim" && on);
-    }
-  }
-  click(e) {
-    if (this.dragged) return void (this.dragged = false);
-    const t = e.target;
-    if (t.closest("[data-more]")) return void this.load();
-    const row = t.closest(".row");
-    if (!row || e.detail > 1) return;
-    const c = this.at(t), i = c ? this.commits.indexOf(c) : -1;
-    if (e.shiftKey) {
-      this.anchor = null;
-      if (!c) return this.choose(this.from ?? "HEAD", null);
-      const fi = this.find(this.from);
-      const from2 = fi > i ? this.commits[fi].id : c.parents[0] ?? c.id;
-      return this.choose(from2, c.id);
-    }
-    if (this.anchor === null || this.anchor === i) {
-      this.anchor = this.anchor === i ? null : i;
-      if (this.anchor !== null && c) this.choose(c.id, null);
-      this.paintDrag();
-      return;
-    }
-    const a = this.anchor;
-    this.anchor = null;
-    this.paintDrag();
-    this.range(a, i);
-  }
-  render() {
-    const scroll = this.el.scrollTop;
-    this.el.replaceChildren(this.html());
-    this.el.scrollTop = scroll;
-  }
-  html() {
-    if (this.error) return html`<div class="note err">${this.error}</div>`;
-    if (!this.commits.length) return html`<div class="note">${this.loading ? "reading the history\u2026" : "no commits"}</div>`;
-    const { rows, width } = layout(this.commits);
-    const W2 = (width + 1) * LANE;
-    const x = (l) => LANE / 2 + l * LANE + 2;
-    const fi = this.find(this.from);
-    const ti = this.to ? this.find(this.to) : -1;
-    const tree = this.from !== null && !this.to;
-    const top = html`<div class="row${tree ? " to" : ""}" title="Shift-click: To, the files as they are"><svg width="${W2}" height="${ROW}"><circle cx="${x(0)}" cy="${ROW / 2}" r="4" fill="none" stroke="#888" stroke-dasharray="2 2"/><line x1="${x(0)}" y1="${ROW / 2 + 4}" x2="${x(0)}" y2="${ROW * 1.5}" stroke="#888" stroke-dasharray="2 2"/></svg><span class="txt">${tree ? html`<span class="end">TO</span>` : ""}<i>the working tree</i></span></div>`;
-    const lines3 = this.commits.map((c, i) => {
-      const r = rows[i];
-      const col = COLORS[r.lane % COLORS.length];
-      const marks = r.down.map(([a, b]) => svg`<path d="M${x(a)} ${ROW / 2} C${x(a)} ${ROW} ${x(b)} ${ROW} ${x(b)} ${ROW * 1.5}" stroke="${COLORS[b % COLORS.length]}" fill="none" stroke-width="1.6"/>`);
-      marks.push(c.parents.length > 1 ? svg`<circle cx="${x(r.lane)}" cy="${ROW / 2}" r="4.5" fill="Canvas" stroke="${col}" stroke-width="2"/>` : svg`<circle cx="${x(r.lane)}" cy="${ROW / 2}" r="4" fill="${col}"/>`);
-      const pills = c.refs.map((f) => html`<span class="pill ${KINDS2.has(f.kind) ? f.kind : "branch"}">${f.name}</span>`);
-      const lo = this.to ? ti : -1;
-      const cls = i === fi ? " from" : i === ti ? " to" : fi >= 0 && i > lo && i < fi ? " inrange" : "";
-      const end = i === fi ? html`<span class="end">FROM</span>` : i === ti ? html`<span class="end">TO</span>` : "";
-      const title = `${c.subject}
-${c.author}, ${new Date(c.time * 1e3).toLocaleString()}
-click: From \xB7 shift-click: To \xB7 double-click: against its first parent`;
-      return html`<div class="row${cls}" data-i="${i}" title="${title}"><svg width="${W2}" height="${ROW}">${marks}</svg><span class="txt">${end}<span class="sha">${c.short}</span>${pills}${c.parents.length > 1 ? html`<i>merge:</i> ` : ""}${c.subject}<span class="who">${c.author}, ${ago2(c.time)}</span></span></div>`;
-    });
-    const more = this.more ? html`<div class="note"><button type="button" data-more>${this.loading ? "reading\u2026" : "more\u2026"}</button></div>` : "";
-    return html`${top}${lines3}${more}`;
-  }
-};
 
 // crates/cli/viewer/cli.ts
 var Socket = class {
@@ -12901,13 +17717,13 @@ function timing(s, drawn) {
   const total = since === null ? null : since + (drawn ?? 0);
   const parts = [
     [
-      drawn === void 0 ? "save to built" : "keystroke\u2192page",
+      drawn === void 0 ? "save to build" : "keystroke\u2192page",
       total === null ? null : `${total.toFixed(1)} ms = ${sum([["queued", wait], ["build", ms], ["files and viewer", after], ...drawn === void 0 ? [] : [["paint", drawn]]])}`
     ],
     ["before the build", wait >= 1 ? `${wait.toFixed(1)} ms = ${sum(waited)}` : null],
-    [s.cold ? "first build" : "build", `${dur2(ms)}${s.cold ? " (the format, the packages, the whole document)" : ""}`],
+    [s.cold ? "first build" : "build", `${dur2(ms)}${s.cold ? " (includes the format, the packages and the whole document)" : ""}`],
     ["LaTeX runs", s.passes === void 0 ? null : String(s.passes)],
-    ["steps", s.ran === void 0 ? null : `${s.ran} run, ${s.kept ?? 0} kept from the last build`],
+    ["steps", s.ran === void 0 ? null : `${s.ran} rerun, ${s.kept ?? 0} reused from the last build`],
     ["packages fetched", s.fetched ? String(s.fetched) : null],
     ["threads", s.threads === void 0 ? null : String(s.threads)]
   ];
@@ -13030,9 +17846,9 @@ async function clearCache() {
   const now = await sock.request({ op: "cache" });
   if (!now.ok) return void panel.msg(`Couldn't clear the cache: ${now.error ?? "not available"}`, true, true);
   const bytes = Number(now.json?.bytes ?? 0);
-  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats are fetched again when a build needs them.`)) return;
+  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats will be downloaded again when a build needs them.`)) return;
   const r = await sock.request({ op: "cache", clear: true });
-  panel.msg(r.ok ? `Cache cleared: ${mb(Number(r.json?.freed ?? 0))} freed` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
+  panel.msg(r.ok ? `Cache cleared. Freed ${mb(Number(r.json?.freed ?? 0))}.` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
 }
 var source = (file, line, col = 1) => void sock.request({ op: "source", file, line, col });
 var review = {
@@ -13047,19 +17863,162 @@ var review = {
   spot: (k, x, y) => session.spotOf(k, x, y),
   goto: (file, line) => source(file, line),
   showChanges(on, git, proposal) {
-    if (!on) return controls.stop();
-    if (proposal) return void controls.start({ from: "now", to: `proposal:${proposal}` }, `Proposal ${proposal}`, "against your files as they are");
-    void controls.start({ from: git ? "staged" : "baseline", to: null }, "Changes to review", git ? "against what git has staged" : "against the accepted text");
+    if (!on) return panel.changes?.off();
+    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your current files", to: `Proposal ${proposal}` });
+    panel.changes?.show({ from: git ? "staged" : "baseline", to: null }, { from: git ? "What git has staged" : "The accepted text" });
   }
 };
 var blame = {
-  async blame(files) {
-    const r = await sock.request({ op: "blame", files });
-    return r.ok ? r.json : r.error ?? "no history here";
+  async blame(files, o) {
+    const r = await sock.request({ op: "blame", files, ...o ? { detail: o.detail, ws: o.ws, moved: o.moved, skip: o.skip } : {} });
+    return r.ok ? r.json : r.error ?? "No history here";
   },
   glyphs: (k) => session.pageGlyphs(k),
-  goto: (file, line) => source(file, line),
-  compare: (c) => void controls.start({ from: c ? `${c.id}^` : "HEAD", to: null }, c ? `Before ${c.short}` : "The last commit", c ? c.subject : "against your changes")
+  // (a build done: a file blamed again only once its text on disk changed, every file once HEAD moved)
+  text: async (file) => {
+    const r = await sock.request({ op: "info", what: "source", file });
+    return r.ok && r.json ? String(r.json.text ?? "") : void 0;
+  },
+  head: async () => {
+    const r = await sock.request({ op: "info", what: "head" });
+    return r.ok && typeof r.json?.head === "string" ? r.json.head : null;
+  },
+  goto: (file, line) => source(file, line)
+};
+var diffState = {};
+var diffWait;
+var diffSaid = "";
+var counted;
+var ask = async (op) => {
+  const r = await sock.request(op);
+  if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
+};
+var save = async (path) => {
+  const r = await fetch(new URL(path, location.href), { cache: "no-store" }).catch(() => void 0);
+  if (!r?.ok) return panel.msg(path === "doc.pdf" ? "No PDF yet" : "No diff yet", false, true);
+  const cd = r.headers.get("content-disposition") ?? "";
+  const named = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="([^"]*)"/i.exec(cd)?.[1];
+  let name = path;
+  try {
+    if (named) name = decodeURIComponent(named);
+  } catch {
+  }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1e4);
+};
+var lookFields = (l, hide) => diffStyle(l, hide);
+var goes = 0;
+var wanted;
+var words2 = (src) => src.replace(/\\[a-zA-Z@]+\*?/g, " ").replace(/[{}$\\%&~^_#\[\]]/g, " ").split(/\s+/).filter(Boolean).slice(0, 5).join(" ");
+var gotoChange = async (k) => {
+  const go = ++goes;
+  wanted = void 0;
+  const c = (diffState.changes ?? [])[k - 1];
+  if (!c) return;
+  if (typeof c.page !== "number" && diffState.built === false) {
+    wanted = k;
+    return void panel.msg(`Change ${k}: the diff is still being typeset. Its page will show once it's ready.`, false, true);
+  }
+  const q = words2(c.new_text || "") || words2(c.old_text || "");
+  const hits = q ? await pages.find(q) : [];
+  if (go !== goes) return;
+  if (typeof c.page === "number") {
+    const y = c.y ?? 0;
+    const near = hits.filter((h) => h.k === c.page).sort((a, b) => Math.abs(a.boxes[0][1] + a.boxes[0][3] - y) - Math.abs(b.boxes[0][1] + b.boxes[0][3] - y))[0];
+    return panel.reveal([near ?? { k: c.page, boxes: [[18, Math.max(0, y - 10), 14, 12]] }]);
+  }
+  if (!hits.length) return void panel.msg(`Change ${k} isn't on the pages`, false, true);
+  panel.reveal(hits.slice(0, 1));
+};
+var runner = {
+  async start(p, look2, hide, say, count) {
+    counted = count;
+    say("Diffing\u2026");
+    const got = new Promise((ok) => diffWait = ok);
+    await ask({ op: "diff_start", rev: p.from, ...p.to ? { to: p.to } : {}, ...lookFields(look2, hide) });
+    say("Typesetting the diff\u2026");
+    const d = await got;
+    if (d.error) throw new Error(d.error);
+    return d.changes ?? [];
+  },
+  show: (on) => void ask({ op: "diff_show", which: on ? "diff" : "current" }).catch(() => void 0),
+  // (change k found in the diff's pages by its words, MuPDF's text: no SyncTeX here)
+  goto: (k) => void gotoChange(k),
+  download: (what) => void save(`diff.${what}`),
+  restyle: (l, hide) => void ask({ op: "diff_restyle", ...lookFields(l, hide) }).catch(() => void 0),
+  // (each change's box on page k and its deleted part's, as the watch placed them)
+  marks: (k) => (diffState.changes ?? []).flatMap((c, i) => {
+    const b = c.box?.[0] === k ? c.box : null, d = c.del_box?.[0] === k ? c.del_box : null;
+    const box = (b ?? d)?.slice(1);
+    return box ? [{ n: i + 1, k, box, ...d ? { del: d.slice(1) } : {} }] : [];
+  }),
+  source: (n) => {
+    const c = diffState.changes?.[n - 1];
+    if (c) void sock.request({ op: "source", file: c.new.file, start: c.new.start, end: c.new.end });
+  },
+  stop: () => (wanted = void 0, panel.diffMarks([]), void ask({ op: "diff_stop" }).catch(() => void 0))
+};
+var VISIT = `phitex.visit.${location.pathname}`;
+var visit = null;
+var noteVisit = (head) => {
+  try {
+    const was = JSON.parse(localStorage.getItem(VISIT) ?? "null");
+    const now = Date.now();
+    const next = !was ? { cur: head, prev: null, at: now } : now - was.at > 30 * 6e4 && was.cur !== head ? { cur: head, prev: was.cur, at: now } : { ...was, at: was.cur === head ? was.at : now, cur: head };
+    visit = next.prev;
+    localStorage.setItem(VISIT, JSON.stringify(next));
+  } catch {
+  }
+};
+var changes = {
+  async log(skip, limit) {
+    const r = await sock.request({ op: "diff_log", skip, limit });
+    if (!r.ok) return r.error ?? "No git repository here";
+    const cs = r.json?.commits ?? [];
+    if (!skip && cs[0]) noteVisit(cs[0].id);
+    for (const c of cs) if (visit && c.id === visit) c.mark = "your last visit";
+    return cs;
+  },
+  lastVisit: () => visit,
+  diff: runner,
+  /**
+   * Who made each change, where git can tell: against the working tree,
+   * the commit that last changed its line (the watch's blame); a line not
+   * committed is the user's. Between two commits, none (each change's
+   * commit is not worked out).
+   */
+  async attribute(items, p, update, signal) {
+    if (p.to !== null) return;
+    const files = [...new Set(items.filter((i) => i.neu).map((i) => i.file))];
+    for (const f of files) {
+      if (signal.aborted) return;
+      const r = await sock.request({ op: "blame", files: [f] });
+      if (!r.ok || signal.aborted) continue;
+      const d = r.json;
+      const b = d.files[f];
+      if (!b?.text || !b.lines) continue;
+      const starts = [0];
+      const enc = new TextEncoder().encode(b.text);
+      enc.forEach((c, i) => c === 10 && starts.push(i + 1));
+      for (const it of items) {
+        if (it.file !== f || !it.neu || it.at === void 0) continue;
+        let lo = 0;
+        while (lo + 1 < starts.length && starts[lo + 1] <= it.at) lo++;
+        const k = b.lines[lo];
+        if (k === void 0) continue;
+        if (k < 0) it.wip = true;
+        else {
+          const c = d.commits[k];
+          it.who = { name: c.author || c.email, time: c.time, short: c.short, via: panel.changes?.via(c.id) ?? null };
+        }
+      }
+      update();
+    }
+  }
 };
 var panel = new Panel(
   {
@@ -13068,12 +18027,7 @@ var panel = new Panel(
     // (settled once the page is drawn: the viewer asks for a page once at a time)
     onNeed: (k) => session.fetch(k),
     // (the build's PDF, as the watch wrote it)
-    onPdf: () => {
-      const a = document.createElement("a");
-      a.href = new URL("doc.pdf", location.href).href;
-      a.download = "";
-      a.click();
-    },
+    onPdf: () => void save("doc.pdf"),
     onMain: () => {
     },
     onReload: () => void session.resync(),
@@ -13081,11 +18035,10 @@ var panel = new Panel(
     onClean: () => void sock.request({ op: "cold" }),
     // (the watch builds again from the files on disk, as `r` in its terminal)
     onRebuild: () => void sock.request({ op: "rebuild" }),
-    onCompare: () => openPick(),
     onLog: () => session.log(),
-    onBoxes: (file, start, end) => session.boxesOf(file, start, end),
+    onBoxes: (file, start, end) => session.placesOf(file, start, end),
     onClearCache: () => void clearCache(),
-    onGoto: (file, line) => source(file, line),
+    onGoto: (file, line, col) => source(file, line, col ?? 1),
     onSyncSource: (k, x, y) => void session.toSource(k, x, y),
     onContents: () => void session.outline(),
     onFind: (q) => pages.find(q),
@@ -13139,22 +18092,23 @@ var panel = new Panel(
     outline: true,
     review,
     blame,
+    changes,
     keys: true,
     header: true,
     footer: false,
     words: {
       badge: "watch",
-      badgeTitle: "phitex watch: built from the files on disk, again at each save",
+      badgeTitle: "phitex watch builds the document from the files on disk each time you save",
       byline: "phitex watch",
-      about: html`<b>phitex watch</b>: the document built from the files on disk, again at each save, its pages here as
-        they are shipped. Nothing leaves this machine.
+      about: html`<b>phitex watch</b> builds the document from the files on disk each time you save and shows the pages here as
+        they are ready. Nothing leaves this machine.
         <div class="about-foot">Free software (AGPL-3.0-only), provided as is, without any warranty.</div>`,
       openFailed: "Restart phitex watch, then reload this page.",
       reading: "Reading the document from phitex watch.",
       keptIn: "this machine",
       preparing: "",
-      stopped: "The build stopped: its problems are listed above (e).",
-      notReady: "This engine does not run here yet.",
+      stopped: "The build stopped. Press e to go to the problems listed above.",
+      notReady: "",
       steps: ["Connecting to phitex watch", "Preparing the format", "Typesetting"],
       realPdf: ""
     }
@@ -13227,184 +18181,20 @@ var session = new PreviewSession(host, pages, panel, {
     select: (file, start, end) => void sock.request({ op: "select", file, start, end })
   }
 });
-var diffState = {};
-var diffWait;
-var counted;
 sock.onEvent((e) => {
   if (e.event !== "diff") return;
-  diffState = e.diff ?? {};
-  const placed = (diffState.changes ?? []).map((c, i) => typeof c.page === "number" ? { k: c.page, y: c.y ?? 0, title: `Change ${i + 1}: ${words(c.new_text || "") || words(c.old_text || "")}` } : null).filter((c) => !!c);
+  diffState = e.diff ?? (e.error ? { error: String(e.error) } : {});
+  const placed = (diffState.changes ?? []).map((c, i) => typeof c.page === "number" ? { k: c.page, y: c.y ?? 0, title: `Change ${i + 1}: ${words2(c.new_text || "") || words2(c.old_text || "")}` } : null).filter((c) => !!c);
   panel.diffMarks(diffState.shown === false ? [] : placed);
-  const n = diffState.changes?.length;
-  if (n === void 0) return;
+  if (diffState.error && diffWait) return void (diffWait(diffState), diffWait = void 0);
+  if (diffState.changes === void 0) return;
   if (diffWait) diffWait(diffState), diffWait = void 0;
-  else counted?.(n);
+  else counted?.(diffState.changes);
   if (diffState.built && wanted !== void 0) void gotoChange(wanted);
+  const stopped = diffState.built && diffState.errors ? `The diff document's build stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
+  if (stopped && stopped !== diffSaid) panel.msg(stopped, true, true);
+  diffSaid = stopped;
 });
-var ask = async (op) => {
-  const r = await sock.request(op);
-  if (!r.ok) throw new Error(r.error ?? "the watch refused");
-};
-var save = (name) => {
-  const a = document.createElement("a");
-  a.href = new URL(name, location.href).href;
-  a.download = name;
-  a.click();
-};
-var goes = 0;
-var wanted;
-var words = (src) => src.replace(/\\[a-zA-Z@]+\*?/g, " ").replace(/[{}$\\%&~^_#\[\]]/g, " ").split(/\s+/).filter(Boolean).slice(0, 5).join(" ");
-var gotoChange = async (k) => {
-  const go = ++goes;
-  wanted = void 0;
-  const c = (diffState.changes ?? [])[k - 1];
-  if (!c) return;
-  if (typeof c.page !== "number" && diffState.built === false) {
-    wanted = k;
-    return void panel.msg(`Change ${k}: the diff is being typeset, its page shown once it is`, false, true);
-  }
-  const q = words(c.new_text || "") || words(c.old_text || "");
-  const hits = q ? await pages.find(q) : [];
-  if (go !== goes) return;
-  if (typeof c.page === "number") {
-    const y = c.y ?? 0;
-    const near = hits.filter((h) => h.k === c.page).sort((a, b) => Math.abs(a.boxes[0][1] + a.boxes[0][3] - y) - Math.abs(b.boxes[0][1] + b.boxes[0][3] - y))[0];
-    return panel.reveal([near ?? { k: c.page, boxes: [[18, Math.max(0, y - 10), 14, 12]] }]);
-  }
-  if (!hits.length) return void panel.msg(`Change ${k} isn't on the pages`, false, true);
-  panel.reveal(hits.slice(0, 1));
-};
-var runner = {
-  async start(v, say, count) {
-    counted = count;
-    say("Diffing\u2026");
-    const got = new Promise((ok) => diffWait = ok);
-    await ask({ op: "diff_start", rev: v.from, ...v.to ? { to: v.to } : {} });
-    say("Typesetting the diff\u2026");
-    const d = await got;
-    return { changes: d.changes?.length ?? 0 };
-  },
-  show: (which) => void ask({ op: "diff_show", which }),
-  // (change k found in the diff's pages by its words, MuPDF's text: no
-  // SyncTeX here; the match after the last one gone to, else the first)
-  goto: (k) => void gotoChange(k),
-  download: (what) => save(`diff.${what}`),
-  look: async () => ({ ...LATEXDIFF_LOOK, ...diffState.look }),
-  restyle: (l) => void ask({ op: "diff_restyle", markup: l.markup, subtype: l.subtype, add_color: l.add_color, del_color: l.del_color }),
-  stop: () => (wanted = void 0, panel.diffMarks([]), void ask({ op: "diff_stop" }))
-};
-var controls = new DiffControls(panel, runner);
-addEventListener("keydown", (e) => controls.key(e));
-document.head.append(Object.assign(document.createElement("style"), {
-  textContent: COMMITS_CSS + `
-#phx-pick, #phx-bar, #phx-con { --bg: #ffffff; --fg: #1b222c; --fg2: #5d6778; --line: #e3e6ec; --hover: #eef1f6; --danger: #c23a2f; --warning: #a3620a; --accent: #1d3e72;
-  font: 13px/1.4 "Noto Sans", system-ui, sans-serif; }
-@media (prefers-color-scheme: dark) {
-  #phx-pick, #phx-bar, #phx-con { --bg: #1b212b; --fg: #e7e9ee; --fg2: #98a1b0; --line: #262d38; --hover: #222935; --danger: #f0786d; --warning: #e5a54b; --accent: #8fb3ec; color-scheme: dark; }
-}
-#phx-pick { position: fixed; z-index: 20; top: 44px; right: 12px; width: min(560px, calc(100vw - 24px)); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden;
-  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 25%); }
-#phx-pick[hidden] { display: none; }
-/* (the title and Close on one line, the hint under them; the commits scroll in their own box below, never under the header) */
-#phx-pick header { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
-#phx-pick header b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#phx-pick header small { grid-column: 1 / -1; color: var(--fg2); font-size: 12px; }
-#phx-pick .phx-commits { flex: 1; min-height: 0; }
-#phx-pick header .close { grid-row: 1; grid-column: 2; }
-#phx-pick .ends { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; min-width: 0; }
-#phx-pick .ends .end { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; }
-#phx-pick .ends .end.set, #phx-pick .ends .end.t { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-#phx-pick .ends i { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
-#phx-pick .ends .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#phx-pick .ends .f:not(.set) .v { color: var(--fg2); }
-#phx-pick .ends .x { all: unset; cursor: pointer; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; color: var(--fg2); font-size: 14px; }
-#phx-pick .ends .x[hidden] { display: none; }
-#phx-pick .ends .x:hover { background: var(--hover); color: var(--fg); }
-#phx-pick .ends .arrow { color: var(--fg2); }
-#phx-pick .ask { order: 2; flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--bg); transition: background .2s; }
-#phx-pick .ask.asking { background: color-mix(in srgb, var(--accent) 14%, var(--bg)); }
-#phx-pick .ask .q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); }
-#phx-pick .ask.asking .q { color: var(--fg); font-weight: 600; }
-#phx-pick .ask .no { display: none; }
-#phx-pick .ask.asking .no { display: inline-block; }
-#phx-pick .ask .yes:disabled { opacity: .45; cursor: default; }
-#phx-pick .ask button { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 9999px; padding: 2px 12px; cursor: pointer; font: inherit; }
-#phx-pick .ask .yes { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
-#phx-pick .ask.nudge { animation: phx-nudge .35s; }
-@keyframes phx-nudge { 0%, 100% { transform: none; } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-#phx-pick header button { border: 1px solid var(--line); background: none; color: var(--fg); border-radius: 9999px; padding: 1px 10px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
-#phx-pick header button:hover { background: var(--hover); }
-`
-}));
-var pick;
-var graph;
-var marked = "";
-var compared = "";
-var closePick = (ask2 = true) => {
-  if (!pick || pick.hidden) return;
-  const bar2 = pick.querySelector(".ask");
-  if (ask2 && marked && marked !== compared && !bar2.classList.contains("asking")) {
-    bar2.classList.add("asking");
-    bar2.classList.remove("nudge");
-    void bar2.offsetWidth;
-    bar2.classList.add("nudge");
-    bar2.querySelector(".yes").focus();
-    return;
-  }
-  bar2.classList.remove("asking", "nudge");
-  pick.hidden = true;
-};
-function openPick() {
-  if (pick && !pick.hidden) return closePick();
-  if (!pick) {
-    pick = document.createElement("div");
-    pick.id = "phx-pick";
-    pick.innerHTML = `<header><b>Compare with an earlier version</b><button type="button" class="close">Close</button><div class="ends"><span class="end f"><i>From</i><span class="v">click a commit</span><button type="button" class="x" data-end="from" aria-label="Clear From" hidden>\xD7</button></span><span class="arrow">\u2192</span><span class="end t"><i>To</i><span class="v">the working tree</span><button type="button" class="x" data-end="to" aria-label="To the working tree" hidden>\xD7</button></span></div><small>Click one end, then the other (or drag between them) \xB7 Double-click: a commit's own changes</small></header><div class="ask"><span class="q">Choose From and To</span><button type="button" class="no">Don't compare</button><button type="button" class="yes" disabled>Compare</button></div>`;
-    pick.querySelector(".close").onclick = () => closePick();
-    for (const x of pick.querySelectorAll(".ends .x")) x.onclick = () => graph?.clear(x.dataset.end);
-    const ask2 = pick.querySelector(".ask");
-    ask2.querySelector(".yes").onclick = () => graph?.run();
-    ask2.querySelector(".no").onclick = () => closePick(false);
-    document.body.append(pick);
-    graph = new Commits(pick, {
-      load: async (skip, limit) => {
-        const r = await sock.request({ op: "diff_log", skip, limit });
-        return r.ok ? r.json?.commits ?? [] : r.error ?? "no git repository here";
-      },
-      marked: (from2, to, w) => {
-        marked = from2 ? `${from2}..${to ?? ""}` : "";
-        const f = pick.querySelector(".ends .f"), t = pick.querySelector(".ends .t");
-        f.querySelector(".v").textContent = from2 ? w.from : "click a commit";
-        f.classList.toggle("set", !!from2);
-        f.querySelector(".x").hidden = !from2;
-        t.querySelector(".v").textContent = w.to;
-        t.querySelector(".x").hidden = !to;
-        ask2.querySelector(".q").textContent = from2 ? `Compare ${w.from.split(" ")[0]} \u2192 ${to ? w.to.split(" ")[0] : "the working tree"}${marked === compared ? " (shown now)" : ""}` : "Choose From and To";
-        ask2.querySelector(".yes").disabled = !from2;
-        if (!from2) ask2.classList.remove("asking");
-      },
-      pick: (from2, to) => {
-        compared = `${from2}..${to ?? ""}`;
-        const q = pick.querySelector(".ask .q");
-        if (!q.textContent.endsWith(" (shown now)")) q.textContent += " (shown now)";
-        closePick(false);
-        const short = (id) => id.slice(0, 7);
-        void controls.start({ from: from2, to }, short(from2), to ? `to ${short(to)}` : "working tree");
-      }
-    });
-    void graph.load();
-  }
-  pick.hidden = false;
-  pick.querySelector(".ask").classList.remove("asking", "nudge");
-}
-addEventListener("pointerdown", (e) => {
-  if (!pick || pick.hidden || e.composedPath().some((n) => n === pick || n.id === "b-compare")) return;
-  closePick();
-}, { capture: true });
-addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && pick && !pick.hidden) closePick(), e.stopImmediatePropagation();
-  else if (e.key === "Enter" && pick && !pick.hidden && !e.target?.closest?.("button") && graph?.run()) e.preventDefault(), e.stopImmediatePropagation();
-}, { capture: true });
 var printFrame;
 var printPdf = async () => {
   const r = await fetch(new URL("doc.pdf", location.href), { cache: "no-store" }).catch(() => void 0);
@@ -13421,7 +18211,7 @@ var printPdf = async () => {
       f.contentWindow.print();
     } catch {
       window.open(url, "_blank");
-      panel.msg("The PDF opened in a new tab: print it from there", false, true);
+      panel.msg("The PDF opened in a new tab. Print it from there.", false, true);
     }
   };
   f.src = url;
@@ -13431,11 +18221,119 @@ addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  if (folderQuick) return folderQuick.toggle();
   void printPdf();
 }, { capture: true });
+{
+  const PRINT_ICON = "M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z";
+  const root = document.querySelector("phitex-preview")?.shadowRoot;
+  const pdf = root?.querySelector("#x-pdf");
+  if (root && pdf && !root.querySelector("#x-print")) {
+    const b = pdf.cloneNode(true);
+    b.id = "x-print";
+    b.querySelector("path")?.setAttribute("d", PRINT_ICON);
+    for (const sp of b.querySelectorAll("span")) if (sp.textContent === "Download PDF") sp.textContent = "Print PDF";
+    b.onclick = () => {
+      root.querySelector("#b-more")?.click();
+      void printPdf();
+    };
+    pdf.after(b);
+  }
+}
+var folderQuick;
+var folderDoc;
+{
+  const m = /\/d\/([0-9a-f]{12})\/$/.exec(location.pathname);
+  if (m) folderMode(m[1]);
+  panel.addKeys([
+    ...m ? [["b", "Show or hide the Files column"], ["Ctrl+P", "Find a document by name. To print, use Print PDF in the \u2026 menu."], ["x (terminal)", "Stop the highlighted document (also: Stop in the folder's Running list)"]] : [["Ctrl+P", "Print the PDF"]],
+    ["`", "Show the terminal"]
+  ]);
+}
+function folderMode(id) {
+  const here = new URLSearchParams(location.search).get("path");
+  const url = new URL(`../../ws?doc=${id}${here ? `&path=${encodeURIComponent(here)}` : ""}`, location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const link = new FolderLink(url);
+  const esc = (p) => p.split("/").map(encodeURIComponent).join("/");
+  const host2 = {
+    docHref: (d, path) => new URL(`../${d}/?path=${encodeURIComponent(path)}`, location.href).href,
+    rawHref: (p) => new URL(`../../raw/${esc(p)}`, location.href).href,
+    dirHref: (p) => new URL(`../../${p ? `#dir=${encodeURIComponent(p)}` : ""}`, location.href).href,
+    compact: true,
+    quickOpen: () => folderQuick?.toggle(),
+    prefsKey: "phitex.files.column"
+  };
+  const col = document.createElement("aside");
+  col.className = "fcol";
+  col.setAttribute("aria-label", "Files");
+  const head = document.createElement("div");
+  head.className = "fcol-head";
+  const title = document.createElement("span");
+  title.textContent = "Files";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "fm-ib";
+  close.title = "Hide files (b)";
+  close.setAttribute("aria-label", "Hide files");
+  close.append(fileIcon("close", 16));
+  head.append(title, Object.assign(document.createElement("span"), { className: "fm-grow" }), close);
+  col.append(head);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ib";
+  button.id = "b-files";
+  button.title = "Files (b)";
+  button.setAttribute("aria-label", "Files");
+  button.append(fileIcon("folder", 18));
+  const shown = panel.hostColumn(filesColumnCss() + FILES_CSS, col, button);
+  let on = innerWidth >= 900;
+  try {
+    const kept = localStorage.getItem("phitex.files");
+    if (kept !== null) on = kept === "1";
+  } catch {
+  }
+  const show = (v) => {
+    on = v;
+    shown(v);
+    try {
+      localStorage.setItem("phitex.files", v ? "1" : "0");
+    } catch {
+    }
+  };
+  if (innerWidth < 700) on = false;
+  shown(on);
+  button.onclick = () => show(!on);
+  close.onclick = () => show(false);
+  const root = col.getRootNode();
+  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host2, link, "To print, use the \u2026 menu");
+  let files;
+  link.onHello = (h) => {
+    if (!h.doc) return;
+    host2.current = h.doc.path;
+    folderDoc = h.doc.path;
+    showTitle();
+    if (files) return;
+    files = new FileList(host2, link, h.doc.dir);
+    col.append(files.el);
+  };
+  const note = new URLSearchParams(location.search).get("note");
+  if (note) {
+    panel.msg(note, false, true);
+    const q = new URLSearchParams(location.search);
+    q.delete("note");
+    history.replaceState(null, "", `${location.pathname}${q.size ? `?${q}` : ""}${location.hash}`);
+  }
+  addEventListener("keydown", (e) => {
+    if (e.key !== "b" || e.ctrlKey || e.metaKey || e.altKey || typing(e)) return;
+    e.preventDefault();
+    show(!on);
+    if (on) files?.focus();
+  });
+}
 var started = false;
 sock.onOpen = () => {
-  panel.msg("connected to phitex watch");
+  panel.msg("Connected to phitex watch");
   panel.connection(true);
   if (started) return void session.resync();
   started = true;
@@ -13451,18 +18349,18 @@ sock.onOpen = () => {
 };
 var unreached = async () => {
   if (started) return;
-  if (!await sock.there()) return panel.error("phitex watch isn't answering here: is it still running? (trying again)");
+  if (!await sock.there()) return panel.error("phitex watch isn't responding. Is it still running? Trying again\u2026");
   if (sock.ws?.readyState === WebSocket.CONNECTING)
     return panel.error(
-      "phitex watch answers, but the browser hasn't opened the WebSocket to it yet. Firefox opens one at a time to this machine and waits longer after failures: another tab connecting to 127.0.0.1 (an old phitex viewer?) holds it back. Closing such tabs lets it through."
+      "phitex watch is running, but the browser hasn't opened a connection to it yet. Firefox opens only one connection at a time to this machine and waits longer after failures, so another tab connecting to 127.0.0.1, such as an old PhiTeX viewer, can hold it up. Close those tabs to let it through."
     );
-  panel.error("phitex watch answers, but the browser refused the WebSocket to it (trying again): a browser add-on blocking connections to 127.0.0.1? Try a private window, or allow 127.0.0.1 in the add-on.");
+  panel.error("phitex watch is running, but the browser refused to connect to it. A browser add-on may be blocking connections to 127.0.0.1. Try a private window, or allow 127.0.0.1 in the add-on. Trying again\u2026");
 };
 sock.onClose = () => {
   if (!started) return void unreached();
-  panel.msg("not connected to phitex watch (retrying)", true);
-  panel.connection(false, "phitex watch stopped, or the connection dropped. Reconnecting\u2026");
-  status = { kind: "status", text: "not connected to phitex watch" };
+  panel.msg("Not connected to phitex watch. Retrying\u2026", true);
+  panel.connection(false, "phitex watch stopped or the connection dropped. Reconnecting\u2026");
+  status = { kind: "status", text: "Not connected to phitex watch" };
   busy = "";
   showBar();
 };
@@ -13470,6 +18368,13 @@ setTimeout(() => void unreached(), 3e3);
 void sock.connect();
 document.head.append(Object.assign(document.createElement("style"), {
   textContent: `
+/* (the watch's palette and font, light or dark with the system: the bar's and the terminal's own, beside their rules; it
+   lived in the commit picker's sheet, and went with it (0372d5120), leaving both unstyled, the log over the pages) */
+#phx-bar, #phx-con { --bg: #ffffff; --fg: #1b222c; --fg2: #5d6778; --line: #e3e6ec; --hover: #eef1f6; --danger: #c23a2f; --warning: #a3620a; --accent: #1d3e72;
+  font: 13px/1.4 "Noto Sans", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) {
+  #phx-bar, #phx-con { --bg: #1b212b; --fg: #e7e9ee; --fg2: #98a1b0; --line: #262d38; --hover: #222935; --danger: #f0786d; --warning: #e5a54b; --accent: #8fb3ec; color-scheme: dark; }
+}
 #phx-bar { position: fixed; left: 0; right: 0; bottom: 0; height: 24px; z-index: 15; display: flex; align-items: center; gap: 10px;
   padding: 0 10px; font-size: 12px; font-variant-numeric: tabular-nums; background: var(--bg); color: var(--fg2); border-top: 1px solid var(--line);
   cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; }
@@ -13495,22 +18400,22 @@ document.head.append(Object.assign(document.createElement("style"), {
 #phx-con .log { flex: 1; overflow: auto; margin: 0; padding: 8px 10px; font: 12px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; word-break: break-word; }
 #phx-con .error { color: var(--danger); } #phx-con .warning { color: var(--warning); } #phx-con .note, #phx-con .dim { color: var(--fg2); }
 #phx-con .ok { color: var(--fg); } #phx-con .busy { color: var(--fg2); }
-}`
+`
 }));
 pane.style.bottom = "24px";
 var bar = document.createElement("div");
 bar.id = "phx-bar";
-bar.title = "phitex watch's status: click (or `) for everything it printed";
+bar.title = "phitex watch status. Click (or press `) to see everything it printed.";
 bar.innerHTML = `<span class="dot"></span><span class="text">phitex watch</span><span class="new" hidden></span><span class="hint">Terminal (\`)</span>`;
 var con = document.createElement("div");
 con.id = "phx-con";
 con.hidden = true;
-con.innerHTML = `<header><b>Terminal</b><small>what phitex watch printed</small><button type="button" data-a="rebuild" title="Build again (r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
+con.innerHTML = `<header><b>Terminal</b><small>Output from phitex watch</small><button type="button" data-a="rebuild" title="Build again (or press r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
 document.body.append(con, bar);
 var log = con.querySelector(".log");
 var dot = bar.querySelector(".dot");
 var barText = bar.querySelector(".text");
-var badge = bar.querySelector(".new");
+var badge2 = bar.querySelector(".new");
 var status = { kind: "status", text: "" };
 var busy = "";
 var unseen = { errors: 0, warnings: 0 };
@@ -13525,12 +18430,13 @@ var favicon = (() => {
   };
 })();
 var showTitle = () => {
-  const file = (status.text ?? "").split(" \xB7 ")[0] || "phitex watch";
+  const said2 = (status.text ?? "").split(" \xB7 ")[0] || "phitex watch";
+  const file = folderDoc && said2 !== "phitex watch" ? folderDoc : said2;
   const connected = !/not connected/.test(status.text ?? "");
   const errs = /(\d+) errors?/.exec(status.text ?? "")?.[1];
   const [what, colour] = !connected ? ["Not connected", "#8a93a3"] : busy ? ["Building\u2026", "#f58f2d"] : status.ok === false ? [errs ? `${errs} error${errs === "1" ? "" : "s"}` : "Failed", "#d1453b"] : status.ok === true ? ["Built", "#2e9d63"] : ["Loading\u2026", "#8a93a3"];
   document.title = connected && file !== "phitex watch" ? `${file} \xB7 ${what}` : `${what} \xB7 phitex watch`;
-  if (/\.(tex|ltx)$/.test(file)) panel.docName(file);
+  if (/\.(tex|ltx)$/.test(said2)) panel.docName(said2);
   favicon(colour);
 };
 var showBar = () => {
@@ -13538,9 +18444,9 @@ var showBar = () => {
   dot.className = "dot" + (busy ? " busy" : status.ok === true ? " ok" : status.ok === false ? " bad" : "");
   barText.textContent = busy ? `${busy}\u2026` : status.text || "phitex watch";
   const n = unseen.errors + unseen.warnings;
-  badge.hidden = n === 0 || !con.hidden;
-  badge.className = "new" + (unseen.errors ? "" : " warn");
-  badge.textContent = unseen.errors ? `${unseen.errors} error${unseen.errors > 1 ? "s" : ""}` : `${n} warning${n > 1 ? "s" : ""}`;
+  badge2.hidden = n === 0 || !con.hidden;
+  badge2.className = "new" + (unseen.errors ? "" : " warn");
+  badge2.textContent = unseen.errors ? `${unseen.errors} error${unseen.errors > 1 ? "s" : ""}` : `${n} warning${n > 1 ? "s" : ""}`;
 };
 var look = (s) => {
   const t = s.text ?? "";
@@ -13558,7 +18464,7 @@ var said = (s, live) => {
     const parts = busy.split(" \xB7 ");
     if (parts.length >= 3) {
       const [phase, time] = [parts[1], parts[2]];
-      if (phase.startsWith("making")) panel.loadStep(1, `Making the format, once per PhiTeX update \xB7 ${time}`);
+      if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) \xB7 ${time}`);
       else if (phase === "format") panel.loadStep(1, `Loading the format \xB7 ${time}`);
       else panel.loadStep(2, `Preparing the live preview \xB7 ${time}`);
     }
@@ -13579,9 +18485,9 @@ var said = (s, live) => {
     showBar();
   }
 };
-var toggle = (open = con.hidden) => {
-  con.hidden = !open;
-  if (open) unseen = { errors: 0, warnings: 0 }, log.scrollTop = log.scrollHeight;
+var toggle = (open2 = con.hidden) => {
+  con.hidden = !open2;
+  if (open2) unseen = { errors: 0, warnings: 0 }, log.scrollTop = log.scrollHeight;
   showBar();
 };
 bar.onclick = () => toggle();
@@ -13610,14 +18516,14 @@ var backlog = async () => {
 var follow = "cursor";
 var setPref = async (k, v) => {
   const r = await sock.request({ op: "prefs", set: { [k]: v } });
-  return r.ok ? void 0 : r.error ?? "not saved";
+  return r.ok ? void 0 : r.error ?? "Not saved";
 };
 async function watchSettings() {
   const [r, info, cache, rv] = await Promise.all([sock.request({ op: "prefs" }), sock.request({ op: "info", what: "settings" }), sock.request({ op: "cache" }), sock.request({ op: "review_state" })]);
-  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read them: ${r.error ?? "not available"}` }] }];
+  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read your settings: ${r.error ?? "not available"}` }] }];
   const p = r.json ?? {}, at = info.ok ? info.json ?? {} : {};
   const file = String(p.file ?? "phitex.toml");
-  const project = "In the project's phitex.toml (or the command line): the page never changes a project's files";
+  const project = "Set in the project's phitex.toml or on the command line. This page never changes project files.";
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
   const toggle2 = (id, label, help) => ({ id, label, help, kind: "toggle", value: !!p[id], set: (v) => setPref(id, v) });
   const cores = Number(p.cores ?? 1);
@@ -13625,12 +18531,10 @@ async function watchSettings() {
     {
       title: "Preview",
       rows: [
-        { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
-        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml (or a `% !TEX program` line)", kind: "info", value: String(at.engine ?? "") },
         {
           id: "follow",
           label: "Highlight follows",
-          help: "Where your editor is, on the page: as the cursor moves, what you select, or a double-click alone",
+          help: "When the page highlights your editor's position: as the cursor moves, when you select text, or only when you double-click",
           kind: "choice",
           options: [["cursor", "Cursor"], ["selection", "Selection"], ["dblclick", "Double-click"]],
           value: String(p.follow ?? "cursor"),
@@ -13639,31 +18543,38 @@ async function watchSettings() {
       ]
     },
     {
-      title: "Build",
+      title: "Project",
       rows: [
-        toggle2("watch-write", "Write the PDF into the folder", "After each build, the PDF with its .synctex.gz, as phitex build does. From the next phitex watch on."),
-        toggle2("watch-ask-write", "Ask at quit whether to write the PDF", "When nothing was written while watching, quitting asks whether to write the PDF here. Off: it writes nothing and asks nothing."),
-        toggle2("synctex", "SyncTeX file with a written PDF", "JOB.synctex.gz beside the PDF, for a PDF viewer's jumps to the source."),
+        { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
+        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml or add a `% !TEX program` line", kind: "info", value: String(at.engine ?? "") }
+      ]
+    },
+    {
+      title: "Builds",
+      rows: [
+        toggle2("watch-write", "Write the PDF to the folder", "After each build, write the PDF and its .synctex.gz to the folder, like phitex build does. Takes effect the next time you start phitex watch."),
+        toggle2("watch-ask-write", "Ask to write the PDF when quitting", "If no PDF was written while watching, ask whether to write one when you quit. When off, nothing is written and nothing is asked."),
+        toggle2("synctex", "Write a SyncTeX file with the PDF", "Writes JOB.synctex.gz next to the PDF so PDF viewers can jump to the source."),
         {
           id: "threads",
           label: "Threads",
-          help: at.jobs ? `This watch runs with -j ${at.jobs}, over this. After a restart of phitex watch.` : "After a restart of phitex watch. The output is the same at any count.",
+          help: at.jobs ? `This watch was started with -j ${at.jobs}, which overrides this setting. Takes effect after you restart phitex watch.` : "Takes effect after you restart phitex watch. The output is the same with any number of threads.",
           kind: "select",
           options: [["0", `One per core (${cores})`], ...Array.from({ length: cores }, (_, i) => [String(i + 1), String(i + 1)])],
           value: String(p.threads ?? 0),
           set: (v) => setPref("threads", Number(v))
         },
-        { id: "w-files", label: "TeX's files", help: "From TeX Live or from Shelf: `files` in your phitex.toml or the project's, or --shelf", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" }
+        { id: "w-files", label: "TeX files", help: "Where TeX files come from: TeX Live or Shelf. Set `files` in your phitex.toml or the project's, or use --shelf.", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" }
       ]
     },
     {
       title: "Packages",
       rows: [
-        { id: "cache", label: "The cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} in ${cache.json?.dir ?? "its folder"}: packages and formats, fetched again when a build needs them` : "Its size: not available", kind: "action", button: "Clear", set: () => void clearCache() },
+        { id: "cache", label: "Cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} of packages and formats in ${cache.json?.dir ?? "the cache folder"}. They are downloaded again when a build needs them.` : "Size not available", kind: "action", button: "Clear", set: () => void clearCache() },
         {
           id: "cache-limit",
-          label: "Keep at most",
-          help: "Past it, the least recently used go first",
+          label: "Cache size limit",
+          help: "When the cache grows past this, the least recently used files are removed first",
           kind: "choice",
           options: [["500MB", "500 MB"], ["1GB", "1 GB"], ["4GB", "4 GB"], ["16GB", "16 GB"]],
           value: { 5e8: "500MB", 1e9: "1GB", 4e9: "4GB", 16e9: "16GB" }[Number(p["cache-limit"] ?? 4e9)] ?? "",
@@ -13677,32 +18588,32 @@ async function watchSettings() {
         {
           id: "experimental-review",
           label: "Review your agent's edits",
-          help: "Its edits to your files shown here change by change, to accept, reject or comment on (the Changes tab beside the pages). Off: nothing of it is shown or kept. For this watch now, and from the next on.",
+          help: "Show your agent's edits change by change so you can accept, reject or comment on them in the Changes tab next to the pages. When off, nothing is shown or kept. Applies now and to future watches.",
           kind: "toggle",
           value: !!p["experimental-review"],
           set: async (v) => {
             const r2 = await sock.request({ op: "review_changes", on: !!v });
-            if (!r2.ok) return r2.error ?? "not changed";
+            if (!r2.ok) return r2.error ?? "Not changed";
             return await setPref("experimental-review", !!v) ?? void 0;
           }
         },
         {
           id: "review-mode",
           label: "Your agent's changes",
-          help: "Edits: it edits the files, its changes show on the pages and wait for you. Proposes: they are kept apart until you accept them (the agent writes in .phitex/work/). For this watch now, and your default from the next.",
+          help: "Edits: your agent edits the files directly, and its changes show on the pages and wait for your review. Proposes: your agent writes to .phitex/work/ and its changes are kept separate until you accept them. Applies now and becomes your default for future watches.",
           kind: "choice",
           options: [["direct", "Edits"], ["propose", "Proposes"]],
           value: String(rv.json?.mode ?? p["review-mode"] ?? "direct"),
           set: async (v) => {
             const r2 = await sock.request({ op: "review_mode", mode: v });
-            if (!r2.ok) return r2.error ?? "not changed";
+            if (!r2.ok) return r2.error ?? "Not changed";
             return await setPref("review-mode", v) ?? void 0;
           }
         }
       ]
     },
-    { title: "Updates and tips", rows: [toggle2("update-check", "Say when a newer PhiTeX is out", "Asked once a day, in the terminal.")] },
-    { title: "Where", rows: [{ id: "w-file", label: "Your settings", help: "Every document and port: `phitex config` lists them all", kind: "info", value: file }] }
+    { title: "Updates and tips", rows: [toggle2("update-check", "Tell me when a new PhiTeX version is out", "Checks once a day and tells you in the terminal.")] },
+    { title: "Settings file", rows: [{ id: "w-file", label: "Your settings", help: "Used for every document and port. Run `phitex config` to list them all.", kind: "info", value: file }] }
   ];
 }
 var applyPrefs = (p) => {
@@ -13717,3 +18628,17 @@ var prefs = async () => {
 var opened = sock.onOpen;
 sock.onOpen = () => (opened(), void backlog(), void prefs());
 showBar();
+function filesColumnCss() {
+  return `
+.fcol { display: flex; flex-direction: column; flex: none; width: 272px; min-height: 0; overflow: hidden; background: var(--ph-bar); border-right: 1px solid var(--ph-border); color: var(--ph-fg); font: var(--ph-size)/1.4 var(--ph-font); --fm-ok: #1f8a4c; --fm-folder: #d08a12; }
+.fcol[hidden] { display: none; }
+.fcol > .fm { flex: 1; }
+.fcol-head { display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--ph-border); font-weight: 650; font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--ph-fg2); }
+.fcol-head svg { fill: currentColor; }
+.ib#b-files svg { fill: currentColor; }
+.ib#b-files[aria-pressed=true] { color: var(--ph-accent); }
+@media (prefers-color-scheme: dark) { .win.watch:not(.light) .fcol { --fm-ok: #4cc27f; --fm-folder: #e3a840; --fm-pdf: #f0786d; --fm-image: #5cc48c; --fm-idle: #8fb3ec; } }
+.win.watch.dark .fcol { --fm-ok: #4cc27f; --fm-folder: #e3a840; --fm-pdf: #f0786d; --fm-image: #5cc48c; --fm-idle: #8fb3ec; }
+@container (max-width: 640px) { .fcol { position: absolute; inset: 0 auto 0 0; z-index: 6; width: min(300px, 86%); box-shadow: 4px 0 18px rgb(0 0 0 / 22%); } }
+`;
+}

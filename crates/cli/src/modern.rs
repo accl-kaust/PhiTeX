@@ -12,7 +12,7 @@ use std::time::Duration;
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Args, ColorChoice, Parser, Subcommand};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config;
 use crate::session::{self, Job, Report, Session, Status};
@@ -31,27 +31,48 @@ const STYLES: Styles = Styles::styled()
 const ABOUT: &str = "\
 PhiTeX: a fast TeX compiler with a live preview
 
-`phitex build` makes the PDF as latexmk -pdf does: it runs LaTeX,
-BibTeX, biber and makeindex as often as the document needs (at most 5
-passes, latexmk's limit), byte for byte the PDF pdflatex makes.
+`phitex build` makes the PDF the way latexmk -pdf does. It runs LaTeX,
+BibTeX, biber and makeindex as many times as the document needs (up to 5
+passes, like latexmk), and the PDF is byte for byte what pdflatex makes.
 `phitex watch` rebuilds as you edit and shows the pages in your
-browser; each PDF is the one a clean build makes. PhiTeX never stops to
-ask for input, and never runs an external TeX, BibTeX or \\write18
+browser. Every PDF it makes is identical to a clean build's. PhiTeX never
+stops to ask for input, and never runs an external TeX, BibTeX or \\write18
 command.
 
-The engine is picked from the document: pdflatex, or xelatex when it
-loads fontspec, unicode-math or polyglossia (a `% !TEX program = …`
-comment, --engine or phitex.toml's `engine` names one instead); each
-build says which. LuaLaTeX is not supported yet.
+PhiTeX picks the engine from the document: pdflatex, or xelatex if it
+loads fontspec, unicode-math or polyglossia. A `% !TEX program = …`
+comment, --engine or the `engine` setting in phitex.toml overrides this.
+Each build says which engine it used. LuaLaTeX is not supported yet.
 
-Exit status: 0 done (warnings allowed); 1 the document has errors (as
-pdflatex's 1); 2 PhiTeX could not start: a usage error, a wrong setting,
-a file not found, no TeX Live; 3 PhiTeX failed: the engine stopped, a
-file could not be written, the network (upgrade, Shelf). Standard error
-says which. Under an engine's name (pdflatex, --compat) web2c's 0 and 1.";
+Exit status: 0 if the build succeeded (warnings are fine); 1 if the
+document has errors (like pdflatex); 2 if PhiTeX could not start, for
+example because of a usage error, a wrong setting, a missing file or no
+TeX Live; 3 if PhiTeX itself failed, for example because the engine
+stopped, a file could not be written or the network failed (upgrade,
+Shelf). Standard error says which. When run as an engine (pdflatex,
+--compat), the exit status is web2c's 0 or 1.";
 
-/// `phitex session --help`'s last lines: which watch, and the engine.
+/// `phitex` and `phitex --help`'s last section: the loop an agent edits a
+/// document in (a person reads the description and the commands first).
+const AGENTS: &str = "\
+For agents: phitex session start main.tex; edit; phitex session wait; then look at the pages:
+  phitex session png --changed | --page N | --at file:line | --label L; phitex session problems;
+  phitex session stop. While a watch runs, the PDF on disk may lag: session png and pdf are live.
+  In a sandbox that ends each command's processes: phitex build, then phitex png --page N";
+
+/// `phitex build --help`'s last lines: the session, for builds again and
+/// again.
+const BUILD_AFTER_HELP: &str = "\
+Building again and again while editing? `phitex session start` keeps a watch running: each
+rebuild is incremental, `phitex session problems` lists the problems at file:line, `phitex
+session png LABEL` draws a figure, table or equation as a PNG.";
+
+/// `phitex session --help`'s last lines: the pages, which watch, and the engine.
 const SESSION_AFTER_HELP: &str = "\
+The pages: phitex session png --changed (what the last build changed: `wait` and `status` end with
+this command), --page N-M, --at FILE:LINE, --label L. While a watch runs, a PDF file on disk may be
+older than its build: session png and session pdf are the live build.
+
 Any running `phitex watch` is one, also one started in your own terminal: the one whose folder
 holds the current directory (a sandboxed agent needs the sessions folder visible and the host's
 127.0.0.1; it is told which is missing). `start` and `status` say the engine and the output folder
@@ -61,10 +82,12 @@ and why; the engine is picked from the document (xelatex for fontspec), LuaLaTeX
 fn short_after_help() -> String {
     let l = STYLES.get_literal();
     format!(
-        "Settings: phitex.toml (the project's), ~/.config/phitex/phitex.toml (yours; PHITEX_CONFIG: another file):
-  {l}phitex config KEY VALUE{l:#}, e.g. {l}phitex config update-check on{l:#}; {l}phitex config --init{l:#} writes one with every setting
-Engine: picked from the document (xelatex for fontspec), or {l}--engine NAME{l:#}; LuaLaTeX not supported yet
-Every option: {l}phitex --help-all{l:#} · https://phitex.org"
+        "Settings: the project's phitex.toml and yours in ~/.config/phitex/phitex.toml (PHITEX_CONFIG).
+  Change one with {l}phitex config KEY VALUE{l:#}; {l}phitex config --init{l:#} writes every setting.
+Engine: chosen from the document, or set with {l}--engine NAME{l:#}. LuaLaTeX is not supported yet.
+All options: {l}phitex --help-all{l:#} · https://phitex.org
+
+{AGENTS}"
     )
 }
 
@@ -75,13 +98,14 @@ fn after_help() -> String {
     let l = STYLES.get_literal();
     format!(
         "{h}Examples:{h:#}
-  {l}phitex build paper.tex{l:#}              the PDF beside it, pdflatex for LaTeX
-  {l}phitex watch -o out paper.tex{l:#}       rebuild on each change, the viewer in the browser
-  {l}phitex watch --lsp{l:#}                  the same for an editor's LSP client (its buffers, problems, cursor)
-  {l}phitex build --shelf paper.tex{l:#}      TeX's files from Shelf's packs, not TeX Live (v1.shelf.phitex.org)
-  {l}phitex build --json paper.tex{l:#}       the build's events as JSON lines
+  {l}phitex build paper.tex{l:#}              build paper.pdf next to it (pdflatex for LaTeX)
+  {l}phitex watch -o out paper.tex{l:#}       rebuild on every change and show the pages in the browser
+  {l}phitex watch .{l:#}                       browse a folder in the viewer and open any .tex file in it
+  {l}phitex watch --lsp{l:#}                  the same for an editor's LSP client (buffers, problems, cursor)
+  {l}phitex build --shelf paper.tex{l:#}      use TeX files from Shelf (v1.shelf.phitex.org) instead of TeX Live
+  {l}phitex build --json paper.tex{l:#}       print the build's events as JSON lines
   {l}phitex clean paper.tex{l:#}              remove its outputs and its part of the cache
-  {l}phitex clean --all{l:#}                  remove the whole cache, every document's
+  {l}phitex clean --all{l:#}                  remove the whole cache for every document
 
 {h}Configuration:{h:#}
   Without a file, `phitex.toml` (here or above) names it:
@@ -112,7 +136,10 @@ fn after_help() -> String {
 
 {h}TeX's own command line:{h:#}
   run phitex as `pdflatex`, `latex`, `pdftex`, `etex` or `tex` (a link to
-  it), or `phitex --compat=NAME …`: web2c's options, one run."
+  it), or `phitex --compat=NAME …`: web2c's options, one run.
+
+{h}Agents:{h:#}
+{AGENTS}"
     )
 }
 
@@ -165,10 +192,12 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Sub {
-    /// Build the PDF (its reruns, BibTeX, biber and makeindex included)
+    /// Build the PDF, including reruns, BibTeX, biber and makeindex
     ///
-    /// The document is built to its fixpoint as latexmk builds it, the
-    /// tools run in process.
+    /// The document is built until it stops changing, as latexmk does,
+    /// with the tools run in process. Warnings are listed as
+    /// file:line: message.
+    #[command(after_help = BUILD_AFTER_HELP)]
     Build {
         /// The main .tex file (default: phitex.toml's `main`)
         #[arg(value_name = "FILE")]
@@ -176,23 +205,34 @@ enum Sub {
         #[command(flatten)]
         build: BuildArgs,
     },
-    /// Rebuild on every change, the pages live in the browser
+    /// Rebuild on every change and show the pages live in the browser
     ///
-    /// Build, then rebuild whenever a file the document reads changes;
-    /// keys on a terminal: r rebuild, q quit, h the rest (with --lsp:
-    /// an editor's language client on standard input and output).
+    /// Builds, then rebuilds whenever a file the document reads changes.
+    /// Keys in a terminal: r rebuilds, q quits, h lists the rest. With
+    /// --lsp, it talks to an editor's language client over standard
+    /// input and output.
+    ///
+    /// Given a folder (`phitex watch .`), its address opens a file
+    /// browser for the folder. A .tex file you click there opens in its
+    /// own tab and rebuilds on every save, as `phitex watch FILE` would,
+    /// using its nearest phitex.toml or .latexmkrc. Switch documents with
+    /// the viewer's Files panel or Ctrl+P. Nothing is built until you open
+    /// a document, and builds run one at a time with all threads. Stop a
+    /// document from the page's Running list (Stop, Stop all). A document
+    /// no tab shows stops on its own after --auto-stop (5m; -1: never) or
+    /// when --memory is exceeded. In the terminal, ↑ ↓ highlight a
+    /// document, Enter opens it, x stops it, and r p w s Ctrl-R act on it.
     Watch {
-        /// The main .tex file (default: phitex.toml's `main`; with --lsp,
-        /// the editor's)
-        #[arg(value_name = "FILE")]
+        /// The main .tex file (default: `main` in phitex.toml, or the
+        /// editor's with --lsp), or a folder to browse
+        #[arg(value_name = "FILE|DIR")]
         file: Option<String>,
         #[command(flatten)]
         build: BuildArgs,
         #[command(flatten)]
         watch: WatchArgs,
     },
-    /// A running watch, for you and your agent: start, wait, problems,
-    /// notes, changes (`phitex session --help`)
+    /// Incremental rebuilds for you and your agent: problems, pages and figures
     ///
     /// Each verb finds the watch running in this folder
     /// (docs/spec-editor-protocol.md §9): `phitex session start` runs one
@@ -222,9 +262,42 @@ enum Sub {
         #[arg(long, value_name = "PID|URL", global = true)]
         session: Option<String>,
     },
-    /// What is new in this version
+    /// Render pages, or figures, tables and equations by label, as PNGs
+    ///
+    /// A look at the pages without a watch to keep: the document built
+    /// once (a running watch of it used, else one started for this and
+    /// ended after), then pages N-M and what each LABEL labels cropped,
+    /// written as PNGs (the project's .phitex/png/, or -o PATH); each
+    /// one's path printed. `phitex session png`
+    /// does the same in a running session, quicker.
+    Png {
+        /// The main .tex file (default: phitex.toml's `main`, or the one
+        /// with a \documentclass here)
+        #[arg(value_name = "FILE")]
+        file: Option<String>,
+        /// Pages: N, N-M or a list (1-4,6), from 1
+        #[arg(long, value_name = "N")]
+        page: Option<String>,
+        /// What \label{LABEL} labels (a figure or table with its caption,
+        /// an equation, a theorem), cropped; again for more
+        #[arg(long, value_name = "LABEL", required_unless_present = "page")]
+        label: Vec<String>,
+        /// Write the PNG to PATH (a folder, for several)
+        #[arg(short = 'o', long = "out", value_name = "PATH")]
+        out: Option<String>,
+        /// Pixels per inch
+        #[arg(long, value_name = "N", default_value_t = 150)]
+        dpi: u32,
+    },
+    /// Show what's new in this version
     News,
-    /// Shell completions: phitex completions bash > ~/.local/share/bash-completion/completions/phitex
+    /// Check PhiTeX's setup: the program, TeX files, the cache and running watches
+    ///
+    /// For any editor (Emacs and Neovim have M-x phitex-doctor and
+    /// :PhiTeXDoctor) and for a bug report: it names files and folders,
+    /// never a document's text, and ends with where to open an issue.
+    Doctor,
+    /// Print shell completions for bash, zsh or fish (see --help for where to put them)
     ///
     /// The script for SHELL on standard output. bash: into
     /// ~/.local/share/bash-completion/completions/phitex; zsh: a file
@@ -235,23 +308,22 @@ enum Sub {
     },
     /// Install the latest release
     ///
-    /// Its signature checked, for an install made by phitex.org/install.sh
-    /// (Windows: install.ps1).
+    /// Checks the signature. Works for installs made with
+    /// phitex.org/install.sh (install.ps1 on Windows).
     Upgrade,
-    /// Your settings: all of them (phitex config), one (phitex config
-    /// synctex), or change one (phitex config update-check on)
+    /// Show or change your settings, e.g. phitex config update-check on
     ///
-    /// Written into ~/.config/phitex/phitex.toml, its other lines kept.
+    /// Saved to ~/.config/phitex/phitex.toml. Other lines in the file are kept.
     Config {
         #[arg(value_name = "KEY")]
         key: Option<String>,
         #[arg(value_name = "VALUE")]
         value: Option<String>,
-        /// Take KEY out of your settings (its default holds again)
+        /// Remove KEY from your settings so its default applies again
         #[arg(long, value_name = "KEY", conflicts_with_all = ["key", "value"])]
         unset: Option<String>,
-        /// Write a phitex.toml with every setting, commented out: here (the
-        /// project's) or yours
+        /// Write a phitex.toml with every setting commented out, either here
+        /// (for the project) or yours
         #[arg(
             long,
             value_name = "WHERE",
@@ -262,13 +334,12 @@ enum Sub {
         )]
         init: Option<String>,
     },
-    /// Remove a build's files (--all: the whole cache; no file: the
-    /// cache's status)
+    /// Remove a build's files, or the whole cache with --all
     Clean {
-        /// The whole cache, every document's (no file then)
+        /// Remove the whole cache for every document (no file allowed)
         #[arg(long, conflicts_with = "file")]
         all: bool,
-        /// Say what would be removed, remove nothing
+        /// Show what would be removed without removing anything
         #[arg(short = 'n', long)]
         dry_run: bool,
         /// Where the build's outputs are (TeX's -output-directory)
@@ -290,22 +361,25 @@ enum Sub {
 /// questions are asked.
 #[derive(Args, Debug, Default)]
 struct Global {
-    /// More detail: each pass, each warning, the cache (-vv: the engine's counters)
-    ///
-    /// Each pass over the document and why it ran, each warning's first
-    /// lines, a failure's whole message, the cache's use; -vv adds the
-    /// engine's own counters and tables
-    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    /// Show more detail (-vv: the engine's counters too)
+    #[arg(
+        short,
+        long,
+        action = clap::ArgAction::Count,
+        global = true,
+        long_help = "Show more detail: each pass over the document and why it ran, the first \
+                     lines of each warning, full failure messages and cache use; -vv adds the \
+                     engine's own counters and tables"
+    )]
     verbose: u8,
-    /// Only problems and the result
+    /// Print only problems and the result
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     quiet: bool,
-    /// Yes to every question: upgrade's, and watch's whether to write
-    /// the PDF on quitting
+    /// Answer yes to every question
     #[arg(short = 'y', long = "no-confirm", visible_alias = "yes", global = true)]
     no_confirm: bool,
-    /// The build's events on standard output, one JSON object a line
-    /// (nothing else is printed)
+    /// Print the build's events on standard output as one JSON object per
+    /// line (nothing else is printed)
     #[arg(long, global = true, hide_short_help = true)]
     json: bool,
     /// Print help (--help-all: every option)
@@ -338,11 +412,14 @@ struct BuildArgs {
         value_name = "DIR"
     )]
     output_dir: Option<String>,
-    /// pdflatex (default), xelatex, latex, pdftex, …
-    ///
-    /// pdflatex (default for LaTeX), latex, xelatex, pdftex (default
-    /// otherwise), xetex, etex, tex (lualatex is not supported yet)
-    #[arg(long, alias = "program", value_name = "NAME")]
+    /// The engine: pdflatex (default), xelatex, latex, pdftex, …
+    #[arg(
+        long,
+        alias = "program",
+        value_name = "NAME",
+        long_help = "pdflatex (the default for LaTeX), latex, xelatex, pdftex (the default \
+                     otherwise), xetex, etex, tex (lualatex is not supported yet)"
+    )]
     engine: Option<String>,
     /// dvi or pdf (xdv: XeTeX's XDV file, not made a PDF)
     #[arg(long, value_name = "FORMAT", value_parser = ["dvi", "pdf", "xdv"], hide_short_help = true)]
@@ -354,15 +431,29 @@ struct BuildArgs {
     #[arg(long, hide_short_help = true)]
     etex: bool,
     /// Threads (default: 1); the output is the same at any count
-    ///
-    /// The engine's threads (default: PHITEX_THREADS, else 1); the output
-    /// is the same at any count
-    #[arg(short = 'j', long = "jobs", alias = "threads", value_name = "N")]
+    #[arg(
+        short = 'j',
+        long = "jobs",
+        alias = "threads",
+        value_name = "N",
+        long_help = "The engine's threads (default: PHITEX_THREADS, else 1); the output is the \
+                     same at any count"
+    )]
     jobs: Option<usize>,
     /// Whether the engine runs steps ahead of their inputs: on those an
-    /// earlier run predicts (the default), never, or on any (not usable
-    /// yet). The output is the same either way.
-    #[arg(long = "spec", value_name = "WHEN", value_parser = ["off", "predicted", "all"], hide_short_help = true)]
+    /// earlier run predicts (the default), or never. The output is the
+    /// same either way.
+    #[arg(
+        long = "spec",
+        value_name = "WHEN",
+        value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("off"),
+            clap::builder::PossibleValue::new("predicted"),
+            // (on any step: the engine's experiment, not one to offer)
+            clap::builder::PossibleValue::new("all").hide(true),
+        ]),
+        hide_short_help = true
+    )]
     spec: Option<String>,
     /// A long piece's readers do not wait for it on the fields an earlier
     /// build learned it defines last before them (they do by default: kept
@@ -414,12 +505,19 @@ struct BuildArgs {
 #[derive(Args, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)]
 struct WatchArgs {
-    /// watch: open the viewer
-    ///
-    /// watch: open the viewer in the browser (or start phitex.toml's
-    /// `viewer`, zathura or the like, on the output)
-    #[arg(long)]
+    /// watch: open the viewer in the browser (default when there is a display)
+    #[arg(
+        long,
+        conflicts_with = "no_open",
+        long_help = "watch: open the viewer in the browser, or open the output in your `viewer` \
+                     setting (such as zathura). This is the default in a terminal with a display \
+                     (macOS, Windows, Linux with DISPLAY or WAYLAND_DISPLAY), but not over SSH or \
+                     with --lsp or --json. The viewer's address is printed either way"
+    )]
     open: bool,
+    /// watch: don't open the viewer (its address is printed so you can open it yourself)
+    #[arg(long)]
+    no_open: bool,
     /// watch: no live viewer (the PDF and its files are then written, as by --write)
     #[arg(long, hide_short_help = true)]
     no_view: bool,
@@ -456,10 +554,44 @@ struct WatchArgs {
     /// PHITEX_EDITOR, VISUAL, EDITOR)
     #[arg(long, value_name = "CMD", hide_short_help = true)]
     editor: Option<String>,
+    /// watch DIR: the memory the documents opened may keep together
+    /// (e.g. 4GB); past it, those no tab shows end, the least recently
+    /// viewed first (default: a quarter of this machine's memory)
+    #[arg(long, value_name = "SIZE", value_parser = parse_size, hide_short_help = true)]
+    memory: Option<u64>,
+    /// watch DIR: how long a document keeps running once no tab shows it,
+    /// then it stops and its memory is freed (default 5m; 30s, 10m, 1h;
+    /// -1: never)
+    #[arg(long, value_name = "DURATION", value_parser = parse_auto_stop, allow_hyphen_values = true, hide_short_help = true)]
+    auto_stop: Option<AutoStop>,
+}
+
+/// `--auto-stop`'s value: a wait, or never (`-1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoStop(pub Option<Duration>);
+
+/// `--auto-stop`'s value: `-1` never, else a time such as 30s or 10m (0:
+/// at once).
+fn parse_auto_stop(s: &str) -> Result<AutoStop, String> {
+    if s.trim() == "-1" {
+        return Ok(AutoStop(None));
+    }
+    crate::session_cmd::duration(s)
+        .map(|d| AutoStop(Some(d.unwrap_or(Duration::ZERO))))
+        .map_err(|e| format!("{e}; -1: never"))
+}
+
+/// A size such as `4GB`, `512MiB` or `1000000` (bytes).
+fn parse_size(s: &str) -> Result<u64, String> {
+    s.trim()
+        .parse::<bytesize::ByteSize>()
+        .map(|b| b.as_u64())
+        .map_err(|e| format!("{s}: not a size such as 4GB ({e})"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Doctor,
     Build,
     Watch,
     Clean,
@@ -509,6 +641,12 @@ pub struct Options {
     pub port: Option<u16>,
     /// watch: an editor's language server on standard input and output.
     pub lsp: bool,
+    /// watch DIR: the memory its sessions may keep together (`--memory`).
+    pub memory: Option<u64>,
+    /// watch DIR: how long a document no tab shows keeps running
+    /// (`--auto-stop`: none given; `Some(None)`: never).
+    #[allow(clippy::option_option)]
+    pub auto_stop: Option<Option<Duration>>,
     pub editor: Option<String>,
     pub copy_pdf: Option<config::CopyPdf>,
     pub synctex: Option<bool>,
@@ -573,9 +711,29 @@ impl Cli {
                 o.output_dir = output_dir;
             }
             Some(Sub::News) => o.command = Some(Command::News),
+            Some(Sub::Doctor) => o.command = Some(Command::Doctor),
             Some(Sub::Session { verb, session }) => {
                 o.command = Some(Command::Session);
                 o.session = Some((verb, session));
+            }
+            Some(Sub::Png {
+                file,
+                page,
+                label,
+                out,
+                dpi,
+            }) => {
+                o.command = Some(Command::Session);
+                o.session = Some((
+                    crate::session_cmd::Verb::Look {
+                        file,
+                        page,
+                        label,
+                        out,
+                        dpi,
+                    },
+                    None,
+                ));
             }
             Some(Sub::Completions { shell }) => {
                 let mut cmd = <Cli as clap::CommandFactory>::command();
@@ -643,7 +801,6 @@ impl BuildArgs {
 impl WatchArgs {
     fn apply(self, o: &mut Options) {
         let w = self;
-        o.open = w.open;
         o.view = !w.no_view;
         o.write = w.write;
         o.diagnostics = w.diagnostics;
@@ -652,7 +809,55 @@ impl WatchArgs {
         o.port = w.port;
         o.lsp = w.lsp;
         o.editor = w.editor;
+        o.memory = w.memory;
+        o.auto_stop = w.auto_stop.map(|a| a.0);
+        o.open = w.open
+            || (!w.no_open
+                && opens_by_default(&Opening {
+                    lsp: o.lsp,
+                    json: o.json,
+                    terminal: std::io::IsTerminal::is_terminal(&std::io::stderr()),
+                    desktop: cfg!(any(windows, target_os = "macos")),
+                    var: &|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()),
+                }));
     }
+}
+
+/// What decides whether a watch opens its viewer unasked
+/// ([`opens_by_default`]).
+pub struct Opening<'a> {
+    /// `--lsp`: the editor opens it (its command, its key).
+    pub lsp: bool,
+    /// `--json`: a program reads the watch, no person at a desk.
+    pub json: bool,
+    /// Standard error is a terminal: a person started it there (not an
+    /// agent's `session start`, a folder watch's document, a script).
+    pub terminal: bool,
+    /// macOS or Windows: a desktop is there whenever a person is.
+    pub desktop: bool,
+    /// Whether an environment variable is set (and not empty).
+    pub var: &'a dyn Fn(&str) -> bool,
+}
+
+/// Whether a watch opens its viewer in the browser when neither `--open`
+/// nor `--no-open` says: where a person started it on a terminal with a
+/// display to open it on (macOS, Windows; elsewhere `DISPLAY` or
+/// `WAYLAND_DISPLAY`), never over SSH (the browser would open on the far
+/// machine, or fail), never for an editor (`--lsp`) or a program
+/// (`--json`). Its address is printed either way.
+pub fn opens_by_default(o: &Opening) -> bool {
+    if o.lsp || o.json || !o.terminal {
+        return false;
+    }
+    if (o.var)("SSH_CONNECTION") || (o.var)("SSH_TTY") {
+        return false;
+    }
+    o.desktop || (o.var)("DISPLAY") || (o.var)("WAYLAND_DISPLAY")
+}
+
+/// The command line's options (`args` after the program's name).
+pub(crate) fn parse_options(args: &[String]) -> Result<Options, clap::Error> {
+    parse(args)
 }
 
 /// The command line's options (`args` after the program's name).
@@ -746,6 +951,9 @@ pub struct Target {
     /// What reading `phitex.toml` and `.latexmkrc` warned of (unknown
     /// keys, lines not applied).
     pub warnings: Vec<String>,
+    /// What the build says before it starts: the main file picked when
+    /// none was named, or the document a chapter named is part of.
+    pub notes: Vec<String>,
     /// The search paths a `.latexmkrc` set (the job's `inputs`).
     pub inputs: Vec<(String, String)>,
     /// The settings' files read, and those looked for and not there
@@ -921,12 +1129,27 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
             })
         })
         .filter(|_| o.file.is_none() && cfg.main.is_none());
-    let mut file = o
-        .file
-        .clone()
-        .or_else(|| cfg.main.clone())
-        .or(from_rc)
-        .ok_or("no file given, and no phitex.toml names one (`main = \"paper.tex\"`)".to_owned())?;
+    // (what the build says before it starts: the main file it picked)
+    let mut notes = Vec::new();
+    let named_file = o.file.clone().or_else(|| cfg.main.clone()).or(from_rc);
+    let given = o.file.is_some();
+    let mut file = if let Some(f) = named_file {
+        f
+    } else {
+        // (nothing names it: the one .tex file here with a \documentclass,
+        // as the editors pick it; several, named by the user)
+        let here = std::env::current_dir().map_err(|e| e.to_string())?;
+        let verb = match o.command {
+            Some(Command::Watch) => "watch",
+            Some(Command::Clean) => "clean",
+            _ => "build",
+        };
+        let f = pick_main(&here, verb)?;
+        notes.push(format!(
+            "no file named: building {f}, the one .tex file here with a \\documentclass"
+        ));
+        f
+    };
     // (the magic comments are in the first lines: the whole file is read
     // only when no engine is named and its text decides)
     let read = |f: &str, whole: bool| {
@@ -968,6 +1191,30 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
         main_read = read_at(&file);
         text = read(&file, false)?;
         program = config::magic_comments(&text).0.or(program);
+    } else if given && let Some(main) = main_of_part(&file, &text) {
+        // (a chapter named, no document of its own: the document that
+        // inputs it built, said; never the chapter alone as plain TeX)
+        let at = std::env::current_dir()
+            .ok()
+            .and_then(|d| d.canonicalize().ok())
+            .and_then(|d| main.strip_prefix(d).ok().map(Path::to_path_buf))
+            .unwrap_or_else(|| main.clone());
+        let shown = |p: &Path| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        notes.push(format!(
+            "{} is part of {}: building {}",
+            shown(Path::new(&file)),
+            shown(&main),
+            at.display()
+        ));
+        file = at.to_string_lossy().into_owned();
+        main_read = read_at(&file);
+        text = read(&file, false)?;
+        program = config::magic_comments(&text).0;
     }
     // (where the engine was named, for an error that says which to fix)
     let named = o
@@ -1114,10 +1361,67 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
         threads: cfg.threads.filter(|&n| n > 0),
         files,
         warnings: [cfg.warnings, rc_warnings].concat(),
+        notes,
         inputs,
         config_files,
         main_read,
     })
+}
+
+/// The `.tex` files in `dir` with a `\documentclass`, sorted.
+pub(crate) fn documents_in(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            // (a regular file only: a FIFO or a device named `.tex` would
+            // block its read for ever; a link that leads nowhere is none)
+            n.ends_with(".tex")
+                && dir.join(n).is_file()
+                && std::fs::read(dir.join(n))
+                    .is_ok_and(|b| config::is_document(&String::from_utf8_lossy(&b)))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The main file when nothing names one: the one `.tex` file in `dir`
+/// with a `\documentclass`. None or several: an error that says how to
+/// name it (`verb`: the command, `phitex VERB FILE`).
+fn pick_main(dir: &Path, verb: &str) -> Result<String, String> {
+    let mut found = documents_in(dir);
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(format!(
+            "no file named, and no .tex file here has a \\documentclass: name the main file \
+             (phitex {verb} paper.tex), or put `main = \"paper.tex\"` in a phitex.toml"
+        )),
+        _ => Err(format!(
+            "no file named, and {} .tex files here have a \\documentclass: {}. Name one: \
+             phitex {verb} {} (or put `main = \"{}\"` in a phitex.toml)",
+            found.len(),
+            found.join(", "),
+            found[0],
+            found[0]
+        )),
+    }
+}
+
+/// The document that inputs `file` when `file` (its text `text`) has no
+/// `\documentclass` of its own: a chapter `\include`d or `\input` by a
+/// `.tex` file beside it or above ([`crate::lsp::includer`]). None: a
+/// document of its own (or plain TeX no LaTeX document inputs).
+fn main_of_part(file: &str, text: &str) -> Option<PathBuf> {
+    if config::is_document(text) {
+        return None;
+    }
+    let p = [PathBuf::from(file), PathBuf::from(format!("{file}.tex"))]
+        .into_iter()
+        .find(|p| p.is_file())?;
+    crate::lsp::includer(&p)
 }
 
 /// A file's length and modification time (none: not there), as a watch
@@ -1260,9 +1564,39 @@ pub fn report(
     for w in &r.warnings {
         ui.warning(w);
     }
-    let warnings: usize = crate::warnings::summarize(&text).iter().map(|g| g.1).sum();
+    // (the engine's own checks, never the document's problems: -v)
+    if o.verbose > 0 || ui.verbose > 0 {
+        for d in r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == phitex_tex::Severity::Diagnostic)
+        {
+            ui.line(&st.dim(&format!(
+                "  the engine's check: {}:{}: {}",
+                d.file.trim_start_matches("./"),
+                d.line,
+                d.message
+            )));
+        }
+    }
+    // (the problems as `phitex session problems` has them: the engine's,
+    // each at its file and line, one count for both)
+    let problems = phitex_live::watch::diagnostics(s, r, &log.display().to_string());
+    let warned: Vec<&Value> = problems
+        .iter()
+        .filter(|p| p["severity"] == "warning")
+        .collect();
+    let warnings = warned.len();
     let run = r.runs.last().cloned().unwrap_or_default();
     if summary {
+        let listed: Vec<Value> = problems
+            .iter()
+            .filter(|p| p["severity"] == "warning" || p["severity"] == "error")
+            .map(|p| {
+                json!({"file": p["file"].as_str().map(|f| f.trim_start_matches("./")),
+                       "line": p["line"], "kind": p["kind"], "message": p["message"]})
+            })
+            .collect();
         ui.event(&json!({
         "event": "build",
         "why": run.why,
@@ -1274,25 +1608,56 @@ pub fn report(
         "rounds": run.rounds,
         "errors": r.out.errors,
         "warnings": warnings,
+        "problems": listed,
         "diagnostics": r.engine_diagnostics(),
         "engine_warnings": r.warnings,
         "log": log.display().to_string(),
         }));
     }
-    let warn = crate::warnings::lines(&text, o.verbose > 0);
-    if !warn.is_empty() && !o.quiet {
-        ui.line(&format!(
-            "{}: {} ({})",
-            st.yellow("warnings"),
-            warn.iter()
-                .filter(|l| !l.starts_with(' '))
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", "),
-            log.display()
-        ));
-        for l in warn.iter().filter(|l| l.starts_with(' ')) {
-            ui.line(&st.dim(l));
+    // (the warnings a line each, `file:line: message`: the first
+    // WARNINGS_SHOWN, -v every one)
+    if !warned.is_empty() && !o.quiet {
+        let all = o.verbose > 0 || ui.verbose > 0;
+        let shown = if all { warned.len() } else { WARNINGS_SHOWN };
+        for p in warned.iter().take(shown) {
+            ui.line(&warning_line(p, st));
+        }
+        if warned.len() > shown {
+            ui.line(&st.dim(&format!(
+                "  … {} more warnings (-v lists them all; the log: {})",
+                warned.len() - shown,
+                log.display()
+            )));
+        }
+        // (the layout's: what to look at, by its labels where it has them)
+        let layout: Vec<&Value> = warned
+            .iter()
+            .copied()
+            .filter(|p| {
+                p["kind"] == "overfull"
+                    || p["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("float specifier changed"))
+            })
+            .collect();
+        if !layout.is_empty() {
+            let labels = layout_labels(s, &layout);
+            ui.line(&st.dim(&if labels.is_empty() {
+                format!(
+                    "  see the pages: phitex png {} --page N draws one as a PNG",
+                    t.file
+                )
+            } else {
+                format!(
+                    "  check: phitex png {}{}",
+                    t.file,
+                    labels.iter().fold(String::new(), |mut o, l| {
+                        o.push_str(" --label ");
+                        o.push_str(l);
+                        o
+                    })
+                )
+            }));
         }
     }
     if !summary {
@@ -1310,6 +1675,140 @@ pub fn report(
         runs: r.runs.len(),
         engine: (!job.ini).then_some(t.engine.name),
     });
+}
+
+/// The labels of what the layout warnings `layout` are about: for a box
+/// too wide (`file:line`), the innermost environment around that line
+/// with a `\label` (a table, a figure, an equation); for a float moved
+/// (`h` changed to `ht`, its file alone), the floats of that file placed
+/// `[h]`. In their order, each once.
+fn layout_labels(s: &Session, layout: &[&Value]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in layout {
+        let Some(file) = p["file"].as_str() else {
+            continue;
+        };
+        let Some(text) = s
+            .source(file)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+        else {
+            continue;
+        };
+        let envs = environments(&text);
+        let found: Vec<String> = match p["line"].as_u64() {
+            Some(line) => {
+                let at = text
+                    .split_inclusive('\n')
+                    .take(usize::try_from(line).unwrap_or(1).saturating_sub(1))
+                    .map(str::len)
+                    .sum::<usize>();
+                envs.iter()
+                    .filter(|e| e.begin <= at && at < e.end && e.label.is_some())
+                    .min_by_key(|e| e.end - e.begin)
+                    .and_then(|e| e.label.clone())
+                    .into_iter()
+                    .collect()
+            }
+            None => envs
+                .iter()
+                .filter(|e| {
+                    ["figure", "table", "figure*", "table*"].contains(&e.name.as_str())
+                        && text[e.begin..]
+                            .split_once('}')
+                            .is_some_and(|(_, r)| r.starts_with("[h]"))
+                })
+                .filter_map(|e| e.label.clone())
+                .collect(),
+        };
+        for l in found {
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
+/// An environment of a source text ([`environments`]).
+struct Env {
+    name: String,
+    /// Its `\begin`'s first byte and its `\end`'s last byte past.
+    begin: usize,
+    end: usize,
+    /// Its `\label`: the first in it that no environment inside it holds.
+    label: Option<String>,
+}
+
+/// The environments of `text`, comments skipped, each with its label.
+fn environments(text: &str) -> Vec<Env> {
+    let mut out: Vec<Env> = Vec::new();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && (i == 0 || b[i - 1] != b'\\') {
+            i = text[i..].find('\n').map_or(b.len(), |k| i + k);
+            continue;
+        }
+        let rest = &text[i..];
+        let name = |r: &str| r.split_once('}').map(|(n, _)| n.to_owned());
+        if let Some(n) = rest.strip_prefix("\\begin{").and_then(name) {
+            open.push((n, i));
+        } else if let Some(n) = rest.strip_prefix("\\end{").and_then(name)
+            && let Some(k) = open.iter().rposition(|(o, _)| *o == n)
+        {
+            let (n, begin) = open.remove(k);
+            open.truncate(k);
+            let end = i + "\\end{".len() + n.len() + 1;
+            out.push(Env {
+                name: n,
+                begin,
+                end,
+                label: None,
+            });
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    let labels: Vec<(usize, String)> = text
+        .match_indices("\\label{")
+        .filter_map(|(k, _)| {
+            text[k + 7..]
+                .split_once('}')
+                .map(|(l, _)| (k, l.to_owned()))
+        })
+        .collect();
+    let spans: Vec<(usize, usize)> = out.iter().map(|e| (e.begin, e.end)).collect();
+    for e in &mut out {
+        // (a label inside an inner environment is that one's)
+        e.label = labels
+            .iter()
+            .find(|(k, _)| {
+                e.begin < *k
+                    && *k < e.end
+                    && !spans
+                        .iter()
+                        .any(|&(a, z)| e.begin < a && z < e.end && a < *k && *k < z)
+            })
+            .map(|(_, l)| l.clone());
+    }
+    out
+}
+
+/// How many warnings `build` lists (`-v`: every one).
+const WARNINGS_SHOWN: usize = 20;
+
+/// A warning as `build` lists it, as `phitex session problems` does:
+/// `file:line: message` (its first line; a warning TeX gives no line,
+/// `file: message`).
+fn warning_line(p: &Value, st: crate::ui::Style) -> String {
+    let file = p["file"].as_str().unwrap_or("").trim_start_matches("./");
+    let place = match (file, p["line"].as_u64()) {
+        ("", _) => String::new(),
+        (f, Some(l)) => format!("{f}:{l}: "),
+        (f, None) => format!("{f}: "),
+    };
+    let m = p["message"].as_str().unwrap_or("");
+    format!("{place}{}", st.yellow(m.lines().next().unwrap_or("")))
 }
 
 /// Copy the written PDF into `dir`.
@@ -1369,7 +1868,9 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     spin.built(r.pages(), &r.out.pages_changed);
     status.set("writing the outputs");
     phitex_tex::timeline::lap("cli: the build returned");
-    let main = match s.write(&r, true) {
+    // (no page shipped: no PDF file written, the last one kept; pdfTeX's
+    // file of no bytes, hyperref's opened at read time, is no output)
+    let main = match s.write(&r, r.pages() > 0) {
         Ok(w) => w.main,
         Err(e) => {
             spin.done();
@@ -1788,7 +2289,7 @@ pub fn main(args: &[String]) -> ! {
     }
     let Some(command) = o.command else {
         ui.error(
-            "no command given: build, watch, clean, config, news or upgrade (`phitex --help`)",
+            "no command given: build, watch, clean, config, doctor, news or upgrade (`phitex --help`)",
         );
         std::process::exit(crate::EXIT_USAGE);
     };
@@ -1800,6 +2301,9 @@ pub fn main(args: &[String]) -> ! {
     if command == Command::News {
         crate::news::print(o.json);
         std::process::exit(0);
+    }
+    if command == Command::Doctor {
+        std::process::exit(crate::doctor::main(o.json));
     }
     if command == Command::Session
         && let Some((verb, pid)) = &o.session
@@ -1815,7 +2319,7 @@ pub fn main(args: &[String]) -> ! {
                 Some(PathBuf::from(crate::config::FILE))
             };
             let Some(path) = path else {
-                ui.error("no home directory for your phitex.toml (or set PHITEX_CONFIG to a file)");
+                ui.error("no home directory found for your phitex.toml. Set PHITEX_CONFIG to a file instead.");
                 std::process::exit(crate::EXIT_USAGE);
             };
             match crate::config::init(&path, yours) {
@@ -1885,7 +2389,8 @@ pub fn main(args: &[String]) -> ! {
     if command == Command::Upgrade {
         std::process::exit(crate::upgrade::upgrade(&ui, o.no_confirm));
     }
-    if !o.lsp && !o.json && !o.quiet {
+    // (a folder watch's session: its folder watch said them)
+    if !o.lsp && !o.json && !o.quiet && !ui.relay {
         crate::news::once(&ui);
         crate::upgrade::begin();
         // (a build's after its result: `build`)
@@ -1897,7 +2402,7 @@ pub fn main(args: &[String]) -> ! {
     // where the watch runs and may name the main file)
     let lsp = if o.lsp && command == Command::Watch {
         if o.json {
-            ui.error("--lsp and --json both speak on standard output: one of them");
+            ui.error("--lsp and --json both use standard output. Use only one of them.");
             std::process::exit(crate::EXIT_USAGE);
         }
         let l = crate::lsp::Lsp::begin(&mut o.file);
@@ -1921,6 +2426,14 @@ pub fn main(args: &[String]) -> ! {
     } else {
         None
     };
+    // (a folder: a file manager of it in the viewer, each document opened
+    // there a watch of its own)
+    if command == Command::Watch
+        && lsp.is_none()
+        && let Some(d) = o.file.as_deref().map(Path::new).filter(|d| d.is_dir())
+    {
+        crate::dirwatch::main(d, &o, args, &ui);
+    }
     // (a bare `clean`: nothing removed, the cache's status and the
     // commands, the project's main file named where phitex.toml has one)
     if command == Command::Clean && o.file.is_none() {
@@ -1944,6 +2457,9 @@ pub fn main(args: &[String]) -> ! {
     {
         std::process::exit(code);
     }
+    for n in &t.notes {
+        ui.note(n);
+    }
     for w in &t.warnings {
         ui.warning(w);
     }
@@ -1953,13 +2469,94 @@ pub fn main(args: &[String]) -> ! {
         Command::Clean => std::process::exit(clean(&t, &ui, o.dry_run)),
         Command::Watch => crate::watch::main(&t, &o, &ui, lsp),
         // (answered before the target)
-        Command::News | Command::Upgrade | Command::Config | Command::Session => unreachable!(),
+        Command::News | Command::Upgrade | Command::Config | Command::Session | Command::Doctor => {
+            unreachable!()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A watch opens its viewer where a person started it on a terminal
+    /// with a display; never over SSH, for an editor or a program.
+    #[test]
+    fn the_viewer_opens_by_default() {
+        let at = |vars: &[&str], lsp: bool, json: bool, terminal: bool, desktop: bool| {
+            let has = |k: &str| vars.contains(&k);
+            opens_by_default(&Opening {
+                lsp,
+                json,
+                terminal,
+                desktop,
+                var: &has,
+            })
+        };
+        assert!(at(&["DISPLAY"], false, false, true, false));
+        assert!(at(&["WAYLAND_DISPLAY"], false, false, true, false));
+        assert!(at(&[], false, false, true, true), "macOS, Windows");
+        assert!(!at(&[], false, false, true, false), "no display");
+        assert!(!at(
+            &["DISPLAY", "SSH_CONNECTION"],
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(!at(&["SSH_TTY"], false, false, true, true));
+        assert!(!at(&["DISPLAY"], true, false, true, false), "--lsp");
+        assert!(!at(&["DISPLAY"], false, true, true, false), "--json");
+        assert!(!at(&["DISPLAY"], false, false, false, false), "no terminal");
+        // (--open and --no-open say it outright)
+        let o = parse(&v(&["watch", "--no-open", "x.tex"])).unwrap();
+        assert!(!o.open);
+        let o = parse(&v(&["watch", "--open", "x.tex"])).unwrap();
+        assert!(o.open);
+        assert!(parse(&v(&["watch", "--open", "--no-open", "x.tex"])).is_err());
+    }
+
+    /// A chapter is no document of its own; a commented-out class is none.
+    #[test]
+    fn documents_and_chapters() {
+        assert!(config::is_document("\\documentclass{article}\n"));
+        assert!(config::is_document(
+            "\\input{preamble}\n\\begin{document}\n"
+        ));
+        assert!(!config::is_document("\\chapter{Intro}\nText.\n"));
+        assert!(!config::is_document("% \\documentclass{article}\n"));
+        assert!(config::is_document("50\\% done \\documentclass{article}\n"));
+    }
+
+    /// `build`'s check line names the environment a layout warning is in
+    /// by its label: a table's, not its tabular's (which has none); an
+    /// equation's; a float's around a figure inside it that has its own.
+    #[test]
+    fn a_warnings_environment_by_its_label() {
+        let text = "\\begin{table}[h]\n\\centering\n\\begin{tabular}{ll}\na & b \\\\\n\\end{tabular}\n\\caption{T}\\label{tab:t}\n\\end{table}\n% \\begin{figure}\\label{fig:no}\\end{figure}\n\\begin{equation}\\label{eq:e}\nx\n\\end{equation}\n";
+        let envs = environments(text);
+        let label = |n: &str| {
+            envs.iter()
+                .find(|e| e.name == n)
+                .and_then(|e| e.label.clone())
+        };
+        assert_eq!(label("table").as_deref(), Some("tab:t"));
+        assert_eq!(label("tabular"), None);
+        assert_eq!(label("equation").as_deref(), Some("eq:e"));
+        assert!(envs.iter().all(|e| e.name != "figure"), "a comment's");
+        // (the innermost with a label around the tabular's line 4)
+        let at = text
+            .split_inclusive('\n')
+            .take(3)
+            .map(str::len)
+            .sum::<usize>();
+        let around = envs
+            .iter()
+            .filter(|e| e.begin <= at && at < e.end && e.label.is_some())
+            .min_by_key(|e| e.end - e.begin)
+            .and_then(|e| e.label.clone());
+        assert_eq!(around.as_deref(), Some("tab:t"));
+    }
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|&s| s.to_owned()).collect()
@@ -1989,6 +2586,28 @@ mod tests {
         ] {
             assert!(parse(&v(gone)).is_err(), "{gone:?}");
         }
+    }
+
+    /// `--auto-stop`: a time, or `-1` for never (not taken for a flag).
+    #[test]
+    fn auto_stop_values() {
+        let a = |x: &[&str]| parse(&v(x)).map(|o| o.auto_stop);
+        assert_eq!(a(&["watch", "--auto-stop", "-1", "."]).unwrap(), Some(None));
+        assert_eq!(a(&["watch", "--auto-stop=-1", "."]).unwrap(), Some(None));
+        assert_eq!(
+            a(&["watch", "--auto-stop", "10m", "."]).unwrap(),
+            Some(Some(Duration::from_secs(600)))
+        );
+        assert_eq!(
+            a(&["watch", ".", "--auto-stop", "30s"]).unwrap(),
+            Some(Some(Duration::from_secs(30)))
+        );
+        assert_eq!(a(&["watch", "."]).unwrap(), None);
+        assert!(a(&["watch", "--auto-stop", "-2", "."]).is_err());
+        assert!(a(&["watch", "--auto-stop", "soon", "."]).is_err());
+        // (`--idle` keeps its meaning: the exact PDF's wait, in ms)
+        let o = parse(&v(&["watch", "--idle", "500", "--auto-stop", "-1", "."])).unwrap();
+        assert_eq!(o.idle, Duration::from_millis(500));
     }
 
     /// Each option where it means something: a build's after `build` or

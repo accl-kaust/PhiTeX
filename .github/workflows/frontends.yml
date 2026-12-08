@@ -108,14 +108,14 @@ jobs:
       # (the watch's own viewer in headless Chrome against this binary: what
       # a person clicks, each test a bug a user reported; it ran nowhere
       # before and drifted from the product)
-      - name: the watch's viewer in a browser (viewer/browser/watch.test.mjs, blame.test.mjs)
+      - name: the watch's viewer in a browser (viewer/browser/watch.test.mjs, changes.test.mjs, colours.test.mjs)
         if: ${{ !cancelled() }}
         env:
           PHITEX_BIN: ${{ github.workspace }}/bin/phitex
           CHROMIUM: google-chrome
           # (the runner has no TeX Live: TeX's files from Shelf)
           PHITEX_BROWSER_SHELF: "1"
-        run: node --test --test-concurrency=1 phitex/viewer/browser/watch.test.mjs phitex/viewer/browser/blame.test.mjs
+        run: node --test --test-concurrency=1 phitex/viewer/browser/watch.test.mjs phitex/viewer/browser/changes.test.mjs phitex/viewer/browser/colours.test.mjs
   browsers:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -192,9 +192,59 @@ jobs:
           # (the dashboard's folders, on the mock's dashboard: the recent projects at the
           # top level, a search, a folder opened, a drag into a folder, a settings change)
           node tools/dev/mock-run.mjs test/scenarios/dashboard.json
-          # (Blame from the project's history: the toggle beside Compare, its bars by age,
-          # author and since, the edits not in the history hatched, the card on hover)
-          node tools/dev/mock-run.mjs test/scenarios/blame.json
+          # (Download names the PDF after the project, then after the PDF's title once it has one)
+          node tools/dev/mock-run.mjs test/scenarios/pdfname.json
+          # (the project read file by file as Overleaf's editor reads it, never its slow ZIP: an
+          # 11 MB project's first page in seconds, a reload fetching no figure again; and the ZIP
+          # read only when the editor gives no file list)
+          node tools/dev/mock-run.mjs test/scenarios/zip-stall.json
+          node tools/dev/mock-run.mjs test/scenarios/files-fallback.json
+          # (a long first build: its first pages answer a double-click and the editor's cursor
+          # while it still runs)
+          node tools/dev/mock-run.mjs test/scenarios/stream-sync.json
+          # (Changes, Diff and Blame in one popover under ± Changes, on a generated history of
+          # 764 changes in 650 sessions (tools/mock/history-gen.mjs): its tip once, then never; a
+          # hover does nothing and reads nothing; a click opens it, reading nothing till a version is
+          # picked; the pointer and clicks on the pages leave it open; the list, its filters, ] [ N
+          # and D; the picker's rules (an end, the aim, the other end, the same again, Esc, a
+          # double-click, shift-click, a drag, Done); Diff's and Blame's look inline and in Settings,
+          # kept; Blame once its half is clicked, exact to the character against the generator's own
+          # truth; the card after a dwell; a 2 s pointer sweep with no long task; a clean rebuild
+          # blames nothing again, the lists' nodes kept; light and dark; Esc and ✕ close it)
+          node tools/dev/mock-run.mjs test/scenarios/changes.json
+          # (the same history read slowly (each read 700 ms late): skeletons and the progress line
+          # at once, the graph and the bars filling as pages land, usable meanwhile; a failed read
+          # said with Try again; the first build held: Blame's people and versions filled before any
+          # page, each page's bars as it comes, nothing read again)
+          node tools/dev/mock-run.mjs test/scenarios/changes-slow.json
+          # (an early text-only version against the full one: the Diff keeps the table on its pages,
+          # has no engine-internal problem and lists its problems at the user's own lines; a change
+          # per float, display and the bibliography, each under its section)
+          node tools/dev/mock-run.mjs test/scenarios/changes-floats.json
+          # (the loading animation from the moment the panel shows, no page ready: the project's
+          # download held, Overleaf's PDF pane laid out late; each opening, "off", gone with the page)
+          node tools/dev/mock-run.mjs test/scenarios/opening.json
+          # (Overleaf's download failing once: the pane waits for Overleaf, says so in plain
+          # words, and opens on Try again; the failure in the start's errors and the trace)
+          node tools/dev/mock-run.mjs test/scenarios/zip-fail.json
+          # (the start's failures, each said where it stopped and why: the engine's page and module, a
+          # worker's fetch and script, a download refused (waiting for Overleaf), cut off or hung)
+          node tools/dev/mock-run.mjs test/scenarios/startup-errors.json
+          # (the toolbar's status while builds come fast: nothing after it moves, its words at
+          # most about four times a second, never "no page changed" while pages change)
+          node tools/dev/mock-run.mjs test/scenarios/status-steady.json
+          # (a project's first build asks for its main file, PhiTeX's pick preselected, kept once
+          # answered; a build that stops before a page offers another main file on its card)
+          node tools/dev/mock-run.mjs test/scenarios/main-ask.json
+          # (#39: a jump between the PDF and the source both ways, to a far line, into another file,
+          # and from the PDF's own tab ("Open PDF in separate tab"): opened, scrolled to, in view)
+          node tools/dev/mock-run.mjs test/scenarios/jumps.json
+          # (#37: Page colours in the panel's Settings: the filter on the pages, kept, Overleaf's
+          # dark PDF winning, nothing written again at the toolbar's passes)
+          node tools/dev/mock-run.mjs test/scenarios/colours.json
+          # (Collaborators on the PDF: a collaborator's cursor, as Overleaf keeps it, marked on the
+          # pages in their colour with their name, moved when they move, gone when they leave)
+          node tools/dev/mock-run.mjs test/scenarios/collaborators.json
       # (Firefox: its content scripts fetch as the page by content.fetch, whose
       # objects are the page's; a project opened, Compare with a past version and a
       # figure replaced, through that path. Chromium has no content.fetch, so the
@@ -205,6 +255,9 @@ jobs:
           firefox --version
           MINTED_WHEELS=target/minted tools/build/package.sh
           node tools/dev/fx-run.mjs test/scenarios/fx.json
+          node tools/dev/fx-run.mjs test/scenarios/fx-opening.json
+          # (Changes in Firefox: its history read through content.fetch, exact to the character)
+          node tools/dev/fx-run.mjs test/scenarios/fx-changes.json
       - name: the demo (build/web, served here)
         if: ${{ !cancelled() }}
         working-directory: fe
@@ -236,6 +289,28 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: fe
         run: node build/vscode/dist/graph.mjs
+      # (PhiTeX #61 and #62: a folder with what can't be read (links to nowhere, loops, a FIFO, a
+      # socket, mode 000) previews its main.tex, each skipped entry named once; documents in folders
+      # of a common parent find their own files as pdflatex run in their folder does (latexmk -cd),
+      # Overleaf's root first; a subfile alone and in its main file's run)
+      - name: VS Code's built-in wasm engine on issues 61 and 62's folders
+        if: ${{ !cancelled() }}
+        working-directory: fe
+        run: node build/vscode/dist/issues.mjs
+      - name: the demo on issues 61 and 62's project ZIP
+        if: ${{ !cancelled() }}
+        working-directory: fe
+        env:
+          PHITEX_CHROME: /usr/bin/google-chrome
+        run: node apps/web/test/issues.mjs
+      # (the extension in VS Code itself: its phitex.preview started, with each engine, on #61's folder)
+      - name: the extension's preview start in VS Code
+        if: ${{ !cancelled() }}
+        working-directory: fe
+        run: |
+          curl -fsSL https://update.code.visualstudio.com/1.105.1/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
+          PHITEX_CODE="$RUNNER_TEMP/VSCode-linux-x64/bin/code" PHITEX_CODE_FLAGS="" xvfb-run -a apps/vscode/test/vscode/run.sh
       # (Firefox's single-threaded core saving the graph in slices: an edit typed during a save
       # taken within one slice, each save begun at once after its build, the last one whole and
       # loaded with no node run, a change made while closed saved at once)

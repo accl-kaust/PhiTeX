@@ -718,6 +718,37 @@ pub(crate) struct RunRecord {
 }
 
 impl RunRecord {
+    /// The values it holds, each given to `keep` (a collection's roots,
+    /// `Engine::roots`): its output, the state a resumed run goes on from
+    /// (`Ctx::park`), its definitions (an append's items with them: what
+    /// the value is made from where the list it grows moves), its
+    /// contributions, the fields it read and what it saw, and the text it
+    /// was made from.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        keep(self.output);
+        self.state.into_iter().for_each(&mut *keep);
+        for d in &self.defs {
+            keep(d.f.0);
+            keep(d.value);
+            if let Some(Rel::Append(x)) = d.rel {
+                keep(x);
+            }
+        }
+        for &(f, x) in &self.contribs {
+            keep(f.0);
+            keep(x);
+        }
+        for rd in self.reads.iter() {
+            if let Some(f) = rd.kind().field() {
+                keep(f.0);
+            }
+            rd.seen().into_iter().for_each(&mut *keep);
+        }
+        if let Some((_, args)) = &self.text {
+            args.iter().for_each(|&x| keep(x));
+        }
+    }
+
     /// Whether its run began with `text`: one made before an edit of the
     /// node (`Engine::replace`) is not the run of its text now, whatever
     /// its reads give.
@@ -805,10 +836,16 @@ impl RunRecord {
             ReadKind::Env { .. } => true,
             _ => false,
         };
+        // (a derived read's answer is that of the field its name gives
+        // now, which may be no field it recorded: one that stood where its
+        // name moved recorded the old name's, and a change of the new
+        // one left both its fields' counts as they were, so it is asked
+        // through its path, `read::through_at`)
         if placed
             && !scope_moved
             && rd.epoch != u64::MAX
             && rd.kind().field().is_some_and(|f| eng.field_epoch(f) == rd.epoch)
+            && crate::read::derived_spec(eng, rd.path()).is_none()
         {
             return true;
         }
@@ -1100,6 +1137,10 @@ pub(crate) struct Product {
     /// `Ctx::last_run_stands`: the last run's record, every read of which
     /// still holds; nothing ran ([`crate::commit::commit_stood`]).
     pub(crate) stood: Option<Arc<RunRecord>>,
+    /// The node's record when the run began: what an `unchanged` run
+    /// keeps, and the commit's only if it is the node's record still
+    /// ([`crate::commit::commit`]).
+    pub(crate) base: Option<Arc<RunRecord>>,
     /// The operation and arguments the run began with: what its record
     /// was made from (`RunRecord::text`).
     pub(crate) text: (OpId, Arc<[ValueId]>),

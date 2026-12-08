@@ -3,7 +3,8 @@
 //! `ph_out`. Request: `{"old": {path: text}, "new": {path: text}, "main":
 //! "main.tex", "markup": latexdiff's --type ("underline", "cfont", …),
 //! "subtype": its --subtype ("safe", "color", "marker", …), "add_color",
-//! "del_color": an xcolor name or "#RRGGBB"}`.
+//! "del_color": an xcolor name or "#RRGGBB", "ins_style", "del_style",
+//! "fig_style": the viewer's own look, phitex-diff's `Style`}`.
 //! Reply: `{"tex": "…", "changes": [{kind, old: {file, start, end}, new:
 //! {…}, old_text, new_text, section, out: [start, end]}], "files": [path],
 //! "map": [[out, len, file, src]], "split": {"texts": [text], "runs":
@@ -24,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use phitex_diff::{ChangeKind, Color, Markup, Options, Subtype, diff, with_definitions};
+use phitex_diff::{Baseline, ChangeKind, Color, Flat, Markup, Options, Subtype};
 use serde_json::{Value, json};
 
 // (the exports: raw pointers from the host, its only unsafe code)
@@ -69,12 +70,21 @@ fn answer(req: &[u8]) -> Value {
             .unwrap_or_default(),
         add_color,
         del_color,
+        // (the viewer's own look: "ins_style", "del_style", "fig_style")
+        style: phitex_diff::Style::parse(
+            r["ins_style"].as_str(),
+            r["del_style"].as_str(),
+            r["fig_style"].as_str(),
+        ),
         ..Options::default()
     };
     let main = r["main"].as_str().unwrap_or("main.tex");
     let new = files(&r["new"]);
-    let prime = new.get(main).and_then(|t| with_definitions(t, &opts));
-    match diff(&files(&r["old"]), &new, main, &opts) {
+    // (a new document: diffed against an empty one, everything added)
+    let base = Baseline::new(&files(&r["old"]), main, &opts)
+        .unwrap_or_else(|_| Baseline::from_flat(Flat::default(), &opts));
+    let prime = new.get(main).and_then(|t| base.with_definitions(t));
+    match base.diff(&new, main) {
         Err(e) => json!({ "error": e.to_string() }),
         Ok(d) => json!({
             "tex": d.tex,

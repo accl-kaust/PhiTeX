@@ -10,7 +10,7 @@
 //! The files, the store and the outputs are the host's ([`crate::host`]):
 //! the session decides what is read, kept and written, the host does it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -443,6 +443,9 @@ impl Report {
 pub struct Reads {
     origins: Option<Arc<phitex_tex::OriginsCapture>>,
     aux: String,
+    /// The build's table of contents' entries, as its `.aux` files hold
+    /// them ([`crate::toc::from_aux`]; empty: none).
+    toc: String,
 }
 
 impl Reads {
@@ -488,6 +491,30 @@ impl Reads {
             crate::cites::bibnumbers(&self.aux),
         )
     }
+
+    /// [`Session::outline`] of the build this was taken of.
+    #[must_use]
+    pub fn outline(&self, pages: usize) -> serde_json::Value {
+        outline_of(
+            &self.toc,
+            self.origins.as_ref().map(|c| c.snapshot()),
+            pages,
+        )
+    }
+}
+
+/// The outline of the table of contents' entries `toc`
+/// ([`crate::toc::outline`]): placed on
+/// the pages of `snap` where the build kept their origins.
+fn outline_of(
+    toc: &str,
+    snap: Option<phitex_tex::OriginsSnapshot>,
+    pages: usize,
+) -> serde_json::Value {
+    if toc.is_empty() {
+        return serde_json::Value::Array(Vec::new());
+    }
+    crate::toc::outline(toc, &snap.unwrap_or_default(), pages)
 }
 
 /// What the builds read ([`Session::watched`]).
@@ -570,6 +597,13 @@ pub struct Session {
     /// are at most that new. Empty: read twice under two keys (changed
     /// while a build read it), unknown.
     stamps: Arc<Mutex<HashMap<PathBuf, Vec<u8>>>>,
+    /// The paths whose key in [`Session::stamps`] is the one the job
+    /// wrote the file with ([`Session::write_outputs`]): a name not found
+    /// then and found now at one of them is the build's own file, read
+    /// back, not a file that came. Any other key kept for the path (a
+    /// read of it, under another name or before it went) says nothing of
+    /// what the build holds for a name it did not find.
+    wrote: Mutex<HashSet<PathBuf>>,
     /// Every search the tools made since the last clean build (BibTeX's
     /// `.bib` and `.bst`, makeindex's `.ist`, ...: [`Session::tool_finder`]):
     /// the search, the name asked for, and the file it found (none: none),
@@ -805,6 +839,7 @@ impl Session {
             reported: None,
             inputs_by: InputIndex::default(),
             stamps: Arc::default(),
+            wrote: Mutex::default(),
             tool_reads: Arc::default(),
             records_dirty: false,
             absorb: Absorb::default(),
@@ -1033,6 +1068,14 @@ impl Session {
         }
     }
 
+    /// The first build made from the start: no persisted graph loaded
+    /// (a clean rebuild asked, docs/spec-persisted-graph.md), every file
+    /// read and every page typeset as a fresh session's with no graph
+    /// saved. Its graph is saved as any build's.
+    pub fn build_clean(&mut self) {
+        self.graph_first = false;
+    }
+
     /// A line about the persisted graph for `-v` ([`Session::graph_notes`]).
     fn note_graph(&self, l: String) {
         self.graph_notes
@@ -1142,7 +1185,8 @@ impl Session {
     /// kept, the graph saved after the build that staged it had the old
     /// place, and every later load found the name moved again.
     fn graph_moved_inputs(&mut self) -> Vec<String> {
-        let stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
         let mut out = Vec::new();
         let mut placed = Vec::new();
         for (i, (n, found, p, _)) in self.inputs.iter().enumerate() {
@@ -1156,9 +1200,13 @@ impl Session {
                 }
                 (false, _, None) => false,
                 // (found now where the job wrote it, its key the one it
-                // was written with: the build's own)
+                // was written with: the build's own. Not a key a read of
+                // that path left, under another name or before the file
+                // went: a figure the saved build found, then did not, is
+                // there again with the bytes it had, a file that came)
                 (false, _, Some(q)) => {
-                    !matches!((stamps.get(q), self.host.stamp(q)), (Some(a), Some(b)) if !a.is_empty() && *a == b)
+                    !(wrote.contains(q)
+                        && matches!((stamps.get(q), self.host.stamp(q)), (Some(a), Some(b)) if !a.is_empty() && *a == b))
                 }
                 _ => true,
             };
@@ -1167,6 +1215,16 @@ impl Session {
                 if now != *p {
                     placed.push((i, now));
                 }
+            }
+        }
+        drop(wrote);
+        // (the key kept for the place a name moved from is no read the
+        // build stands on now: it is read again where it is now, or not
+        // at all. Kept, a later read of the file there under another key
+        // was "read under two keys", read again at every load)
+        for (i, _) in &placed {
+            if let Some(p) = &self.inputs[*i].2 {
+                stamps.remove(p);
             }
         }
         drop(stamps);
@@ -1254,6 +1312,8 @@ impl Session {
             .into_iter()
             .map(|(p, k)| (PathBuf::from(p), k))
             .collect();
+        *self.wrote.lock().unwrap_or_else(PoisonError::into_inner) =
+            m.wrote.into_iter().map(PathBuf::from).collect();
         if let Some(log) = &self.outside {
             // (what the saved session read outside, the build stands on it;
             // but the PDF writer's where its file is made again: it reads
@@ -1391,6 +1451,10 @@ impl Session {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&self.stamps.lock().unwrap_or_else(PoisonError::into_inner));
+        s.wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&self.wrote.lock().unwrap_or_else(PoisonError::into_inner));
         s.tool_reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1582,6 +1646,18 @@ impl Session {
                     .iter()
                     .map(|(p, k)| (p.to_string_lossy().into_owned(), k.clone()))
                     .collect(),
+                wrote: {
+                    let mut w: Vec<String> = self
+                        .wrote
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    // (the same build, the same bytes)
+                    w.sort_unstable();
+                    w
+                },
                 outside: self
                     .outside
                     .as_ref()
@@ -1686,8 +1762,15 @@ impl Session {
     /// The next build cold: the engine's build dropped (its format kept
     /// in the store), every file read again (`phitex.rebuild`).
     pub fn forget_build(&mut self) {
+        // (from the start: a graph saved by the document's last session is
+        // not the build to start from either)
+        self.graph_first = false;
         self.reread_all();
         self.stamps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.wrote
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
@@ -1720,6 +1803,7 @@ impl Session {
         }
         let trace = phitex_tex::OBSERVE && std::env::var_os("PHITEX_REREAD_TRACE").is_some();
         let stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut keys, mut lookups, mut looked_up) = (Duration::ZERO, Duration::ZERO, 0);
         // (what was checked, in order: the paths keyed, the names looked
         // up; a test times the same calls on them, cli::watch_no_change_rebuild)
@@ -1738,11 +1822,14 @@ impl Session {
                     },
                     (true, None) => (true, "found nowhere now"),
                     // (found now where the job wrote it, its key the
-                    // one it was written with: the build's own)
+                    // one it was written with: the build's own; a key a
+                    // read of the path left is not, [`Session::wrote`])
                     (false, _) => match self.host.locate_key(n) {
                         None => (false, "not found then, nor now"),
                         Some(p) => match (stamps.get(&p), self.host.stamp(&p)) {
-                            (Some(a), Some(b)) if !a.is_empty() && *a == b => {
+                            (Some(a), Some(b))
+                                if !a.is_empty() && *a == b && wrote.contains(&p) =>
+                            {
                                 (false, "written by the job")
                             }
                             _ => (true, "not found then, found now"),
@@ -1806,7 +1893,7 @@ impl Session {
                 }
             }
         }
-        drop(stamps);
+        drop((stamps, wrote));
         let r = Reread {
             checked: self.inputs.len() + tools.len(),
             changed: stale.len(),
@@ -1885,6 +1972,7 @@ impl Session {
         // them, `Meter::on_streamed`: every one of them, and then
         // each edit's, the pages it changed)
         progress.set_streaming(self.status.meter().streams());
+        progress.set_document(&self.printed_name(), text.clone());
         {
             let (status, name) = (self.status.clone(), self.job.engine.name);
             let making = std::sync::atomic::AtomicBool::new(false);
@@ -2148,6 +2236,7 @@ impl Session {
         // (the files staged and the text sent, for the graph check's twin)
         let mut staged: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         let hint = ends.as_ref().map(|(old, (p, s))| (old.clone(), *p, *s));
+        let doc_name = self.printed_name();
         let ran = crate::panics::catch(|| -> Result<(), String> {
             if let Some(b) = &mut self.build {
                 let progress = b.progress();
@@ -2156,6 +2245,9 @@ impl Session {
                 // viewer shows them, as the clean build's: those it
                 // changed, `phitex_tex::Progress::stream_page`)
                 progress.set_streaming(self.status.meter().streams() && !self.unstreamed);
+                // (the text its pages streamed are matched against when
+                // their origins are asked, `phitex_tex::StreamedOrigins`)
+                progress.set_document(&doc_name, text.clone());
                 self.status.set_live(Some(live(progress)));
                 self.status.set("typesetting");
                 // (evaluated with the text, one evaluation: its stats
@@ -2686,6 +2778,12 @@ impl Session {
         if n == plain_name(&self.job.path.to_string_lossy()) {
             return self.built_text.as_deref().map(tex::bytes);
         }
+        // (an editor's unsaved buffer of it: the text the build read, not
+        // the disk's older one, where a problem typed since lies past its
+        // end and would lose its column)
+        if let Some(t) = buffered(&*self.host, &self.buffers, &n) {
+            return Some(tex::bytes(&t));
+        }
         self.host.read(Path::new(&n))
     }
 
@@ -2738,6 +2836,59 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// The bibliography databases the build names, as files: the `.aux`'s
+    /// `\\bibdata{a,b}` (BibTeX's: `a.bib`, `b.bib`), else the `.bcf`'s
+    /// datasources (biblatex's).
+    #[must_use]
+    pub fn bib_databases(&self) -> Vec<String> {
+        let written = |ext: &str| {
+            let name = format!("{}.{ext}", self.job.jobname);
+            self.build
+                .as_ref()
+                .and_then(|b| {
+                    b.files_shared()
+                        .iter()
+                        .find(|(n, _)| *n == name)
+                        .map(|(_, t)| t.clone())
+                })
+                .or_else(|| {
+                    self.sink
+                        .get(&name)
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                })
+                .unwrap_or_default()
+        };
+        let mut out: Vec<String> = Vec::new();
+        for l in written("aux").lines() {
+            if let Some(list) = l.strip_prefix("\\bibdata{").and_then(|r| r.split_once('}')) {
+                for d in list.0.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+                    let f = if d.ends_with(".bib") {
+                        d.to_owned()
+                    } else {
+                        format!("{d}.bib")
+                    };
+                    if !out.contains(&f) {
+                        out.push(f);
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            for part in written("bcf").split("<bcf:datasource").skip(1) {
+                if let Some(f) = part
+                    .split_once('>')
+                    .and_then(|(_, r)| r.split_once('<'))
+                    .map(|(f, _)| f.trim().to_owned())
+                    && !f.is_empty()
+                    && !out.contains(&f)
+                {
+                    out.push(f);
+                }
+            }
+        }
+        out
+    }
+
     /// Each citation key's label and number as the build's `.aux` gives
     /// them (`\\bibcite`; the `cites` op's): the .aux the build wrote, at
     /// its fixed point, whether or not the outputs are written; else as
@@ -2767,19 +2918,65 @@ impl Session {
     pub fn reads(&self) -> Option<Reads> {
         let b = self.build.as_ref()?;
         let origins = (self.job.origins || self.job.synctex).then(|| Arc::new(b.origins_capture()));
-        let name = format!("{}.aux", self.job.jobname);
-        let aux = b
-            .files_shared()
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, t)| t.clone())
+        Some(Reads {
+            origins,
+            aux: self.written("aux"),
+            toc: self.toc(),
+        })
+    }
+
+    /// The table of contents' entries the build wrote to its `.aux` files
+    /// ([`crate::toc::from_aux`]).
+    fn toc(&self) -> String {
+        let files = self.build.as_ref().map(Build::files_shared);
+        let file = |name: &str| -> Option<String> {
+            let bare = name.trim_start_matches("./");
+            files
+                .as_ref()?
+                .iter()
+                .find(|(n, _)| n.trim_start_matches("./") == bare)
+                .map(|(_, t)| t.clone())
+                .or_else(|| {
+                    self.sink
+                        .get(bare)
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                })
+        };
+        crate::toc::from_aux(&self.written("aux"), &file)
+    }
+
+    /// The text of `JOB.ext` as the build wrote it, at its fixed point,
+    /// else as the output directory has it (empty: none).
+    fn written(&self, ext: &str) -> String {
+        let name = format!("{}.{ext}", self.job.jobname);
+        self.build
+            .as_ref()
+            .and_then(|b| {
+                b.files_shared()
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, t)| t.clone())
+            })
             .or_else(|| {
                 self.sink
                     .get(&name)
                     .map(|b| String::from_utf8_lossy(&b).into_owned())
             })
-            .unwrap_or_default();
-        Some(Reads { origins, aux })
+            .unwrap_or_default()
+    }
+
+    /// The document's outline from its table of contents' entries
+    /// ([`crate::toc`]): the viewer's entries, each placed where the pages
+    /// show its heading (`pages`: the PDF's); none without an entry.
+    #[must_use]
+    pub fn outline(&self, pages: usize) -> serde_json::Value {
+        let toc = self.toc();
+        let snap = self
+            .build
+            .as_ref()
+            .filter(|_| !toc.is_empty() && (self.job.origins || self.job.synctex))
+            .map(phitex_tex::Build::origins_snapshot);
+        outline_of(&toc, snap, pages)
     }
 
     /// Page `k`'s glyph origins (0 the first), made for that page alone
@@ -3218,7 +3415,17 @@ impl Session {
             .as_ref()
             .map(|b| b.tool_paths().into_iter().map(|(_, p)| p).collect())
             .unwrap_or_default();
-        let base_is = |p: &str, base: Option<&std::ffi::OsStr>| Path::new(p).file_name() == base;
+        // (the file name alike in any case: on a case-insensitive file
+        // system a file renamed in case only, `Part.tex` for the `part.tex`
+        // read, is the same file, which the host's same_file says)
+        let alike = |a: Option<&std::ffi::OsStr>, b: Option<&std::ffi::OsStr>| match (a, b) {
+            (Some(a), Some(b)) => {
+                a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }
+            _ => a == b,
+        };
+        let base_is =
+            |p: &str, base: Option<&std::ffi::OsStr>| alike(Path::new(p).file_name(), base);
         for c in changed {
             let mut any = false;
             for &i in self.inputs_by.change.get(c).into_iter().flatten() {
@@ -3231,7 +3438,7 @@ impl Session {
             let base = Path::new(c).file_name();
             for (i, (_, _, f, _)) in self.inputs.iter().enumerate() {
                 if let Some(f) = f
-                    && f.file_name() == base
+                    && alike(f.file_name(), base)
                     && self.host.same_file(&plain_name(&f.to_string_lossy()), c)
                 {
                     hit[i] = true;
@@ -3471,6 +3678,7 @@ impl Session {
         // it: Grail's first `r` 4 ms of a round that ran no node)
         {
             let mut m = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
             for (n, written) in ours {
                 let Some(p) = self.host.locate_key(n) else {
                     continue;
@@ -3486,6 +3694,7 @@ impl Session {
                         .same_file(&p.to_string_lossy(), &written.to_string_lossy())
                     && let Some(now) = self.host.stamp(&p)
                 {
+                    wrote.insert(p.clone());
                     m.insert(p, now);
                 }
             }

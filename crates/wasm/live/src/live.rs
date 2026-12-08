@@ -56,7 +56,12 @@ fn gs_font(files: &Arc<Files>, name: &str, engine: &'static str) -> Option<(Stri
     if name.is_empty() || name.contains('/') {
         return None;
     }
-    files.shelf_find(&format!("{}/{name}", phitex_shelf::GS_FONTS), None, engine)
+    // (by Shelf's name for it, a path in its tree: not a name searched for)
+    files.shelf_find(
+        &format!("{}{}/{name}", phitex_shelf::TL, phitex_shelf::GS_FONTS),
+        None,
+        engine,
+    )
 }
 
 /// dvipdfmx's kpathsea format name for `format`, as Shelf's index has it.
@@ -219,7 +224,7 @@ impl Host for Shelf {
                     // makes, mktex: in their formats whatever the suffix, mf.ini,
                     // cp227.tcx; METAFONT's with the project's own first)
                     phitex_tex::ToolSearch::Mf => {
-                        if let Some(p) = f.given(name) {
+                        if let Some(p) = f.job_file(name) {
                             return f.read(&p).map(|b| (p, b.to_vec()));
                         }
                         return f
@@ -262,7 +267,13 @@ impl Host for Shelf {
             phitex_live::dvipdf::DpxFinder::new(
                 Box::new(move |name, format, _prog| {
                     let n = String::from_utf8_lossy(name).into_owned();
-                    if let Some(p) = f1.given(&n) {
+                    // (a path the build found, `./` and the project's path; else a
+                    // name, the project's file from the job's folder)
+                    let found = match n.strip_prefix("./") {
+                        Some(r) => f1.given(r).or_else(|| f1.job_file(&n)),
+                        None => f1.job_file(&n),
+                    };
+                    if let Some(p) = found {
                         return Some(p.into_bytes());
                     }
                     let suffix = dpx_suffix(format);

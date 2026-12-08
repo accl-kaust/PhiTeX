@@ -92,6 +92,21 @@ impl Session {
             .map(|t| Arc::<str>::from(tex::chars_owned(t)))
             .map_err(|e| format!("{}: {e}", job.path.display()))?;
         let files = crate::shelf::files(job.engine.name, status.meter())?;
+        // (what a Compare's markup may load beyond the document, kept in the
+        // package cache ahead, off the build's way and its progress: a first
+        // diff then downloads nothing; kept already, each a read of the cache)
+        if let Ok(ahead) = crate::shelf::files(
+            job.engine.name,
+            &Arc::new(phitex_live::progress::Meter::default()),
+        ) {
+            let _ = std::thread::Builder::new()
+                .name("diff packs".into())
+                .spawn(move || {
+                    for name in phitex_diff::LOADS {
+                        let _ = ahead.find(name);
+                    }
+                });
+        }
         // (XeTeX's fonts by name: the release's font index, or why not)
         if job.engine.xetex() {
             crate::shelf::font_index(&files)?;
@@ -254,10 +269,21 @@ impl Host for Machine {
         disk_stamp(path)
     }
 
-    /// Whether two names are one file on disk.
+    /// Whether two names are one file on disk: the same canonical path,
+    /// or (Unix) the same device and inode, which a case-insensitive
+    /// system's names in another case (`Part.tex` for `part.tex`, macOS's
+    /// realpath keeps the case it is given) and hard links are too.
     fn same_file(&self, a: &str, b: &str) -> bool {
         match (Path::new(a).canonicalize(), Path::new(b).canonicalize()) {
-            (Ok(x), Ok(y)) => x == y,
+            (Ok(x), Ok(y)) if x == y => true,
+            #[cfg(unix)]
+            (Ok(x), Ok(y)) => {
+                use std::os::unix::fs::MetadataExt as _;
+                matches!(
+                    (std::fs::metadata(x), std::fs::metadata(y)),
+                    (Ok(m), Ok(n)) if m.dev() == n.dev() && m.ino() == n.ino()
+                )
+            }
             _ => false,
         }
     }

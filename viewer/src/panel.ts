@@ -10,11 +10,11 @@
 // Quality of life: floating (Overleaf's layout not found), drag by the
 // header, resize from the corner, collapse (Alt+Shift+P); position, size
 // and zoom remembered; a build that ships nothing keeps the last good page,
-// dimmed, with why; problems jump to their line.
+// crisp and usable, a strip saying why; problems jump to their line.
 
 import type { CiteAnswer, PageImage, Status } from "./session.ts";
 import { sentence } from "./words.ts";
-import { KINDS, kindOf, type Diagnostic, type Kind } from "./diagnostics.ts";
+import { KINDS, kindOf, plainDiagnostics, type Diagnostic, type Kind } from "./diagnostics.ts";
 import type { PackageState } from "./packages.ts";
 import { ENGINES, errorNeeds, type Engine } from "./engines.ts";
 import { Viewer, type Cited } from "./viewer.ts";
@@ -34,13 +34,15 @@ import { Calm, SheetLine, Tally, fetchedLine, type Fetched, type Said } from "./
 import { WASP_PRESETS, stopsAt, waspColours, type WaspColours, type WaspLook } from "./wasp.ts";
 import { REVIEW_CSS, Review, type ReviewHost } from "./review.ts";
 import { BLAME_CSS, Blame, type BlameHost } from "./blame.ts";
+import { CHANGES_BUTTON_CSS, Changes, DELETED_CSS, type ChangesHost, type ChangesPrefs } from "./changes.ts";
+import { MENU_CSS, menuOpen } from "./ctxmenu.ts";
+import { ScrollBars } from "./scrollbars.ts";
 import type { PageSel } from "./sync.ts";
+import { machineLine } from "./machine.ts";
 
-/** How long a build may ship no page before the last good one is dimmed (typing through `{`). */
-const STALE_GRACE_MS = 1000;
 
 /** What the status says while the engine makes the format (not cached: once per PhiTeX update). */
-const MAKING = "Making the format, once per PhiTeX update";
+const MAKING = "Preparing the format (once per PhiTeX update)";
 /** A burst of packages after the first page ends once none is asked for in this long (ms): the next asked for as the last arrives is the same burst, its note kept up. */
 const PKG_QUIET = 600;
 
@@ -101,7 +103,7 @@ const KIND_HELP: Record<Kind, string> = {
   underfull: "Lines spread too far apart",
   reference: "Undefined references and citations",
   font: "Missing characters and substituted fonts",
-  other: "Every other warning",
+  other: "All other warnings",
 };
 
 /** A row of the Settings dialog: the panel's own, or a host's (PanelEvents.settings). */
@@ -116,16 +118,27 @@ export interface SettingRow {
    * button (`button` its label); info: `value` shown; swatches: one of
    * `options` as tiles; range: a slider from 0 to `max` (`value` its
    * number as text), set as it moves; colors: two
-   * colour pickers (`value` "#rrggbb,#rrggbb"), set as they move; custom:
+   * colour pickers (`value` "#rrggbb,#rrggbb"), set as they move; color:
+   * one picker (`value` "#rrggbb"), set as it moves; custom:
    * `make`'s element under the help.
    */
-  kind: "toggle" | "choice" | "select" | "picks" | "action" | "info" | "swatches" | "range" | "colors" | "custom";
+  kind: "toggle" | "choice" | "select" | "picks" | "action" | "info" | "swatches" | "range" | "colors" | "color" | "custom";
+  /** A swatches tile's picture drawn in its `art` (absent: Colour lines' own). */
+  paint?(v: string, art: HTMLElement): void;
   /** A choice's or a list's values and labels. */
   options?: [value: string, label: string][];
   value?: boolean | string;
   button?: string;
   /** Why it can't be changed here: shown in its place, the row dimmed. */
   disabled?: string;
+  /**
+   * A swatches row's rows under one of its tiles (by the tile's value):
+   * shown, compact, only while that tile is picked (Custom's pickers under
+   * Custom). Their label and help are their pickers' names and tooltips.
+   */
+  under?: Record<string, SettingRow>;
+  /** A colour row's reset: a small button beside the picker, shown while the colour is not `to` (as it came); `set` puts it back. */
+  reset?: { to: string; help: string; set(): string | void };
   /** A picks tile's picture, played in `box` while the tile is on screen: stopped by what it returns. */
   tile?(v: string, box: HTMLElement): () => void;
   /** A range's top (its bottom 0; absent: 100). */
@@ -136,10 +149,39 @@ export interface SettingRow {
   set?(v?: boolean | string): Promise<string | void> | string | void;
 }
 
-/** A group of the Settings dialog: its title and its rows. */
+/**
+ * A group of the Settings dialog: a sub-heading (its title) and its rows,
+ * in one of the dialog's sections (SECTIONS): `section`, else the one its
+ * title is placed in, else General.
+ */
 export interface SettingsGroup {
   title: string;
   rows: SettingRow[];
+  section?: string;
+}
+
+/**
+ * The Settings dialog's sections, in order, and each one's sub-headings in
+ * theirs (a host's other groups after them, in its order). View: how the
+ * pages show, follow and jump. Colours: the pages' and the lines'. Build:
+ * what is typeset and how, its packages, what it warns of. Changes: Diff's
+ * and Blame's look. General: tips and updates, the host's own.
+ */
+const SECTIONS: [section: string, subs: string[]][] = [
+  ["View", ["Preview", "Links", "Loading"]],
+  ["Colours", ["Page colours", "Colour lines"]],
+  ["Build", ["Project", "Builds", "Packages", "Warnings and errors"]],
+  ["Changes", ["Diff", "Blame"]],
+  ["General", ["Updates and tips"]],
+];
+
+/** A group's title from before the sections (a tab each), as its sub-heading now (Appearance's rows went to Loading and Page colours: its title opens Colours). */
+const OLD_GROUPS: Record<string, string> = { Build: "Builds", "Warnings/Errors": "Warnings and errors", Appearance: "Page colours" };
+
+/** The section a group's title (a sub-heading's, a section's own, or a tab's from before) is in; General for any other. */
+export function settingsSection(title: string): string {
+  const t = OLD_GROUPS[title] ?? title;
+  return SECTIONS.find(([s, subs]) => s === t || subs.includes(t))?.[0] ?? "General";
 }
 
 /** The panel's own choices, kept by the host (PanelEvents.onPref, Panel.viewPrefs). */
@@ -175,11 +217,12 @@ export interface PanelEvents {
   onCompare?(): void;
   /** Clear the packages and formats kept (the host's cache): absent, not offered. */
   onClearCache?(): void;
-  /** The boxes of [start, end) (bytes) of `file` on the pages (the session's boxesOf): a problem's culprit, underlined. */
-  onBoxes?(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[]>;
+  /** The boxes of [start, end) (bytes) of `file` on the pages (the session's placesOf): a problem's culprit, underlined; null while its place is not known (a page's origins not made yet). */
+  onBoxes?(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[] | null>;
   /** The last build's log (the job's .log), or null: absent, no "View log". */
   onLog?(): Promise<string | null>;
-  onGoto(file: string, line: number): void;
+  /** To `line` of `file` in the editor, at column `col` (1-based; absent: the line's start). */
+  onGoto(file: string, line: number, col?: number): void;
   /** A double-click on page `k` at (x, y), PDF points from its top left: to the source. */
   onSyncSource?(k: number, x: number, y: number): void;
   /** The anonymized debug report (report.ts), for "Report a problem". */
@@ -239,6 +282,7 @@ export interface PanelWords {
   /** Where the real PDF is, after a stop, an approximation or an engine not yet run. */
   realPdf: string;
   stopped: string;
+  /** A sentence after "X isn't supported here yet": what to do instead (empty: nothing to add). */
   notReady: string;
   openFailed: string;
   /** The reading card's note, and where packages are kept. */
@@ -250,24 +294,24 @@ export interface PanelWords {
 
 const OVERLEAF_WORDS: PanelWords = {
   badge: "Unofficial · experimental",
-  badgeTitle: "An unofficial extension, not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser; Overleaf's PDF is the real one.",
+  badgeTitle: "An unofficial extension that is not part of Overleaf. PhiTeX runs LaTeX (pdfTeX) in your browser. Overleaf's own PDF is the official one.",
   byline: "Unofficial PhiTeX extension · experimental",
   // (made when a panel reads it, not when this module loads: nothing of the DOM before a page)
   get about() {
-    return html`<b>⚡ Instant is not part of Overleaf.</b> It is added by the <b>unofficial PhiTeX</b> browser extension, not made,
-      endorsed or supported by Overleaf: an experimental incremental TeX engine that runs entirely in your browser. Nothing is
-      sent anywhere; Overleaf's own PDF is on the <b>PDF</b> tab.
-      <div class="about-foot">LaTeX, with TeX Live's packages fetched as needed. Free software (AGPL-3.0-only,
+    return html`<b>⚡ Instant is not part of Overleaf.</b> It comes from the <b>unofficial PhiTeX</b> browser extension and is not made,
+      endorsed or supported by Overleaf. PhiTeX is an experimental incremental TeX engine that runs entirely in your browser. Nothing is
+      sent anywhere. Overleaf's own PDF is on the <b>PDF</b> tab.
+      <div class="about-foot">PhiTeX fetches TeX Live packages as needed. It is free software (AGPL-3.0-only,
       <a id="license" target="_blank" rel="noopener">full license</a>), provided as is, without any warranty.
-      To turn it off: <code>chrome://extensions</code>.</div>`;
+      To turn it off, go to <code>chrome://extensions</code>.</div>`;
   },
-  preparing: "Getting ready for instant edits… {s} s (pages still scroll)",
+  preparing: "Getting ready for instant edits… {s} s. You can still scroll the pages.",
   license: "LICENSE.txt",
-  realPdf: "Overleaf's PDF is the real one.",
-  stopped: "Open ⓘ diagnostics for the details. Overleaf's PDF is one click away (PDF).",
-  notReady: "Use Overleaf's PDF for it",
-  openFailed: "Overleaf's PDF is one click away. Reload the tab to try again.",
-  reading: "Your project's files stay in this browser: read from Overleaf, typeset here.",
+  realPdf: "Overleaf's own PDF is the official one.",
+  stopped: "Open ⓘ diagnostics for details. Overleaf's own PDF is still on the PDF tab.",
+  notReady: "Use Overleaf's PDF for this project.",
+  openFailed: "Overleaf's own PDF is still on the PDF tab. Reload the tab to try again.",
+  reading: "Your project's files stay in this browser. PhiTeX reads them from Overleaf and typesets them here.",
   keptIn: "this browser",
   steps: ["Reading the project", "Fetching packages", "Typesetting"],
 };
@@ -296,8 +340,12 @@ export interface PanelOptions {
   footer?: boolean;
   /** Notes on the pages and the agent's changes under review (review.ts): where the host keeps them (the watch). */
   review?: ReviewHost;
-  /** Blame over the pages (blame.ts): the host's history (git, Overleaf's). Absent: no Blame toggle. */
+  /** Blame over the pages (blame.ts): the host's history (git, Overleaf's). */
   blame?: BlameHost;
+  /** Changes (changes.ts): Diff and Blame as one popover under ± Changes; the host's history and diff. Absent with no blame: not offered. */
+  changes?: ChangesHost;
+  /** The ± Changes button is the host's own (Overleaf's toolbar: it calls changes.attach): none in the panel's bar. */
+  ownChangesButton?: boolean;
 }
 
 /** Where the panel keeps its preferences (chrome.storage.local in the extension). */
@@ -335,9 +383,25 @@ export interface PanelPrefs {
   waspText: "body" | "all";
   /** The highlight's scroll margin, % of the view's height (0 to 45): Viewer.margin. */
   margin: number;
+  /**
+   * The pages' colours (Settings' Page colours): as printed, a preset, or
+   * Custom's page and text; drawn by a filter over what is drawn, never
+   * the PDF's own (downloads stay the real PDF). Dark PDF, when on, wins.
+   */
+  pageColours: PageColours;
+  pageCustom: [page: string, text: string];
+  /** The marker's colour (where the editor's cursor is, a jump's place): "" the default amber. */
+  markColour: string;
+  /** The contents beside the pages, as the user last left them (shown or not); absent: shown, where there is room. */
+  side?: boolean;
+  /** Changes' mode and settings (changes.ts). */
+  changes?: Partial<ChangesPrefs>;
 }
 
-const DEFAULTS: PanelPrefs = { x: null, y: null, w: 440, h: 620, zoom: "fit", collapsed: false, details: false, peeks: true, backs: true, flashes: true, newTabs: true, wasp: false, waspColours: "classic", waspCustom: ["#1747d6", "#d0202a"], waspStrength: 100, waspLength: 100, waspText: "body", margin: 20 };
+/** The marker's own colour (an amber), as it came: markColour "" (the panel's CSS variables' own). */
+const MARK = "#ffd600";
+
+const DEFAULTS: PanelPrefs = { x: null, y: null, w: 440, h: 620, zoom: "fit", collapsed: false, details: false, peeks: true, backs: true, flashes: true, newTabs: true, wasp: false, waspColours: "classic", waspCustom: ["#1747d6", "#d0202a"], waspStrength: 100, waspLength: 100, waspText: "body", margin: 20, pageColours: "paper", pageCustom: ["#fbf6e9", "#2a2a2a"], markColour: "" };
 
 /**
  * A page's CSS size at `cssWidth`: each side rounded up to whole device
@@ -374,6 +438,8 @@ const PATHS: Record<string, string> = {
   history: "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z",
   copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
   close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  timer: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61 1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.96 8.96 0 0 0 12 4a9 9 0 1 0 9 9c0-2.12-.74-4.07-1.97-5.61zM12 20a7 7 0 1 1 0-14 7 7 0 0 1 0 14z",
+  content_copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
   log: "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z",
   toc: "M3 9h14V7H3v2zm0 4h14v-2H3v2zm0 4h14v-2H3v2zm16 0h2v-2h-2v2zm0-10v2h2V7h-2zm0 6h2v-2h-2v2z",
   dark: "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z",
@@ -384,7 +450,7 @@ const PATHS: Record<string, string> = {
 };
 /** A problem's Copy for an AI assistant button (`i`: its row's place in the list). */
 const copyBtn = (i: number) =>
-  html`<button type="button" class="copyai" data-i="${i}" title="Copy for an AI assistant: this problem with its source around it, the preamble, the other problems and the log, to paste into the assistant you use (nothing is sent anywhere)" aria-label="Copy for an AI assistant">${icon("copy", 16)}</button>`;
+  html`<button type="button" class="copyai" data-i="${i}" title="Copy this problem for an AI assistant, with the source around it, the preamble, the other problems and the log. Nothing is sent anywhere." aria-label="Copy for an AI assistant">${icon("copy", 16)}</button>`;
 
 /** An icon by name (PATHS), as an <svg>. */
 const icon = (name: string, size = 18) =>
@@ -410,8 +476,13 @@ export function zoomOf(z: unknown): string {
   return Number.isFinite(n) ? String(Math.min(8, Math.max(0.25, n))) : "fit";
 }
 
+/** A problem told as a message and a place (no card from the build): as a card, its detail its note. */
+function asProblem(d: Diagnostic): Problem {
+  return { severity: d.severity === "info" ? "note" : d.severity, code: "", message: d.message, notes: d.detail ? [d.detail] : [], help: [], suggestions: [], file: d.file ?? null, line: d.line ?? null, col: null, excerpt: null, context: [], included: [], box: null };
+}
+
 /** The zooms the menu offers: fit the width, the whole page, then percentages. */
-const ZOOMS: [string, string][] = [["fit", "Page width"], ["page", "Whole page"], ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"]];
+const ZOOMS: [string, string][] = [["fit", "Page width"], ["page", "Fit page"], ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"]];
 
 /** A page's lines in a tip's demo, as wide as given (%). */
 /** Bytes fetched so far, as the sheet says them (" · 3.8 MB"; nothing before any). */
@@ -428,7 +499,7 @@ function framePart(json: string | undefined): DocumentFragment | "" {
   if (!json) return "";
   const f = JSON.parse(json) as { page: number; inView: boolean; drawn: number; kept: number; probe: number; draw: number; watch: number; request: number; decode: number };
   const split: [string, number][] = [["finding what changed", f.probe], ["drawing", f.draw], ["waiting for the engine", Math.max(0, f.request - f.watch)], ["decoding", f.decode]];
-  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page drawn, ${f.kept} kept from before</span></div>`;
+  return html`<div class="row"><span class="k">Drawing page ${f.page}${f.inView ? " (in view)" : ""}</span><span class="v">${dur(f.request + f.decode)}</span>${bars(split)}<span class="note">Drew ${f.drawn} slice${f.drawn === 1 ? "" : "s"} of the page and reused ${f.kept}</span></div>`;
 }
 
 /** The last page drawn (Strips' `data-frame`) in words, for Copy debug info: framePart's numbers as a line. */
@@ -451,8 +522,8 @@ const PART_NAMES: Record<string, string> = {
 
 /** What each of those says, for a writer (the session's own parenthesis is for PhiTeX's developers: the debug report has it). */
 const PART_NOTES: Record<string, string> = {
-  "first paint": "in the engine",
-  "fixed point": "the whole document, references and contents included",
+  "first paint": "Time spent in the engine",
+  "fixed point": "The whole document, including references and the table of contents",
   rebuilt: "",
   batching: "",
 };
@@ -498,34 +569,29 @@ const lines = (...w: number[]) => w.map((x) => html`<i style="width:${x}%"></i>`
 const TIPS: { id: string; at: string; title: string; text: string; demo: () => DocumentFragment; fresh?: boolean }[] = [
   {
     id: "live", at: "#st", title: "Typeset as you type",
-    text: "No compile button: change the source and only what you touched is typeset again. The page follows in milliseconds.",
+    text: "No need to compile. The pages update as you type, and only what you changed is built again, in milliseconds. Click the status to see how long the last build and your last keystroke took.",
     // (a heading typed in the editor, the page's heading following it letter by letter, the time it took)
     demo: () => html`<div class="demo live" aria-hidden="true"><div class="ed"><span class="k">\\section{</span><span class="ty">Results</span><span class="car"></span><span class="k">}</span><i style="width:80%"></i><i style="width:60%"></i></div><div class="pg"><b>1&nbsp;&nbsp;<span class="ty">Results</span></b>${lines(95, 90, 70)}</div><span class="ms">${icon("bolt", 11)}12 ms</span></div>`,
   },
   {
-    id: "compare", at: "#b-compare", title: "Compare versions", fresh: true,
-    text: "See what changed since an earlier version, marked as latexdiff marks it: additions in blue, deletions struck out.",
+    id: "changes", at: "#b-changes", title: "Changes", fresh: true,
+    text: "Click ± Changes to see what changed since an earlier version, marked on the pages. Switch to Blame to see who wrote each line. Click the button again to close it.",
     // (a sentence changes, then the change marked, then the navigator; Overleaf's compare tip had it first)
     demo: () => html`<div class="demo cmp" aria-hidden="true">The results are <span class="del">good</span><span class="add">&nbsp;excellent</span>.<span class="ver"><i class="v0">Submitted v1</i><i class="v1">Now vs Submitted v1</i></span><span class="tag">‹ 1 / 1 ›</span></div>`,
   },
   {
-    id: "timing", at: "#st", title: "How long it took",
-    text: "Click the status for the last build's times and how long a keystroke takes to reach the page.",
-    demo: () => html`<div class="demo tim" aria-hidden="true"><div class="mbar"><span class="mst">Built · 42 ms</span></div><div class="mpop"><b>Keystroke to page</b><p><span>edit</span><i style="--w:30%"></i><em>11 ms</em></p><p><span>typeset</span><i style="--w:55%"></i><em>25 ms</em></p><p><span>paint</span><i style="--w:18%"></i><em>6 ms</em></p></div></div>`,
-  },
-  {
     id: "rebuild", at: "#b-rec", title: "Clean rebuild",
-    text: "Builds run by themselves as you type. Start over from a clean slate here, or clear what PhiTeX keeps.",
+    text: "PhiTeX builds automatically as you type. Use this menu to start a clean build or to clear PhiTeX's cache.",
     demo: () => html`<div class="demo reb" aria-hidden="true"><div class="mbar"><span class="msplit"><span class="go">${icon("refresh", 12)}Rebuild</span><span class="dd">${icon("expand_more", 12)}</span></span></div><div class="mmenu"><span>Rebuild</span><span class="pick">Clean rebuild</span></div><div class="pg">${lines(60, 95, 90, 70, 92, 50)}</div></div>`,
   },
   {
     id: "more", at: "#b-more", title: "Dark PDF and more",
-    text: "The pages in dark mode, the log, the contents and the keys are in this menu.",
+    text: "Dark PDF, the log, the table of contents and keyboard shortcuts are in this menu.",
     demo: () => html`<div class="demo drk" aria-hidden="true"><div class="mbar"><span class="dots">${icon("more_horiz", 14)}</span></div><div class="mmenu"><span class="pick">${icon("dark", 11)}Dark PDF<b>✓</b></span><span>View log</span></div><div class="pg">${lines(55, 95, 88, 92, 60, 85)}</div></div>`,
   },
   {
     id: "contents", at: "#b-side", title: "Contents", fresh: true,
-    text: "The document's sections beside the pages: click one to go there. This button (or t) shows or hides them.",
+    text: "Shows the document's sections next to the pages. Click a section to jump to it. Press this button (or t) to show or hide them.",
     demo: () => html`<div class="demo toc" aria-hidden="true"><div class="col"><span>1 Introduction</span><span>2 Method</span><span>3 Results</span><i class="at"></i></div><div class="pg"><div class="roll">${lines(45, 95, 90, 70)}<s></s>${lines(40, 92, 85, 60)}<s></s>${lines(42, 90, 94, 75)}</div></div></div>`,
   },
 ];
@@ -541,9 +607,13 @@ export class Panel {
   private last: PageImage | null = null;
   /** A page drawn in this page's life: the engine is up, a rebuild's opening starts past loading it. */
   private drewOnce = false;
-  /** The step an opening says first: the one now, else loading the engine (or, once it ran here, the packages). */
+  /**
+   * The step an opening says first: the one now, else loading the engine, or, once it ran here, typesetting.
+   * (Packages fetched say their own step as they come, `packages`: a rebuild's opening said "Fetching packages"
+   * before any was asked for, in a watch with TeX Live's files too, which fetches none.)
+   */
   private firstStep(): string {
-    return this.stepNow || this.words.steps[this.drewOnce ? 1 : 0];
+    return this.stepNow || this.words.steps[this.drewOnce ? 2 : 0];
   }
   private url: string | null = null;
   private lastStatus: Status | null = null;
@@ -551,6 +621,7 @@ export class Panel {
   private speed?: { ms: number; at: number; first?: boolean };
   private debugOn = false;
   private ev!: PanelEvents;
+  private ownChanges = false;
   /** A page that came while text in the shown one was selected: shown once the selection ends. */
   private viewer!: Viewer;
   /** The host's look, and whether the panel has a bar of its own (VS Code, the watch, floating). */
@@ -573,19 +644,18 @@ export class Panel {
     const item = (id: string, name: string, label: string, sub = "", cls = "") =>
       html`<button type="button" role="menuitem" id="${id}" class="${cls || null}">${name ? html`<span class="icon">${name}</span>` : html`<span class="check"></span>`}<span>${label}</span>${sub ? html`<span class="sub">${sub}</span>` : ""}</button>`;
     const style = document.createElement("style");
-    style.textContent = VIEWER_CSS + PROBLEMS_CSS + OUTLINE_CSS + PRINT_CSS + (opts.review ? REVIEW_CSS : "") + (opts.blame ? BLAME_CSS : "");
+    style.textContent = VIEWER_CSS + PROBLEMS_CSS + OUTLINE_CSS + PRINT_CSS + (opts.review ? REVIEW_CSS : "") + (opts.blame || opts.changes ? BLAME_CSS + CHANGES_BUTTON_CSS + DELETED_CSS : "") + (opts.blame || opts.changes || opts.review ? MENU_CSS : "");
     const skeleton = html`<div class="win ${this.kind}" role="dialog" aria-label="PhiTeX preview">
   <header><span>PhiTeX</span><span class="grow"></span><button class="ib" id="min" title="Collapse (Alt+Shift+P)" aria-label="Collapse"><span class="icon">close_fullscreen</span></button></header>
   <div class="bar" role="toolbar" aria-label="PhiTeX">
     <button type="button" class="ib" id="b-side" title="Contents (t)" aria-label="Contents" aria-pressed="false"><span class="icon">toc</span></button>
-    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again with the files as they are (builds run by themselves as you type)"><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
-    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="The last build's times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
+    <span class="split" id="split"><button type="button" class="go" id="go" title="Build again now. PhiTeX also builds automatically as you type."><span class="icon">refresh</span><span class="wide">Rebuild</span></button><button type="button" class="more" id="b-rec" aria-haspopup="menu" aria-expanded="false" title="More ways to build" aria-label="More ways to build"><span class="icon">expand_more</span></button></span>
+    <button type="button" class="status" id="st" aria-haspopup="dialog" aria-expanded="false" title="Build times"><b id="sttext">Starting…</b><span id="stmore"></span></button>
     <span class="grow"></span>
     <span class="find" id="find" hidden><input id="findq" type="search" placeholder="Find" spellcheck="false" aria-label="Find in the pages"><span id="findn"></span></span>
     <button type="button" class="ib wide" id="b-find" title="Find in the pages (Ctrl+F)" aria-label="Find"><span class="icon">search</span></button>
-    <button type="button" class="ib wide" id="b-compare" title="Compare with an earlier version (latexdiff)" aria-label="Compare"><span class="icon">compare</span></button>
-    <button type="button" class="ib wide" id="b-blame" title="Blame: who last changed each line, from the history" aria-label="Blame" aria-pressed="false" hidden><span class="icon">history</span></button>
-    <button type="button" class="ib wide" id="pdf" title="Download the PDF" aria-label="Download the PDF"><span class="icon">download</span></button>
+    <button type="button" class="ib chg-btn" id="b-changes" title="Changes: see what changed between two versions and who wrote what" aria-label="Changes" aria-pressed="false" hidden><span class="chg-glyph" aria-hidden="true">±</span><span class="wide">Changes</span><span class="chg-badge" id="chg-n"></span></button>
+    <button type="button" class="ib wide" id="pdf" title="Download PDF" aria-label="Download PDF"><span class="icon">download</span></button>
     <span class="pageno"><input id="pgin" value="–" aria-label="Page" inputmode="numeric" autocomplete="off"><span>/&nbsp;<span id="pgn">0</span></span></span>
     <button type="button" class="ib zoomb wide" id="b-zoom" aria-haspopup="menu" aria-expanded="false" title="Zoom"><span id="zl">Page width</span><span id="zs">Fit</span><span class="icon">expand_more</span></button>
     <button type="button" class="ib rvb" id="b-review" title="Notes and changes (m)" aria-label="Notes and changes" aria-pressed="false" hidden><span class="icon">rate_review</span><span id="rvcount"></span></button>
@@ -593,10 +663,10 @@ export class Panel {
     <button type="button" class="ib" id="b-more" aria-haspopup="menu" aria-expanded="false" title="More" aria-label="More"><span class="icon">more_horiz</span></button>
     <span class="progress" id="prog"></span>
     <div class="menu" id="m-rec" role="menu" hidden style="left:6px;top:calc(100% + 4px)">
-      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the files as they are</span></span></button>
-      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Start over: the project read again, built from the start</span></span></button>
-      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Compare with an earlier version…<span class="desc">latexdiff against a saved version</span></span></button>
-      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">The packages and formats PhiTeX keeps</span></span></button>
+      <button type="button" role="menuitem" id="r-rebuild"><span class="check"></span><span>Rebuild<span class="desc">Build again with the current files</span></span></button>
+      <hr><button type="button" role="menuitem" id="r-clean"><span class="check"></span><span>Clean rebuild<span class="desc">Read the project again and build from scratch</span></span></button>
+      <hr class="if-compare"><button type="button" role="menuitem" id="r-compare" class="if-compare"><span class="check"></span><span>Changes…<span class="desc">See what changed since an earlier version and who wrote what</span></span></button>
+      <hr class="if-cache"><button type="button" role="menuitem" id="r-cache" class="if-cache"><span class="check"></span><span>Clear cache…<span class="desc">Delete the packages and formats PhiTeX has stored</span></span></button>
     </div>
     <div class="menu timing" id="m-time" role="dialog" aria-label="Timing" hidden style="left:6px;top:calc(100% + 4px)"></div>
     <div class="menu" id="m-zoom" role="menu" hidden style="right:60px;top:calc(100% + 4px);min-width:170px">
@@ -605,11 +675,12 @@ export class Panel {
     <div class="menu" id="m-more" role="menu" hidden style="right:6px;top:calc(100% + 4px);min-width:250px">
       ${item("x-pdf", "download", "Download PDF")}
       ${item("x-log", "log", "View log")}
+      ${item("x-timings", "timer", "Build timings")}
+      ${item("x-debug", "content_copy", "Copy debug info")}
       ${item("x-contents", "toc", "Contents", "t")}
       ${item("x-review", "rate_review", "Notes and changes", "m")}
       ${item("x-find", "search", "Find", "Ctrl+F", "narrow")}
-      ${item("x-compare", "compare", "Compare…", "", "narrow")}
-      ${item("x-blame", "history", "Blame", "", "narrow")}
+      ${item("x-compare", "compare", "Changes…", "", "narrow")}
       <hr>
       ${item("x-settings", "tips", "Settings…")}
       ${item("x-tips", "tips", "What's new")}
@@ -619,10 +690,9 @@ export class Panel {
     <div class="tip" id="tip" role="dialog" aria-live="polite" hidden></div>
   </div>
   <div class="diffbar" id="diffbar" role="toolbar" aria-label="Diff"></div>
-  <div class="blamebar" id="blamebar" role="toolbar" aria-label="Blame"></div>
   <div class="body">
     <nav class="side" id="side" aria-label="Contents"></nav>
-    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Dismiss: keep viewing these pages (Esc)" aria-label="Dismiss">✕</button></div><div class="strip approx" id="approx"></div><div class="strip banner" id="banner"></div></div><div class="smarks" id="smarks" aria-hidden="true"></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
+    <div class="stagebox"><div class="stage" id="stage"><div class="empty" id="empty" hidden></div><div class="viewer" id="viewer"></div></div><div class="strips" id="strips"><div class="strip gone" id="gone" role="alert"><span class="why" id="gonewhy"></span><button type="button" class="x" id="gonex" title="Keep viewing these pages without dimming (Esc or click the pages)">Dismiss</button></div><div class="strip approx" id="approx"></div><div class="strip mainask" id="mainask" role="group" aria-label="Main file"></div><div class="strip banner" id="banner"></div></div><div class="sbar v" id="vbar" aria-hidden="true" hidden><div class="smarks" id="smarks"></div><div class="sthumb"></div></div><div class="sbar h" id="hbar" aria-hidden="true" hidden><div class="sthumb"></div></div></div><div class="ctip" id="ctip" role="tooltip" hidden></div><div id="speedchip" hidden><b id="speedms"></b><span id="stripsline"></span></div>
     <div class="opening" id="opening" hidden><div class="sheet"></div><div class="steps" aria-live="polite"><div class="what"></div><div class="track unknown"><i></i></div><div class="detail"></div><div class="hint" id="hint" hidden></div></div></div>
     <div class="menu diffset" id="diffset" role="dialog" aria-label="Diff style"></div>
     <div class="menu logs" id="logs" role="dialog" aria-label="Problems" hidden><header><span id="logshead">Problems</span><span class="grow"></span><button type="button" class="ib" id="logsx" title="Close (Esc)" aria-label="Close"><span class="icon">close</span></button></header><div class="diags" id="diags" role="list"></div></div>
@@ -630,14 +700,13 @@ export class Panel {
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <div class="dialog keys" id="keyhelp" role="dialog" aria-label="Keys" hidden></div>
     <div class="dialog small about" id="about" role="dialog" aria-label="About the PhiTeX preview" hidden><header>About PhiTeX<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><div>${typeof w.about === "string" ? rich(w.about) : w.about.cloneNode(true)}</div></div>
-    <div class="dialog" id="logview" role="dialog" aria-label="The build's log" hidden><header>The last build's log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
+    <div class="dialog" id="logview" role="dialog" aria-label="Build log" hidden><header>Build log<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close"><span class="icon">close</span></button></header><pre id="logtext"></pre></div>
     <div class="dialog" id="report" role="dialog" aria-label="Debug report" hidden>
       <header>Debug report</header>
-      <p>Anonymized: no document text, nothing you typed, no file names (file1.tex, …), no project id. Read it before you send it.</p>
+      <p>This report is anonymized. It contains no document text, nothing you typed, no file names (they appear as file1.tex, …) and no project ID. Please read it before you send it.</p>
       <textarea id="reporttext" readonly spellcheck="false"></textarea>
       <div class="btns"><button type="button" class="btn" id="reportcopy">Copy</button><button type="button" class="btn" id="reportmail">Email</button><button type="button" class="btn" id="reportclose">Close</button></div>
     </div>
-    <div class="offpill" id="offpill">Disconnected</div>
     <button type="button" class="byline" id="byline" title="About this preview">${w.byline}</button>
   </div>
 </div>`;
@@ -652,13 +721,15 @@ export class Panel {
     this.win = this.$(".win");
     // (what the host doesn't handle, not offered)
     const offer = (sel: string, on: boolean) => this.root.querySelectorAll<HTMLElement>(sel).forEach((e) => (e.hidden = !on));
-    offer(".if-compare, #b-compare, #x-compare", !!ev.onCompare);
+    const changes = !!(opts.changes || opts.blame);
+    this.ownChanges = !!opts.ownChangesButton;
+    offer(".if-compare, #x-compare", changes);
+    offer("#b-changes", changes && !opts.ownChangesButton);
     offer(".if-cache", !!ev.onClearCache);
     offer("#x-log", !!ev.onLog);
     offer("#x-contents, #b-side", !!opts.outline);
-    offer("#x-keys", !!opts.keys);
+    offer("#x-keys", true);
     offer("#x-review, #b-review", !!opts.review);
-    offer("#x-blame, #b-blame", !!opts.blame);
     offer("#b-find, #x-find", !!ev.onFind);
     // (the menus: one open at a time, closed by a click elsewhere or Esc)
     const menus: [string, string][] = [["#b-rec", "#m-rec"], ["#st", "#m-time"], ["#b-zoom", "#m-zoom"], ["#b-more", "#m-more"], ["#b-probs", "#logs"]];
@@ -667,6 +738,9 @@ export class Panel {
       this.$(b).addEventListener("click", (e) => {
         e.stopPropagation();
         if (m === "#logs") return this.diagnostics();
+        // (the status names the build's errors: a click shows them, not the timings (one click away under the list))
+        // (its time, "· 1.1 s", is a target of its own: the timings, errors or not)
+        if (m === "#m-time" && this.statusNamesErrors() && this.$("#m-time").hidden && !(e.target as Element).closest?.("#stmore")) return this.diagnostics();
         this.menu(m);
       });
     this.root.addEventListener("click", (e) => {
@@ -677,10 +751,17 @@ export class Panel {
     this.$("#go").onclick = () => this.rebuild();
     this.$("#r-rebuild").onclick = () => (this.menu(null), this.rebuild());
     this.$("#r-clean").onclick = () => (this.menu(null), this.clean());
-    this.$("#r-compare").onclick = this.$("#b-compare").onclick = this.$("#x-compare").onclick = () => (this.menu(null), ev.onCompare?.());
+    this.$("#r-compare").onclick = this.$("#x-compare").onclick = () => (this.menu(null), this.changes?.setOpen(true));
     this.$("#r-cache").onclick = () => (this.menu(null), ev.onClearCache?.());
     this.$("#pdf").onclick = this.$("#x-pdf").onclick = () => (this.menu(null), ev.onPdf());
     this.$("#x-log").onclick = () => (this.menu(null), void this.showLog());
+    this.$("#x-timings").onclick = (e) => (e.stopPropagation(), this.menu(null), this.timingsOpen());
+    this.$("#x-debug").onclick = () => {
+      this.menu(null);
+      void this.debugInfo()
+        .then((t) => navigator.clipboard.writeText(t))
+        .then(() => this.msg("Debug info copied", false, true), () => this.msg("Couldn't copy the debug info", true, true));
+    };
     this.$("#x-contents").onclick = this.$("#b-side").onclick = () => (this.menu(null), this.side());
     this.$("#x-find").onclick = this.$("#b-find").onclick = () => (this.menu(null), this.find(true));
     // (What's new: the host's news where it has some (the watch: this version's
@@ -727,30 +808,88 @@ export class Panel {
       const at = (e.target as HTMLElement).closest<HTMLElement>(".phx-place[data-file]");
       if (at) {
         e.preventDefault();
-        return ev.onGoto(at.dataset.file!, Number(at.dataset.line) || 1);
+        // (at its column: a click on main.tex:13:107 put the cursor at the line's start)
+        return ev.onGoto(at.dataset.file!, Number(at.dataset.line) || 1, Number(at.dataset.col) || undefined);
       }
       const d = (e.target as HTMLElement).closest<HTMLElement>(".diag[data-line]");
-      if (d) return ev.onGoto(d.dataset.file!, Number(d.dataset.line));
-      const card = (e.target as HTMLElement).closest<HTMLElement>(".phx-card[data-key]");
-      const place = card && this.culpritPlaces.get(card.dataset.key!);
-      if (place) this.viewer.mark(place.k, [place.box]);
-      else if (card) this.msg("Not on the pages (no text of it was typeset)", false, true);
+      if (d) return ev.onGoto(d.dataset.file!, Number(d.dataset.line), Number(d.dataset.col) || undefined);
+      // (its place once the latest lookup of the places is done: a card clicked as the build's status came in
+      // said "Not on the pages" and went nowhere, its place still being looked up)
+      if ((e.target as HTMLElement).closest(".timingsln")) return void this.timingsOpen();
+      // (a click on a problem: its source at its line and column, and its place on the pages)
+      const card = (e.target as HTMLElement).closest<HTMLElement>(".phx-card");
+      const i = card ? Number(card.dataset.i) : NaN;
+      if (card && this.listed[i]) {
+        const d = this.listed[i];
+        if (d.file && d.line) ev.onGoto(d.file, d.line, d.problem?.col ?? undefined);
+      }
+      if (card?.dataset.key)
+        void this.placeOf(card.dataset.key).then((place) => {
+          if (place) this.viewer.mark(place.k, [place.box]);
+          else this.msg("Not on the pages. None of its text was typeset.", false, true);
+        });
     };
-    this.$("#stage").addEventListener("pointerdown", () => {
-      this.menu(null);
-      this.diagnostics(false);
-      this.settings(false);
-      this.$("#about").hidden = true;
-    });
-    this.root.addEventListener("keydown", (e) => {
-      if ((e as KeyboardEvent).key !== "Escape") return;
+    // (a press outside an open menu, the problems, or a dialog closes it: anywhere, the host's page too (the path
+    // crosses the shadow roots), never on the menu's own button (its toggle); a press, not a click, so a drag begun
+    // inside and let go outside closes nothing. A host's own toggle pressed (Overleaf's ⚙) sees it closed by this
+    // press and leaves it closed: pressClosed, till the press's click is done)
+    document.addEventListener("pointerdown", (e) => {
+      const path = e.composedPath();
+      this.pressClosed = null;
+      // (a feature tip's own buttons: the tip's, nothing else closes)
+      if (path.some((n) => n instanceof Element && n.classList.contains("tip"))) return;
+      for (const [b, m] of this.menus) {
+        const el = this.$(m);
+        if (el.hidden || path.includes(el) || path.includes(this.$(b))) continue;
+        if (m === "#logs") this.diagnostics(false);
+        else (el.hidden = true), this.$(b).setAttribute("aria-expanded", "false");
+      }
+      for (const d of this.root.querySelectorAll<HTMLElement>(".dialog:not([hidden])")) {
+        if (path.includes(d)) continue;
+        this.pressClosed = d;
+        if (d.id === "settings") void this.settings(false);
+        else d.hidden = true;
+      }
+    }, { capture: true });
+    addEventListener("click", () => (this.pressClosed = null));
+    // (Esc closes the topmost thing open, one a press: a card or a menu at the pointer (their own handlers, first), a
+    // dialog, a menu or popover (Changes' its own), then a side (the review, the contents); then the pages' highlights.
+    // In a text field it is the field's: the review's boxes let go of the focus, their words kept (a draft is never lost))
+    const esc = (e: Event, inside: boolean) => {
+      if ((e as KeyboardEvent).key !== "Escape" || e.defaultPrevented) return;
+      const t = e.composedPath()[0] as HTMLElement | undefined;
+      if (t?.matches?.("textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]), [contenteditable=true]")) {
+        if (t.closest(".rside")) (t.blur(), e.preventDefault());
+        return;
+      }
       const open = this.root.querySelector<HTMLElement>(".dialog:not([hidden])");
-      if (open) open.hidden = true;
-      else if (this.menus.some(([, m]) => !this.$(m).hidden)) this.menu(null);
+      if (!open && this.changes?.open) return;
+      // (taken: Changes, under the dialog, leaves this Esc alone)
+      if (open) (open.id === "settings" ? void this.settings(false) : (open.hidden = true)), e.preventDefault();
+      else if (this.menus.some(([, m]) => !this.$(m).hidden)) this.menu(null), this.diagnostics(false), e.preventDefault();
+      else if (!inside) return;
+      else if (this.review?.isOpen) this.review.open(false), e.preventDefault();
+      else if (this.contents && this.win.classList.contains("side-on")) this.side(false), e.preventDefault();
       else if (!this.escapeProblems()) this.unmark();
-    });
+    };
+    this.root.addEventListener("keydown", (e) => esc(e, true));
+    // (Esc with the focus in the host's page (Overleaf's editor): what is open of the panel's closes, as Changes does;
+    // nothing open, the key is the host's)
+    // (the focus nowhere (the page's body: the watch's page is the panel) is the panel's too)
+    document.addEventListener("keydown", (e) => !e.composedPath().includes(this.root.host) && esc(e, !document.activeElement || document.activeElement === document.body));
     this.$("#gonex").onclick = () => this.dismissOffline();
-    addEventListener("keydown", (e) => e.key === "Escape" && this.$("#stage").classList.contains("offline") && this.dismissOffline());
+    addEventListener("keydown", (e) => e.key === "Escape" && this.$("#stage").classList.contains("unacked") && this.dismissOffline());
+    // (a click on the dimmed pages takes the lost connection in, and does nothing else: no jump, no selection)
+    this.$("#stage").addEventListener(
+      "click",
+      (e) => {
+        if (!this.$("#stage").classList.contains("unacked")) return;
+        e.stopPropagation();
+        e.preventDefault();
+        this.dismissOffline();
+      },
+      { capture: true },
+    );
     window.addEventListener("keydown", (e) => {
       if (e.altKey && e.shiftKey && e.code === "KeyP") {
         e.preventDefault();
@@ -760,11 +899,14 @@ export class Panel {
     // (a zoom gesture over the opening's whole page: the zoom it starts from made the user's, the sheet's ease stopped first)
     this.$("#stage").addEventListener("wheel", (e) => e.ctrlKey && !(e.target as Element).closest?.(".peek") && this.ownZoom(), { capture: true, passive: true });
     this.drag();
+    // (the contents' heading follows the view as it scrolls, not only the page it is on)
+    let atFrame = 0;
+    this.$("#stage").addEventListener("scroll", () => this.contents && !atFrame && (atFrame = requestAnimationFrame(() => ((atFrame = 0), this.contentsAt()))), { passive: true });
     this.viewer = new Viewer(this.$("#viewer"), this.$("#stage"), {
       need: (k) => ev.onNeed?.(k),
       inView: (k) => {
         this.at = k;
-        this.contents?.at(k);
+        this.contentsAt();
         this.nav();
         ev.onPage(k);
       },
@@ -787,15 +929,25 @@ export class Panel {
     });
     this.extras(opts);
     if (opts.blame) {
-      const b = this.$("#b-blame");
-      const bl = (this.blame = new Blame(
-        { root: this.root, stage: this.$("#stage"), bar: this.$("#blamebar"), pageSize: () => this.viewer.pageSize(), dark: () => this.sheetDark(), msg: (t, err) => this.msg(t, !!err, true), pressed: (on) => b.setAttribute("aria-pressed", String(on)) },
-        opts.blame,
-      ));
-      b.onclick = this.$("#x-blame").onclick = () => (this.menu(null), bl.toggle());
+      // (Blame's "What this commit changed" is Changes' Diff of it; a merged commit's branch from Changes' graph)
+      const host: BlameHost = { ...opts.blame, compare: opts.changes?.diff ? (c) => this.changes?.diffCommit(c) : opts.blame.compare, via: opts.blame.via ?? ((c) => this.changes?.via(c.id) ?? null) };
+      const bl = (this.blame = new Blame({ root: this.root, stage: this.$("#stage"), pageSize: () => this.viewer.pageSize(), dark: () => this.sheetDark() || this.win.classList.contains("paged-dark"), msg: (t, err) => this.msg(t, !!err, true), avoid: () => this.changes?.box() ?? null }, host));
       // (the pages drawn dark or light again: the bars' colours with them)
-      let dark = this.sheetDark();
-      new MutationObserver(() => dark !== this.sheetDark() && ((dark = this.sheetDark()), bl.redraw())).observe(this.win, { attributes: true, attributeFilter: ["class"] });
+      // (a dark sheet: Dark PDF, or Page colours darker than their text)
+      const darkNow = () => this.sheetDark() || this.win.classList.contains("paged-dark");
+      let dark = darkNow();
+      new MutationObserver(() => dark !== darkNow() && ((dark = darkNow()), bl.redraw())).observe(this.win, { attributes: true, attributeFilter: ["class"] });
+    }
+    if (opts.changes || opts.blame) {
+      const host: ChangesHost = opts.changes ?? { log: async () => "No history here" };
+      this.changes = new Changes(
+        { win: this.win, root: this.root, prefs: () => this.prefs.changes, savePrefs: (c) => ((this.prefs.changes = c), this.save()), msg: (t, err) => this.msg(t, !!err, true), settings: (at) => void this.settings(true, at), stage: this.$("#stage"), pageSize: () => this.viewer.pageSize() },
+        host,
+        this.blame ?? null,
+      );
+      if (!opts.ownChangesButton) this.changes.attach(this.$("#b-changes"), this.$("#chg-n"));
+      // (Blame's merges and parents: the history's first page read once Blame shows)
+      if (this.blame && opts.changes) this.blame.onState(() => this.blame?.on && this.changes?.readHistory());
     }
     if (opts.review) {
       const rv = (this.review = new Review(
@@ -821,11 +973,24 @@ export class Panel {
     this.darkPdf("off");
     // (keep it on screen when the window shrinks)
     window.addEventListener("resize", () => this.place());
+    // (the time the tab was hidden, kept out of the wait to the first page: see shownNow)
+    document.addEventListener("visibilitychange", () => {
+      const now = performance.now();
+      if (document.hidden) this.hiddenSince ??= now;
+      else if (this.hiddenSince !== null) (this.hiddenMs += now - this.hiddenSince), (this.hiddenSince = null);
+    });
     // (the stage's size as last laid out, for scale(): read when it changes,
     // not on every call, where after a page's writes it laid the view out
     // again; observed before the window's, whose redraw reads it)
     const stage = this.$("#stage");
-    new ResizeObserver(() => ((this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }), this.drawScrollMarks())).observe(stage);
+    // (the opening's sheet fitted again with it: the stage changes size with no change to the
+    // window's when the contents' column comes or goes (opened, its first outline) and when
+    // the tips' room is made or given back; fitted with the window's only, the sheet stayed
+    // where the pages were, under the column or past the stage's edge)
+    new ResizeObserver(() => ((this.stageSize = { w: stage.clientWidth, h: stage.clientHeight }), this.fitSheet(), this.fitPages(), this.bylinePlace())).observe(stage);
+    // (the pages' scrollbars, ours (scrollbars.ts): measured again as the stage or its pages change size (a zoom,
+    // a resize, pages streamed in), the marks placed again with them, each at its place's share of the scroll)
+    this.bars = new ScrollBars(stage, this.$(".stagebox"), this.$("#viewer"), () => this.drawScrollMarks(), [this.win]);
     new ResizeObserver(() => {
       this.fitSheet();
       if (this.docked) return this.prefs.zoom === "fit" || this.zoomNow ? this.redraw() : undefined;
@@ -850,6 +1015,10 @@ export class Panel {
       // (a size saved while hidden, by an older version)
       if (this.prefs.w < 300 || this.prefs.h < 180) Object.assign(this.prefs, { w: DEFAULTS.w, h: DEFAULTS.h });
       this.place();
+      // (Changes' settings, as kept)
+      this.changes?.kept(this.prefs.changes);
+      // (the contents as the user left them, the host's copy (a VS Code webview's storage is its own each time))
+      if (p.side !== undefined && p.side !== this.sideWant) (this.sideWant = p.side), (this.drawer = null), this.sideFit();
       this.linksShown();
       this.marginApply();
     });
@@ -857,10 +1026,14 @@ export class Panel {
 
   /** The menus and popovers by their buttons. */
   private menus: [string, string][] = [];
+  /** The dialog the current press closed (outside it), till its click is done: a toggle pressed then leaves it shut. */
+  private pressClosed: HTMLElement | null = null;
   /** Notes and changes (opts.review). */
   review?: Review;
-  /** Blame over the pages (opts.blame): its toggle is the bar's, or the host's (Overleaf's toolbar). */
+  /** Blame over the pages (opts.blame): shown by Changes' Blame. */
   blame?: Blame;
+  /** Changes (opts.changes): the ± Changes popover; a host's own button attaches to it. */
+  changes?: Changes;
 
   /** Open the menu `m` (closing the others; open already: closed), or close all (null). */
   private menu(m: string | null): void {
@@ -875,7 +1048,10 @@ export class Panel {
   }
 
   /** Rebuild: the host's (the files as they are), or its reload. */
+  /** A Rebuild asked for: its build is said as one ("Rebuilt"). */
+  private rebuildAsked = false;
   private rebuild(): void {
+    this.rebuildAsked = true;
     this.again();
     (this.ev.onRebuild ?? this.ev.onReload).call(this.ev);
   }
@@ -900,6 +1076,7 @@ export class Panel {
     this.paints = 0;
     this.walk = null;
     this.opened = false;
+    this.asked = true;
     this.sheetUp(true);
     // (the last build's pages hidden under it until the dive: the new page shows through the hole)
     this.win.classList.toggle("reopening", !!this.anim);
@@ -917,8 +1094,6 @@ export class Panel {
     this.speed = undefined;
     this.built = undefined;
     this.at = 0;
-    clearTimeout(this.staleTimer);
-    this.staleSince = 0;
     this.$("#stage").classList.remove("stale");
     this.viewer.layout([]);
     this.again();
@@ -985,11 +1160,14 @@ export class Panel {
     this.wasShown = on;
     this.host.style.display = display;
     if (on && !was) this.redraw();
-    // (shown with no page yet: the first step said (the status), the sheet not put up: that
-    // waits for a build's own step (the host reading the files, packages fetched, its
-    // phases, typesetting). Put up here, it played while the panel connected to a document
-    // already built (the watch's last build), the pages a moment away)
-    if (on && !this.last) this.step(this.firstStep(), this.lineNow?.pct, this.lineNow?.detail ?? "", false);
+    // (shown with no page yet: the sheet goes up at once, the opening chosen playing, its first
+    // step said. No page ready, an opening plays: waiting for a build's own step left the pane
+    // blank under "Starting phitex watch" for seconds (a second project's first open). A document
+    // built already has its pages within 400 ms: the sheet is taken down then with no dive, sheetDown)
+    if (on && !this.last) {
+      this.step(this.firstStep(), this.lineNow?.pct, this.lineNow?.detail ?? "", true);
+      if (this.firstPending()) (this.sheetUp(), this.anim && this.hints(true));
+    }
   }
   private wasShown?: boolean;
 
@@ -1067,12 +1245,22 @@ export class Panel {
   streaming(s: { pages: number; phase: string } | null): void {
     this.streamed = s ? s.pages : undefined;
     this.making = s?.phase === "format";
+    // (a folder watch's document waiting for another's build: said, not "Typesetting")
+    this.queued = s?.phase === "queued";
     if (s && this.firstPending()) (this.typesetting = true), this.sayTypesetting();
     this.activity();
   }
 
+  /** A folder watch's build waits for another document's (`queued`). */
+  private queued = false;
+
   busy(on: boolean): void {
+    if (!on) this.queued = false;
     this.buildSince = on ? this.buildSince || performance.now() : 0;
+    // (the strip over the last pages: none while a build runs, said once one settles without a page:
+    // by the status that follows its end, not by the one from before it, which may be of no page
+    // yet (a diff's first build: its pages shown before its first page, the strip flashed))
+    if (on && this.lastStatus) this.stale(this.lastStatus);
     this.activity();
   }
 
@@ -1105,12 +1293,13 @@ export class Panel {
 
   /** The bar's status: what is running, or how the last build went and how fast. */
   private renderStatus(): void {
-    const st = this.$("#st"), text = this.$("#sttext"), more = this.$("#stmore");
-    const now = performance.now();
-    const running = (!!this.buildSince && now - this.buildSince > 400) || (!!this.prepSince && now - this.prepSince > 400) || !!this.pkgNow;
+        const now = performance.now();
+    // (a build shipping its pages as it goes (streamed) is running from its first page: never "Built" in the middle of it)
+    const running = (!!this.buildSince && (now - this.buildSince > 400 || !!this.streamed)) || (!!this.prepSince && now - this.prepSince > 400) || !!this.pkgNow;
     const errs = this.lastStatus?.diagnostics?.filter((d) => d.severity === "error").length ?? 0;
     let t: string, m = "", err = false;
     if (this.offline) (t = "Disconnected"), (err = true);
+    else if (this.queued) t = "Waiting for another document's build…";
     // (an opening up: its step (loading the compiler, fetching, typesetting), not "Building…")
     else if (this.firstPending() && this.stepNow) t = this.stepNow;
     else if (this.pkgNow) (t = "Fetching packages…"), (m = `${this.pkgNow.fetched.done} fetched`);
@@ -1123,21 +1312,40 @@ export class Panel {
     // (an opening up, a rebuild's too: its step, not the last build's status)
     else if (this.reopen || (!this.last && this.viewer.pages === 0)) t = this.stepNow || "Opening…";
     // (the time, errors or not: "Built with 2 errors · 42 ms")
-    else if (errs) (t = `Built with ${errs} error${errs === 1 ? "" : "s"}`), (m = this.latest() ? dur(this.latest()!.ms) : ""), (err = true);
-    else (t = this.latest()?.label ?? "Built"), (m = this.latest() ? dur(this.latest()!.ms) : "");
-    text.textContent = t;
-    more.textContent = m ? `· ${m}` : "";
+    // (the first error named, so it is seen before any click: "4 errors · Undefined command \foo, main.tex:13")
+    else if (errs) {
+      const e = this.lastStatus!.diagnostics!.find((d) => d.severity === "error")!;
+      t = `${errs} error${errs === 1 ? "" : "s"} · ${e.message}${e.file && e.line ? `, ${e.file.split("/").pop()}:${e.line}` : ""}`;
+      m = this.latest() ? dur(this.latest()!.ms) : "";
+      err = true;
+    }
+    // (a build that changed nothing: "Up to date", no time (never "built in 0 ms"))
+    // (built, its pages laid out, none drawn yet: never "Built" over a blank page (the first came 11 s after "Built · 709 ms"))
+    else if (!this.drewOnce && this.viewer.pages > 0 && !this.reopen) (t = "Drawing pages…"), (m = "");
+    else (t = this.latest()?.label ?? "Built"), (m = this.latest() && !this.latest()!.still ? dur(this.latest()!.ms) : "");
+    // (drawn calmly: at most four times a second, the latest, so a reader can follow it; the state below is said at once)
+    this.stLine.set({ t, m, err });
     const was = this.statusNow;
     if (was.text !== t || was.more !== m || was.err !== err || was.busy !== running) {
       this.statusNow = { text: t, more: m, err, busy: running };
       queueMicrotask(() => this.emit());
     }
-    st.classList.toggle("err", err);
     this.$("#prog").classList.toggle("on", running || (!this.last && this.viewer.pages === 0 && !this.offline && this.$("#empty").hidden === true));
     this.$("#split").classList.toggle("busy", running);
   }
 
-  /** The status as last said (ViewState.status: a host's toolbar shows it). */
+  /** The status's words on the bar, drawn calmly (sheetline.ts's Calm); its slot is a fixed width (print.ts), so nothing beside it moves. */
+  private stLine = new Calm<{ t: string; m: string; err: boolean }>(({ t, m, err }) => {
+    this.$("#sttext").textContent = t;
+    this.$("#stmore").textContent = m ? `· ${m}` : "";
+    const st = this.$("#st");
+    st.classList.toggle("err", err);
+    // (two targets when the status names errors: its words the problems, its time the timings)
+    st.title = err && m ? `${t}. Click to see the problems` : `${m ? `${t} · ${m}` : t}. Click for build times`;
+    this.$("#stmore").title = m ? "Build times" : "";
+  });
+
+    /** The status as last said (ViewState.status: a host's toolbar shows it). */
   private statusNow: ViewState["status"] = { text: "", more: "", err: false, busy: false };
 
   /** Packages still on their way before the first page, so a stop reads as one only once they are in. */
@@ -1160,14 +1368,20 @@ export class Panel {
     if (e.code === "engine") {
       card.querySelector("h3")!.textContent = "PhiTeX's engine stopped";
       card.querySelector(".count")!.textContent = e.message;
-      card.querySelector(".note")!.textContent = "Your document is probably fine. Save again to retry.";
+      card.querySelector(".note")!.textContent = "Your document is probably fine. Save again to try again.";
       if (e.detail) card.append(foldedDetail(e.detail, "Engine details"));
       this.reportLink(card);
       return true;
     }
-    card.querySelector("h3")!.textContent = "The build stopped before a page could be shown";
+    card.querySelector("h3")!.textContent = "The build stopped before the first page";
     card.querySelector(".count")!.textContent = e.message + (e.file && e.line ? ` (${e.file}:${e.line})` : "");
     card.querySelector(".note")!.textContent = this.words.stopped;
+    // (the wrong main file is a common reason: another one a pick away, the one built selected)
+    if (this.mainFiles.names.length > 1 && this.mainFiles.main) {
+      const row = html`<div class="btns mainrow"><span>Not the main file?</span></div>`.firstElementChild as HTMLElement;
+      row.append(this.mainSelect());
+      card.append(row);
+    }
     this.reportLink(card);
     return true;
   }
@@ -1203,7 +1417,7 @@ export class Panel {
     const a = this.$("#approx");
     a.classList.toggle("on", this.approx);
     this.placeStrips();
-    a.textContent = `Approximate: needs ${ENGINES[e.engine].label}, shown with pdfLaTeX (fonts substituted, breaks may differ). ${this.words.realPdf}`;
+    a.textContent = `Approximate preview: this project needs ${ENGINES[e.engine].label}, so it is shown with pdfLaTeX. Fonts are substituted and line breaks may differ. ${this.words.realPdf}`;
     if (!e.ready) this.stopped();
     else if (this.$("#empty").querySelector(".engine")) this.$("#empty").hidden = true;
   }
@@ -1221,18 +1435,18 @@ export class Panel {
     card.querySelector("h3")!.textContent = error
       ? `This project needs ${want === "lualatex" ? "LuaLaTeX" : "XeLaTeX or LuaLaTeX"}`
       : `This project runs with ${ENGINES[want].label}`;
-    card.querySelector(".count")!.textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (fontspec, unicode-math, polyglossia, …), or the engine was chosen for it.";
+    card.querySelector(".count")!.textContent = error ?? "Its preamble loads a package that pdfLaTeX can't run (such as fontspec, unicode-math or polyglossia), or this engine was chosen for it.";
     card.querySelector(".note")!.textContent = ready
       ? `Run it with ${ENGINES[want].label}?`
-      : `⚡ Instant doesn't run ${ENGINES[want].label} yet: only pdfLaTeX. ${this.words.notReady}, or try pdfLaTeX if the project can do without those packages.`;
+      : `PhiTeX doesn't support ${ENGINES[want].label} here yet, only pdfLaTeX.${this.words.notReady ? ` ${this.words.notReady}` : ""} You can also try pdfLaTeX if the project works without those packages.`;
     const btns = card.querySelector(".btns")!;
     // (a build that stopped: the engines it asks for; running one already: back to pdfLaTeX)
     const offer: Engine[] = this.engineNow?.engine === want ? ["pdflatex"] : want === "xelatex" ? ["xelatex", "lualatex"] : [want];
     for (const e of offer) {
       const b = document.createElement("button");
       b.className = "btn";
-      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming)"}`;
-      b.title = e === "pdflatex" ? "For this project: pdfLaTeX, whatever its preamble loads" : `For this project from now on (Settings → Engine for every project)`;
+      b.textContent = e === "pdflatex" ? "Try pdfLaTeX anyway" : `Use ${ENGINES[e].label}${ENGINES[e].ready ? "" : " (coming soon)"}`;
+      b.title = e === "pdflatex" ? "Use pdfLaTeX for this project, whatever its preamble loads" : `Use it for this project from now on. To change it for every project, go to Settings → Build → Engine.`;
       b.onclick = () => this.ev.onEngine?.(e);
       btns.append(b);
     }
@@ -1248,6 +1462,8 @@ export class Panel {
   private culpritsOn = true;
   private culpritDiags: Diagnostic[] = [];
   private culpritsDrawn: { file: string; range: [number, number]; severity: "error" | "warning"; message: string; line: number | null; excerpt: Problem["excerpt"] }[] = [];
+  /** Their places as drawn (by data-i): each one's boxes on the pages. */
+  private culpritsFound: { k: number; boxes: [number, number, number, number][]; severity: "error" | "warning"; i: number; rule?: "overfull" | "underfull"; amount?: number }[][] = [];
   /** What the underlines drawn (or being looked up) are of: the problems and the pages' hashes. A build's every status repeats them. */
   private culpritsOf = "";
   /** The pages' hashes as last laid out. */
@@ -1256,7 +1472,7 @@ export class Panel {
     if (!this.ev.onBoxes) return;
     this.culpritDiags = diags;
     // (off: nothing of them on the pages, neither the lines nor their marks beside the scrollbar)
-    if (!this.culpritsOn) return void (++this.culpritsSeq, (this.culpritsOf = ""), this.viewer.culprits([]), (this.$("#ctip").hidden = true), (this.problemMarks = []), this.drawScrollMarks());
+    if (!this.culpritsOn) return void (++this.culpritsSeq, (this.culpritsOf = ""), (this.culpritsFound = []), this.viewer.culprits([]), (this.$("#ctip").hidden = true), (this.problemMarks = []), this.drawScrollMarks());
     const want = diags
       .filter((d): d is Diagnostic & { problem: { severity: string; file: string; range: [number, number] } } => !!d.problem?.file && !!d.problem.range && d.problem.severity !== "note")
       .filter((d) => !this.hiddenKinds.has(kindOf(d)))
@@ -1272,17 +1488,37 @@ export class Panel {
     if (of === this.culpritsOf) return;
     this.culpritsOf = of;
     const seq = ++this.culpritsSeq;
-    const found = await Promise.all(want.map((w, i) => this.ev.onBoxes!(w.file, w.range[0], w.range[1]).then((hits) => hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
+    let looked = () => {};
+    this.placesLooked = new Promise((ok) => (looked = ok));
+    const asked = await Promise.all(want.map((w, i) => this.ev.onBoxes!(w.file, w.range[0], w.range[1]).then((hits) => hits && hits.map((h) => ({ ...h, severity: w.severity, i, rule: w.rule, amount: w.amount })), () => [])));
     // (a newer status came while these were looked up: its own call draws them)
-    if (seq !== this.culpritsSeq) return;
+    if (seq !== this.culpritsSeq) return looked();
+    // (a place not known yet (null: a page's origins not made, a build's pages
+    // streaming or a diff's before its build is in) is not "nowhere": the
+    // same problem keeps the place it was drawn at till the origins come and
+    // origins() looks again. Taken for none, its marks went while a diff was
+    // typeset, and Stop comparing meanwhile left the problems none)
+    const was = new Map(this.culpritsDrawn.map((w, i) => [JSON.stringify(w), this.culpritsFound[i] ?? []]));
+    const found = asked.map((f, i) => f ?? (was.get(JSON.stringify(want[i])) ?? []).map((h) => ({ ...h, i })));
+    this.culpritsFound = found;
     this.culpritsDrawn = want;
     this.viewer.culprits(found.flat());
     // (each problem's place on the pages, for its card's link and the scrollbar)
     this.culpritPlaces = new Map(want.map((w, i) => [`${w.file}\0${w.range[0]}`, found[i][0] ? { k: found[i][0].k, box: found[i][0].boxes[0] } : null]));
+    looked();
     this.problemMarks = want.flatMap((w, i) => (found[i][0]?.boxes[0] ? [{ k: found[i][0].k, y: found[i][0].boxes[0][1], cls: w.severity, title: w.message, p: w, box: found[i][0].boxes[0] }] : []));
     this.drawScrollMarks();
   }
 
+  /** The latest lookup of the problems' places, done (a newer one replaces it while it runs). */
+  private placesLooked: Promise<void> = Promise.resolve();
+  /** A problem's place (by its card's key) once the latest lookup is done, whatever replaced it meanwhile. */
+  private async placeOf(key: string): Promise<{ k: number; box: [number, number, number, number] } | null | undefined> {
+    for (let p = this.placesLooked; ; p = this.placesLooked) {
+      await p;
+      if (p === this.placesLooked) return this.culpritPlaces.get(key);
+    }
+  }
   /** Each problem's first place on the pages, by its file and byte (a card's "on the page"). */
   private culpritPlaces = new Map<string, { k: number; box: [number, number, number, number] } | null>();
   /** The scrollbar's marks: the problems' places, and the diff's changes (diffMarks). */
@@ -1298,23 +1534,23 @@ export class Panel {
   }
 
   /**
-   * The marks along the pages' scrollbar, each where its place is in the
-   * whole scroll: hovered, what it is (a problem: the underline's tip, its
+   * The marks in the pages' scrollbar's track (scrollbars.ts), each at its
+   * place's share of the whole scroll, the thumb over them: hovered, what it is (a problem: the underline's tip, its
    * line and file:line; a change: its title) beside it; clicked, the pages
    * there, a problem's place flashed.
    */
   private drawScrollMarks(): void {
     const el = this.$("#smarks");
     const marks = [...this.problemMarks, ...this.changeMarks, ...this.noteMarks];
+    const fr = marks.length ? this.viewer.fractions(marks) : [];
     el.replaceChildren();
-    el.hidden = !marks.length;
-    if (!marks.length) return;
-    const fr = this.viewer.fractions(marks);
     marks.forEach((m, i) => {
       if (fr[i] < 0) return;
       const t = document.createElement("i");
       t.className = m.cls;
       t.setAttribute("aria-label", m.title);
+      // (its place's share of the scroll, the same share of the track: the thumb's own measure)
+      t.dataset.f = String(fr[i]);
       t.style.top = `${(fr[i] * 100).toFixed(3)}%`;
       t.onmouseenter = () => this.markTip(t, m);
       t.onmouseleave = () => (this.$("#ctip").hidden = true);
@@ -1326,14 +1562,17 @@ export class Panel {
       };
       el.append(t);
     });
+    this.bars?.marks(el.childElementCount > 0);
   }
+  /** The pages' scrollbars (scrollbars.ts). */
+  private bars?: ScrollBars;
 
   /** A scrollbar mark's tip, left of the mark, at its height. */
   private markTip(t: HTMLElement, m: ScrollMark): void {
     const tip = this.$("#ctip");
     tip.dataset.i = "";
     tip.className = `ctip ${m.p?.severity ?? "change"}`;
-    if (m.p) tip.replaceChildren(icon(m.p.severity, 14), culpritTip(m.p, "click to see it on the page"));
+    if (m.p) tip.replaceChildren(icon(m.p.severity, 14), culpritTip(m.p, "click to show it on the page"));
     else tip.replaceChildren(html`<div class="txt"><div>${m.title}</div></div>`);
     tip.hidden = false;
     const body = this.$(".body").getBoundingClientRect(), r = t.getBoundingClientRect();
@@ -1406,6 +1645,8 @@ export class Panel {
   }
 
   status(s: Status): void {
+    // (the errors as a reader wants them: the cause first, in plain words (diagnostics.ts))
+    s = { ...s, diagnostics: plainDiagnostics(s.diagnostics ?? []) };
     this.lastStatus = s;
     queueMicrotask(() => this.stopped());
     const diags = s.diagnostics ?? [];
@@ -1416,7 +1657,7 @@ export class Panel {
       level: worst === "error" ? "error" : partial || worst === "warning" ? "warning" : "ok",
       text: `${s.pages} page${s.pages === 1 ? "" : "s"}${s.pending ? " · partial" : ""}`,
       title:
-        (s.pending ? `${s.pending} parts not read (out of fuel or unsupported). ` : "") +
+        (s.pending ? `${s.pending} parts could not be read (unsupported, or they ran too long). ` : "") +
         (diags.length ? `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}` : "No problems found") +
         (s.file ? ` · editing ${s.file}` : ""),
     };
@@ -1450,19 +1691,27 @@ export class Panel {
     for (const [i, d] of this.listed.entries()) {
       // (each error and warning: its own Copy for an AI assistant)
       const copy = d.severity === "error" || d.severity === "warning" ? copyBtn(i) : null;
-      // (a problem the build told whole: its card, its places links)
-      if (d.problem) {
+      // (every problem as a card, laid out alike: one the build told whole with its places, one told
+      // as a message and a line made into one (a source check's, a host's), its detail its note)
+      const prob: Problem | null = d.problem ?? (d.code === "engine" ? null : asProblem(d));
+      if (prob) {
         const card = document.createElement("ol");
         card.className = "phx-card phx-inline";
+        card.dataset.i = String(i);
         card.setAttribute("role", "listitem");
-        card.replaceChildren(problemNode(d.problem));
+        card.replaceChildren(problemNode(prob));
         if (copy) card.firstElementChild!.prepend(copy);
         // (a click on the card: its place on the pages; its file:line link: the editor)
-        if (d.problem.file && d.problem.range) {
-          card.dataset.key = `${d.problem.file}\0${d.problem.range[0]}`;
-          card.title = "Show it on the page (its file:line opens it in the editor)";
+        if (prob.file && prob.range) {
+          card.dataset.key = `${prob.file}\0${prob.range[0]}`;
+          card.title = "Click to show it on the page. Click file:line to open it in the editor.";
         }
         list.append(card);
+        // (the line scrolled to its culprit, marked: a long line showed its start, the error past its end)
+        for (const pre of card.querySelectorAll<HTMLElement>(".phx-excerpt")) {
+          const m = pre.querySelector("mark");
+          if (m) requestAnimationFrame(() => (pre.scrollLeft = Math.max(0, m.offsetLeft - pre.offsetLeft - pre.clientWidth / 3)));
+        }
         continue;
       }
       const row = document.createElement("div");
@@ -1491,7 +1740,7 @@ export class Panel {
       more.className = "diag info more";
       const next = document.createElement("button");
       next.type = "button";
-      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show the other ${left}`;
+      next.textContent = left > 50 ? `Show 50 more (${left} left)` : `Show ${left} more`;
       next.onclick = (e) => (e.stopPropagation(), this.listMore(50));
       more.append(next);
       if (left > 50) {
@@ -1503,6 +1752,12 @@ export class Panel {
       }
       list.append(more);
     }
+    // (the timings, one click away: the status opens this list when it names errors)
+    const tl = document.createElement("button");
+    tl.type = "button";
+    tl.className = "reportbtn timingsln";
+    tl.textContent = "Build timings…";
+    list.append(tl);
     if (this.ev.onReport) {
       const b = document.createElement("button");
       b.className = "reportbtn";
@@ -1561,14 +1816,14 @@ export class Panel {
     const numbered = (lines: string[], from: number, to: number, at?: number) =>
       lines.slice(from - 1, to).map((t, i) => `${String(from + i).padStart(4)}${from + i === at ? ">" : " "} ${t}`);
     const parts: string[] = [
-      `I'm writing a LaTeX document (typeset by PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
+      `I'm writing a LaTeX document (built with PhiTeX, a pdfLaTeX/XeLaTeX-compatible engine) and the build reports this ${d.severity}. What is wrong, and how do I fix it in my source?`,
       "",
       `## The ${d.severity}`,
       `${d.message}${file ? ` (${file}${line ? `, line ${line}${p?.col ? `, column ${p.col}` : ""}` : ""})` : ""}${p?.code ? ` [${p.code}]` : ""}`,
     ];
     if (p?.notes.length) parts.push(...p.notes.map((n) => `- ${n}`));
-    if (p?.context.length) parts.push(`TeX was inside: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}‸${m.after})`).join(" ← ")}`);
-    if (p?.included.length) parts.push(`Its file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" ← ")}`);
+    if (p?.context.length) parts.push(`Inside these macros: ${p.context.map((m) => `\\${m.name.replace(/^\\/, "")} (${m.before}‸${m.after})`).join(" ← ")}`);
+    if (p?.included.length) parts.push(`This file was included from: ${p.included.map((i) => `${i.file}:${i.line}`).join(" ← ")}`);
     if (p?.help.length || p?.suggestions.length) parts.push(`PhiTeX's hint: ${[...(p?.help ?? []), ...(p?.suggestions ?? [])].join(" ")}`);
     // (the source around it: fifteen lines each side, the problem's marked)
     const lines = file ? await source(file) : null;
@@ -1589,13 +1844,13 @@ export class Panel {
     if (log) {
       const key = d.message.replace(/^.*?:\s*/, "").slice(0, 40);
       const at = key ? log.findIndex((l) => l.includes(key)) : -1;
-      if (at >= 0) parts.push("", "## The log where it was met", "```", ...log.slice(Math.max(0, at - 10), at + 15), "```");
+      if (at >= 0) parts.push("", "## The log around it", "```", ...log.slice(Math.max(0, at - 10), at + 15), "```");
       if (d.severity === "error" && (at < 0 || at + 15 < log.length - 40)) parts.push("", "## The end of the log", "```", ...log.slice(-40), "```");
     }
     const text = parts.join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      this.msg("Copied: paste it into your AI assistant", false, true);
+      this.msg("Copied. Paste it into your AI assistant.", false, true);
     } catch {
       this.msg("Couldn't copy to the clipboard", true, true);
     }
@@ -1657,7 +1912,7 @@ export class Panel {
       this.pkgNow = undefined;
       this.toastLine.reset();
       const f = p.failed[0];
-      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. Asked again at the next build.`, pct: null, icon: "warning", err: true });
+      this.toast("pkgfail", { title: `Couldn't fetch ${f.name}`, detail: `${f.error}. PhiTeX will try again at the next build.`, pct: null, icon: "warning", err: true });
       return this.activity();
     }
     if (p.loading.length) {
@@ -1673,7 +1928,7 @@ export class Panel {
   /** Typesetting's detail, one shape: the page it is on (or the format made first), then the packages fetched for it. */
   private sayTypesetting(): void {
     const f = this.tally.now;
-    const page = this.making ? MAKING : this.streamed !== undefined ? `Page ${this.streamed + 1}` : "";
+    const page = this.queued ? "Waiting for another document's build" : this.making ? MAKING : this.streamed !== undefined ? `Page ${this.streamed + 1}` : "";
     this.step(this.words.steps[2], undefined, [page, f.done ? fetchedLine(f, false) : ""].filter(Boolean).join(" · "));
   }
 
@@ -1733,6 +1988,7 @@ export class Panel {
    */
   private step(what: string, pct: number | undefined, detail = "", raise = true): void {
     if (!this.firstPending()) return;
+    if (raise) this.asked = true;
     // (the panel shown before any build's step: a first word, never ahead of one said)
     const k = !raise ? 0 : what === this.words.steps[2] ? 2 : what === this.words.steps[1] ? 1 : 0;
     if (!this.line.say(k, { what, pct, detail })) return;
@@ -1741,6 +1997,12 @@ export class Panel {
     // (the hints with the sheet: none while a first open waits to put it up)
     if (this.anim) this.hints(true);
   }
+
+  /**
+   * A build's step has been said for this opening (or a Rebuild asked for it): no page is ready, so
+   * the sheet goes up, its opening playing, as soon as it can, a panel shown only later included.
+   */
+  private asked = false;
 
   /** The line said now (the step, the bar, the detail): an opening put up later says it too. */
   private lineNow: Said | undefined;
@@ -1772,8 +2034,6 @@ export class Panel {
     el.hidden = false;
     el.classList.remove("in");
     this.win.classList.add("sheet-up");
-    // (the opening's zoom: the whole page, unless the user chose one)
-    if (this.prefs.zoom === "fit") this.zoomNow = "page";
     // (placed at the page's box at once: the sheet's transition (print.ts .opening) is for
     // its dive into the page and for the stage's resizing; from the hidden sheet's 0 x 0 at
     // the corner it grew the sheet across the stage as the opening began)
@@ -1795,8 +2055,11 @@ export class Panel {
   /** The opening for `look` played on `sheet`, in place of one playing there. */
   private playOn(sheet: HTMLElement, look: OpeningLook, first: boolean, dark: boolean): void {
     this.anim?.stop();
-    sheet.replaceChildren();
-    const { id, anim } = play(look, first, this.lastLook, sheet, dark, (this.mainFiles.main ?? this.doc ?? "document.tex").split("/").pop()!);
+    const art = document.createElement("div");
+    art.className = "art";
+    sheet.replaceChildren(art);
+    this.fitSheet();
+    const { id, anim } = play(look, first, this.lastLook, sheet, dark, this.docShown());
     this.anim = anim;
     if (id !== "off") (this.lastLook = id), this.seen(["opening"]);
     // (one that says the steps itself: the sheet's own not shown)
@@ -1823,22 +2086,68 @@ export class Panel {
   /** When the opening began: a page there within 400 ms (a project already built) is shown at once, no opening. */
   private animSince = 0;
 
-  /** The sheet as the first page will be: an A4 page, whole in the stage, where the viewer puts page 1. */
+  /**
+   * The sheet as the first page will be: the page's own box at the user's zoom, where the viewer
+   * puts page 1, so the page that comes is under it at the hand-off, nothing jumping (an A4 sheet
+   * fitted whole, a Letter page at Page width after it: 562 px to 614, the zoom label from 100% to
+   * 42% and 68% as the opening's own zoom came and went). Cut to the part in view (the stage's
+   * client box, measured by getBoundingClientRect: beside the contents' or the files' column, its
+   * scrollbar out), so an opening centred on the sheet is centred in what is seen and never cut.
+   * The stage's offsetLeft and offsetTop were its .stagebox's, which the columns move: the sheet
+   * sat the column's width left of the pages, partly under it.
+   */
   private fitSheet(): void {
     const el = this.$("#opening");
     if (el.hidden || this.ending) return;
-    // (the first page laid out already (its size told before its drawing): its own box, the
-    // sheet the page it becomes; an A4 sheet over a Letter page overhung it till the dive)
+    const st = this.$("#stage"), s = st.getBoundingClientRect(), b = this.$(".body").getBoundingClientRect();
+    const view = { x: s.left - b.left + st.clientLeft, y: s.top - b.top + st.clientTop, w: st.clientWidth, h: st.clientHeight };
+    const put = (x: number, y: number, w: number, h: number) => {
+      // (the part of that box in view)
+      const x0 = Math.max(x, view.x), y0 = Math.max(y, view.y), x1 = Math.min(x + w, view.x + view.w), y1 = Math.min(y + h, view.y + view.h);
+      const sw = Math.max(1, x1 - x0), sh = Math.max(1, y1 - y0);
+      Object.assign(el.style, { left: `${x0}px`, top: `${y0}px`, width: `${sw}px`, height: `${sh}px` });
+      // (the openings drawn for a page's shape: in the largest page-shaped box the part in view holds,
+      // centred; a page wider than its part in view (Page width, a tall page) cut them off at the bottom)
+      // (the box itself is CSS's (print.ts, --phx-fw/--phx-fh), of the sheet's size: it follows the sheet as it moves)
+      el.querySelector<HTMLElement>(".sheet")?.style.setProperty("--phx-tall", String(h / Math.max(1, w)));
+    };
+    // (page 1 laid out already (its size told before its drawing): its own box, where enough of it is in view;
+    // a Rebuild's over pages read further down has it out of view: then where it would be at the top)
     const slot = this.$("#viewer").querySelector<HTMLElement>(".slot");
     if (slot && slot.offsetWidth > 40) {
-      const r = slot.getBoundingClientRect(), b = this.$(".body").getBoundingClientRect();
-      return void Object.assign(el.style, { left: `${r.left - b.left}px`, top: `${r.top - b.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      const r = slot.getBoundingClientRect(), x = r.left - b.left, y = r.top - b.top;
+      const seen = Math.min(y + r.height, view.y + view.h) - Math.max(y, view.y);
+      if (seen >= Math.min(200, view.h * 0.6)) return put(x, y, r.width, r.height);
     }
-    const st = this.$("#stage");
-    const room = { w: st.clientWidth - 24, h: st.clientHeight - 24 };
-    let h = room.h, w = (h * 210) / 297;
-    if (w > room.w) (w = room.w), (h = (w * 297) / 210);
-    Object.assign(el.style, { left: `${st.offsetLeft + (st.clientWidth - w) / 2}px`, top: `${st.offsetTop + 12}px`, width: `${w}px`, height: `${h}px` });
+    const real = (v: number | undefined, or: number) => (v !== undefined && Number.isFinite(v) && v > 0 ? v : or);
+    const pw = real(this.last?.w, 595), ph = real(this.last?.h, 842);
+    const w = this.scale() * pw * (96 / 72), h = (w * ph) / pw;
+    // (the "unofficial" byline seen at once, never over the opening: in the margin beside the sheet
+    // where it has room, else in a strip kept under the sheet)
+    const by = this.bylineRoom((view.w - Math.min(w, view.w)) / 2);
+    if (by === "tight") view.h = Math.max(1, view.h - 34);
+    put(view.x + (view.w - w) / 2, view.y + 12, w, h);
+  }
+
+  /**
+   * Where the byline (Overleaf's pane: "Unofficial PhiTeX extension · experimental") goes, given
+   * the margin beside the pages: in it, where it fits; else "tight": under the opening's sheet
+   * while it plays, then faded once the pages are in, back on a hover over its corner. Never over
+   * a page or the opening (it covered Windows 98's Start button and a short pane's page bottom).
+   */
+  private bylineRoom(margin: number): "gutter" | "tight" | "none" {
+    const b = this.$("#byline");
+    if (!b.offsetParent) return "none";
+    const fits = margin >= b.offsetWidth + 20;
+    this.win.classList.toggle("byline-tight", !fits);
+    return fits ? "gutter" : "tight";
+  }
+
+  /** The byline's room beside the pages as they are laid out now. */
+  private bylinePlace(): void {
+    const st = this.$("#stage").getBoundingClientRect(), slot = this.$("#viewer").querySelector<HTMLElement>(".slot");
+    if (!slot || this.anim) return;
+    this.bylineRoom(slot.getBoundingClientRect().left - st.left);
   }
 
   /**
@@ -1955,70 +2264,60 @@ export class Panel {
     el.onclick = t.err && !t.ms ? () => this.toast(kind, null) : null;
   }
 
-    /** Keep the last good page when a build ships nothing (or not this page): dimmed, with why. */
-  /** When the page first went missing (a build that shipped none); its dimming waits. */
-  private staleSince = 0;
-  private staleTimer: ReturnType<typeof setTimeout> | undefined;
-
   /**
-   * Dim the last good page when a build ships none, but only once that has
-   * lasted STALE_GRACE_MS: typing `\section{B…` is an error at every
-   * keystroke until the `}`, and the page shouldn't flash grey for each.
+   * The last good page kept when a settled build shipped none (or not this
+   * page): shown as it is, crisp, scrollable, selectable, its links live (a
+   * ready page is never dimmed), under a strip saying it is the last
+   * complete render and why. While a build runs, or a rebuild's opening is
+   * up, no strip: the status says what runs, and the build's end says
+   * whether a page came (no timer: typing through `{` says it once the
+   * build settles without one).
    */
   private stale(s: Status): void {
     const stage = this.$("#stage");
-    // (a rebuild's opening is up: its sheet says what happens, not the last render's banner)
-    if (this.reopen) return void (clearTimeout(this.staleTimer), (this.staleSince = 0), stage.classList.remove("stale"));
-    const gone = (s.pages === 0 || this.at >= s.pages) && !!this.last;
-    clearTimeout(this.staleTimer);
-    if (!gone) {
-      this.staleSince = 0;
-      stage.classList.remove("stale");
-      return;
-    }
-    const now = performance.now();
-    this.staleSince ||= now;
-    const left = STALE_GRACE_MS - (now - this.staleSince);
-    if (left > 0) {
-      this.staleTimer = setTimeout(() => this.lastStatus && this.stale(this.lastStatus), left);
-      return;
-    }
-    stage.classList.add("stale");
+    const gone = (s.pages === 0 || this.at >= s.pages) && !!this.last && !this.reopen && !this.buildSince;
+    stage.classList.toggle("stale", gone);
+    if (!gone) return;
     this.placeStrips();
-    const why = s.diagnostics?.find((d) => d.severity !== "info" && d.code !== "no-pages");
-    this.$("#banner").textContent = `Showing the last complete render: ${why ? why.message + (why.line ? ` (${why.file}:${why.line})` : "") : "this build shipped no page"}.`;
+    // (the cause first, in red when it is an error; the pages' being the last complete render after it)
+    const ds = s.diagnostics ?? [];
+    const why = ds.find((d) => d.severity === "error" && d.code !== "no-pages") ?? ds.find((d) => d.severity !== "info" && d.code !== "no-pages");
+    const b = this.$("#banner");
+    b.classList.toggle("err", why?.severity === "error");
+    b.textContent = why ? `${why.message}${why.line ? ` (${why.file}:${why.line})` : ""}. Showing the last complete version.` : "This build produced no pages. Showing the last complete version.";
   }
 
   /**
    * The connection to the engine lost (`up` false: the watch stopped or
-   * exited, the socket closed, the core trapped) or back: while it is lost
-   * the last pages stay, dimmed and inert, under a banner saying so and why.
+   * exited, the socket closed, the core trapped) or back. Lost: the last
+   * pages dimmed under a strip saying so and why, until the user takes it
+   * in (Dismiss, Esc, or a click on the pages, which does nothing else);
+   * then crisp and usable, the strip still there while the outage lasts,
+   * and not dimmed again for it. Back before that: undimmed by itself, the
+   * strip gone. (A watch restarted for a new version looks the same here
+   * as one that stopped: the tab learns which only once it joins again.)
    */
   connection(up: boolean, why?: string): void {
     const was = this.offline;
     this.offline = !up;
     this.renderStatus();
+    const stage = this.$("#stage");
     if (up) {
-      this.$("#stage").classList.remove("offline");
-      this.win.classList.remove("offline-quiet");
+      stage.classList.remove("offline", "unacked");
       return;
     }
-    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} The pages shown are from the last build.`;
+    const text = `${why ? sentence(why) : "Lost the connection to PhiTeX's engine."} These pages are from the last build.`;
     this.placeStrips();
     this.$("#gonewhy").textContent = text;
-    this.$("#offpill").title = text;
-    // (dismissed once: it stays dismissed until the connection comes back)
-    if (!was || !this.win.classList.contains("offline-quiet")) this.$("#stage").classList.add("offline");
+    stage.classList.add("offline");
+    // (a new outage dims; told again during the same one, as it stays taken in)
+    if (!was) stage.classList.add("unacked");
   }
 
-  /** The disconnection's banner dismissed (✕ or Esc): the pages interactive again, a small pill saying so. */
+  /** The lost connection taken in (Dismiss, Esc, a click on the dimmed pages): the pages undimmed and usable, the strip kept. */
   private dismissOffline(): void {
     if (!this.offline) return;
-    this.$("#stage").classList.remove("offline");
-    this.win.classList.add("offline-quiet");
-    // (clear of the pages' scrollbar, whatever its width)
-    const v = this.$("#viewer");
-    this.$("#offpill").style.right = `${Math.max(0, v.offsetWidth - v.clientWidth) + 8}px`;
+    this.$("#stage").classList.remove("unacked");
   }
 
   private offline = false;
@@ -2049,13 +2348,26 @@ export class Panel {
       // (the badge counts what needs a look: info is listed, not counted)
       diagCount: this.lastStatus?.diagnostics?.filter((d) => d.severity !== "info").length ?? 0,
       diagWorst: this.lastStatus?.diagnostics?.[0]?.severity ?? "",
-      percent: Math.round(this.scale() * 100),
+      percent: this.percent(),
       status: { ...this.statusNow },
       timing: { summary: this.lat?.summary ?? "", parts: this.timingParts(), message: this.msgText },
     };
   }
 
-    private emit(): void {
+    /**
+   * The zoom's percentage as a host's toolbar shows it: while the opening plays, one value, the
+   * first the laid-out stage gives (it read 100% → 42% → 68% as the pane was laid out and the
+   * sheet fitted); the pages' own once they are in.
+   */
+  private pctHeld: number | null = null;
+  private percent(): number {
+    const now = Math.round(this.scale() * 100);
+    if (!this.anim) return (this.pctHeld = null), now;
+    if (this.pctHeld === null && this.stageSize) this.pctHeld = now;
+    return this.pctHeld ?? now;
+  }
+
+  private emit(): void {
     const s = this.state();
     for (const f of this.listeners) f(s);
   }
@@ -2111,7 +2423,6 @@ export class Panel {
     return !!this.contents && this.win.classList.contains("side-on");
   }
 
-  /** The document's outline (its PDF's bookmarks), from the host after each build. */
   /** The session's citation lookup (PreviewSink.citesBy: the engine's `cites` op), the viewer's for its citation cards. */
   private citesAsk?: (k: number, x: number, y: number) => Promise<CiteAnswer[] | null>;
   citesBy(ask: (k: number, x: number, y: number) => Promise<CiteAnswer[] | null>): void {
@@ -2124,9 +2435,10 @@ export class Panel {
     this.zoomAsk = ask;
   }
 
+  /** The document's outline (its PDF's bookmarks, else its .toc's entries), from the host after each build. */
   outline(items: Entry[]): void {
     this.contents?.set(items);
-    this.contents?.at(this.at);
+    this.contentsAt();
     this.noOutline(!items.length);
   }
 
@@ -2138,12 +2450,13 @@ export class Panel {
     if (was !== none && this.win.classList.contains("side-on") && this.prefs.zoom === "fit") this.redraw();
     const label = this.$("#x-contents").querySelector("span:not(.sub)");
     if (label) label.textContent = none ? "Contents (none)" : "Contents";
-    this.$("#x-contents").title = none ? "This PDF has no outline: hyperref makes one from the sections" : "";
+    this.$("#x-contents").title = none ? "The document has no sections" : "";
   }
 
-  /** The contents shown or hidden (remembered on this machine). */
+  /** The contents shown or hidden, the user's choice: kept (this browser's, and the host's with the panel's prefs). */
   side(on = !this.win.classList.contains("side-on")): void {
     if (!this.contents) return;
+    this.sideWant = on;
     this.sideOn(on);
     // (the outline is asked for only while it is shown: opened, now)
     if (on) this.ev.onContents?.();
@@ -2152,13 +2465,173 @@ export class Panel {
     } catch {
       /* (no storage: not remembered) */
     }
+    if (this.prefs.side !== on) (this.prefs.side = on), this.save();
     if (this.prefs.zoom === "fit") this.redraw();
+  }
+
+  /**
+   * The contents as the user wants them (true until they close them). Shown so beside the
+   * pages; in a narrow panel, where the column is a drawer over the pages, they start closed
+   * and open only when the user opens them: never by themselves, the panel narrowed or loaded.
+   */
+  private sideWant = true;
+  private drawer: boolean | null = null;
+  private sideFit(): void {
+    if (!this.contents) return;
+    const drawer = this.win.clientWidth > 0 && this.win.clientWidth <= 560;
+    if (drawer === this.drawer) return;
+    const was = this.drawer;
+    this.drawer = drawer;
+    // (into the drawer: closed; out of it: as the user left them)
+    if (drawer) this.sideOn(false);
+    else if (was !== null || this.win.classList.contains("side-on") !== this.sideWant) this.sideOn(this.sideWant);
+    // (shown again (out of the drawer): its outline asked for; at the start, the host asks with its first pages)
+    if (this.sideWant && !drawer && was !== null) this.ev.onContents?.();
+    if (this.prefs.zoom === "fit") this.redraw();
+  }
+
+  /** The contents' heading at the view's top: its page, and how far down it (points; a third of a line's slack). */
+  private contentsAt(): void {
+    if (!this.contents) return;
+    const k = this.at, slot = this.$("#viewer").querySelector<HTMLElement>(`.slot[data-k="${k}"]`);
+    let top = 0;
+    if (slot) {
+      const r = slot.getBoundingClientRect(), v = this.$("#stage").getBoundingClientRect();
+      top = Math.max(0, ((v.top + 24 - r.top) / Math.max(1, r.height)) * this.viewer.pageSize().h);
+    }
+    this.contents.at(k, top);
   }
 
   /** The column's class and the bar's button pressed with it. */
   private sideOn(on: boolean): void {
     this.win.classList.toggle("side-on", on);
     this.$("#b-side").setAttribute("aria-pressed", String(on));
+  }
+
+  /**
+   * A column of the host's own at the pages' left (a folder watch's Files,
+   * files.ts): its style and element put in the panel, a button for it at
+   * the bar's start. The returned `shown(on)` shows or hides it, the pages
+   * fitted again to the width it leaves.
+   */
+  hostColumn(css: string, el: HTMLElement, button: HTMLButtonElement): (on: boolean) => void {
+    const style = document.createElement("style");
+    style.textContent = css;
+    this.root.prepend(style);
+    this.win.classList.add("has-side");
+    this.$(".body").prepend(el);
+    this.$("#b-side").before(button);
+    this.grip(el, "phitex.files.w");
+    return (on) => {
+      el.hidden = !on;
+      button.setAttribute("aria-pressed", String(on));
+      if (this.prefs.zoom === "fit") this.redraw();
+    };
+  }
+
+  /**
+   * A column beside the pages (the contents, a folder watch's Files) made resizable: a handle on
+   * its inner edge, dragged (a col-resize cursor, a line on hover), ← and → when it has the focus,
+   * a double-click back to the column's own width. From 160 px to half the panel; the width kept
+   * in this browser under `key`. The pages fitted to the width left as it moves (the stage's
+   * ResizeObserver refits the opening's sheet with it).
+   */
+  private grip(col: HTMLElement, key: string): void {
+    const g = document.createElement("div");
+    g.className = "grip";
+    g.tabIndex = 0;
+    g.title = "Drag to resize. Double-click to reset the width.";
+    g.setAttribute("role", "separator");
+    g.setAttribute("aria-orientation", "vertical");
+    g.setAttribute("aria-label", `Resize ${col.getAttribute("aria-label") ?? "the column"}`);
+    const body = this.$(".body");
+    body.append(g);
+    const MIN = 160;
+    const max = () => Math.max(MIN, Math.floor(this.win.clientWidth / 2));
+    // (the pages laid out again by the stage's observer (fitPages), once a frame; during a drag, not at all)
+    const refit = () => this.fitPages();
+    const set = (w: number | null, keep = true) => {
+      if (w === null) col.style.removeProperty("width");
+      else col.style.width = `${Math.round(Math.min(max(), Math.max(MIN, w)))}px`;
+      g.setAttribute("aria-valuenow", String(col.offsetWidth));
+      if (keep)
+        try {
+          if (w === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, String(parseInt(col.style.width)));
+        } catch {
+          /* (not kept) */
+        }
+      place();
+      refit();
+    };
+    // (on the column's edge wherever the column is: beside the pages, or over them, a narrow panel's drawer)
+    const place = () => {
+      const on = col.offsetWidth > 0 && getComputedStyle(col).display !== "none";
+      g.hidden = !on;
+      if (!on) return;
+      // (a panel made narrower: the column kept to half of it, the width asked for kept)
+      if (parseInt(col.style.width) > max()) col.style.width = `${max()}px`;
+      const c = col.getBoundingClientRect(), b = body.getBoundingClientRect();
+      g.style.left = `${c.right - b.left}px`;
+      g.style.top = `${c.top - b.top}px`;
+      g.style.height = `${c.height}px`;
+      g.setAttribute("aria-valuemin", String(MIN));
+      g.setAttribute("aria-valuemax", String(max()));
+    };
+    new ResizeObserver(place).observe(col);
+    new ResizeObserver(place).observe(body);
+    try {
+      const kept = Number(localStorage.getItem(key));
+      if (kept > 0) col.style.width = `${Math.max(MIN, kept)}px`;
+    } catch {
+      /* (the column's own width) */
+    }
+    g.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      g.setPointerCapture(e.pointerId);
+      g.classList.add("drag");
+      this.win.classList.add("resizing");
+      const x0 = e.clientX, w0 = col.offsetWidth;
+      // (while it moves: the column's width and the pages scaled as a picture, by CSS, once a frame; laid out
+      // and drawn again once, at its end (a 113-page deck laid out and drawn again at every move crawled))
+      const st = this.$("#stage"), view = this.$("#viewer");
+      this.colDrag = { w0: st.clientWidth };
+      let want = w0, frame = 0;
+      const apply = () => {
+        frame = 0;
+        set(want, false);
+        if (this.prefs.zoom !== "fit" || !this.colDrag) return;
+        const k = Math.max(0.05, (st.clientWidth - 40) / Math.max(1, this.colDrag.w0 - 40));
+        view.style.transformOrigin = `50% ${st.scrollTop}px`;
+        view.style.transform = `scale(${k.toFixed(4)})`;
+      };
+      g.onpointermove = (m) => ((want = w0 + m.clientX - x0), frame || (frame = requestAnimationFrame(apply)));
+      g.onpointerup = g.onpointercancel = () => {
+        g.onpointermove = g.onpointerup = g.onpointercancel = null;
+        cancelAnimationFrame(frame);
+        g.classList.remove("drag");
+        this.win.classList.remove("resizing");
+        set(want);
+        view.style.transform = view.style.transformOrigin = "";
+        this.colDrag = null;
+        this.stageSize = null;
+        this.redraw();
+      };
+    };
+    g.ondblclick = () => set(null);
+    g.onkeydown = (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      e.stopPropagation();
+      set(col.offsetWidth + (e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 64 : 16));
+    };
+  }
+
+  /** Keys of the host's own, listed after the viewer's in the keys' help (`?`). */
+  addKeys(rows: [string, string][]): void {
+    const t = this.$("#keyhelp table");
+    if (t) t.append(...rows.map(([k, w]) => html`<tr><td><kbd>${k}</kbd></td><td>${w}</td></tr>`));
   }
 
   /** A button of the host's in the bar, before find (the CLI's own). */
@@ -2184,28 +2657,36 @@ export class Panel {
     if (opts.outline) {
       this.win.classList.add("has-side");
       this.contents = new Outline(this.$("#side"), { goToPlace: (k, top) => this.viewer.goToPlace(k, top) });
-      let on = true;
       try {
-        on = localStorage.getItem("phitex.side") !== "0";
+        this.sideWant = localStorage.getItem("phitex.side") !== "0";
       } catch {
         /* (shown) */
       }
-      this.sideOn(on);
+      this.sideOn(false);
+      this.sideFit();
+      new ResizeObserver(() => this.sideFit()).observe(this.win);
       // (no outline until one arrives: no empty column while the first build runs)
       this.noOutline(true);
+      this.grip(this.$("#side"), "phitex.side.w");
     }
-    if (!opts.keys) return;
+    // (the keys: the whole page's where the host gives them (the watch, VS Code), else the panel's
+    // own, once it has the focus: a click on the pages gives it (Overleaf, its editor's keys its own))
+    const keysOn: Window | HTMLElement = opts.keys ? window : this.host;
+    if (!opts.keys) this.$("#stage").tabIndex = -1;
     const help = this.$("#keyhelp");
-    const extra: [string, string][] = [["e", "the build's errors and warnings"], ...(opts.outline ? ([["t", "the contents beside the pages"]] as [string, string][]) : [])];
+    const extra: [string, string][] = [["e / F8", "Go to the next error or warning"], ["Shift+E / Shift+F8", "Go to the previous error or warning"], ...(opts.outline ? ([["t", "Show or hide the table of contents"]] as [string, string][]) : [])];
     help.replaceChildren(html`<header>Keyboard shortcuts<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close">${icon("close")}</button></header><table>${[...KEYS, ...extra].map(([k, w]) => html`<tr><td><kbd>${k}</kbd></td><td>${w}</td></tr>`)}</table>`);
     // (the problems' and the contents' keys first: Esc closes the list before anything else)
-    addEventListener(
+    keysOn.addEventListener(
       "keydown",
-      (e) => {
-        if (e.ctrlKey || e.altKey || e.metaKey || typing(e)) return;
+      (e: Event) => {
+        if (!(e instanceof KeyboardEvent) || e.ctrlKey || e.altKey || e.metaKey || typing(e)) return;
+        // (Changes' popover open: Esc is its own (a first end let go, the picker or the settings closed, then off);
+        // a menu open (a change's, a note's, on the pages): the menu's, the topmost thing open)
+        if (e.key === "Escape" && (this.changes?.open || menuOpen())) return;
         if (e.key === "Escape" && (this.escapeProblems() || this.unmark())) {
           /* (the list closed, else the highlights cleared) */
-        } else if (e.key === "e") this.diagnostics();
+        } else if (e.key === "e" || e.key === "E" || e.key === "F8") this.problemStep(e.shiftKey ? -1 : 1);
         else if (e.key === "t" && this.contents) this.side();
         else return;
         e.preventDefault();
@@ -2218,7 +2699,7 @@ export class Panel {
       return (this.last?.h ?? 792) * (96 / 72);
     };
     const panel = this;
-    bindKeys(window, {
+    bindKeys(keysOn, {
       get pages() {
         return panel.viewer.pages;
       },
@@ -2302,6 +2783,52 @@ export class Panel {
     if (was !== on) this.emit();
   }
 
+  /** The keyboard shortcuts' help, from a host's own menu (Overleaf's ⋯). */
+  keyHelp(): void {
+    this.menu(null);
+    this.$("#keyhelp").hidden = false;
+  }
+
+  /** The last build has errors or warnings (what the status names; notes alone are not). */
+  /**
+   * Whether the status names the build's errors ("2 errors · Undefined control sequence, main.tex:13",
+   * "Stopped with 1 error"): its click then shows them. Warnings alone it does not name
+   * ("First page · 22 s"): its click shows the timings it says, as with none (renderStatus's errs).
+   */
+  private statusNamesErrors(): boolean {
+    return (this.lastStatus?.diagnostics ?? []).some((d) => d.severity === "error");
+  }
+
+  /** The timings, from the problems' foot or the ⋯ menu: under the status. */
+  private timingsOpen(): void {
+    this.diagnostics(false);
+    if (this.$("#st").offsetParent) this.menu("#m-time");
+    else this.timingAt(this.$(".bar"), true);
+  }
+
+  /** The next problem (e, F8) or the one before (Shift): its card in the list, its place on the pages, its source in the editor. */
+  private problemStep(dir: 1 | -1): void {
+    const all = (this.lastStatus?.diagnostics ?? []).filter((d) => d.severity === "error" || d.severity === "warning");
+    if (!all.length) return;
+    this.probAt = (this.probAt + dir + all.length) % all.length;
+    if (this.$("#logs").hidden) this.diagnostics(true);
+    const cards = [...this.$("#diags").querySelectorAll<HTMLElement>(".phx-card, .diag:not(.more)")];
+    cards.forEach((c, i) => c.classList.toggle("at", i === this.probAt));
+    cards[this.probAt]?.scrollIntoView({ block: "nearest" });
+    this.problemGo(all[this.probAt]);
+  }
+  private probAt = -1;
+
+  /** A problem's source (its line and column) in the editor, and its place on the pages marked. */
+  private problemGo(d: Diagnostic): void {
+    const p = d.problem;
+    if (d.file && d.line) this.ev.onGoto(d.file, d.line, p?.col ?? undefined);
+    if (p?.file && p.range)
+      void this.placeOf(`${p.file}\0${p.range[0]}`).then((place) => {
+        if (place) this.viewer.mark(place.k, [place.box]);
+      });
+  }
+
   /** Esc on the problems: the list closed; false when it wasn't open. */
   /** The pages' highlights cleared (Esc), find's included: whether there were any. */
   private unmark(): boolean {
@@ -2332,11 +2859,20 @@ export class Panel {
   }
 
   zoomTo(z: string): void {
+    // (the view's centre kept where it was on the pages: 150% from Fit showed the page's left margin, its text cut off at the right)
+    const st = this.$("#stage");
+    const cx = (st.scrollLeft + st.clientWidth / 2) / Math.max(1, st.scrollWidth), cy = (st.scrollTop + st.clientHeight / 2) / Math.max(1, st.scrollHeight);
     this.zoomNow = null;
     this.prefs.zoom = zoomOf(z);
     this.zoomShown();
     this.save();
     this.redraw();
+    const keep = () => {
+      st.scrollLeft = Math.max(0, cx * st.scrollWidth - st.clientWidth / 2);
+      st.scrollTop = Math.max(0, cy * st.scrollHeight - st.clientHeight / 2);
+    };
+    keep();
+    requestAnimationFrame(keep);
     this.emit();
   }
 
@@ -2461,6 +2997,8 @@ export class Panel {
     if (g.at) this.viewer.keepAt(g.at, g.x - dx, g.y - dy);
     if (dx || dy) g.at = this.viewer.pointAt(g.x, g.y);
     if (final) this.viewer.redraw();
+    // (a host's zoom label follows the gesture, frame by frame (Overleaf's % stayed at the old zoom))
+    this.emit();
   }
 
   /** The zoom gesture rested: its last frame laid out, the zoom saved and told. */
@@ -2627,7 +3165,9 @@ export class Panel {
    * status, where the panel's bar is hidden): moved out of the bar into the
    * window, at the control's left, just under it. Again: closed.
    */
-  timingAt(anchor: Element): void {
+  timingAt(anchor: Element, timings = false): void {
+    // (its status naming errors: the problems, the timings under them; warnings alone: the timings it says)
+    if (!timings && this.statusNamesErrors()) return this.diagnostics();
     const el = this.$("#m-time");
     if (!el.hidden) return this.menu(null);
     if (el.parentElement !== this.win) this.win.append(el);
@@ -2642,52 +3182,120 @@ export class Panel {
   /** The rows drawn (by data-id): what a click or a change sets. */
   private settingRows = new Map<string, SettingRow>();
 
-  /** The Settings dialog shown (drawn anew: the host's values as they are now) or hidden. */
-  async settings(on = this.$("#settings").hidden): Promise<void> {
+  /**
+   * The Settings dialog shown (drawn anew: the host's values as they are now)
+   * or hidden. `at`: the section to show (a sub-heading's title, or a tab's
+   * from before the sections, opens its section there); absent, the last one
+   * shown, else the first.
+   */
+  async settings(on?: boolean, at?: string): Promise<void> {
     const el = this.$("#settings");
+    // (toggled: open unless open, or closed by the press that toggles it, outside it)
+    on ??= el.hidden && this.pressClosed !== el;
     if (!on) {
       this.tilesGone();
       if (!el.hidden) (el.hidden = true), this.emit();
       return;
     }
+    // (a host's groups after the panel's own of the same title: a tab's title from before the sections, as its sub-heading now)
     const groups: SettingsGroup[] = this.ownSettings();
     for (const g of (await this.ev.settings?.()) ?? []) {
-      const same = groups.find((x) => x.title === g.title);
+      const title = OLD_GROUPS[g.title] ?? g.title;
+      const same = groups.find((x) => x.title === title);
       if (same) same.rows.push(...g.rows);
-      else groups.push({ title: g.title, rows: [...g.rows] });
+      else groups.push({ title, rows: [...g.rows], section: g.section });
     }
-    // (the margin beside the host's "Highlight follows", where there is one)
     for (const g of groups) {
+      // (the margin beside the host's "Highlight follows", where there is one)
       const m = g.rows.findIndex((r) => r.id === "margin"), f = g.rows.findIndex((r) => r.id === "follow");
       if (m >= 0 && f >= 0) g.rows.splice(f + (f > m ? 0 : 1), 0, ...g.rows.splice(m, 1));
     }
     this.settingRows.clear();
     this.tilesGone();
-    // (one group at a time, by its tab: the last one shown, else the first)
-    const shown = groups.filter((g) => g.rows.length);
-    const at = Math.max(0, shown.findIndex((g) => g.title === this.settingsTab));
-    el.replaceChildren(html`<header>Settings<span class="grow"></span><button type="button" class="ib" data-close aria-label="Close">${icon("close")}</button></header><nav class="stabs" role="tablist">${shown.map((g, i) => html`<button type="button" role="tab" data-tab="${i}" data-group="${g.title}" aria-selected="${i === at}">${g.title}</button>`)}</nav><div class="sbody"></div>`);
-    const body = el.querySelector(".sbody")!;
-    shown.forEach((g, i) => {
+    // (each section its sub-headings in order, a host's others after them; a section with no rows not offered)
+    const sections = SECTIONS.map(([name, subs]) => {
+      const mine = groups.filter((g) => g.rows.length && (g.section ?? settingsSection(g.title)) === name);
+      return { name, groups: [...subs.map((t) => mine.find((g) => g.title === t)).filter((g): g is SettingsGroup => !!g), ...mine.filter((g) => !subs.includes(g.title))] };
+    }).filter((x) => x.groups.length);
+    if (at) this.settingsTab = settingsSection(at);
+    // (none shown yet: the first, View; settingsSection would place "" in General)
+    const k0 = this.settingsTab ? Math.max(0, sections.findIndex((x) => x.name === settingsSection(this.settingsTab))) : 0;
+    el.replaceChildren(
+      html`<header>Settings<label class="sfind">${icon("search", 16)}<input type="search" placeholder="Search" spellcheck="false" autocomplete="off" aria-label="Search the settings"></label><button type="button" class="ib" data-close aria-label="Close">${icon("close")}</button></header><nav class="stabs" role="tablist" aria-label="Sections">${sections.map((x, i) => html`<button type="button" role="tab" id="${`st-${x.name}`}" data-tab="${i}" data-section="${x.name}" aria-selected="${i === k0}">${x.name}</button>`)}</nav><div class="sbody"></div><p class="snone" hidden>No setting matches</p>`,
+    );
+    const body = el.querySelector<HTMLElement>(".sbody")!;
+    for (const [i, x] of sections.entries()) {
       const sec = document.createElement("section");
       sec.setAttribute("role", "tabpanel");
-      sec.hidden = i !== at;
-      for (const r of g.rows) sec.append(this.settingRow(r));
+      sec.setAttribute("aria-labelledby", `st-${x.name}`);
+      sec.dataset.section = x.name;
+      sec.hidden = i !== k0;
+      for (const g of x.groups) {
+        const box = html`<div class="sgroup" data-group="${g.title}"><h3 class="ssub"><span class="ssec">${`${x.name} · `}</span>${g.title}</h3></div>`.firstElementChild as HTMLElement;
+        for (const r of g.rows) box.append(this.settingRow(r));
+        sec.append(box);
+      }
       body.append(sec);
-    });
+    }
+    const tabs = [...el.querySelectorAll<HTMLElement>("[data-tab]")];
+    const q = el.querySelector<HTMLInputElement>(".sfind input")!;
+    const show = (k: number) => {
+      this.settingsTab = sections[k].name;
+      tabs.forEach((b, i) => b.setAttribute("aria-selected", String(i === k)));
+      body.querySelectorAll<HTMLElement>(":scope > section").forEach((s, i) => (s.hidden = i !== k));
+      body.scrollTop = 0;
+    };
     el.querySelector<HTMLElement>(".stabs")!.onclick = (e) => {
       const t = (e.target as HTMLElement).closest<HTMLElement>("[data-tab]");
       if (!t) return;
-      const k = Number(t.dataset.tab);
-      this.settingsTab = shown[k].title;
-      el.querySelectorAll<HTMLElement>("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === t)));
-      body.querySelectorAll<HTMLElement>("section").forEach((s, i) => (s.hidden = i !== k));
+      if (q.value) (q.value = ""), this.settingsFind(el, "");
+      show(Number(t.dataset.tab));
+    };
+    // (the search: every section's rows whose label, help or sub-heading has each word typed; cleared, the section shown before)
+    const find = () => (this.settingsFind(el, q.value), !q.value && show(Math.max(0, sections.findIndex((x) => x.name === this.settingsTab))));
+    q.oninput = find;
+    q.onkeydown = (e) => {
+      // (Esc: the search cleared first, then the dialog closed)
+      if (e.key !== "Escape" || !q.value) return;
+      (q.value = ""), find();
+      e.preventDefault();
+      e.stopPropagation();
     };
     el.hidden = false;
+    // (a sub-heading asked for: scrolled to)
+    const sub = at && at !== this.settingsTab ? body.querySelector<HTMLElement>(`.sgroup[data-group="${CSS.escape(OLD_GROUPS[at] ?? at)}"]`) : null;
+    if (sub) body.scrollTop = sub.offsetTop;
     this.emit();
   }
 
-  /** The Settings tab last shown (its group's title). */
+  /** The Settings dialog's rows filtered by `text` (each word in a row's label, help or sub-heading), every section at once; empty, as it was. */
+  private settingsFind(el: HTMLElement, text: string): void {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+    el.classList.toggle("searching", words.length > 0);
+    let any = false;
+    for (const sec of el.querySelectorAll<HTMLElement>(".sbody > section")) {
+      let inSec = false;
+      for (const g of sec.querySelectorAll<HTMLElement>(".sgroup")) {
+        let inGroup = false;
+        const head = `${sec.dataset.section} ${g.dataset.group}`.toLowerCase();
+        for (const row of g.querySelectorAll<HTMLElement>(":scope > .srow")) {
+          const r = this.settingRows.get(row.dataset.id!);
+          const said = [head, r?.label, r?.help, r?.disabled, ...Object.values(r?.under ?? {}).flatMap((u) => [u.label, u.help])].join(" ").toLowerCase();
+          const hit = words.every((w) => said.includes(w));
+          row.hidden = words.length > 0 && !hit;
+          inGroup ||= hit;
+        }
+        g.hidden = words.length > 0 && !inGroup;
+        inSec ||= inGroup;
+      }
+      if (words.length) sec.hidden = !inSec;
+      any ||= inSec;
+    }
+    el.querySelector<HTMLElement>(".snone")!.hidden = !words.length || any;
+    if (words.length) el.querySelectorAll<HTMLElement>("[data-tab]").forEach((b) => b.setAttribute("aria-selected", "false"));
+  }
+
+  /** The Settings section last shown. */
   private settingsTab = "";
 
   /** One row: its label and help, its control, a line for the host's error. */
@@ -2717,19 +3325,46 @@ export class Panel {
       row.querySelector(".help")!.after(grid);
       if (r.tile) for (const b of row.querySelectorAll<HTMLElement>(".pick")) this.tileShown(b.querySelector(".lk")!, (box) => r.tile!(b.dataset.v!, box));
     } else if (r.kind === "swatches") {
-      const grid = html`<div class="tiles" role="group" aria-label="${r.label}">${(r.options ?? []).map(([v, l]) => html`<button type="button" class="sw" data-v="${v}" aria-pressed="${r.value === v}" disabled="${off}"><span class="art"><i></i><i></i><i></i><i></i></span>${l}</button>`)}</div>`;
+      // (a tile's own rows (r.under) in its cell, under it: shown while it is picked)
+      const grid = html`<div class="tiles" role="group" aria-label="${r.label}">${(r.options ?? []).map(([v, l]) => html`<span class="swc"><button type="button" class="sw" data-v="${v}" aria-pressed="${r.value === v}" disabled="${off}"><span class="art"><i></i><i></i><i></i><i></i></span>${l}</button></span>`)}</div>`;
       row.querySelector(".help")!.after(grid);
-      for (const t of row.querySelectorAll<HTMLElement>(".sw")) this.waspSwatch(t, t.dataset.v as WaspColours);
+      for (const t of row.querySelectorAll<HTMLElement>(".sw")) {
+        r.paint ? r.paint(t.dataset.v!, t.querySelector<HTMLElement>(".art")!) : this.waspSwatch(t, t.dataset.v as WaspColours);
+        const u = r.under?.[t.dataset.v!];
+        if (u) t.after(this.settingSub(u, r.value === t.dataset.v));
+      }
     } else if (r.kind === "range") ctl.replaceChildren(html`<input type="range" min="0" max="${String(r.max ?? 100)}" step="5" value="${String(r.value ?? "")}" aria-label="${r.label}" disabled="${off}">`);
     else if (r.kind === "colors") {
       const [a, b] = String(r.value ?? "").split(",");
       ctl.replaceChildren(html`<span class="cols"><input type="color" value="${a ?? "#000000"}" aria-label="${r.label}: the first" disabled="${off}"><input type="color" value="${b ?? "#000000"}" aria-label="${r.label}: the second" disabled="${off}"></span>`);
-    } else if (r.kind === "custom") {
+    } else if (r.kind === "color")
+      ctl.replaceChildren(
+        html`<span class="cols">${r.reset ? html`<button type="button" class="rst" title="${r.reset.help}" aria-label="${`${r.label}: ${r.reset.help}`}" hidden="${String(r.value ?? "").toLowerCase() === r.reset.to}" disabled="${off}">Reset</button>` : ""}<input type="color" value="${String(r.value || "#000000")}" aria-label="${r.label}" disabled="${off}"></span>`,
+      );
+    else if (r.kind === "custom") {
       const made = r.make?.();
       if (made) row.querySelector(".help")!.after(made);
     } else if (r.kind === "action") ctl.replaceChildren(html`<button type="button" class="btn" disabled="${off}">${r.button ?? r.label}</button>`);
     else ctl.innerHTML = `<span class="val"></span>`, (ctl.querySelector(".val")!.textContent = String(r.value ?? ""));
     return row;
+  }
+
+  /** A swatches row's tiles' own rows shown with their tile picked, hidden with it not. */
+  private subsShown(row: HTMLElement): void {
+    for (const c of row.querySelectorAll<HTMLElement>(".swc")) {
+      const sub = c.querySelector<HTMLElement>(":scope > .sub");
+      if (sub) sub.hidden = c.querySelector(".sw")!.getAttribute("aria-pressed") !== "true";
+    }
+  }
+
+  /** A tile's own row (SettingRow.under), compact under it: its pickers named by its label and help; `on` while its tile is picked. */
+  private settingSub(r: SettingRow, on: boolean): HTMLElement {
+    this.settingRows.set(r.id, r);
+    // (each picker named by its option's label: Page, Text)
+    const vals = String(r.value ?? "").split(",");
+    const names = (r.options ?? []).map(([, l]) => l);
+    const sub = html`<span class="srow ${r.kind} sub" data-id="${r.id}" title="${r.help ?? ""}" hidden="${!on}"><span class="cols">${vals.map((c, i) => html`<label><input type="color" value="${c || "#000000"}" aria-label="${`${r.label}: ${names[i] ?? i + 1}`}">${names[i] ?? ""}</label>`)}</span><span class="err" hidden></span></span>`;
+    return sub.firstElementChild as HTMLElement;
   }
 
   /** A row's control used: its new value to the row's set, its error (if any) under it. */
@@ -2738,6 +3373,17 @@ export class Panel {
     const row = t.closest<HTMLElement>(".srow");
     const r = row && this.settingRows.get(row.dataset.id!);
     if (!row || !r?.set || r.disabled) return;
+    // (a colour's reset beside its picker: the picker back to the colour as it came, the button gone)
+    if (r.reset && e.type === "click" && t.closest(".rst")) {
+      const why = r.reset.set();
+      const err = row.querySelector<HTMLElement>(".err")!;
+      (err.hidden = !why), (err.textContent = why || "");
+      if (why) return;
+      r.value = r.reset.to;
+      row.querySelector<HTMLInputElement>("input[type=color]")!.value = r.reset.to;
+      row.querySelector<HTMLElement>(".rst")!.hidden = true;
+      return;
+    }
     let v: boolean | string | undefined;
     if (r.kind === "toggle" && e.type === "click" && t.closest(".switch")) v = r.value !== true;
     else if (r.kind === "choice" && e.type === "click") v = t.closest<HTMLElement>("[data-v]")?.dataset.v;
@@ -2745,6 +3391,7 @@ export class Panel {
     else if (r.kind === "swatches" && e.type === "click") v = t.closest<HTMLElement>("[data-v]")?.dataset.v;
     else if (r.kind === "range" && e.type === "input") v = (t as HTMLInputElement).value;
     else if (r.kind === "colors" && e.type === "input") v = [...row.querySelectorAll<HTMLInputElement>("input")].map((i) => i.value).join(",");
+    else if (r.kind === "color" && e.type === "input") v = (t as HTMLInputElement).value;
     else if (r.kind === "picks" && e.type === "click") {
       const all = t.closest<HTMLElement>("[data-all]")?.dataset.all, one = t.closest<HTMLElement>(".pick")?.dataset.v;
       const on = new Set(String(r.value ?? "").split(",").filter(Boolean));
@@ -2763,6 +3410,8 @@ export class Panel {
     r.value = v;
     if (r.kind === "toggle") row.querySelector(".switch")!.setAttribute("aria-checked", String(v === true));
     if (r.kind === "choice" || r.kind === "swatches") row.querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === v)));
+    if (r.kind === "swatches") this.subsShown(row);
+    if (r.reset) row.querySelector<HTMLElement>(".rst")!.hidden = String(v).toLowerCase() === r.reset.to;
     if (r.kind === "picks") {
       const on = new Set(String(v).split(","));
       row.querySelectorAll<HTMLElement>(".pick").forEach((b) => b.setAttribute("aria-checked", String(on.has(b.dataset.v!))));
@@ -2803,26 +3452,27 @@ export class Panel {
       if (!why) apply(v as ViewPrefs[K]);
       return why;
     };
-    const keep = ev.onPref ? undefined : "This host doesn't keep it";
+    const keep = ev.onPref ? undefined : "Not available here";
     const preview: SettingRow[] = [];
+    const opening: SettingRow[] = [];
+    const project: SettingRow[] = [];
     if (this.mainFiles.names.length)
-      preview.push({ id: "main", label: "Main file", help: "The file PhiTeX typesets", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
+      project.push({ id: "main", label: "Main file", help: "The file PhiTeX builds", kind: "select", options: this.mainFiles.names.map((n) => [n, n]), value: this.mainFiles.main ?? "", set: (v) => void ev.onMain(String(v)) });
     preview.push({
       id: "margin",
-      label: "Keep a margin",
-      help: "The highlight that follows your editor stays at least this far from the top and bottom of the view; the page scrolls just enough to keep it there. 0: it scrolls only once the highlight leaves the view",
+      label: "Scroll margin",
+      help: "How far the highlight that follows your editor stays from the top and bottom of the view. At 0, the page scrolls only when the highlight leaves the view.",
       kind: "range",
       max: 45,
       value: String(this.prefs.margin),
       set: (v) => ((this.prefs.margin = Math.max(0, Math.min(45, Number(v) || 0))), this.marginApply(), this.save()),
     });
-    const look: SettingRow[] = [];
-    look.push(
-      { id: "dark-pdf", label: "Dark PDF", help: "Darker pages; it inverts figures and photos too", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) },
+    const dark: SettingRow = { id: "dark-pdf", label: "Dark PDF", help: "Shows the pages in dark colours. Figures and photos are inverted too.", kind: "choice", options: [["off", "Off"], ["on", "On"], ["theme", "Match theme"]], value: this.dark, disabled: keep, set: pref("dark-pdf", (d) => this.darkPdf(d)) };
+    opening.push(
       {
         id: "opening",
         label: "Loading animation",
-        help: "Played on the first page while it is typeset: one of those picked, a different one each time. None: no animation",
+        help: "Plays while the first page is being built. If you pick several, a different one plays each time. Pick None to turn animations off.",
         kind: "picks",
         options: LOOKS.map((l): [string, string] => [l.id, l.name]),
         value: looksIn(this.look).join(","),
@@ -2839,7 +3489,8 @@ export class Panel {
         },
       },
     );
-    if (ev.onBoxes) look.push({ id: "underline", label: "Show them on the PDF", help: "A wavy line under each one, and a mark beside the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
+    const underline: SettingRow[] = [];
+    if (ev.onBoxes) underline.push({ id: "underline", label: "Underline problems on the pages", help: "Draws a wavy line under each problem and a mark next to the scrollbar", kind: "toggle", value: this.culpritsOn, disabled: keep, set: pref("underline", (on) => this.culpritsShown(on)) });
     // (the problems' filters, the same as the buttons at the top of the problems list)
     const problems: SettingRow[] = KINDS.map(([k, name]) => ({
       id: `kind-${k}`,
@@ -2849,21 +3500,24 @@ export class Panel {
       value: !this.hiddenKinds.has(k),
       set: (on) => void (!!on === this.hiddenKinds.has(k) && this.toggleKind(k)),
     }));
-    if (ev.onBoxes) problems.push(look.splice(look.findIndex((r) => r.id === "underline"), 1)[0]);
+    problems.push(...underline);
     const build: SettingRow[] = [];
-    if (ev.onDebug) build.push({ id: "debug", label: "Debug check", help: "Compare with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
-    build.push({ id: "reload", label: "Reload the files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
-    const tips: SettingRow[] = [{ id: "tips", label: "Feature tips", help: "Shown again, from the start", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
-    if (ev.onTour) tips.push({ id: "tour", label: "The tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour!()) });
+    if (ev.onDebug) build.push({ id: "debug", label: "Debug check", help: "Compares with a fresh build every 5 s (this session only)", kind: "toggle", value: this.debugOn, set: () => this.toggleDebug() });
+    build.push({ id: "reload", label: "Reload files", help: "Read the project's files again", kind: "action", button: "Reload", set: () => (this.settings(false), void ev.onReload()) });
+    const tips: SettingRow[] = [{ id: "tips", label: "Feature tips", help: "Show all feature tips again from the beginning", kind: "action", button: "Show again", set: () => (this.tipsReset(), this.settings(false)) }];
+    if (ev.onTour) tips.push({ id: "tour", label: "Tour", kind: "action", button: "Take the tour", set: () => (this.settings(false), ev.onTour!()) });
     if (ev.onNews) tips.push({ id: "news", label: "What's new", kind: "action", button: "Show", set: () => (this.settings(false), ev.onNews!()) });
+    // (by sub-heading: the sections and their order are SECTIONS')
     return [
       { title: "Preview", rows: preview },
-      { title: "Appearance", rows: look },
-      { title: "Colour lines", rows: this.waspRows() },
       { title: "Links", rows: this.linkRows() },
-      { title: "Warnings/Errors", rows: problems },
-      { title: "Build", rows: build },
-      { title: "Packages", rows: [] },
+      { title: "Loading", rows: opening },
+      { title: "Page colours", rows: [dark, ...this.pageRows()] },
+      { title: "Colour lines", rows: this.waspRows() },
+      { title: "Project", rows: project },
+      { title: "Builds", rows: build },
+      { title: "Warnings and errors", rows: problems },
+      ...((this.changes?.settingGroups() ?? []) as SettingsGroup[]),
       { title: "Updates and tips", rows: tips },
     ];
   }
@@ -2879,9 +3533,10 @@ export class Panel {
     [v.peeks, v.backs, v.flashes, v.newTabs] = [p.peeks, p.backs, p.flashes, p.newTabs];
     if (!p.backs) v.backsOff();
     this.waspApply();
+    this.pageApply();
   }
 
-  // ---- Colour lines: the reading aid (wasp.ts), its own Settings tab ----
+  // ---- Colour lines: the reading aid (wasp.ts), in Settings' Colours ----
 
   /** The aid as the prefs say (values a store kept checked: an older one's, a hand-edited one's). */
   private waspLook(): WaspLook {
@@ -2927,7 +3582,8 @@ export class Panel {
       box.querySelectorAll("i").forEach((band, k) => {
         const n = all ? k : k - 1, col = Math.floor(n / 2) % 2 ? b : a;
         const [i, k2] = stopsAt(n % 2 ? 1 : 0, l.length).map((x) => `${(x * 100).toFixed(1)}%`);
-        band.style.background = l.on && n >= 0 ? `linear-gradient(to right, ${n % 2 ? `${col} ${k2}, ${ink} ${i}` : `${ink} ${i}, ${col} ${k2}`})` : "none";
+        // (drawn on or off: the sample is how the colours chosen look, to see before turning them on)
+        band.style.background = n >= 0 ? `linear-gradient(to right, ${n % 2 ? `${col} ${k2}, ${ink} ${i}` : `${ink} ${i}, ${col} ${k2}`})` : "none";
       });
     }
     this.$("#settings").querySelectorAll<HTMLElement>('.srow[data-id="wasp-colours"] .sw').forEach((t) => this.waspSwatch(t, t.dataset.v as WaspColours));
@@ -2945,6 +3601,136 @@ export class Panel {
     art.querySelectorAll("i").forEach((line, n) => (line.style.background = `linear-gradient(to right, ${fades[n]})`));
   }
 
+  // ---- Page colours: the pages recoloured by a filter over what is drawn (a GPU pass: nothing redrawn, no keystroke's cost) ----
+
+  /** The colours as the prefs say (values a store kept checked). */
+  private pageLook(): { id: PageColours; page: string; text: string; mark: string } {
+    const p = this.prefs;
+    const hex = (c: unknown, d: string) => (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d);
+    const id: PageColours = p.pageColours in PAGE_COLOURS || p.pageColours === "custom" ? p.pageColours : "paper";
+    const custom = Array.isArray(p.pageCustom) ? p.pageCustom : [];
+    const [page, text] = id === "custom" ? [hex(custom[0], DEFAULTS.pageCustom[0]), hex(custom[1], DEFAULTS.pageCustom[1])] : id === "paper" ? ["#ffffff", "#000000"] : PAGE_COLOURS[id as Exclude<PageColours, "custom" | "paper">];
+    return { id, page, text, mark: hex(p.markColour, "") };
+  }
+
+  /**
+   * The pages' colours put on: white to the page's colour and black to the
+   * text's, every shade between them by its lightness (an SVG colour
+   * matrix the canvases' CSS filter names: the GPU's, per frame, nothing
+   * drawn again); off for Paper, and under Dark PDF, whose own filter
+   * wins. A page darker than its text is a dark sheet: Colour lines'
+   * blend and an opening's art follow it. The marker's colour in the
+   * panel's variables.
+   */
+  /** What pageApply last put on (it runs at each of a host's layout passes: nothing written again for the same). */
+  private pageKey = "";
+
+  private pageApply(): void {
+    const l = this.pageLook();
+    const on = l.id !== "paper" && !this.sheetDarkPdf();
+    const key = `${on}|${l.page}|${l.text}|${l.mark}`;
+    if (key === this.pageKey) return;
+    this.pageKey = key;
+    const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+    const [bg, fg] = [rgb(l.page), rgb(l.text)];
+    const lum = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    if (on) {
+      let svg = this.win.querySelector<SVGSVGElement>(":scope > svg.phx-theme");
+      if (!svg) {
+        svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "phx-theme");
+        svg.setAttribute("aria-hidden", "true");
+        svg.innerHTML = `<filter id="phx-page-colours" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"/></filter>`;
+        this.win.prepend(svg);
+      }
+      // (out = text + (page − text) × lightness, each channel; alpha kept)
+      const row = (c: number) => { const d = bg[c] - fg[c]; return `${(d * 0.2126).toFixed(5)} ${(d * 0.7152).toFixed(5)} ${(d * 0.0722).toFixed(5)} 0 ${fg[c].toFixed(5)}`; };
+      svg.querySelector("feColorMatrix")!.setAttribute("values", `${row(0)} ${row(1)} ${row(2)} 0 0 0 1 0`);
+    }
+    this.win.classList.toggle("paged", on);
+    this.win.classList.toggle("paged-dark", on && lum(bg) < lum(fg));
+    const st = this.win.style;
+    // (the sheet's colour, for what is drawn over it in the page's own colour: Blame's veil)
+    if (on) st.setProperty("--ph-sheet", l.page);
+    else st.removeProperty("--ph-sheet");
+    if (l.mark) (st.setProperty("--ph-mark-fill", `color-mix(in srgb, ${l.mark} 45%, transparent)`), st.setProperty("--ph-mark-line", `color-mix(in srgb, ${l.mark} 85%, transparent)`));
+    else (st.removeProperty("--ph-mark-fill"), st.removeProperty("--ph-mark-line"));
+    this.$("#settings")?.querySelectorAll<HTMLElement>('.srow[data-id="page-colours"] .sw').forEach((t) => this.pageSwatch(t.dataset.v!, t.querySelector<HTMLElement>(".art")!));
+  }
+
+  /** Dark PDF's filter on (the user's switch, or Overleaf's own dark PDF when docked). */
+  private sheetDarkPdf(): boolean {
+    return this.win.classList.contains("dark-pdf") || (this.win.classList.contains("docked") && this.win.classList.contains("pdf-dark"));
+  }
+
+  /** A preset's tile: a page's corner in its colours, three lines of its text. */
+  private pageSwatch(id: string, art: HTMLElement): void {
+    const l = this.pageLook();
+    const [page, text] = id === "custom" ? [l.id === "custom" ? l.page : DEFAULTS.pageCustom[0], l.id === "custom" ? l.text : DEFAULTS.pageCustom[1]] : id === "paper" ? ["#ffffff", "#000000"] : PAGE_COLOURS[id as Exclude<PageColours, "custom" | "paper">];
+    art.style.background = page;
+    art.style.boxShadow = "inset 0 0 0 1px rgb(127 127 127 / 35%)";
+    art.querySelectorAll("i").forEach((line, n) => (line.style.background = n === 3 ? "transparent" : text));
+  }
+
+  /** Settings' Page colours: a preset or Custom's two, and the marker's colour. */
+  private pageRows(): SettingRow[] {
+    const l = this.pageLook();
+    const kept = (f: () => void) => {
+      f();
+      this.pageApply();
+      this.save();
+    };
+    const opts: [string, string][] = [["paper", "Paper"], ["sepia", "Sepia"], ["dark", "Dark"], ["contrast", "High contrast"], ["custom", "Custom"]];
+    return [
+      {
+        id: "page-colours",
+        label: "Page colours",
+        help: "Changes the colours of the page background, text and figures. Downloaded PDFs keep their original colours. Dark PDF overrides this setting while it is on.",
+        kind: "swatches",
+        options: opts,
+        value: l.id,
+        paint: (v, art) => this.pageSwatch(v, art),
+        set: (v) => kept(() => (this.prefs.pageColours = (String(v) as PageColours))),
+        // (Custom's two pickers under its tile, while it is picked)
+        under: {
+          custom: {
+            id: "page-custom",
+            label: "Custom page and text colours",
+            help: "The page colour and the text colour",
+            kind: "colors",
+            options: [["page", "Page"], ["text", "Text"]],
+            value: (l.id === "custom" ? [l.page, l.text] : DEFAULTS.pageCustom).join(","),
+            set: (v) =>
+              kept(() => {
+                const [a, b] = String(v).split(",");
+                this.prefs.pageCustom = [a, b];
+                this.prefs.pageColours = "custom";
+                this.customPicked("page-colours");
+              }),
+          },
+        },
+      },
+      {
+        id: "mark-colour",
+        label: "Marker",
+        help: "The highlight that shows your editor's cursor position and where a link jumps to",
+        kind: "color",
+        value: l.mark || MARK,
+        set: (v) => kept(() => (this.prefs.markColour = String(v))),
+        reset: { to: MARK, help: "Reset to the default amber", set: () => kept(() => (this.prefs.markColour = "")) },
+      },
+    ];
+  }
+
+  /** A swatches row's Custom picked by its pickers (Custom chosen with them): its tile pressed. */
+  private customPicked(id: string): void {
+    const r = this.settingRows.get(id);
+    if (r) r.value = "custom";
+    const row = this.$("#settings").querySelector<HTMLElement>(`.srow[data-id="${id}"]`);
+    row?.querySelectorAll<HTMLElement>(".sw").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.v === "custom")));
+    if (row) this.subsShown(row);
+  }
+
   /** Settings' Colour lines: on or off, the colours, the strength, which text, and a sample of them. */
   private waspRows(): SettingRow[] {
     const p = this.prefs, l = this.waspLook();
@@ -2956,27 +3742,28 @@ export class Panel {
     const colours: [string, string][] = [...WASP_PRESETS.map((x): [string, string] => [x.id, x.name]), ["custom", "Custom"]];
     const sample = () => {
       // (a paragraph's lines, as a page sets them: the text's ink, a band over each)
-      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of the text fades into a colour at its end,<i></i></span><span>and the next line starts with that same colour, so the<i></i></span><span>eye, going back across the page, lands on the right<i></i></span><span>line. The colour changes every two lines.<i></i></span></div>`.firstElementChild as HTMLElement;
+      const box = html`<div class="wsample" aria-hidden="true"><span class="h">1 Introduction<i></i></span><span>Each line of text fades into a colour at its end,<i></i></span><span>and the next line starts with the same colour. This<i></i></span><span>helps your eyes find the start of the next line as<i></i></span><span>you read. The colour changes every two lines.<i></i></span></div>`.firstElementChild as HTMLElement;
       this.waspSample = box;
       // (its bands drawn in waspApply)
       queueMicrotask(() => this.waspApply());
       return box;
     };
     return [
-      { id: "wasp", label: "Colour lines", help: "A reading aid: each line of text shades into a colour, the next one starts with it, so the eye finds the next line", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
+      { id: "wasp", label: "Colour lines", help: "A reading aid. Each line fades into a colour and the next line starts with the same colour, which makes it easier to find the next line.", kind: "toggle", value: l.on, set: (on) => kept("wasp", on === true) },
       {
         id: "wasp-colours",
         label: "Colours",
-        help: "Each pair of lines fades into one colour, the next pair into the other",
+        help: "Lines alternate between the two colours, two lines at a time",
         kind: "swatches",
         options: colours,
         value: l.colours,
         set: (v) => kept("waspColours", String(v) as WaspColours),
+        // (Custom's two pickers under its tile, while it is picked)
+        under: { custom: { id: "wasp-custom", label: "Custom colours", help: "Your two colours. With Dark PDF on, they are lightened.", kind: "colors", options: [["1", "First"], ["2", "Second"]], value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) } },
       },
-      { id: "wasp-custom", label: "Custom colours", help: "Custom's two colours; on Dark PDF, each lightened", kind: "colors", value: l.custom.join(","), set: (v) => this.waspCustomSet(String(v)) },
-      { id: "wasp-strength", label: "Strength", help: "Left, a hint of the colour; the middle, as it comes; right, vivid blue and red (each preset's brightest)", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
-      { id: "wasp-length", label: "Fade length", help: "Left, the colour only near a line's ends; the middle, the whole line one fade; right, the colour held across most of the line", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
-      { id: "wasp-text", label: "Which text", help: "All text: headings, captions and footnotes too; never display maths", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
+      { id: "wasp-strength", label: "Strength", help: "How strong the colour is, from a faint tint on the left to the brightest version of each preset on the right", kind: "range", max: 200, value: String(Math.round(l.strength * 100)), set: (v) => kept("waspStrength", Number(v)) },
+      { id: "wasp-length", label: "Fade length", help: "How far along each line the colour reaches, from only the line ends on the left to most of the line on the right", kind: "range", max: 200, value: String(Math.round(l.length * 100)), set: (v) => kept("waspLength", Number(v)) },
+      { id: "wasp-text", label: "Which text", help: "All text includes headings, captions and footnotes. Display maths is never coloured.", kind: "choice", options: [["body", "Body text only"], ["all", "All text"]], value: l.text, set: (v) => kept("waspText", v === "all" ? "all" : "body") },
       { id: "wasp-sample", label: "Sample", kind: "custom", make: sample },
     ];
   }
@@ -2986,9 +3773,7 @@ export class Panel {
     const [a, b] = v.split(",");
     this.prefs.waspCustom = [a, b];
     this.prefs.waspColours = "custom";
-    const row = this.settingRows.get("wasp-colours");
-    if (row) row.value = "custom";
-    this.$("#settings").querySelectorAll<HTMLElement>('.srow[data-id="wasp-colours"] .sw').forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.v === "custom")));
+    this.customPicked("wasp-colours");
     this.waspApply();
     this.save();
   }
@@ -3001,11 +3786,11 @@ export class Panel {
       this.save();
     };
     const rows: SettingRow[] = [
-      { id: "peeks", label: "Preview links on hover", help: "A window over a link shows where it goes: the page, a citation's works, an address. Its pin keeps it open, moved and resized as you like", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
-      { id: "backs", label: "Back and Forward after a jump", help: "A Back button in the corner once you follow a link, with the places before it; the mouse's back and forward buttons", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
-      { id: "flashes", label: "Light up where a jump lands", help: "What a link pointed at lit for a moment", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") },
+      { id: "peeks", label: "Preview links on hover", help: "Hover over a link to see where it goes: a page, a cited work or a web address. Pin the preview to keep it open, then move and resize it as you like.", kind: "toggle", value: this.prefs.peeks, set: sw("peeks") },
+      { id: "backs", label: "Back and Forward after a jump", help: "After you follow a link, a Back button appears in the corner and lists the places you came from. Your mouse's back and forward buttons work too.", kind: "toggle", value: this.prefs.backs, set: sw("backs") },
+      { id: "flashes", label: "Highlight link targets", help: "Briefly highlights the place a link takes you to", kind: "toggle", value: this.prefs.flashes, set: sw("flashes") },
     ];
-    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "A link Ctrl+clicked (⌘ on a Mac) or middle-clicked opens this preview in a new tab at its target", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
+    if (this.ev.onOpenAt) rows.push({ id: "newTabs", label: "Ctrl+click opens a new tab", help: "Ctrl+click (⌘+click on a Mac) or middle-click a link to open its target in a new tab", kind: "toggle", value: this.prefs.newTabs, set: sw("newTabs") });
     return rows;
   }
 
@@ -3093,6 +3878,7 @@ export class Panel {
 
   private applyDark(): void {
     this.win.classList.toggle("dark-pdf", this.dark === "on" || (this.dark === "theme" && this.hostDark()));
+    this.pageApply();
     // (Colour lines' sample and swatches, open in Settings: as the pages are now)
     if (this.waspSample?.isConnected) this.waspApply();
   }
@@ -3118,6 +3904,11 @@ export class Panel {
    * features' (What's new: `fresh`), or every one (the tour); `asked`: the
    * host's tour().
    */
+  /** A tip's id seen, or one merged into it since ("timing", the status's own tip, is "live" now: one tip per control). */
+  private seenTip(id: string): boolean {
+    return this.seenIds.has(id) || (id === "live" && this.seenIds.has("timing"));
+  }
+
   /** The tips seen: this browser's, and the host's (tipsSeen). */
   private seenIds = (() => {
     try {
@@ -3131,7 +3922,7 @@ export class Panel {
   tipsSeen(ids: string[]): void {
     for (const id of ids) this.seenIds.add(id);
     // (one offered meanwhile and seen now: gone)
-    if (!this.$("#tip").hidden && this.tipList.every((t) => this.seenIds.has(t.id))) this.tip(-1);
+    if (!this.$("#tip").hidden && this.tipList.every((t) => this.seenTip(t.id))) this.tip(-1);
   }
 
   /** Every tip unseen again (Settings' Show again): offered from the start at the next page. */
@@ -3145,14 +3936,28 @@ export class Panel {
     this.tips("unseen", true);
   }
 
+  /** The tips `which` offers here: every one, the new ones, or the ones not seen; none where no tip is offered (another host's bar, the panel folded, the unseen ones not by themselves). */
+  private offered(which: "unseen" | "fresh" | "all", asked = false): typeof TIPS {
+    if (!this.ownBar || this.prefs.collapsed || (which === "unseen" && !asked && !this.autoTips)) return [];
+    // (Overleaf's welcome callout says "as you type" already: not twice)
+    const offered = TIPS.filter((t) => !(t.id === "changes" && (!this.changes || this.ownChanges)) && !(t.id === "contents" && !this.contents) && !(t.id === "live" && this.kind === "overleaf"));
+    return which === "all" ? offered : which === "fresh" ? offered.filter((t) => t.fresh) : offered.filter((t) => !this.seenTip(t.id));
+  }
+
   private tips(which: "unseen" | "fresh" | "all", asked = false): void {
     if (!this.ownBar || this.prefs.collapsed || (which === "unseen" && !asked && !this.autoTips)) return;
-    const seen = [...this.seenIds];
-    // (Overleaf's welcome callout says "as you type" already: not twice)
-    const offered = TIPS.filter((t) => !(t.id === "compare" && !this.ev.onCompare) && !(t.id === "contents" && !this.contents) && !(t.id === "live" && this.kind === "overleaf"));
-    this.tipList = which === "all" ? offered : which === "fresh" ? offered.filter((t) => t.fresh) : offered.filter((t) => !seen.includes(t.id));
+    // (one tour a visit, by itself: none again till the next, and the next none of these, it is
+    // the same tour: a first visit's "1 of 6" left half-way came back as "1 of 4" the visit after)
+    if (which === "unseen" && !asked && this.toured) return;
+    this.freshUser ??= !TIPS.some((t) => this.seenIds.has(t.id));
+    this.tipList = this.offered(which, asked);
+    if (which === "unseen" && this.tipList.length) (this.toured = true), this.seen(this.tipList.map((t) => t.id));
     this.tip(0);
   }
+  /** The tour shown by itself this visit. */
+  private toured = false;
+  /** No tip ever seen before this visit: every feature is new to them, none said "New". */
+  private freshUser: boolean | null = null;
 
   /** Tips seen: not offered by themselves again (What's new and the tour still show them). */
   private seen(ids: string[]): void {
@@ -3167,6 +3972,47 @@ export class Panel {
     this.ev.onTipsSeen?.([...this.seenIds]);
   }
 
+  /** The control tip `t` points at (one hidden at this width: the menu that holds it). */
+  private tipTarget(t: (typeof TIPS)[number]): HTMLElement {
+    const target = this.$(t.at);
+    return !target || !target.offsetParent ? this.$("#b-more") : target;
+  }
+
+  /** Tip `i` of `list` drawn in its card and placed under its control (shown: `hidden` off; nothing else of the tour). */
+  private tipCard(list: typeof TIPS, i: number): HTMLElement {
+    const el = this.$("#tip");
+    const t = list[i];
+    el.replaceChildren(html`<h4>${t.fresh && !this.freshUser ? html`<span class="new">New</span>` : ""}${t.title}</h4>${t.demo()}<p>${t.text}</p><div class="acts"><span class="n">${i + 1} of ${list.length}</span><button type="button" data-t="skip">Skip</button><button type="button" class="primary" data-t="next">${i + 1 < list.length ? "Next" : "Got it"}</button></div>`);
+    el.hidden = false;
+    // (floating, as a popover does: the pages never move for a tip (they were pushed down by the
+    // tallest tip's height until "Got it"). Under its control, its arrow at it; beside the pages,
+    // in the stage's margin, where the margin has room for it, so it covers none of a page)
+    const bar = this.$(".bar").getBoundingClientRect(), r = this.tipTarget(t).getBoundingClientRect(), w = el.offsetWidth;
+    const cx = r.left + r.width / 2 - bar.left;
+    let left = Math.max(8, Math.min(bar.width - w - 8, cx - w / 2));
+    const st = this.$("#stage").getBoundingClientRect(), slots = [...this.$("#viewer").querySelectorAll<HTMLElement>(".slot")].map((e) => e.getBoundingClientRect()).filter((p) => p.bottom > st.top && p.top < st.bottom && p.width > 0);
+    el.classList.remove("compact", "open");
+    if (slots.length) {
+      const pl = Math.min(...slots.map((p) => p.left)) - bar.left, pr = Math.max(...slots.map((p) => p.right)) - bar.left, sl = st.left - bar.left, sr = st.right - bar.left - 14;
+      const over = left < pr && left + w > pl;
+      if (over && sr - pr >= w + 16 && (cx >= (pl + pr) / 2 || pl - sl < w + 16)) left = Math.min(sr - w - 8, Math.max(pr + 8, cx - w / 2));
+      else if (over && pl - sl >= w + 16) left = Math.max(sl + 8, Math.min(pl - w - 8, cx - w / 2));
+      // (no margin for it: one line under its control, over the page's top margin, never over what is on
+      // the page (a mark, a link); the whole card when its title is clicked)
+      else if (over) {
+        el.classList.add("compact");
+        const cw = el.offsetWidth;
+        left = Math.max(8, Math.min(bar.width - cw - 8, cx - cw / 2));
+        Object.assign(el.style, { left: `${left}px`, top: `${r.bottom - bar.top + 9}px` });
+        el.style.setProperty("--ax", `${Math.max(14, Math.min(cw - 14, cx - left))}px`);
+        return el;
+      }
+    }
+    Object.assign(el.style, { left: `${left}px`, top: `${r.bottom - bar.top + 9}px` });
+    el.style.setProperty("--ax", `${Math.max(14, Math.min(w - 14, cx - left))}px`);
+    return el;
+  }
+
   private tip(i: number): void {
     const el = this.$("#tip");
     this.root.querySelectorAll(".ringed").forEach((e) => e.classList.remove("ringed"));
@@ -3176,22 +4022,19 @@ export class Panel {
     const t = this.tipList[i];
     if (!t) return void (el.hidden = true);
     this.seen([t.id]);
-    let target = this.$(t.at);
-    // (a control hidden at this width: the menu that holds it)
-    if (!target || !target.offsetParent) target = this.$("#b-more");
+    const target = this.tipTarget(t);
+    // (its control open already (a click before the tip came): used, so seen; the next one, under none of it)
+    if (target.getAttribute("aria-expanded") === "true") return this.tip(i + 1);
     target.classList.add("ringed");
     // (the control it points at used: the tip has done its work and goes, the tour
     // with it; left open, it covered what the control opened, Compare's Next)
     const used = (this.tipUsed = new AbortController());
     target.addEventListener("click", () => this.tip(-1), { capture: true, once: true, signal: used.signal });
-    el.replaceChildren(html`<h4>${t.fresh ? html`<span class="new">New</span>` : ""}${t.title}</h4>${t.demo()}<p>${t.text}</p><div class="acts"><span class="n">${i + 1} of ${this.tipList.length}</span><button type="button" data-t="skip">Skip</button><button type="button" class="primary" data-t="next">${i + 1 < this.tipList.length ? "Next" : "Got it"}</button></div>`);
-    el.hidden = false;
-    const bar = this.$(".bar").getBoundingClientRect(), r = target.getBoundingClientRect(), w = el.offsetWidth;
-    const cx = r.left + r.width / 2 - bar.left, left = Math.max(8, Math.min(bar.width - w - 8, cx - w / 2));
-    Object.assign(el.style, { left: `${left}px`, top: `${r.bottom - bar.top + 9}px` });
-    el.style.setProperty("--ax", `${cx - left}px`);
+    this.tipCard(this.tipList, i);
     el.onclick = (e) => {
       e.stopPropagation();
+      // (a one-line tip: its title opens the whole card)
+      if (el.classList.contains("compact") && (e.target as HTMLElement).closest("h4")) return void el.classList.toggle("open");
       const a = (e.target as HTMLElement).closest<HTMLElement>("[data-t]")?.dataset.t;
       // (Skip ends the tour: every card of it seen, so none comes back unasked)
       if (a === "skip") this.seen(this.tipList.map((t) => t.id));
@@ -3215,7 +4058,7 @@ export class Panel {
     const stuck = !!d.busy || !d.changes;
     // (which pages are shown, said by a switch of two, the one shown pressed;
     // the diff's style a click away on its own half: D switches)
-    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "The diff is shown: its style (colors, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "The current version is shown" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colors, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
+    el.replaceChildren(html`<span class="what" title="${d.title} against the current version">${d.title} vs current <small>${d.when}</small></span><button data-a="prev" title="Previous change (Shift+N)" disabled="${stuck}">‹</button>${n}<button data-a="next" title="Next change (N)" disabled="${stuck}">›</button><span class="sep"></span><span class="seg" role="group" aria-label="Pages shown (D)"><button data-a="${d.showing === "diff" ? "settings" : "toggle"}" class="on-diff" aria-pressed="${d.showing === "diff"}" title="${d.showing === "diff" ? "Showing the diff. Click for its style (colours, markup, change bars)" : "Show the diff (D)"}">Diff${d.showing === "diff" ? html` <span class="chev" aria-label="Diff style">▾</span>` : ""}</button><button data-a="${d.showing === "current" ? "" : "toggle"}" class="on-current" aria-pressed="${d.showing === "current"}" title="${d.showing === "current" ? "Showing the current version" : "Show the current version (D)"}">Current</button></span><button data-a="pdf" title="Download the diff PDF" disabled="${!!d.busy}">⬇ PDF</button><button data-a="tex" title="Download diff.tex" disabled="${!!d.busy}">⬇ .tex</button><button data-a="settings" title="Diff style: colours, markup, change bars" aria-label="Diff style">⚙</button><button data-a="close" title="Stop comparing" aria-label="Stop comparing">✕</button>`);
     el.className = "diffbar on";
     el.onclick = (e) => {
       const a = (e.target as HTMLElement).closest<HTMLElement>("button[data-a]")?.dataset.a as keyof DiffBarActions | undefined;
@@ -3260,7 +4103,7 @@ export class Panel {
       const line = add && /^(underline|culinechbar)$/.test(look.markup) ? `text-decoration: underline wavy ${c}; text-underline-offset: 3px;` : "";
       return `color:${c};${strike ? `text-decoration: line-through ${c};` : ""}${line}${look.markup === "bold" && add ? "font-weight:700;" : ""}`;
     };
-    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars}" aria-pressed="${bars}" disabled="${!canBars}" title="${canBars ? null : "Not with this style"}">${bars ? "On" : "Off"}</button></div><h4>Colors</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look.add_color === a && look.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars ? `box-shadow: inset 3px 0 0 ${look.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>As latexdiff's --type, --subtype</small><button data-reset="1">Reset</button></div>`);
+    el.replaceChildren(html`<h4>Style</h4>${seg("markup", MARKUP)}<div class="row bars"><span>Change bars in the margin</span><button data-bars="1" role="switch" aria-checked="${bars}" aria-pressed="${bars}" disabled="${!canBars}" title="${canBars ? null : "Not available with this style"}">${bars ? "On" : "Off"}</button></div><h4>Colours</h4><div class="opts">${PAIRS.map(([a, d, t]) => html`<button class="pair" data-pair="${a},${d}" aria-pressed="${look.add_color === a && look.del_color === d}"><i style="background:${a}"></i><i style="background:${d}"></i>${t}</button>`)}</div><div class="row"><span>Added</span><input type="color" data-c="add_color" value="${look.add_color}"><span>Deleted</span><input type="color" data-c="del_color" value="${look.del_color}"></div><h4>Mode</h4>${seg("subtype", SUB)}<div class="sample" style="${bars ? `box-shadow: inset 3px 0 0 ${look.add_color}; padding-left: 12px` : null}">The results are <span style="${deco(false)}">good</span> <span style="${deco(true)}">excellent</span>.</div><div class="foot"><small>Same as latexdiff's --type and --subtype options</small><button data-reset="1">Reset</button></div>`);
     el.className = "menu diffset on";
     const set = (l: Partial<DiffLook>) => {
       const next = { ...look, ...l };
@@ -3303,7 +4146,7 @@ export class Panel {
       this.renderStatus();
       if (this.ownBar || !this.warm) return;
       const s = Math.round((Date.now() - this.warm.since) / 1000);
-      this.toast("warm", { title: "Preparing instant typing…", detail: `${s} s${w.slow ? " · edits are slower until it is ready" : ""}`, pct: null });
+      this.toast("warm", { title: "Preparing instant typing…", detail: `${s} s${w.slow ? " · Edits are slower until this finishes" : ""}`, pct: null });
     };
     tick();
     this.warmTimer = setInterval(tick, 1000);
@@ -3325,12 +4168,26 @@ export class Panel {
    */
   private walk: { since: number; parts: [string, number][]; now?: string; at: number; ms?: number } | null = null;
 
+  /** The tab's hidden time so far, and since when it is hidden now (null: shown). */
+  private hiddenMs = 0;
+  private hiddenSince: number | null = typeof document !== "undefined" && document.hidden ? performance.now() : null;
+
+  /**
+   * A clock that stops while the tab is hidden: the wait to the first page is the writer's, and a tab
+   * not on screen (a browser's restored tabs, one behind another) paints nothing till it is looked at:
+   * "First page · 423 s", "Reading the project 423 s", for a page drawn in 101 ms once the tab was shown.
+   */
+  private shownNow(): number {
+    const now = performance.now();
+    return now - this.hiddenMs - (this.hiddenSince !== null ? now - this.hiddenSince : 0);
+  }
+
   /** The opening's step is now `what` (a step of the sheet's). */
   private walkTo(what: string): void {
-    const now = performance.now();
+    const now = this.shownNow();
     const w = (this.walk ??= { since: now, parts: [], at: now });
     if (w.ms !== undefined) return;
-    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? (this.making ? "Making the format" : what) : this.words.steps[0];
+    const step = what === this.words.steps[1] ? what : what === this.words.steps[2] ? (this.making ? "Preparing the format" : what) : this.words.steps[0];
     if (step === w.now) return;
     this.walkAdd(now);
     (w.now = step), (w.at = now);
@@ -3349,7 +4206,7 @@ export class Panel {
   private walkEnd(): void {
     const w = this.walk;
     if (!w || w.ms !== undefined) return;
-    const now = performance.now();
+    const now = this.shownNow();
     this.walkAdd(now);
     w.now = undefined;
     w.ms = now - w.since;
@@ -3380,7 +4237,7 @@ export class Panel {
     const parts = p.parts.filter(([, ms]) => ms >= 1);
     if (!parts.length) return "";
     const beside = p.beside.filter(([, ms]) => ms >= 1).map(([n, ms]) => `${n} ${dur(ms)}`).join(", ");
-    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">Alongside: ${beside}</span>` : ""}</div>`;
+    return html`<div class="row"><span class="k">Where the last build's time went</span><span class="v"></span>${bars(parts, 4)}${beside ? html`<span class="note">At the same time: ${beside}</span>` : ""}</div>`;
   }
 
   /** The packages fetched since the project opened: how many, their bytes, and the time any was on its way (`since`: one is now). */
@@ -3392,17 +4249,26 @@ export class Panel {
     if (!d.n && d.since === undefined) return "";
     const ms = d.ms + (d.since === undefined ? 0 : performance.now() - d.since);
     const size = d.bytes ? ` · ${d.bytes < 1e6 ? `${Math.max(1, Math.round(d.bytes / 1e3))} kB` : `${(d.bytes / 1e6).toFixed(1)} MB`}` : "";
-    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size}${d.since === undefined ? "" : ", more on the way"}</span></div>`;
+    return html`<div class="row"><span class="k">Downloads</span><span class="v">${dur(ms)}</span><span class="note">${d.n} package${d.n === 1 ? "" : "s"}${size}${d.since === undefined ? "" : ", more downloading"}</span></div>`;
   }
 
   /** The first build's time and the edits' since (the watch's), for the popover's bars. */
   private times: { first?: number; edits: number[] } = { edits: [] };
 
   /** A build's time: the first (cold) one's, or an edit's: drawn as bars beside each other in the timing popover. */
-  buildTime(ms: number, first: boolean): void {
+  buildTime(ms: number, first: boolean, changed?: number): void {
+    // (to the hundredth, as the timings' Build row has it (the session's latency text): rounded from there, the
+    // status and that row say the same number (52.499968 ms: the status 52, the row's "52.50" 53))
+    ms = Number(ms.toFixed(2));
     if (first) this.times = { first: ms, edits: [] };
     else this.times.edits.push(ms);
-    this.built = { ms, at: performance.now(), first };
+    const now = performance.now();
+    // (the build a Rebuild asked for: said so, "Rebuilt · 120 ms", changed pages or not)
+    this.built = { ms, at: now, first, changed, rebuilt: !first && this.rebuildAsked };
+    this.rebuildAsked = false;
+    // (builds back to back, as typing makes them: each is its own, so "Typesetting…" says only one that runs past 400 ms, never the run of them)
+    if (this.buildSince) this.buildSince = now;
+    if (this.prepSince) this.prepSince = now;
     // (a build that changed no page paints nothing: the status and the popover say it all the same)
     this.renderStatus();
     if (!this.$("#m-time").hidden) this.timing();
@@ -3410,19 +4276,31 @@ export class Panel {
   }
 
   /** The last build the host said (buildTime), painted or not; `joined`: the one before this tab joined (joinedLate). */
-  private built?: { ms: number; at: number; first: boolean; joined?: boolean };
+  private built?: { ms: number; at: number; first: boolean; joined?: boolean; changed?: number; rebuilt?: boolean };
 
   /**
    * What the status and the timing popover's head say: the newest of the
    * last paint (its time from the keystroke) and the last build (one that
    * changed no page paints nothing, and was not said before: grail's 7 s).
    */
-  private latest(): { label: string; ms: number; first: boolean } | undefined {
+  private latest(): { label: string; ms: number; first: boolean; still?: boolean } | undefined {
     const s = this.speed, b = this.built;
-    if (b && (!s || b.at > s.at)) return { label: b.first ? "First build" : b.joined ? "Last build" : "Built, no page changed", ms: b.ms, first: b.first };
-    if (s) return { label: s.first ? "First page" : "Built", ms: s.ms, first: !!s.first };
+    // (the first page on screen, no build after the first since: the wait to it, opening to page. A first page
+    // painted late, after an edit's build came (a slow first build), said "First page · 14 s" over the edit)
+    if (s?.first && (!b || ((b.first || b.joined) && s.at > b.at))) return { label: "First page", ms: s.ms, first: true };
+    // (else the latest build, said as it came, whatever paint comes after it: one keystroke, one time (its paint
+    // said keystroke to page a moment later, a second number), and its own word (a paint after a build that
+    // changed no page said it "Built"). Keystroke to page is the timings' headline)
+    if (b) {
+      if (b.first || b.joined) return { label: b.first ? "First build" : "Last build", ms: b.ms, first: b.first };
+      if (b.rebuilt) return { label: "Rebuilt", ms: b.ms, first: false };
+      if (b.changed === 0) return { label: "Up to date", ms: b.ms, first: false, still: true };
+      return { label: "Built", ms: b.ms, first: false };
+    }
+    if (s) return { label: "Built", ms: s.ms, first: false };
     return undefined;
   }
+
 
   /**
    * This tab joined `builds` builds in: `first` the first build's time for
@@ -3448,7 +4326,7 @@ export class Panel {
     const rows: [string, number, string][] = [
       ["First build", t.first, "first"],
       ["This edit", t.edits[t.edits.length - 1], "edit"],
-      ...(t.edits.length > 2 ? [["Edits, median", sorted[sorted.length >> 1], "median"] as [string, number, string]] : []),
+      ...(t.edits.length > 2 ? [["Median edit", sorted[sorted.length >> 1], "median"] as [string, number, string]] : []),
     ];
     const max = Math.max(...rows.map((r) => r[1]), 1e-3);
     const x = t.first / Math.max(t.edits[t.edits.length - 1], 1e-3);
@@ -3476,13 +4354,16 @@ export class Panel {
     // (the last page drawn: its time as a bar like the build's parts, the watch's probe and draw, the transfer, the decode)
     const strips = framePart(this.$("#stripsline").dataset.frame);
     el.replaceChildren(html`${head ? html`<div class="head"><span>${String(head[0])}</span><b>${dur(head[1] as number)}</b></div>` : html`<div class="head"><span>No build yet</span></div>`}${this.walkPart()}${this.phasesPart()}${this.timeBars()}${this.downloadsPart()}${rows}${strips}<div class="foot"></div><div class="foot msg${this.msgErr ? " err" : ""}"></div><button type="button" class="reportbtn copydbg">Copy debug info</button>`);
-    el.querySelector<HTMLButtonElement>(".copydbg")!.onclick = (e) => {
+    // (Copy debug info always here, and in ⋯: a host that hides ⋯ (Overleaf) has this popover, from
+    // the status's click, or the problems' "Build timings…" where the status names errors, and a
+    // start under way, stuck or failed has nothing else to give)
+    el.querySelector<HTMLButtonElement>(".copydbg")?.addEventListener("click", (e) => {
       e.stopPropagation();
       const b = e.currentTarget as HTMLButtonElement;
       void this.debugInfo()
         .then((t) => navigator.clipboard.writeText(t))
         .then(() => (b.textContent = "Copied ✓"), () => (b.textContent = "Couldn't copy"));
-    };
+    });
     // (the summary line only when there are no parts to say it)
     el.querySelector(".foot")!.textContent = parts.length || this.walk?.ms !== undefined ? "" : (this.lat?.summary ?? "");
     el.querySelector(".msg")!.textContent = this.msgText;
@@ -3496,6 +4377,13 @@ export class Panel {
    */
   private async debugInfo(): Promise<string> {
     const out: string[] = [...((await this.ev.onDebugInfo?.().catch(() => [])) ?? [])];
+    // (the last build's problems, as the bar's count and its list have them)
+    if (this.lastStatus) {
+      const ds = this.lastStatus.diagnostics ?? [];
+      const n = (sev: string) => ds.filter((d) => d.severity === sev).length;
+      const say = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
+      out.push(`problems: ${say(n("error"), "error")}, ${say(n("warning"), "warning")}${n("info") ? `, ${say(n("info"), "note")}` : ""}`);
+    }
     const l = this.latest();
     if (l) out.push(`${l.label}: ${dur(l.ms)}`);
     if (this.lat?.summary) out.push(this.lat.summary);
@@ -3508,8 +4396,7 @@ export class Panel {
     if (t.first !== undefined) out.push(`first build ${dur(t.first)}${t.edits.length ? `; edits ${t.edits.length}, last ${dur(t.edits[t.edits.length - 1])}, median ${dur([...t.edits].sort((a, b) => a - b)[t.edits.length >> 1])}` : ""}`);
     const f = this.$("#stripsline").dataset.frame;
     if (f) out.push(`last page drawn: ${frameText(f)}`);
-    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-    out.push(`machine: ${nav.hardwareConcurrency ?? "?"} cores, ${nav.userAgentData?.platform || nav.platform || "?"}; ${nav.userAgent}`);
+    out.push(await machineLine());
     return out.join("\n") + "\n";
   }
 
@@ -3529,14 +4416,27 @@ export class Panel {
     if (shown) this.toast("msg", { title: t, pct: null, icon: err ? "warning" : "info", err, ms: err ? undefined : 4000 });
   }
 
-  error(t: string): void {
+  /**
+   * `t` went wrong. Before any page, a card says so; `next`: what happens now
+   * in the host's own words (its note, in place of openFailed's) and a button
+   * that tries again at once (a host whose start goes on by itself when it
+   * can: Overleaf's, at the next edit).
+   */
+  error(t: string, next?: { title?: string; note: string; again: () => void }): void {
     this.msg(t, true);
     // (before any page: a card says it stopped, and why, not "Reading" forever)
     if (!this.last && !this.pkgBusy) {
       const card = this.card();
-      card.querySelector("h3")!.textContent = "Couldn't open the project";
-      card.querySelector(".note")!.textContent = this.words.openFailed;
+      card.querySelector("h3")!.textContent = next?.title ?? "Couldn't open the project";
+      card.querySelector(".note")!.textContent = next?.note ?? this.words.openFailed;
       card.querySelector(".count")!.textContent = t;
+      if (next) {
+        const b = document.createElement("button");
+        b.className = "reportbtn";
+        b.textContent = "Try again";
+        b.onclick = () => ((b.disabled = true), next.again());
+        card.append(b);
+      }
       if (this.ev.onReport) {
         const b = document.createElement("button");
         b.className = "reportbtn";
@@ -3551,7 +4451,7 @@ export class Panel {
     if (this.ev.onReport) {
       const el = this.$("#toast");
       el.style.cursor = "pointer";
-      el.title = "Click for a debug report to send";
+      el.title = "Click to create a debug report";
       el.onclick = () => ((el.onclick = null), (el.style.cursor = ""), (el.title = ""), void this.report());
     }
   }
@@ -3562,19 +4462,67 @@ export class Panel {
   }
 
   files(names: string[], _skipped: string[], took: string): void {
-    this.msg(`${names.length} file${names.length === 1 ? "" : "s"} read ${took} · they stay in this browser`);
+    this.msg(`Read ${names.length} file${names.length === 1 ? "" : "s"} ${took}. Your files stay in this browser.`);
   }
 
-  /** The main files to pick from (Settings' Main file), and the one built. */
-  mains(names: string[], main: string | null): void {
+  /**
+   * The main files to pick from (Settings' Main file), and the one built.
+   * `ask`: the host has no main file chosen for this project yet (its first
+   * build, on a guess): a strip over the pages asks which file it is, the
+   * guess picked, until it is answered (picked, kept, or dismissed: the
+   * guess kept). With one .tex file there is nothing to ask.
+   */
+  mains(names: string[], main: string | null, ask?: boolean): void {
     this.mainFiles = { names, main };
+    this.anim?.rename?.(this.docShown());
+    if (ask !== undefined) this.mainAsk = ask;
+    this.renderMainAsk();
     if (!this.$("#settings").hidden) void this.settings(true);
+  }
+  private mainAsk = false;
+
+  /** A main-file picker: the .tex files, the one built selected; a pick is the host's (onMain) and ends the ask. */
+  private mainSelect(): HTMLSelectElement {
+    const sel = document.createElement("select");
+    sel.className = "mainsel";
+    sel.setAttribute("aria-label", "Main file");
+    const { names, main } = this.mainFiles;
+    for (const n of names) sel.add(new Option(n, n, false, n === main));
+    sel.onchange = () => this.mainAnswered(sel.value);
+    return sel;
+  }
+
+  /** The main file answered (`m`, kept for the project by the host): the ask gone, the file built if it is another. */
+  private mainAnswered(m: string): void {
+    this.mainAsk = false;
+    this.renderMainAsk();
+    this.ev.onMain(m);
+  }
+
+  /** The strip asking for the main file, while the host asks and there is more than one to pick from. */
+  private renderMainAsk(): void {
+    const el = this.$("#mainask");
+    const on = this.mainAsk && this.mainFiles.names.length > 1 && !!this.mainFiles.main;
+    el.classList.toggle("on", on);
+    this.placeStrips();
+    if (!on) return void el.replaceChildren();
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "keep";
+    keep.textContent = "Yes, build it";
+    keep.onclick = () => this.mainAnswered(this.mainFiles.main!);
+    el.replaceChildren(html`<span class="q">Main file</span>`, this.mainSelect(), keep, html`<span class="why">PhiTeX chose this file. You can change it here or later in ⚙ Settings.</span>`);
   }
   private mainFiles: { names: string[]; main: string | null } = { names: [], main: null };
 
   /** The document's main file as the host names it, where it has no Main file to pick (the watch): the openings that show it (a prompt's, a title bar's). */
   docName(name: string): void {
     this.doc = name;
+    this.anim?.rename?.(this.docShown());
+  }
+  /** The main file's name as an opening shows it (a title bar's, a prompt's). */
+  private docShown(): string {
+    return (this.mainFiles.main ?? this.doc ?? "document.tex").split("/").pop()!;
   }
   private doc: string | null = null;
 
@@ -3588,7 +4536,7 @@ export class Panel {
       b = document.createElement("button");
       b.id = "newstips";
       b.className = "btn";
-      b.textContent = "Show the new features";
+      b.textContent = "Show me the new features";
       b.onclick = () => ((box.hidden = true), this.tips("fresh"));
       box.append(b);
     }
@@ -3601,20 +4549,41 @@ export class Panel {
   private async showLog(): Promise<void> {
     const box = this.$("#logview"), pre = this.$("#logtext");
     pre.textContent = "Reading the log…";
-    box.querySelector("header")!.firstChild!.textContent = "The last build's log";
+    box.querySelector("header")!.firstChild!.textContent = "Build log";
     const nb = box.querySelector<HTMLElement>("#newstips");
     if (nb) nb.hidden = true;
     box.hidden = false;
     // (the focus in the dialog: Esc reaches the panel's keys and closes it, the menu that opened it being gone)
     box.querySelector<HTMLElement>("[data-close]")?.focus();
     const text = await this.ev.onLog?.().catch((e: unknown) => `Couldn't read the log: ${e instanceof Error ? e.message : String(e)}`);
-    pre.textContent = text ?? "No log yet: the first build hasn't finished.";
+    pre.textContent = text ?? "No log yet. The first build hasn't finished.";
   }
 
   private redraw(): void {
+    this.laidScale = this.scale();
     this.viewer?.redraw();
     // (the pages' heights changed with the zoom: the marks along the scroll with them)
     if (this.viewer) requestAnimationFrame(() => this.drawScrollMarks());
+  }
+
+  /** The zoom every page box was last laid out at (redraw). */
+  private laidScale = 0;
+  /** A column's handle being dragged: the stage's width when it began (the pages shown scaled till it ends). */
+  private colDrag: { w0: number } | null = null;
+  private fitFrame = 0;
+  /**
+   * The stage changed size (a column opened, closed or resized, the window): every page box laid
+   * out again at the one zoom it now gives, once a frame, when that zoom moved. A redraw made at
+   * once, before the stage's new size was read (a column closed), laid every box out at the old
+   * width; pages drawn after it took the new one: page 13 narrower and indented over page 14.
+   * Never during a column's drag: that is one redraw at its end.
+   */
+  private fitPages(): void {
+    if (this.colDrag || this.fitFrame) return;
+    this.fitFrame = requestAnimationFrame(() => {
+      this.fitFrame = 0;
+      if (!this.colDrag && this.viewer?.pages && Math.abs(this.scale() - this.laidScale) > 1e-4) this.redraw();
+    });
   }
 
   /** The page box, for the page in view. */
@@ -3640,6 +4609,7 @@ export class Panel {
     this.viewer.layout(hashes, previews);
     // (the sheet up: on the first page's box now that it has one)
     this.fitSheet();
+    requestAnimationFrame(() => this.bylinePlace());
     if (this.at >= hashes.length) this.at = Math.max(0, hashes.length - 1);
     if (hashes.length) this.sheetDown();
     this.nav();
@@ -3677,7 +4647,7 @@ export class Panel {
     // (a mailto body is short in most mail apps: the report goes by the clipboard, pasted)
     mail.onclick = () =>
       void copy().then(() => {
-        const body = "Please paste the debug report here (it is on your clipboard), and say what you were doing:\n\n";
+        const body = "Please paste the debug report here (it is on your clipboard) and tell us what you were doing:\n\n";
         window.open(`mailto:${REPORT_TO}?subject=${encodeURIComponent("PhiTeX Instant debug report")}&body=${encodeURIComponent(body)}`);
       });
     this.$("#reportclose").onclick = () => (box.hidden = true);
@@ -3690,10 +4660,10 @@ export class Panel {
 
   page(img: PageImage | null, k: number, n: number, hash?: string | null): void {
     if (!img) {
-      // (nothing new to show: the pages shown stay, dimmed; see stale())
+      // (nothing new to show: the pages shown stay as they are; see stale())
       if (!this.last && !this.anim) {
         const empty = this.$("#empty");
-        empty.textContent = n ? "This page is empty." : "No page shipped yet.";
+        empty.textContent = n ? "This page is empty." : "No pages yet.";
         empty.hidden = false;
       }
       if (this.lastStatus) this.stale({ ...this.lastStatus, pages: n });
@@ -3703,7 +4673,9 @@ export class Panel {
     this.drewOnce = true;
     this.walkEnd();
     this.$("#empty").hidden = true;
-    this.$("#stage").classList.remove("stale");
+    // (a page of the last complete render drawn again (the pages laid out again at a new width, a sharper
+    // drawing) is no build's new page: the strip stays while the last build has none)
+    if (this.lastStatus?.pages !== 0) this.$("#stage").classList.remove("stale");
     this.$("#stage").classList.toggle("fit", (this.zoomNow ?? this.prefs.zoom) === "fit");
     // (a view with no layout yet: this page's slots, up to it)
     if (this.viewer.pages <= k) this.viewer.layout(Array.from({ length: Math.max(n, k + 1) }, (_, i) => (i === k && hash) || `?${i}`));
@@ -3715,6 +4687,15 @@ export class Panel {
 }
 
 export type DarkPdf = "off" | "on" | "theme";
+
+/** The pages' colours (Settings' Page colours): as printed, a preset, or the user's. */
+export type PageColours = "paper" | "sepia" | "dark" | "contrast" | "custom";
+/** Each preset's page and text colours. */
+export const PAGE_COLOURS: Record<"sepia" | "dark" | "contrast", [page: string, text: string]> = {
+  sepia: ["#f4ecd8", "#5b4636"],
+  dark: ["#1e1f22", "#d4d4d4"],
+  contrast: ["#000000", "#ffffff"],
+};
 
 /** The packages a first build downloaded, said under its step ("" when all were kept on this machine: none to count). */
 

@@ -215,6 +215,10 @@ pub struct Progress {
     doc_specials: std::sync::Mutex<FxHashMap<PageId, Vec<Vec<u8>>>>,
     /// Told at every job's start ([`Progress::on_tick`]).
     on_tick: OnceLock<TickHook>,
+    /// The document's name and the text its build was given
+    /// ([`Progress::set_document`]): what a page streamed is matched
+    /// against when its origins are asked.
+    document: std::sync::Mutex<Option<(String, Arc<str>)>>,
     /// The pages' files made beside the evaluation
     /// ([`Progress::stream_page_beside`]).
     beside: Arc<PageFiles>,
@@ -362,6 +366,10 @@ pub struct StreamedPage {
     /// it over. The viewer shows the page its last build has there
     /// again, or none past those. `hash` 0, `pdf` empty.
     pub gone: bool,
+    /// Its glyph origins, made when asked while the build goes on
+    /// ([`crate::origins::StreamedOrigins`]): none where origins are off
+    /// or the page was withdrawn.
+    pub origins: Option<crate::origins::StreamedOrigins>,
 }
 
 impl StreamedPage {
@@ -375,6 +383,7 @@ impl StreamedPage {
             pdf: Vec::new(),
             exact: false,
             gone: true,
+            origins: None,
         }
     }
 }
@@ -605,6 +614,7 @@ struct Waiting {
     hash: u64,
     objects: bool,
     remake: Remake,
+    origins: Option<crate::origins::StreamedOrigins>,
 }
 
 impl std::fmt::Debug for Waiting {
@@ -677,6 +687,7 @@ impl Progress {
             colors: std::sync::Mutex::default(),
             doc_specials: std::sync::Mutex::new(FxHashMap::default()),
             on_tick: OnceLock::new(),
+            document: std::sync::Mutex::new(None),
             beside: Arc::default(),
         }
     }
@@ -692,10 +703,11 @@ impl Progress {
         k: u64,
         hash: u64,
         writer: (u64, PageId),
+        origins: Option<crate::origins::StreamedOrigins>,
         make: MakeFile,
     ) {
         if cfg!(target_family = "wasm") {
-            self.stream_page(k, hash, writer, make);
+            self.stream_page(k, hash, writer, origins, make);
             return;
         }
         // (its writer known to have streamed now, before its file is
@@ -706,7 +718,9 @@ impl Progress {
             .writers
             .insert(writer.0);
         let me = self.clone();
-        self.beside_job(Box::new(move || me.stream_page(k, hash, writer, make)));
+        self.beside_job(Box::new(move || {
+            me.stream_page(k, hash, writer, origins, make);
+        }));
     }
 
     /// `run` on the pages' files' thread, after every job asked before
@@ -834,11 +848,15 @@ impl Progress {
     /// at another place, that no other stream holds as told, is
     /// withdrawn ([`StreamedPage::gone`]): the run that made it was
     /// refuted.
+    ///
+    /// `origins`: the page's glyph origins, made when asked
+    /// ([`StreamedPage::origins`]).
     pub(crate) fn stream_page(
         &self,
         k: u64,
         hash: u64,
         writer: (u64, PageId),
+        origins: Option<crate::origins::StreamedOrigins>,
         make: impl FnOnce(Option<&ColorStart>, Option<u64>) -> Option<Made>,
     ) {
         let Some(h) = self.on_stream.get() else {
@@ -904,6 +922,7 @@ impl Progress {
                             hash,
                             objects,
                             remake,
+                            origins: origins.clone(),
                         },
                     );
                 }
@@ -930,6 +949,7 @@ impl Progress {
             pdf,
             exact,
             gone: false,
+            origins,
         });
     }
 
@@ -1066,6 +1086,7 @@ impl Progress {
                         pdf: Vec::new(),
                         exact: true,
                         gone: false,
+                        origins: w.origins.clone(),
                     });
                 }
             } else if let Some((pdf, exact)) = (w.remake)(v, &start) {
@@ -1081,6 +1102,7 @@ impl Progress {
                     pdf,
                     exact,
                     gone: false,
+                    origins: w.origins.clone(),
                 });
             }
         }
@@ -1183,6 +1205,38 @@ impl Progress {
     /// was).
     pub fn on_page(&self, hook: Box<dyn Fn(u64, u64) + Send + Sync>) -> bool {
         self.on_page.set(PageHook(hook)).is_ok()
+    }
+
+    /// The document's name and the text its build is given from now on
+    /// (the client's: the text it sends, as it gave it): a page streamed
+    /// is matched against them when its origins are asked
+    /// ([`StreamedPage::origins`]). Kept, never copied.
+    pub fn set_document(&self, name: &str, text: Arc<str>) {
+        *self
+            .document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((name.to_owned(), text));
+    }
+
+    /// The document's text from now on `text`, its name as
+    /// [`Progress::set_document`] gave it (none given: nothing kept).
+    pub(crate) fn document_text(&self, text: Arc<str>) {
+        if let Some(d) = self
+            .document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            d.1 = text;
+        }
+    }
+
+    /// [`Progress::set_document`]'s.
+    pub(crate) fn document(&self) -> Option<(String, Arc<str>)> {
+        self.document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The evaluations begun so far (0: none; each settle of a build
@@ -1864,7 +1918,7 @@ mod tests {
     /// identity, where that page is now.
     fn stream(p: &Progress, w: u64, f: u64, hash: u64) {
         let k = p.page_of(f, 0).expect("the finisher's page");
-        p.stream_page(k, hash, (w, (f, 0)), |_, _| {
+        p.stream_page(k, hash, (w, (f, 0)), None, |_, _| {
             Some(Made::File(vec![1], true, None, hash))
         });
     }

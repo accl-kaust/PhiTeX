@@ -17,10 +17,25 @@
 #   tl_formats W                     (the caller's tl: env with tl_vars) TeX Live's formats (pdftex, pdflatex,
 #                                    xetex, xelatex) made by fmtutil from that
 #                                    tree into W/fmt; their log W/fmt.log
+#   tl_aside OWN                     TeX Live's own tree emptied of its TeX
+#                                    files (TEXMFDIST, /usr/share/texmf-dist
+#                                    in the CI image), for a release's tree to
+#                                    take its place: its configuration
+#                                    (web2c/) kept under OWN, its programs
+#                                    (scripts/, where the commands of its bin
+#                                    link: fmtutil, rungs for xdvipdfmx's EPS,
+#                                    epstopdf) left in place, all else
+#                                    removed. Only in a container of its own,
+#                                    as root (the CI image's,
+#                                    scripts/ci/gate-gh.sh): it removes TeX
+#                                    Live's files
 #
-# Before they run, TeX Live's own root is read from the environment's
-# kpathsea (TEXMFROOT), so source this before changing TEXMF*.
-tlroot=$(kpsewhich -var-value=TEXMFROOT)
+# Before they run, TeX Live's own tree and configuration are read
+# from the environment's kpathsea, so source this before changing TEXMF*.
+tldist=$(kpsewhich -var-value=TEXMFDIST)
+tlcnf=$(dirname "$(kpsewhich texmf.cnf)")
+tlweb2c=$tldist/web2c
+tlfmtutil=$(kpsewhich fmtutil.cnf)
 tree_unpack() {
   python3 - "$1" "$2" "$3" <<'PY'
 import sys, os, gzip, struct
@@ -66,15 +81,31 @@ tl_vars() {
   <cachedir>$w/fc-cache</cachedir>
 </fontconfig>
 CONF
-  printf '%s\n' "TEXMFDIST=$tree" "TEXMFLOCAL=$w/empty" "TEXMFSYSVAR=$w/tlvar" "TEXMFSYSCONFIG=$w/empty" \
-    "TEXMFVAR=$w/tlvar" "TEXMFCONFIG=$w/empty" "TEXMFHOME=$w/empty" "WEB2C=$tlroot/texmf-dist/web2c" \
+  # (TeX Live's own configuration, wherever tl_aside put it)
+  printf '%s\n' "TEXMFCNF=$tlcnf" \
+    "TEXMFDIST=$tree" "TEXMFLOCAL=$w/empty" "TEXMFSYSVAR=$w/tlvar" "TEXMFSYSCONFIG=$w/empty" \
+    "TEXMFVAR=$w/tlvar" "TEXMFCONFIG=$w/empty" "TEXMFHOME=$w/empty" "WEB2C=$tlweb2c" \
     "TEXFORMATS=$w/fmt" "FONTCONFIG_FILE=$w/fonts.conf"
 }
 tl_formats() {
   local w=$1 f
-  sh -c 'cat "$(kpsewhich fmtutil.cnf)"' > "$w/fmtutil.cnf"
+  cat "$tlfmtutil" > "$w/fmtutil.cnf"
   for f in pdftex pdflatex xetex xelatex; do
     tl fmtutil-sys --cnffile "$w/fmtutil.cnf" --fmtdir "$w/fmt" --byfmt $f >> "$w/fmt.log" 2>&1 || true
   done
   find "$w/fmt" -mindepth 2 -name '*.fmt' -exec mv {} "$w/fmt/" \;
+}
+tl_aside() {
+  local own=$1 d
+  if [ "$(id -u)" != 0 ] || [ ! -f /.dockerenv ]; then
+    echo "tl_aside: TeX Live's tree ($tldist) is emptied only as root in a container of its own (scripts/ci/gate-gh.sh)" >&2
+    return 1
+  fi
+  mkdir -p "$own" && cp -a "$tldist/web2c" "$own/" || return 1
+  # (its configuration under the tree moves with it: Arch keeps
+  # fmtutil.cnf in /etc/texmf, texmf.cnf in the tree's web2c/)
+  for d in tlcnf tlweb2c tlfmtutil; do
+    case ${!d} in "$tldist/web2c" | "$tldist"/web2c/*) printf -v "$d" '%s' "$own/web2c${!d#"$tldist/web2c"}" ;; esac
+  done
+  find "$tldist" -mindepth 1 -maxdepth 1 ! -name scripts -exec rm -rf {} + || return 1
 }

@@ -989,7 +989,7 @@ impl State<'_> {
     fn slide_hash(&mut self) {
         // (`slide_hash`: `m >= wsize ? m - wsize : NIL`, `NIL` being 0)
         let w = pos_u16(W_SIZE);
-        for p in self.head.iter_mut().chain(&mut self.prev) {
+        for p in self.head.iter_mut().chain(self.prev.iter_mut()) {
             *p = p.saturating_sub(w);
         }
         if let Some(f) = self.fast.as_mut() {

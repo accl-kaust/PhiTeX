@@ -4,7 +4,7 @@
 %%  This file is asmeconf-template.tex, a LaTeX template to format ASME Conference papers according to
 %%  the requirements on ASME's conference web pages, and including hypertext support for the pdf.
 %%
-%%  This file is version 1.46 dated 2026/01/10
+%%  This file is version 1.47 dated 2026/10/31
 %%  
 %%  As of version 1.11, this template defaults to ASME's newer conference guidelines first posted July 2019.
 %% 			Those guidelines changed the author block formatting to be inline. 
@@ -33,13 +33,15 @@
 %%          *    just leave a blank line above the displayed equation while you are editing and then remove the 
 %%          *    blank line along with [lineno] option when you move to your final version.
 %%
-%%			* An option not to use a boldface font for caption text, [unboldcaption]
-%%
 %%          * Options to: 	omit the ASME copyright footer, [nofoot]; 
 %%			*				use government employee copyright notice,      [govt];
 %%			*				use government contractor copyright notice,    [contractor];
 %%			*				use copyright notice for some gov't employees, [somegovt];
 %%			*				omit the conference headers on the titlepage,  [nohead]
+%%
+%%			* An option not to use a boldface font for caption text, [unboldcaption]
+%%
+%%          * An _experimental_ option not to load the caption package, [nocaption] (LaTeX 2025/11/01 or later)
 %%
 %%			* Option to use LuaLaTeX **without** unicode-math and fontspec, [nofontspec]
 %%
@@ -68,7 +70,7 @@
 %%  ASME requires capitalized section headings, and as a result some care is needed when using macros in section headings,
 %%  as also illustrated below.
 %%
-%%  Use an **up-to-date and complete** installation of LaTeX, such as TeX Live 2025 or later. 
+%%  Use an **up-to-date and complete** installation of LaTeX, such as TeX Live 2026 or later. 
 %%		LaTeX formats earlier than 2022 are not fully supported.
 %%
  %=========================================================
@@ -87,12 +89,13 @@
 %%  If you have problems with these lines, you can comment them out or, better, update your LaTeX format.
 
 \DocumentMetadata{
-	lang		= eng-US, 	% default
+	lang		= en-US, 	% default
 	pdfstandard	= A-3u,		% A-2b, A-2u, A-3b, A-3u. Check that your figures also meet the standard you choose.
 	pdfversion	= 1.7, 		% an older version of PDF, but very widely supported
 %	pdfversion  = 2.0, 		% default for LaTeX. Version 2.0 supports tagged PDF.
 %	pdfstandard = { ua-2 , a-4f }, % run with lualatex and use a very recent LaTeX format (e.g., 2025/11/01)
 %	tagging 	= on, 		% for producing tagged pdf
+%	tagging-setup={math/setup=mathml-SE}, % math structural element tagging, needed for accessibility
 }
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -122,7 +125,7 @@
 %	pdfurl={https://ctan.org/pkg/asmeconf},% may delete
 %	pdflicenseurl={https://ctan.org/pkg/asmeconf},% may delete
 }
-% If an author name or the title include a comma, enclosed it in braces, e.g., pdfauthor{John Forbes Nash{,} Jr.}
+% If an author name or the title include a comma, enclose it in braces, e.g., pdfauthor{John Forbes Nash{,} Jr.}
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -311,7 +314,7 @@ Subsections and sub-subsection headings should be entered in title case, with th
 %% Note that placement of figures and tables can managed with the [!tbhp] options. See: https://latexref.xyz/Floats.html
 
 \begin{table}[t]
-\caption[Table]{A simple table}\label{tab:1}
+\caption{A simple table}\label{tab:1}
 \centering{%
 \tagpdfsetup{table/header-rows={1}}%
 \begin{tabular}{llr}
@@ -444,10 +447,11 @@ Basic support for \texttt{eprint} numbers is also included, generating a url at 
 %% Here is an example of managing complicated math in a section or subsection heading: 
 %%    the optional argument to \section will provide the pdf bookmark
 %%    without losing most characters or producing warnings/errors.
+%%    Put equal sign in braces, so it won't be read as a key value: {=}. 2026/10/28
 %%
 %% In this heading, letter u is forced to be upright with \mathrm{u}
 %%
-\section[More on math: u\cdot\omega=0]{More on math: $\vec{\mathrm{u}}\cdot\vec{\omega}=0$}\label{sec:moremath}
+\section[More on math: u\cdot\omega\ {=} 0]{More on math: $\vec{\mathrm{u}}\cdot\vec{\omega}= 0$}\label{sec:moremath}
 
 In most cases, the need for a wide equation can be eliminated by using one of the multiline equation environments defined by 
 \texttt{amsmath}, such as \texttt{align}, \texttt{split}, or \texttt{multline}~\cite{amsmath}. The following equation is set with the 
@@ -490,7 +494,6 @@ Under \pdfTeX\  boldface, upright, sans-serif Greek letters can be obtained with
 Under \LuaLaTeX, boldface, sans-serif, upright Greek can be obtained with \verb|\sfbfalpha|, etc., or by using \verb|\symbfsfup{\alpha}|.  In the first case, the glyphs are drawn from the Lete Sans Math font, while in the second case, the glyphs are from the TeX Gyre Termes Math font.   Why are two different fonts being used? Unicode does not include medium-weight, upright, sans-serif Greek as a component of a serif font (like Termes), although it does include both upright and italic boldface Greek. However, in a sans-serif font (like Lete), Greek letters are sans-serif by default, including medium weight. (You can also invoke \verb|\symbfsfit{\alpha}| for  boldface, sans-serif, slanted type.) 
 
 \subsubsection*{Sans-serif Math Versions} Two additional math versions, \texttt{sansbold} and \texttt{sans} are available in \texttt{asmeconf}.  The former is used by default in captions and section headings.  The latter is available in case you find a use for it. In \LuaLaTeX, both versions use the Lete Sans Math fonts. In \pdfTeX, the glyphs are from the \texttt{newtxsf} package.
-  
   
 \subsection{Controlling Calligraphic, Script, Fraktur, or BB Fonts}
 With \pdfTeX, the \texttt{[mathalpha]} package may be loaded in the preamble~\cite{sharpe2}.\footnote{As of v1.41, the \texttt{[mathalfa]} class option has been dropped.} This package supports variety of font for calligraphic, fraktur, script, and blackboard bold fonts. For example,
@@ -551,7 +554,7 @@ As of \texttt{asmeconf} v1.41, the legacy options \texttt{[pdf-a]}, \texttt{[pdf
 A nomenclature environment is included, as illustrated just after the abstract.  Each item in the nomenclature list is entered as \verb|\entry{symbol}{meaning}|.  Optional subheadings can be included as well: \verb|\EntryHeading{Roman letters}|.  The environment includes an optional argument for changing the space between symbols and definitions, 
 \verb|\begin{nomenclature}[Xcm]|, where X is a number and cm can be replaced by any LaTeX dimensional unit: pt, in, ex, em, pc, etc. The default value is~2~em.
 
-The title of the nomenclature can be also changed, e.g.\ \verb|\renewcommand*{\nomname}{List of Symbols}|
+The title of the nomenclature can be also changed, e.g.\ \verb|\renewcommand*{\nomname}{List of Symbols}|.
 
 
 
@@ -609,17 +612,17 @@ The \LuaLaTeX\  engine is useful with \texttt{asmeconf} in at least three situat
 
 \item[Using complex alphabets.] With \pdfTeX, \texttt{asmeconf} supports Latin alphabets, as well as Cyrillic, Greek, and Vietnamese. With \LuaLaTeX\  with the \texttt{fontspec} package you can use non-Latin fonts available on your computer if you call the \texttt{[loadscripts]} option.\footnote{For Latin scripts (including English) under \LuaLaTeX, you \emph{must} have these OpenType fonts (\texttt{.otf}) installed (all are in TeX Live and will be present if your installation is complete and up-to-date): TeX Gyre Termes X, TeX Gyre Termes Math, TeX Gyre Heros, Inconsolatazi4, LeteSansMath, STIX Two Math. For Greek and Russian, the Noto Serif, Sans, and Mono TrueType fonts (\texttt{.ttf}) are used, and other Noto fonts are used for south and east Asian scripts. The Noto fonts are \textbf{not} currently in TeX Live (go here: \hrefurl{https://github.com/googlefonts/noto-fonts}{github.com/googlefonts/noto-fonts}).}\footnote{The \texttt{[loadscripts]} option was added in v1.42 of \texttt{asmeconf}, in order to reduce compilation time when non-Latin scripts are not needed.}   For Japanese in particular, use the class option \texttt{[japanese]}. See the example file in this distribution for more details~\cite{lienhard2021}.
 
-\item[Accessibility and Well-tagged PDF.] As of the November 2025 release of \LaTeX, the \texttt{asmeconf} class can produce accessible PDF files that validate under 
-the PDF/A UA-2 and A-4F standards and which meet the WTPDF 1.0 accessibility and reuse standards. For this, run \LuaLaTeX{} and choose the following settings: 
- \begin{quote}
-	\verb|\DocumentMetadata{ | \newline
-	\verb| pdfversion = 2.0, % default setting | \newline
-	\verb| pdfstandard = { ua-2 , a-4f },| \newline
-	\verb| tagging = on }|
-\end{quote}
+\item[Accessibility and Well-tagged PDF.] As of the November 2025 release of \LaTeX, the \texttt{asmeconf} class can produce PDF files that meet the machine-testable requirements of the PDF/UA-2 and WTPDF 1.0 accessibility standards and the PDF/A-4f archivability standard. For this, run \LuaLaTeX{} and choose the following settings: 
+ \begin{verbatim}
+	\DocumentMetadata{ 
+	   pdfversion = 2.0, % default setting
+	   pdfstandard = { ua-2 , a-4f },
+	   tagging-setup={math/setup=mathml-SE},
+	   tagging = on }
+\end{verbatim}
 Note that figure files must be compatible with the standard (e.g., provided as PDF/A-3u or jpg), and that subcaptions \emph{are not} compatible with the standard.  Not all language options are compatible with tagging.
 
-Tagged PDF files can render accurately as HTML files (see \hrefurl{https://ngpdf.com}{ngpdf.com}). Version 1.44 of \texttt{asmeconf} includes a CSS style sheet to control web appearance, \texttt{asmeconf-style.css}. 
+Tagged PDF files can render accurately as HTML files (see \hrefurl{https://ngpdf.com}{ngpdf.com}). Since version 1.44, \texttt{asmeconf} has included a CSS style sheet to control web appearance, \texttt{asmeconf-style.css}. 
 
 \end{description}
 
@@ -643,7 +646,7 @@ followed by abstracts in other languages.
 
 The input encoding can be utf-8, as for these glyphs:
 %% If you have trouble with the next line, your file may not be saved in utf-8 format. You can delete that line to resolve the issue.
-\typeout{If you have trouble with the next line, your file may not be saved in utf-8 format. You can delete that line to resolve the issue. Under LuaLaTeX, you can load the fontspec will support these characters if you have the relevant systems fonts installed}%
+\typeout{If you have trouble with the next line, your file may not be saved in utf-8 format. You can delete that line to resolve the issue. Under LuaLaTeX, you can load the fontspec will support these characters if you have the relevant systems fonts installed.}%
 àáâäæãåā  èéęëêēė  îïíīįì ôöòóœøōõ ûüùúū çćč ł ñń ßśš ÿ žźż.
 
 Fonts similar to Times/Helvetica are used when Greek, Vietnamese, or selected cyrillic-alphabet languages are called as options under {\upshape\pdfTeX}. Using {\upshape\LuaLaTeX}, which loads the fontspec package, many additional scripts are available; see the supplemental notes for such usage~\cite{lienhard2021}. Possibilities include Arabic, Bengali, Chinese, Devanagari (e.g., for Hindi), Hangul (for Korean), Kana (for Japanese), and Tamil. \emph{These options require an up-to-date \upshape{\LaTeX} installation.}
@@ -674,17 +677,18 @@ zwischen dem Wärmeaustanch und dem Reibungswiderstand schließen, die eine str�
 %    \end{abstract*}
 %\end{selectlanguage}% edited by Aarón Montoya-Moraga
 
-\begin{selectlanguage}{vietnamese}
-    \begin{abstract*}
-    Đây là phần tóm tắt của bài báo khoa học. Chúng tôi viết bằng tiếng Việt. Vấn đề, các phương pháp và các kết quả được mô tả trong phần này. Tài liệu tham khảo cũng được bao gồm.
-    \end{abstract*}
-\end{selectlanguage}% Checked and edited by Nguyen Le and Thao Nguyen
 
 %% If you have trouble with the following passages, delete them and remove the associated language option from \documentclass[..].
 \typeout{If you have trouble with the language passages in non-Latin scripts, your file may not be saved in utf-8 format, or your LaTeX format may be old, or you may not have the assumed font installed. You can delete those lines to resolve the issue.}
 
 %% Examples of abstracts in other languages. The first three are intended for pdflatex, not lualatex.
 \ifpdftex
+    \begin{selectlanguage}{vietnamese}
+        \begin{abstract*}
+        Đây là phần tóm tắt của bài báo khoa học. Chúng tôi viết bằng tiếng Việt. Vấn đề, các phương pháp và các kết quả được mô tả trong phần này. Tài liệu tham khảo cũng được bao gồm.
+        \end{abstract*}
+    \end{selectlanguage}% Checked and edited by Nguyen Le and Thao Nguyen
+
     \begin{selectlanguage}{greek}%
         \begin{abstract*}
         Αυτή είναι η περίληψη του άρθρου. Χρησιμοποιούμε την ελληνική γλώσσα. Περιγράφεται το πρόβλημα, οι μέθοδοι και τα αποτελέσματα. Περιλαμβάνονται επίσης αναφορές.
@@ -697,8 +701,14 @@ zwischen dem Wärmeaustanch und dem Reibungswiderstand schließen, die eine str�
         \end{abstract*}
     \end{selectlanguage}% edited by Steven Gerasimoff
 \fi
-%
 %   
+    % not using abstract* here for backward compatibility with TeX Live 2024 or earlier
+    \begin{selectlanguage}{vietnamese}
+        \section*{Tóm tắt nội dung}\itshape
+        Đây là phần tóm tắt của bài báo khoa học. Chúng tôi viết bằng tiếng Việt. Vấn đề, các phương pháp và các kết quả được mô tả trong phần này. Tài liệu tham khảo cũng được bao gồm.
+    \end{selectlanguage}% Checked and edited by Nguyen Le and Thao Nguyen
+%
+%
 \ifScriptsLoaded %%% These passages require using lualatex, having the mentioned fonts on your computer, and using the option [loadscripts]
 %
 	\IfFontExistsTF{NotoSans}{%

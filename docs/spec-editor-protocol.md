@@ -328,7 +328,12 @@ cursor goes the same path, from bytes it makes itself):
   nearest `at`, on the page in view first, and scrolls only when the line
   changed.
 - `select` (with a `range` only): the glyphs from `from..to` marked on
-  every page; `from == to` clears them.
+  every page, drawn at once from the pages' glyphs the viewer has and
+  again as each other page's come (the pages `from` was placed on first);
+  `from == to` clears them. A selection is told as `select` alone, no
+  `follow`: the cursor at its end marked too put the word past the
+  selection on the page (the one its end stands before). An empty
+  `range` is the cursor alone: `follow`, and the `select` that clears.
 
 A client that cannot send `phitex/cursor` (Helix, Zed, Sublime, any LSP
 client without PhiTeX's plugin) gets forward search from a standard
@@ -383,7 +388,7 @@ reveals the range without moving the focus.
 |---|---|---|
 | `phitex.openViewer` | none | the viewer's URL (native: a browser opened) |
 | `phitex.showOnPage` | `[{textDocument: {uri}, position, range?}]` | `null` (as `phitex/cursor`: `follow`, and `select` with a range) |
-| `phitex.rebuild` | none | `null`; a **cold** build: the session's build dropped, the format kept |
+| `phitex.rebuild` | none | `null`; a **cold** build: the session's build dropped, the format kept; built from the start as a fresh session's (no persisted graph loaded), from the editor's buffers (native: the new session is given them), every other file read again |
 | `phitex.stop` | none | `null`; then `phitex/status {state: "stopped"}` and the server ends cleanly (native: exit 0) |
 | `phitex.savePdf` | `[{path}]` | `{path, bytes}`: the last build's PDF written to `path` (absolute, or relative to the root). Wasm (no file system): `[{}]` answers `{bytes, data}`, `data` the PDF in base64, which the client writes |
 | `phitex.clearCache` | `[{scope}]`, `scope` `"build"` (default) \| `"packages"` \| `"all"` | `{freed_bytes}` |
@@ -1254,11 +1259,50 @@ TeX run; the PDF stays byte-identical.
   content script answer it from their own history): `{op: "blame", files:
   [NAME]}` → `{commits: [{id, short, author, email, time, subject}],
   files: {NAME: {text, lines: [commit index or -1]} | {last: commit index
-  or -1} | {error}}, refs: [{name, kind, time}], now}`. A text file is
+  or -1} | {error}}, refs: [{name, kind, time}], head, now}`; no files: the
+  main file and what it inputs. A text file is
   blamed as the build reads it (an attached editor's buffer, else the
   disk's), `-1` its lines `HEAD` does not have; a binary file (an image)
   has its last change. The watch reads git itself (`phitex-git`, no `git`
   process); renames are not followed.
+- **Changes (built 2026-11-19).** Diff and Blame are one popover under one
+  `± Changes` button (`viewer/src/changes.ts`): a click opens it, a second
+  click, ✕ or Esc closes it; the pointer and clicks elsewhere never do.
+  Opening reads nothing: a diff starts once a range is picked, Blame once
+  its half is clicked. Blame is worked out from the sources (the session's
+  main file and what it inputs, else every .tex and .bib; the watch's
+  `blame` op with no files picks them itself) and the history, never from
+  the pages; each page gets its bars as its glyphs come, and a build blames
+  nothing again unless a file's text changed; the history's head (`info`
+  `head`, Overleaf's newest version by one `/updates` read) is asked only
+  when Blame is shown again (its tab, the popover opened, the
+  browser tab back). Its words are a reader's (`readerWords`: runs of
+  letters; no numbers, control sequences, comments, options, key=value,
+  names, TikZ paths). The badge: Diff, the diff's changes; Blame, the
+  people who wrote this version; none when there is nothing to count. Diff: From → To (a commit, a tag, your last
+  visit; the working tree), the changes listed by place with kind filters,
+  `]`/`[` through them, Hide deletions; From and To open the commit picker
+  (`viewer/src/commits.ts`: one end, the rows to the pointer aimed, the
+  other; the same again cancels; a drag; Shift-click To; a double-click a
+  commit against its first parent, the picker staying; the graph coloured
+  by branch, a first parent in its lane). Blame: who wrote this version by
+  person and by commit, each a filter; the card's "What this commit
+  changed" is Diff of that commit. Each mode's look (⚙) opens under its
+  list and is in the viewer's Settings too, kept with the viewer's.
+- **The `blame` op's options**: `{op: "blame", files, detail?: "line" |
+  "word" | "char", ws?: "ignore" | "count", moved?: "keep" | "mover",
+  skip?: [commit id]}`. Detail finer than lines answers `runs: [[from, to,
+  commit index or -1]]` per file (UTF-16 offsets into `text`) beside
+  `lines`; `ws: "ignore"` gives a run of spacing its neighbours' writer;
+  `moved: "keep"` keeps moved text its first writer's (`mover` credits the
+  move); a skipped commit's lines (and an image it changed) go to whoever
+  wrote them before, as `git blame --ignore-rev`. Overleaf answers from its
+  history-v1 changes (`/changes`), exact to the character.
+- **The diff's look**: `diff_start` and `diff_restyle` take, beside
+  `markup`, `subtype`, `add_color` and `del_color`, `ins_style` (`wavy`,
+  `line`, `mark`, `colour`), `del_style` (`strike`, `mark`, `caret`,
+  `hide`) and `fig_style` (`side`, `over`, `new`): the marked-up document
+  typeset in that look.
 - **`phitex session blame [--page N]…`** (`phitex/session/blame`
   `{pages?}` → `{commits, pages: [{page, lines: [{y, x, file, lines:
   [first, last], commit, uncommitted}]}]}`): each printed line of the last

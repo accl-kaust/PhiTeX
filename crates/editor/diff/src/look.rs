@@ -26,7 +26,32 @@
 //! subtypes that need one (zref, atbegshi) still load it, as latexdiff
 //! does.
 
-use crate::{Color, Markup, Options, Subtype};
+use crate::{Color, DelStyle, InsStyle, Markup, Options, Style, Subtype};
+
+/// The files the markup may load beyond the document's own, whatever the
+/// look: the packages of the types and subtypes that need one
+/// (changebar and xcolor's bars, footmisc's footnotes, the subtypes'
+/// zref, atbegshi and etoolbox) and the math fonts a deleted part's
+/// caret (`$\scriptstyle\wedge$`) loads where the document set no math
+/// (LaTeX loads every family at its script sizes). A host that fetches
+/// TeX's files (Shelf) keeps them ahead, so that a first diff downloads
+/// nothing.
+pub const LOADS: &[&str] = &[
+    "changebar.sty",
+    "xcolor.sty",
+    "footmisc.sty",
+    "zref.sty",
+    "atbegshi.sty",
+    "etoolbox.sty",
+    "cmr7.tfm",
+    "cmmi7.tfm",
+    "cmsy7.tfm",
+    "cmr5.tfm",
+    "cmmi5.tfm",
+    "cmsy5.tfm",
+    "cmex10.tfm",
+    "cmsy7.pfb",
+];
 
 /// ulem's underlining, renamed: each definition on one line (every line
 /// of the preamble's extension is tagged `%DIF PREAMBLE`, after a space a
@@ -277,6 +302,63 @@ fn markup(m: Markup, add: &str, del: &str, a: &str, d: &str, driver: &str) -> Ve
     l
 }
 
+/// A colour's light band for a marker: `c` (`R G B`) 16% over white.
+fn light(c: &str) -> String {
+    c.split(' ')
+        .map(|x| {
+            let v: f64 = x.parse().unwrap_or(0.0);
+            let m = v * 0.16 + 0.84;
+            let s = format!("{m:.4}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The definitions of `\DIFadd` and `\DIFdel` (`add`, `del` their names)
+/// in the viewer's own look `st`, colours `a` and `d` (`R G B`): ulem's
+/// underlines, its wave, a marker's band (a light rule of the colour as
+/// the leaders under the words, the struck line on it for deleted
+/// text), or a caret where deleted text was.
+fn styled(st: Style, add: &str, del: &str, a: &str, d: &str) -> Vec<String> {
+    let mut l: Vec<String> = ULEM.lines().map(str::to_owned).collect();
+    l.extend(COLOR.lines().map(str::to_owned));
+    l.extend(FONTS.lines().map(str::to_owned));
+    l.push(r"\protected\def\phitexdifhl#1{\leavevmode\bgroup\phitexdifmarkover{\hbox{#1}}\phitexdifon}".into());
+    let band = |c: &str| {
+        format!(
+            r"\phitexdifpush{{{}}}\vrule width1bp height.78em depth.24em\phitexdifpop",
+            light(c)
+        )
+    };
+    let def = |name: &str, body: String| format!("\\providecommand{{\\{name}}}[1]{{{body}}}");
+    l.push(def(
+        add,
+        match st.ins {
+            InsStyle::Wavy => format!("\\phitexdifmark{{{a}}}{{\\phitexdifuwave{{#1}}}}"),
+            InsStyle::Line => format!("\\phitexdifmark{{{a}}}{{\\phitexdifuline{{#1}}}}"),
+            InsStyle::Mark => format!(
+                "\\phitexdifmark{{{a}}}{{\\phitexdifhl{{{}}}{{#1}}}}",
+                band(a)
+            ),
+            InsStyle::Colour => format!("\\phitexdifmark{{{a}}}{{#1}}"),
+        },
+    ));
+    l.push(def(
+        del,
+        match st.del {
+            DelStyle::Strike => format!("\\phitexdifmark{{{d}}}{{\\phitexdifsout{{#1}}}}"),
+            DelStyle::Mark => format!(
+                "\\phitexdifmark{{{d}}}{{\\phitexdifhl{{{}\\kern-1bp\\phitexdifpush{{{d}}}\\vrule width1bp height.3em depth-.22em\\phitexdifpop}}{{#1}}}}",
+                band(d)
+            ),
+            DelStyle::Caret => format!("\\phitexdifmark{{{d}}}{{\\kern.04em\\hbox{{\\lower.62ex\\hbox{{$\\scriptstyle\\wedge$}}}}\\kern.04em}}"),
+            DelStyle::Hide => String::new(),
+        },
+    ));
+    l
+}
+
 /// The definitions of `\DIFaddbegin`, … for `s`, colours `a` and `d`.
 /// `colored`: the colour definitions are there already.
 #[allow(
@@ -410,12 +492,32 @@ fn units(m: Markup, a: &str, d: &str, colored: bool) -> Vec<String> {
     l.push("\\providecommand{\\DIFtabularbegin}{\\phitexdiftabbegin}".into());
     l.push("\\providecommand{\\DIFtabularend}{\\phitexdiftabend}".into());
     l.push("\\protected\\def\\phitexdifchangesep{\\ifhmode\\hskip.2em\\relax\\fi}".into());
+    // (an image replaced, the look's overlay: the old one in no width, the new one over it)
+    l.push("\\mathchardef\\phitexdifobox=31008\\relax".into());
+    l.push(
+        "\\providecommand{\\DIFoverbegin}{\\leavevmode\\setbox\\phitexdifobox\\hbox\\bgroup}"
+            .into(),
+    );
+    l.push("\\providecommand{\\DIFoverend}{\\egroup\\rlap{\\box\\phitexdifobox}}".into());
     l.push("\\providecommand{\\DIFchangesep}{\\phitexdifchangesep}".into());
-    // (a deleted image: as it was where its file is still there, by its
-    // name or with graphics' usual extensions; else its name, framed as
-    // the image would be)
-    l.push("\\protected\\def\\phitexdifoldimage#1#2{\\IfFileExists{#1}{#2}{\\IfFileExists{#1.pdf}{#2}{\\IfFileExists{#1.png}{#2}{\\IfFileExists{#1.jpg}{#2}{\\IfFileExists{#1.eps}{#2}{\\hbox{\\strut image \\detokenize{#1}}}}}}}}".into());
+    // (a deleted image: as it was where graphicx finds its file, as
+    // `\includegraphics` looks for it, graphics' own lookup
+    // (`\Ginclude@graphics`) up to where it would give up: in
+    // `\graphicspath` (`\Ginput@path`), by its name or with the driver's
+    // extensions (`\Gin@extensions`), its rules; else its name, framed as
+    // the image would be. Its names with `@` by `\csname`: no catcode
+    // changed.)
+    l.push(r"\long\def\phitexdiffirst#1#2{#1}\long\def\phitexdifsecond#1#2{#2}".into());
+    l.push(r"\def\phitexdifeach{\csname @for\endcsname\phitexdiftemp:=\phitexdifexts\do{\expandafter\ifx\csname Gin@ext\endcsname\relax\csname Gin@getbase\endcsname\phitexdiftemp\fi}}".into());
+    l.push(r"\def\phitexdifgfind#1{\edef\phitexdiftmp{\csname Gin@extensions\endcsname}\expandafter\edef\csname Gin@extensions\endcsname{\detokenize\expandafter{\phitexdiftmp}}\edef\phitexdifexts{\csname Gin@extensions\endcsname}\ifcsname Ginput@path\endcsname\expandafter\let\csname input@path\expandafter\endcsname\csname Ginput@path\endcsname\else\expandafter\let\csname input@path\endcsname\phitexdifundefined\fi\expandafter\let\csname Gin@ext\endcsname\relax\ifcsname Gin@set@curr@file\endcsname\csname Gin@set@curr@file\endcsname{#1}\else\expandafter\xdef\csname @curr@file\endcsname{#1}\fi\edef\phitexdiftmp{\csname @curr@file\endcsname}\csname filename@parse\expandafter\endcsname\expandafter{\phitexdiftmp}\ifcsname Gin@gzext\endcsname\expandafter\ifx\csname filename@ext\expandafter\endcsname\csname Gin@gzext\endcsname\edef\phitexdiftmp{\csname filename@base\endcsname}\csname filename@parse\expandafter\endcsname\expandafter{\phitexdiftmp}\expandafter\ifx\csname filename@ext\endcsname\relax\expandafter\let\csname filename@ext\expandafter\endcsname\csname Gin@gzext\endcsname\else\expandafter\edef\csname filename@ext\endcsname{\csname filename@ext\endcsname\csname Gin@sepdefault\endcsname\csname Gin@gzext\endcsname}\fi\fi\fi\expandafter\ifx\csname filename@ext\endcsname\relax\phitexdifeach\else\csname Gin@getbase\endcsname{\csname Gin@sepdefault\endcsname\csname filename@ext\endcsname}\ifnum0\expandafter\ifx\csname Gin@ext\endcsname\relax 1\else\ifcsname Gin@rule@\csname Gin@ext\endcsname\endcsname 0\else 1\fi\fi>0 \expandafter\let\expandafter\phitexdifextsaved\csname Gin@ext\endcsname\expandafter\edef\csname filename@base\endcsname{\csname filename@base\endcsname\csname Gin@sepdefault\endcsname\csname filename@ext\endcsname}\expandafter\let\csname filename@ext\endcsname\relax\expandafter\let\csname Gin@ext\endcsname\relax\phitexdifeach\expandafter\ifx\csname Gin@ext\endcsname\relax\expandafter\let\csname Gin@ext\endcsname\phitexdifextsaved\fi\fi\fi\expandafter\ifx\csname Gin@ext\endcsname\relax\gdef\phitexdifres{0}\else\gdef\phitexdifres{1}\fi}".into());
+    l.push(r"\def\phitexdifshow#1#2{\ifnum\phitexdifres=1 \expandafter\phitexdiffirst\else\expandafter\phitexdifsecond\fi{#2}{\hbox{\strut image \detokenize{#1}}}}".into());
+    // (graphics not loaded: `\includegraphics` would be undefined)
+    l.push(r"\protected\def\phitexdifoldimage#1#2{\begingroup\ifcsname Gin@getbase\endcsname\phitexdifgfind{#1}\else\gdef\phitexdifres{0}\fi\endgroup\phitexdifshow{#1}{#2}}".into());
+    // (an `\includesvg`: its file by its name or with `.svg`, in
+    // `\graphicspath`)
+    l.push(r"\protected\def\phitexdifoldsvg#1#2{\begingroup\ifcsname Ginput@path\endcsname\expandafter\let\csname input@path\expandafter\endcsname\csname Ginput@path\endcsname\fi\IfFileExists{#1}{\gdef\phitexdifres{1}}{\IfFileExists{#1.svg}{\gdef\phitexdifres{1}}{\gdef\phitexdifres{0}}}\endgroup\phitexdifshow{#1}{#2}}".into());
     l.push("\\providecommand{\\DIFoldimage}{\\phitexdifoldimage}".into());
+    l.push("\\providecommand{\\DIFoldsvg}{\\phitexdifoldsvg}".into());
     l.push(format!("\\providecommand{{\\DIFmathdeltag}}{{{{\\phitexdifcontent{{{d}}}\\textnormal{{(deleted)}}\\phitexdifcpop}}}}"));
     l.push("\\providecommand{\\DIFfloatnumber}[1]{\\edef\\phitexdifsavedcount{\\the\\value{\\csname @captype\\endcsname}}\\setcounter{\\csname @captype\\endcsname}{#1}}".into());
     l.push("\\providecommand{\\DIFfloatrestore}{\\setcounter{\\csname @captype\\endcsname}{\\phitexdifsavedcount}}".into());
@@ -439,7 +541,10 @@ fn parts(opts: &Options, preamble: &str) -> (Vec<String>, Vec<String>) {
     };
     let m = opts.markup;
     let mut lines = vec![format!("%DIF {} PREAMBLE", m.name())];
-    let mut types = markup(m, add, del, &a, &d, opts.driver.name());
+    let mut types = match opts.style {
+        Some(st) if m == Markup::Underline => styled(st, add, del, &a, &d),
+        _ => markup(m, add, del, &a, &d, opts.driver.name()),
+    };
     // (the change bars in the added text's colour, where colours are
     // chosen: changebar's own, by xcolor)
     if m.bars() && (opts.add_color.is_some() || opts.del_color.is_some()) {
@@ -728,5 +833,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The viewer's own looks (Changes' settings): every one balanced on
+    /// each line, its added and deleted text marked as named, deleted
+    /// text hidden by Hide deletions.
+    #[test]
+    fn every_style_balances_and_marks_as_named() {
+        use crate::{DelStyle, FigStyle, InsStyle, Style};
+        for ins in [
+            InsStyle::Wavy,
+            InsStyle::Line,
+            InsStyle::Mark,
+            InsStyle::Colour,
+        ] {
+            for del in [
+                DelStyle::Strike,
+                DelStyle::Mark,
+                DelStyle::Caret,
+                DelStyle::Hide,
+            ] {
+                let st = Style {
+                    ins,
+                    del,
+                    fig: FigStyle::Side,
+                };
+                let o = Options {
+                    style: Some(st),
+                    ..Options::default()
+                };
+                let p = dif_preamble(&o, "") + &dif_body(&o, "");
+                for l in p.lines().filter(|l| !l.starts_with('%')) {
+                    let depth = l.chars().fold(0i32, |d, c| match c {
+                        '{' => d + 1,
+                        '}' => d - 1,
+                        _ => d,
+                    });
+                    assert_eq!(depth, 0, "{st:?}: {l}");
+                }
+                let add = p
+                    .lines()
+                    .find(|l| l.starts_with("\\providecommand{\\DIFadd}"))
+                    .unwrap();
+                let dl = p
+                    .lines()
+                    .find(|l| l.starts_with("\\providecommand{\\DIFdel}"))
+                    .unwrap();
+                assert_eq!(
+                    add.contains("\\phitexdifuwave"),
+                    ins == InsStyle::Wavy,
+                    "{add}"
+                );
+                assert_eq!(
+                    add.contains("\\phitexdifuline"),
+                    ins == InsStyle::Line,
+                    "{add}"
+                );
+                assert_eq!(
+                    add.contains("\\phitexdifhl"),
+                    ins == InsStyle::Mark,
+                    "{add}"
+                );
+                assert_eq!(
+                    dl.contains("\\phitexdifsout"),
+                    del == DelStyle::Strike,
+                    "{dl}"
+                );
+                assert_eq!(dl.contains("\\wedge"), del == DelStyle::Caret, "{dl}");
+                assert_eq!(dl.contains("[1]{}"), del == DelStyle::Hide, "{dl}");
+                assert_eq!(o.shows_deleted(), del != DelStyle::Hide);
+                // (a marker's band: the colour 16% over white)
+                if ins == InsStyle::Mark {
+                    assert!(add.contains("0.84"), "{add}");
+                }
+            }
+        }
+        assert_eq!(Style::parse(None, None, None), None);
+        let s = Style::parse(Some("mark"), Some("caret"), Some("over")).unwrap();
+        assert_eq!(s.names(), ("mark", "caret", "over"));
+        assert_eq!(
+            Style::parse(Some("?"), None, None).unwrap().names(),
+            ("wavy", "strike", "side")
+        );
     }
 }

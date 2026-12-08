@@ -1412,6 +1412,134 @@ fn latex_pictures_that_all_change_take_one_run() {
     assert!(out[0] == out[1], "-j8's PDF is not -j1's");
 }
 
+/// What [`latex_pictures_pending_while_their_paragraph_runs_ask_it_once`]'s
+/// picture hook sees and holds.
+#[derive(Default)]
+struct PicHold {
+    /// The pictures' hash: the one a run has a fifth picture of.
+    hash: std::sync::atomic::AtomicU64,
+    children: std::sync::atomic::AtomicU32,
+    /// The paragraph's runs past its last picture.
+    passed: std::sync::atomic::AtomicU32,
+    held: std::sync::atomic::AtomicBool,
+    /// Those runs when the second pass's first child came.
+    base: std::sync::Mutex<Option<u32>>,
+    released: std::sync::atomic::AtomicBool,
+}
+
+fn wait_until(secs: u64, until: &dyn Fn() -> bool) -> bool {
+    let t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_secs(secs) {
+        if until() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    false
+}
+
+impl PicHold {
+    fn event(&self, at: &str, h: u64, k: u32) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if at == "begin" && k == 4 {
+            let _ = self.hash.compare_exchange(0, h, SeqCst, SeqCst);
+            if self.hash.load(SeqCst) == h {
+                self.passed.fetch_add(1, SeqCst);
+            }
+            return;
+        }
+        // (the first pass's five children run; the second pass's are held
+        // in their runs)
+        if at != "child"
+            || h == 0
+            || self.hash.load(SeqCst) != h
+            || self.children.fetch_add(1, SeqCst) < 5
+        {
+            return;
+        }
+        let (at, first) = {
+            let mut b = self
+                .base
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(x) = *b {
+                (x + 1, false)
+            } else {
+                let x = self.passed.load(SeqCst);
+                *b = Some(x);
+                (x, true)
+            }
+        };
+        if first {
+            // (the first goes once the paragraph has run past them and all
+            // five are in their runs)
+            if wait_until(20, &|| {
+                self.passed.load(SeqCst) > at && self.children.load(SeqCst) >= 10
+            }) {
+                self.held.store(true, SeqCst);
+            }
+            self.released.store(true, SeqCst);
+        } else {
+            // (the others stay in their runs until the first has gone and
+            // committed: the paragraph's next run past them, or three
+            // seconds)
+            wait_until(30, &|| self.released.load(SeqCst));
+            wait_until(3, &|| self.passed.load(SeqCst) > at);
+        }
+    }
+}
+
+/// [`latex_pictures_that_all_change_take_one_run`]'s document with five
+/// pictures, at -j8. The second pass's picture children are held in their
+/// runs (`set_pic_hook`); once the paragraph's run has passed its last
+/// picture, the first of them goes and commits while the others are
+/// still in their runs. The pictures ask their paragraph once: counted as
+/// run, the others let that commit ask it at once, and their own commits
+/// asked it again (that test's failures at -j8, gates 88045 and 91032).
+#[test]
+fn latex_pictures_pending_while_their_paragraph_runs_ask_it_once() {
+    use std::sync::atomic::Ordering;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("latex-pics-pending");
+    let _ = std::fs::create_dir_all(&dir);
+    let pic = "\\begin{tikzpicture}\\foreach \\i in {1,...,12}{\\draw (\\i*0.3,0) circle (0.1);}\\node at (1,0.5) {seen \\lastref};\\end{tikzpicture}";
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{tikz}}\n\\usepackage{{refcount}}\n\\begin{{document}}\n\\xdef\\lastref{{\\getrefnumber{{last}}}}First words, a paragraph of its own.\n\nWords {pic} and {pic} then {pic} and {pic} and {pic} end the paragraph.\n\n\\section{{One}}\\section{{Two}}Last words.\\label{{last}}\n\\end{{document}}\n"
+    );
+    std::fs::write(dir.join("pending.tex"), &doc).expect("write");
+    let st = std::sync::Arc::new(PicHold::default());
+    let hs = st.clone();
+    phitex_tex::set_pic_hook(Box::new(move |at, _node, h, k| hs.event(at, h, k)));
+    let opts = Options {
+        threads: Some(8),
+        fixpoint: true,
+        ..pdf_opts("pending", &dir)
+    };
+    let b = common::build(opts, Some(&prelude(true)), &doc);
+    let asked = b
+        .stats
+        .reruns
+        .iter()
+        .filter(|(_, op, why)| (*op == "exec" || *op == "resume") && why == "Output pic")
+        .count();
+    eprintln!(
+        "pictures' children {}, the paragraph past them {} times, held {}, asked {asked}, pic runs {}",
+        st.children.load(Ordering::SeqCst),
+        st.passed.load(Ordering::SeqCst),
+        st.held.load(Ordering::SeqCst),
+        common::runs_of(&b, "pic")
+    );
+    assert!(
+        st.held.load(Ordering::SeqCst),
+        "a picture's child was held while its paragraph ran: {:?}",
+        b.stats.reruns
+    );
+    assert!(
+        asked <= 1,
+        "the pictures asked their paragraph {asked} times: {:?}",
+        b.stats.reruns
+    );
+}
+
 /// A picture asked again for a read late in its run (the definition of
 /// `\mymark` before it deleted: the picture, in a figure of its own
 /// file, defines it at its end now, as a first use does; put back; its
@@ -2659,6 +2787,162 @@ fn input_file(head: &str, tag: &str) -> String {
         })
         .collect();
     format!("\\section{{{head}}}\n{}\n", s.join(" "))
+}
+
+/// `SyncTeX`'s answers, as the glyph origins give them (the records of
+/// `JOB.synctex.gz`, `phitex_live::synctex`, and the viewer's
+/// `Build::nearest`), against `pdflatex -synctex=1`'s for
+/// `latex/synctex/NAME.tex` (`NAME.answers`, scripts/bless-synctex.sh;
+/// NAME.pdf its PDF): each `view` line's glyphs on no page pdfTeX does not
+/// put the line on, and on one of its boxes; at each `edit` word the
+/// nearest glyph's line within one of pdfTeX's, which has the word; at
+/// each `span` word of a display the nearest glyph's line one of its
+/// environment's.
+#[allow(clippy::too_many_lines)]
+fn synctex_answers(name: &str) {
+    let dir = common::fixtures().join("latex/synctex");
+    let src = common::read(&dir.join(format!("{name}.tex")));
+    let want = std::fs::read(dir.join(format!("{name}.pdf"))).expect("the oracle");
+    let answers = common::read(&dir.join(format!("{name}.answers")));
+    let opts = Options {
+        origins: true,
+        ..pdf_opts(name, &dir)
+    };
+    let b = common::build(opts, Some(&prelude(true)), &src);
+    if let Some(d) = common::first_difference(&b.output().0, &want) {
+        panic!("{name} with origins: pdf {d}");
+    }
+    let lines: Vec<&str> = src.split('\n').collect();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line_of = |at: u32| starts.partition_point(|&s| s <= at as usize);
+    let me = format!("{name}.tex");
+    // (the files named once the pages' origins are asked for)
+    let pages = b.all_page_origins();
+    let files = b.origin_files();
+    // (the document's name as the build was given it, `./NAME.tex`)
+    let mine = |f: &str| f.trim_start_matches("./") == me;
+    let fi = files.iter().position(|f| mine(f));
+    let fi = fi.unwrap_or_else(|| panic!("{me} among the origins' files {files:?}"));
+    let fi = u32::try_from(fi).unwrap();
+    // (each glyph of the document: page (from 1), line, x, y)
+    let mut glyphs: Vec<(usize, usize, f32, f32)> = Vec::new();
+    for (k, p) in pages.iter().enumerate() {
+        let p = p.as_ref().expect("every page's origins");
+        for i in 0..p.len() {
+            if p.file[i] == fi {
+                glyphs.push((k + 1, line_of(p.start[i]), p.x[i], p.y[i]));
+            }
+        }
+    }
+    let alnum = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let num = |s: &str| s.parse::<f32>().expect("a number");
+    let mut boxes: std::collections::BTreeMap<usize, Vec<(usize, [f32; 4])>> =
+        std::collections::BTreeMap::new();
+    let mut bad = Vec::new();
+    let (mut edits, mut spans) = (0, 0);
+    for a in answers.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = a.split(' ').collect();
+        match f[0] {
+            "view" => boxes.entry(f[1].parse().unwrap()).or_default().push((
+                f[2].parse().unwrap(),
+                [num(f[3]), num(f[4]), num(f[5]), num(f[6])],
+            )),
+            "edit" => {
+                edits += 1;
+                let (k, want): (usize, usize) = (f[1].parse().unwrap(), f[4].parse().unwrap());
+                let got = b
+                    .nearest(k - 1, num(f[2]), num(f[3]))
+                    .filter(|g| mine(&g.0))
+                    .map(|g| line_of(g.1));
+                let w = alnum(f[5].trim_end_matches('-'));
+                let ok = got.is_some_and(|l| {
+                    l.abs_diff(want) <= 1 && alnum(lines.get(l - 1).unwrap_or(&"")).contains(&w)
+                });
+                if !ok {
+                    bad.push(format!(
+                        "edit at page {k} ({}, {}) `{}`: line {got:?}, pdfTeX's {want}",
+                        f[2], f[3], f[5]
+                    ));
+                }
+            }
+            "span" => {
+                spans += 1;
+                let k: usize = f[1].parse().unwrap();
+                let (l0, l1): (usize, usize) = (f[4].parse().unwrap(), f[5].parse().unwrap());
+                let got = b
+                    .nearest(k - 1, num(f[2]), num(f[3]))
+                    .filter(|g| mine(&g.0))
+                    .map(|g| line_of(g.1));
+                if !got.is_some_and(|l| (l0..=l1).contains(&l)) {
+                    bad.push(format!(
+                        "span at page {k} ({}, {}) `{}`: line {got:?}, not {l0}..={l1}",
+                        f[2], f[3], f[6]
+                    ));
+                }
+            }
+            x => panic!("{name}.answers: {x}?"),
+        }
+    }
+    for (l, bs) in &boxes {
+        let mine: Vec<&(usize, usize, f32, f32)> = glyphs.iter().filter(|g| g.1 == *l).collect();
+        for g in &mine {
+            if !bs.iter().any(|b| b.0 == g.0) {
+                bad.push(format!(
+                    "view {l}: a glyph on page {} at ({}, {}), pdfTeX's pages {:?}",
+                    g.0,
+                    g.2,
+                    g.3,
+                    bs.iter().map(|b| b.0).collect::<Vec<_>>()
+                ));
+            }
+        }
+        let inside = mine.iter().any(|g| {
+            bs.iter().any(|(k, [x0, y0, x1, y1])| {
+                *k == g.0
+                    && (x0 - 6.0..=x1 + 6.0).contains(&g.2)
+                    && (y0 - 2.0..=y1 + 2.0).contains(&g.3)
+            })
+        });
+        if !inside {
+            bad.push(format!("view {l}: no glyph in pdfTeX's boxes {bs:?}"));
+        }
+    }
+    eprintln!(
+        "{name}: {} view lines, {edits} edit words, {spans} spans, {} failures",
+        boxes.len(),
+        bad.len()
+    );
+    assert!(
+        bad.is_empty(),
+        "{name}'s SyncTeX answers:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// [`synctex_answers`] of issue #59's document: an abstract, sections,
+/// a paragraph said five times, an equation and an align of the same
+/// terms. Its second page's glyphs took the first copies' lines (the
+/// align's, equation (1)'s): the editor's equations (2) and (3) went to
+/// (1).
+#[test]
+fn latex_synctex_repeated_text() {
+    synctex_answers("mwe");
+}
+
+/// [`synctex_answers`] of displays (equation, align, gather, multline,
+/// `\\[`, inline math, displays after a page's break) in one paragraph
+/// over three pages: a page's number matched to a superscript's digit on
+/// a later page gave that digit's line a record at the page's foot.
+#[test]
+fn latex_synctex_displays() {
+    synctex_answers("displays");
 }
 
 /// [`input_origins`]: chapters that are `\\input` files (one inside

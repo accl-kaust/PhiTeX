@@ -108,7 +108,7 @@ export class Problems {
     // (errors first, then warnings, then notes: each in the order TeX met them)
     const rank = { fatal: 0, error: 0, warning: 1, note: 2 } as const;
     const sorted = [...this.items].sort((a, b) => rank[a.severity] - rank[b.severity]);
-    this.el.replaceChildren(html`<div class="phx-card">${head}<ol>${sorted.map((p) => item(p))}</ol><footer>Click a place to open it in the editor · Esc or a click outside closes this · it opens again when the errors change</footer></div>`);
+    this.el.replaceChildren(html`<div class="phx-card">${head}<ol>${sorted.map((p) => item(p))}</ol><footer>Click a location to open it in the editor. Press Esc or click outside to close. This list opens again when the errors change.</footer></div>`);
   }
 }
 
@@ -168,11 +168,11 @@ export const PROBLEMS_CSS = `
 .phx-where { margin-top: 2px; font-size: 12px; }
 .phx-place { color: var(--ph-link, #366cbf); text-decoration: none; }
 .phx-place:hover { text-decoration: underline; }
-.phx-excerpt, .phx-ctx pre { margin: 6px 0 0; padding: 0; overflow-x: auto; font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre;
+.phx-excerpt, .phx-ctx pre { margin: 6px 0 0; padding: 0; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--ph-border, #c9ced8) transparent; font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre;
   color: var(--ph-fg2, #495365); background: none; }
 .phx-excerpt mark, .phx-ctx mark { background: none; color: var(--sev, var(--ph-danger, #b83a33)); text-decoration: underline wavy; text-underline-offset: 3px; }
 .phx-ln { opacity: .6; }
-.phx-notes, .phx-help { margin: 6px 0 0; padding-left: 16px; color: var(--ph-fg2, #495365); }
+.phx-notes, .phx-help { margin: 6px 0 0; padding-left: 16px; color: var(--ph-fg2, #495365); white-space: pre-line; }
 .phx-ctx { margin-top: 6px; color: var(--ph-fg2, #495365); }
 .phx-ctx summary { cursor: pointer; }
 .phx-inc { margin-top: 6px; color: var(--ph-fg2, #495365); font-size: 12px; }

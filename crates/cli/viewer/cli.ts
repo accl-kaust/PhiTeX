@@ -17,13 +17,17 @@
 // Bundled by scripts/viewer-bundle.sh into viewer.js.
 
 import { Panel } from "../../../viewer/src/panel.ts";
+import { FILES_CSS, FileList, FolderLink, QuickOpen, fileIcon, type FilesHost } from "../../../viewer/src/files.ts";
+import { typing } from "../../../viewer/src/keys.ts";
 import { html } from "../../../viewer/src/html.ts";
 import { PreviewSession, type CoreEvent, type CoreRes, type CoreTransport, type EditorHost } from "../../../viewer/src/session.ts";
 import { composeLine, search, type Hit, type TextLine } from "../../../viewer/src/text.ts";
 import { Strips, type Frame, type StripSource } from "../../../viewer/src/strips.ts";
-import { DiffControls, LATEXDIFF_LOOK, type DiffRunner } from "../../../viewer/src/compare.ts";
-import type { DiffLook, SettingRow, SettingsGroup } from "../../../viewer/src/panel.ts";
-import { COMMITS_CSS, Commits, type Commit } from "../../../viewer/src/commits.ts";
+import type { SettingRow, SettingsGroup } from "../../../viewer/src/panel.ts";
+import type { Commit } from "../../../viewer/src/commits.ts";
+import type { ChangeItem, ChangesDiffLook, ChangesHost, ChangesRunner, Pair } from "../../../viewer/src/changes.ts";
+import type { DiffChange } from "../../../viewer/src/diff.ts";
+import { diffStyle } from "../../../viewer/src/compare.ts";
 import type { ReviewHost, ReviewState } from "../../../viewer/src/review.ts";
 import type { BlameData, BlameHost } from "../../../viewer/src/blame.ts";
 
@@ -158,13 +162,13 @@ function timing(s: Settled, drawn?: number): [string, string] {
   const total = since === null ? null : since + (drawn ?? 0);
   const parts: [string, string | null][] = [
     [
-      drawn === undefined ? "save to built" : "keystroke→page",
+      drawn === undefined ? "save to build" : "keystroke→page",
       total === null ? null : `${total.toFixed(1)} ms = ${sum([["queued", wait], ["build", ms], ["files and viewer", after], ...(drawn === undefined ? [] : [["paint", drawn] as [string, number]])])}`,
     ],
     ["before the build", wait >= 1 ? `${wait.toFixed(1)} ms = ${sum(waited)}` : null],
-    [s.cold ? "first build" : "build", `${dur(ms)}${s.cold ? " (the format, the packages, the whole document)" : ""}`],
+    [s.cold ? "first build" : "build", `${dur(ms)}${s.cold ? " (includes the format, the packages and the whole document)" : ""}`],
     ["LaTeX runs", s.passes === undefined ? null : String(s.passes)],
-    ["steps", s.ran === undefined ? null : `${s.ran} run, ${s.kept ?? 0} kept from the last build`],
+    ["steps", s.ran === undefined ? null : `${s.ran} rerun, ${s.kept ?? 0} reused from the last build`],
     ["packages fetched", s.fetched ? String(s.fetched) : null],
     ["threads", s.threads === undefined ? null : String(s.threads)],
   ];
@@ -344,9 +348,9 @@ async function clearCache(): Promise<void> {
   const now = await sock.request({ op: "cache" });
   if (!now.ok) return void panel.msg(`Couldn't clear the cache: ${now.error ?? "not available"}`, true, true);
   const bytes = Number(now.json?.bytes ?? 0);
-  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats are fetched again when a build needs them.`)) return;
+  if (!confirm(`Clear PhiTeX's cache (${mb(bytes)} in ${now.json?.dir ?? "its cache folder"})? Packages and formats will be downloaded again when a build needs them.`)) return;
   const r = await sock.request({ op: "cache", clear: true });
-  panel.msg(r.ok ? `Cache cleared: ${mb(Number(r.json?.freed ?? 0))} freed` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
+  panel.msg(r.ok ? `Cache cleared. Freed ${mb(Number(r.json?.freed ?? 0))}.` : `Couldn't clear the cache: ${r.error ?? "not cleared"}`, !r.ok, true);
 }
 
 const source = (file: string, line: number, col = 1) => void sock.request({ op: "source", file, line, col });
@@ -370,9 +374,9 @@ const review: ReviewHost = {
   spot: (k, x, y) => session.spotOf(k, x, y),
   goto: (file, line) => source(file, line),
   showChanges(on, git, proposal) {
-    if (!on) return controls.stop();
-    if (proposal) return void controls.start({ from: "now", to: `proposal:${proposal}` }, `Proposal ${proposal}`, "against your files as they are");
-    void controls.start({ from: git ? "staged" : "baseline", to: null }, "Changes to review", git ? "against what git has staged" : "against the accepted text");
+    if (!on) return panel.changes?.off();
+    if (proposal) return panel.changes?.show({ from: "now", to: `proposal:${proposal}` }, { from: "Your current files", to: `Proposal ${proposal}` });
+    panel.changes?.show({ from: git ? "staged" : "baseline", to: null }, { from: git ? "What git has staged" : "The accepted text" });
   },
 };
 
@@ -383,13 +387,195 @@ const review: ReviewHost = {
  * the watch's Compare against the commit's parent.
  */
 const blame: BlameHost = {
-  async blame(files) {
-    const r = await sock.request({ op: "blame", files });
-    return r.ok ? (r.json as unknown as BlameData) : (r.error ?? "no history here");
+  async blame(files, o) {
+    const r = await sock.request({ op: "blame", files, ...(o ? { detail: o.detail, ws: o.ws, moved: o.moved, skip: o.skip } : {}) });
+    return r.ok ? (r.json as unknown as BlameData) : (r.error ?? "No history here");
   },
   glyphs: (k) => session.pageGlyphs(k),
+  // (a build done: a file blamed again only once its text on disk changed, every file once HEAD moved)
+  text: async (file) => {
+    const r = await sock.request({ op: "info", what: "source", file });
+    return r.ok && r.json ? String(r.json.text ?? "") : undefined;
+  },
+  head: async () => {
+    const r = await sock.request({ op: "info", what: "head" });
+    return r.ok && typeof r.json?.head === "string" ? r.json.head : null;
+  },
   goto: (file, line) => source(file, line),
-  compare: (c) => void controls.start({ from: c ? `${c.id}^` : "HEAD", to: null }, c ? `Before ${c.short}` : "The last commit", c ? c.subject : "against your changes"),
+};
+
+// ---- Changes: the history (`diff_log`), the diff (the watch's diff ops, view.rs), the last visit ----
+
+/** A box on the diff's pages, as the watch places it: its page (from 0), x0, y0, x1, y1 (points from the page's top left). */
+type Placed = [number, number, number, number, number];
+
+/** The watch's diff state (the `diff` op's answer, the `diff` event's). */
+type DiffState = { shown?: boolean; base?: string; to?: string; label?: string; changes?: (DiffChange & { page?: number; y?: number; box?: Placed | null; del_box?: Placed | null })[]; built?: boolean; error?: string; errors?: number; error_text?: string | null };
+
+let diffState: DiffState = {};
+let diffWait: ((d: DiffState) => void) | undefined;
+/** The diff's error said last (said again only when it changes). */
+let diffSaid = "";
+let counted: ((c: DiffChange[]) => void) | undefined;
+const ask = async (op: object) => {
+  const r = await sock.request(op);
+  if (!r.ok) throw new Error(r.error ?? "phitex watch refused the request");
+};
+/**
+ * A file the watch serves (doc.pdf, the diff's PDF or .tex), saved by the browser under the
+ * name the watch gives it (its Content-Disposition: the document's title, else its job's,
+ * `thesis.pdf`, `thesis (changes).tex`), the same however the browser saves it.
+ */
+const save = async (path: string) => {
+  const r = await fetch(new URL(path, location.href), { cache: "no-store" }).catch(() => undefined);
+  if (!r?.ok) return panel.msg(path === "doc.pdf" ? "No PDF yet" : "No diff yet", false, true);
+  const cd = r.headers.get("content-disposition") ?? "";
+  const named = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="([^"]*)"/i.exec(cd)?.[1];
+  let name = path;
+  try {
+    if (named) name = decodeURIComponent(named);
+  } catch {
+    /* (the ASCII name, or the path's) */
+  }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+};
+/** The look as the watch's diff ops take it. */
+const lookFields = (l: ChangesDiffLook, hide: boolean) => diffStyle(l, hide);
+/** The changes gone to (the last one's answer alone is shown), and the one to go to once the diff is built. */
+let goes = 0;
+let wanted: number | undefined;
+/** A change's first words as the page shows them: its source without commands, braces and math marks. */
+const words = (src: string) =>
+  src.replace(/\\[a-zA-Z@]+\*?/g, " ").replace(/[{}$\\%&~^_#\[\]]/g, " ").split(/\s+/).filter(Boolean).slice(0, 5).join(" ");
+/**
+ * Change k shown: on the page the watch placed it (its first glyph's page
+ * and height on the diff's pages), its words marked there, the match
+ * nearest that height; a change with no place (none of its glyphs shown:
+ * a deletion hidden) found by its words alone, the first match.
+ */
+const gotoChange = async (k: number) => {
+  const go = ++goes;
+  wanted = undefined;
+  const c = (diffState.changes ?? [])[k - 1];
+  if (!c) return;
+  // (the diff still being typeset: its changes known, their places not yet; gone to when they are)
+  if (typeof c.page !== "number" && diffState.built === false) {
+    wanted = k;
+    return void panel.msg(`Change ${k}: the diff is still being typeset. Its page will show once it's ready.`, false, true);
+  }
+  const q = words(c.new_text || "") || words(c.old_text || "");
+  const hits = q ? await pages.find(q) : [];
+  if (go !== goes) return;
+  if (typeof c.page === "number") {
+    const y = c.y ?? 0;
+    const near = hits
+      .filter((h) => h.k === c.page)
+      .sort((a, b) => Math.abs(a.boxes[0][1] + a.boxes[0][3] - y) - Math.abs(b.boxes[0][1] + b.boxes[0][3] - y))[0];
+    return panel.reveal([near ?? { k: c.page, boxes: [[18, Math.max(0, y - 10), 14, 12]] }]);
+  }
+  if (!hits.length) return void panel.msg(`Change ${k} isn't on the pages`, false, true);
+  panel.reveal(hits.slice(0, 1));
+};
+
+const runner: ChangesRunner = {
+  async start(p, look, hide, say, count) {
+    counted = count;
+    say("Diffing…");
+    const got = new Promise<DiffState>((ok) => (diffWait = ok));
+    await ask({ op: "diff_start", rev: p.from, ...(p.to ? { to: p.to } : {}), ...lookFields(look, hide) });
+    say("Typesetting the diff…");
+    const d = await got;
+    if (d.error) throw new Error(d.error);
+    return d.changes ?? [];
+  },
+  show: (on) => void ask({ op: "diff_show", which: on ? "diff" : "current" }).catch(() => undefined),
+  // (change k found in the diff's pages by its words, MuPDF's text: no SyncTeX here)
+  goto: (k) => void gotoChange(k),
+  download: (what) => void save(`diff.${what}`),
+  restyle: (l, hide) => void ask({ op: "diff_restyle", ...lookFields(l, hide) }).catch(() => undefined),
+  // (each change's box on page k and its deleted part's, as the watch placed them)
+  marks: (k) =>
+    (diffState.changes ?? []).flatMap((c, i) => {
+      const b = c.box?.[0] === k ? c.box : null, d = c.del_box?.[0] === k ? c.del_box : null;
+      const box = (b ?? d)?.slice(1) as [number, number, number, number] | undefined;
+      return box ? [{ n: i + 1, k, box, ...(d ? { del: d.slice(1) as [number, number, number, number] } : {}) }] : [];
+    }),
+  source: (n) => {
+    const c = diffState.changes?.[n - 1];
+    if (c) void sock.request({ op: "source", file: c.new.file, start: c.new.start, end: c.new.end });
+  },
+  stop: () => ((wanted = undefined), panel.diffMarks([]), void ask({ op: "diff_stop" }).catch(() => undefined)),
+};
+
+/**
+ * Your last visit: the commit HEAD was at when this document was last
+ * opened here (more than half an hour ago), kept in this browser by the
+ * page's address.
+ */
+const VISIT = `phitex.visit.${location.pathname}`;
+let visit: string | null = null;
+const noteVisit = (head: string) => {
+  try {
+    const was = JSON.parse(localStorage.getItem(VISIT) ?? "null") as { cur: string; prev: string | null; at: number } | null;
+    const now = Date.now();
+    const next = !was ? { cur: head, prev: null, at: now } : now - was.at > 30 * 60e3 && was.cur !== head ? { cur: head, prev: was.cur, at: now } : { ...was, at: was.cur === head ? was.at : now, cur: head };
+    visit = next.prev;
+    localStorage.setItem(VISIT, JSON.stringify(next));
+  } catch {
+    /* (no storage: no last visit) */
+  }
+};
+
+const changes: ChangesHost = {
+  async log(skip, limit) {
+    const r = await sock.request({ op: "diff_log", skip, limit });
+    if (!r.ok) return r.error ?? "No git repository here";
+    const cs = (r.json?.commits ?? []) as Commit[];
+    if (!skip && cs[0]) noteVisit(cs[0].id);
+    for (const c of cs) if (visit && c.id === visit) c.mark = "your last visit";
+    return cs;
+  },
+  lastVisit: () => visit,
+  diff: runner,
+  /**
+   * Who made each change, where git can tell: against the working tree,
+   * the commit that last changed its line (the watch's blame); a line not
+   * committed is the user's. Between two commits, none (each change's
+   * commit is not worked out).
+   */
+  async attribute(items: ChangeItem[], p: Pair, update, signal) {
+    if (p.to !== null) return;
+    const files = [...new Set(items.filter((i) => i.neu).map((i) => i.file))];
+    for (const f of files) {
+      if (signal.aborted) return;
+      const r = await sock.request({ op: "blame", files: [f] });
+      if (!r.ok || signal.aborted) continue;
+      const d = r.json as unknown as BlameData;
+      const b = d.files[f];
+      if (!b?.text || !b.lines) continue;
+      const starts = [0];
+      const enc = new TextEncoder().encode(b.text);
+      enc.forEach((c, i) => c === 10 && starts.push(i + 1));
+      for (const it of items) {
+        if (it.file !== f || !it.neu || it.at === undefined) continue;
+        let lo = 0;
+        while (lo + 1 < starts.length && starts[lo + 1] <= it.at) lo++;
+        const k = b.lines[lo];
+        if (k === undefined) continue;
+        if (k < 0) it.wip = true;
+        else {
+          const c = d.commits[k];
+          it.who = { name: c.author || c.email, time: c.time, short: c.short, via: panel.changes?.via(c.id) ?? null };
+        }
+      }
+      update();
+    }
+  },
 };
 
 const panel = new Panel(
@@ -398,23 +584,17 @@ const panel = new Panel(
     // (settled once the page is drawn: the viewer asks for a page once at a time)
     onNeed: (k): Promise<void> => session.fetch(k),
     // (the build's PDF, as the watch wrote it)
-    onPdf: () => {
-      const a = document.createElement("a");
-      a.href = new URL("doc.pdf", location.href).href;
-      a.download = "";
-      a.click();
-    },
+    onPdf: () => void save("doc.pdf"),
     onMain: () => {},
     onReload: () => void session.resync(),
     // (Clean rebuild: the watch drops its build and makes it again from nothing, its format kept)
     onClean: () => void sock.request({ op: "cold" }),
     // (the watch builds again from the files on disk, as `r` in its terminal)
     onRebuild: () => void sock.request({ op: "rebuild" }),
-    onCompare: () => openPick(),
     onLog: (): Promise<string | null> => session.log(),
-    onBoxes: (file, start, end): Promise<{ k: number; boxes: [number, number, number, number][] }[]> => session.boxesOf(file, start, end),
+    onBoxes: (file, start, end): Promise<{ k: number; boxes: [number, number, number, number][] }[] | null> => session.placesOf(file, start, end),
     onClearCache: () => void clearCache(),
-    onGoto: (file, line) => source(file, line),
+    onGoto: (file, line, col) => source(file, line, col ?? 1),
     onSyncSource: (k, x, y) => void session.toSource(k, x, y),
     onContents: () => void session.outline(),
     onFind: (q) => pages.find(q),
@@ -470,22 +650,23 @@ const panel = new Panel(
     outline: true,
     review,
     blame,
+    changes,
     keys: true,
     header: true,
     footer: false,
     words: {
       badge: "watch",
-      badgeTitle: "phitex watch: built from the files on disk, again at each save",
+      badgeTitle: "phitex watch builds the document from the files on disk each time you save",
       byline: "phitex watch",
-      about: html`<b>phitex watch</b>: the document built from the files on disk, again at each save, its pages here as
-        they are shipped. Nothing leaves this machine.
+      about: html`<b>phitex watch</b> builds the document from the files on disk each time you save and shows the pages here as
+        they are ready. Nothing leaves this machine.
         <div class="about-foot">Free software (AGPL-3.0-only), provided as is, without any warranty.</div>`,
       openFailed: "Restart phitex watch, then reload this page.",
       reading: "Reading the document from phitex watch.",
       keptIn: "this machine",
       preparing: "",
-      stopped: "The build stopped: its problems are listed above (e).",
-      notReady: "This engine does not run here yet.",
+      stopped: "The build stopped. Press e to go to the problems listed above.",
+      notReady: "",
       steps: ["Connecting to phitex watch", "Preparing the format", "Typesetting"],
       realPdf: "",
     },
@@ -566,221 +747,27 @@ const session = new PreviewSession(host, pages, panel, {
   },
 });
 
-// ---- The diff against a past version (the watch's diff ops, view.rs) ----
+// ---- The diff's events: its changes, their places, its build ----
 
-/** Two versions: `from` a revision, `to` another (null: the files as they are). */
-type Pair = { from: string; to: string | null };
-/** The watch's diff state (the `diff` op's answer, the `diff` event's). */
-type DiffState = { shown?: boolean; base?: string; to?: string; label?: string; changes?: unknown[]; look?: Partial<DiffLook>; built?: boolean };
-
-let diffState: DiffState = {};
-let diffWait: ((d: DiffState) => void) | undefined;
-let counted: ((n: number) => void) | undefined;
 sock.onEvent((e: any) => {
   if (e.event !== "diff") return;
-  diffState = e.diff ?? {};
+  diffState = e.diff ?? (e.error ? { error: String(e.error) } : {});
   // (the changes along the scrollbar while the diff is shown: where the watch placed them)
-  const placed = ((diffState.changes ?? []) as { page?: number; y?: number; new_text?: string; old_text?: string }[])
+  const placed = (diffState.changes ?? [])
     .map((c, i) => (typeof c.page === "number" ? { k: c.page, y: c.y ?? 0, title: `Change ${i + 1}: ${words(c.new_text || "") || words(c.old_text || "")}` } : null))
     .filter((c): c is { k: number; y: number; title: string } => !!c);
   panel.diffMarks(diffState.shown === false ? [] : placed);
-  const n = diffState.changes?.length;
-  if (n === undefined) return;
+  if (diffState.error && diffWait) return void (diffWait(diffState), (diffWait = undefined));
+  if (diffState.changes === undefined) return;
   if (diffWait) (diffWait(diffState), (diffWait = undefined));
-  else counted?.(n);
+  else counted?.(diffState.changes);
   // (a change gone to while the diff was typeset: there now, placed)
   if (diffState.built && wanted !== undefined) void gotoChange(wanted);
+  // (the marked-up document stopped on an error: said, once a build, not left as a page that never comes)
+  const stopped = diffState.built && diffState.errors ? `The diff document's build stopped: ${diffState.error_text ?? `${diffState.errors} errors`}` : "";
+  if (stopped && stopped !== diffSaid) panel.msg(stopped, true, true);
+  diffSaid = stopped;
 });
-const ask = async (op: object) => {
-  const r = await sock.request(op);
-  if (!r.ok) throw new Error(r.error ?? "the watch refused");
-};
-/** A file the watch serves (the diff's PDF or .tex), saved by the browser. */
-const save = (name: string) => {
-  const a = document.createElement("a");
-  a.href = new URL(name, location.href).href;
-  a.download = name;
-  a.click();
-};
-
-/** The changes gone to (the last one's answer alone is shown), and the one to go to once the diff is built. */
-let goes = 0;
-let wanted: number | undefined;
-
-/** A change's first words as the page shows them: its source without commands, braces and math marks. */
-const words = (src: string) =>
-  src.replace(/\\[a-zA-Z@]+\*?/g, " ").replace(/[{}$\\%&~^_#\[\]]/g, " ").split(/\s+/).filter(Boolean).slice(0, 5).join(" ");
-/**
- * Change k shown: on the page the watch placed it (its first glyph's page
- * and height on the diff's pages), its words marked there, the match
- * nearest that height; a change with no place (none of its glyphs shown:
- * a deletion hidden) found by its words alone, the first match.
- */
-const gotoChange = async (k: number) => {
-  const go = ++goes;
-  wanted = undefined;
-  const c = (diffState.changes ?? [])[k - 1] as { new_text?: string; old_text?: string; page?: number; y?: number } | undefined;
-  if (!c) return;
-  // (the diff still being typeset: its changes known, their places not yet,
-  // its pages not all there; gone to when they are, the diff event that
-  // says it is built)
-  if (typeof c.page !== "number" && diffState.built === false) {
-    wanted = k;
-    return void panel.msg(`Change ${k}: the diff is being typeset, its page shown once it is`, false, true);
-  }
-  const q = words(c.new_text || "") || words(c.old_text || "");
-  const hits = q ? await pages.find(q) : [];
-  // (another change gone to meanwhile: that one shown, not this one after it)
-  if (go !== goes) return;
-  if (typeof c.page === "number") {
-    const y = c.y ?? 0;
-    const near = hits
-      .filter((h) => h.k === c.page)
-      .sort((a, b) => Math.abs(a.boxes[0][1] + a.boxes[0][3] - y) - Math.abs(b.boxes[0][1] + b.boxes[0][3] - y))[0];
-    return panel.reveal([near ?? { k: c.page, boxes: [[18, Math.max(0, y - 10), 14, 12]] }]);
-  }
-  if (!hits.length) return void panel.msg(`Change ${k} isn't on the pages`, false, true);
-  panel.reveal(hits.slice(0, 1));
-};
-
-const runner: DiffRunner<Pair> = {
-  async start(v, say, count) {
-    counted = count;
-    say("Diffing…");
-    const got = new Promise<DiffState>((ok) => (diffWait = ok));
-    await ask({ op: "diff_start", rev: v.from, ...(v.to ? { to: v.to } : {}) });
-    say("Typesetting the diff…");
-    const d = await got;
-    return { changes: d.changes?.length ?? 0 };
-  },
-  show: (which) => void ask({ op: "diff_show", which }),
-  // (change k found in the diff's pages by its words, MuPDF's text: no
-  // SyncTeX here; the match after the last one gone to, else the first)
-  goto: (k) => void gotoChange(k),
-  download: (what) => save(`diff.${what}`),
-  look: async () => ({ ...LATEXDIFF_LOOK, ...diffState.look }),
-  restyle: (l) => void ask({ op: "diff_restyle", markup: l.markup, subtype: l.subtype, add_color: l.add_color, del_color: l.del_color }),
-  stop: () => ((wanted = undefined), panel.diffMarks([]), void ask({ op: "diff_stop" })),
-};
-const controls = new DiffControls(panel, runner);
-addEventListener("keydown", (e) => controls.key(e));
-
-// (the versions to compare: a commit graph in a popover under the header's Compare)
-document.head.append(Object.assign(document.createElement("style"), {
-  textContent: COMMITS_CSS + `
-#phx-pick, #phx-bar, #phx-con { --bg: #ffffff; --fg: #1b222c; --fg2: #5d6778; --line: #e3e6ec; --hover: #eef1f6; --danger: #c23a2f; --warning: #a3620a; --accent: #1d3e72;
-  font: 13px/1.4 "Noto Sans", system-ui, sans-serif; }
-@media (prefers-color-scheme: dark) {
-  #phx-pick, #phx-bar, #phx-con { --bg: #1b212b; --fg: #e7e9ee; --fg2: #98a1b0; --line: #262d38; --hover: #222935; --danger: #f0786d; --warning: #e5a54b; --accent: #8fb3ec; color-scheme: dark; }
-}
-#phx-pick { position: fixed; z-index: 20; top: 44px; right: 12px; width: min(560px, calc(100vw - 24px)); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden;
-  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 25%); }
-#phx-pick[hidden] { display: none; }
-/* (the title and Close on one line, the hint under them; the commits scroll in their own box below, never under the header) */
-#phx-pick header { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
-#phx-pick header b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#phx-pick header small { grid-column: 1 / -1; color: var(--fg2); font-size: 12px; }
-#phx-pick .phx-commits { flex: 1; min-height: 0; }
-#phx-pick header .close { grid-row: 1; grid-column: 2; }
-#phx-pick .ends { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; min-width: 0; }
-#phx-pick .ends .end { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; }
-#phx-pick .ends .end.set, #phx-pick .ends .end.t { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-#phx-pick .ends i { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
-#phx-pick .ends .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#phx-pick .ends .f:not(.set) .v { color: var(--fg2); }
-#phx-pick .ends .x { all: unset; cursor: pointer; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; color: var(--fg2); font-size: 14px; }
-#phx-pick .ends .x[hidden] { display: none; }
-#phx-pick .ends .x:hover { background: var(--hover); color: var(--fg); }
-#phx-pick .ends .arrow { color: var(--fg2); }
-#phx-pick .ask { order: 2; flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--bg); transition: background .2s; }
-#phx-pick .ask.asking { background: color-mix(in srgb, var(--accent) 14%, var(--bg)); }
-#phx-pick .ask .q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); }
-#phx-pick .ask.asking .q { color: var(--fg); font-weight: 600; }
-#phx-pick .ask .no { display: none; }
-#phx-pick .ask.asking .no { display: inline-block; }
-#phx-pick .ask .yes:disabled { opacity: .45; cursor: default; }
-#phx-pick .ask button { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 9999px; padding: 2px 12px; cursor: pointer; font: inherit; }
-#phx-pick .ask .yes { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
-#phx-pick .ask.nudge { animation: phx-nudge .35s; }
-@keyframes phx-nudge { 0%, 100% { transform: none; } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-#phx-pick header button { border: 1px solid var(--line); background: none; color: var(--fg); border-radius: 9999px; padding: 1px 10px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
-#phx-pick header button:hover { background: var(--hover); }
-`,
-}));
-let pick: HTMLElement | undefined;
-let graph: Commits | undefined;
-/** The pair marked ("from..to", to "" the working tree), "" none; and the pair last compared. A pair
- * marked and not compared is asked about whenever the picker goes, reopened or not. */
-let marked = "", compared = "";
-const closePick = (ask = true) => {
-  if (!pick || pick.hidden) return;
-  // (a pair marked, not compared: Compare it? the foot's bar lit, the picker kept; asked
-  // already, a second Esc or click outside is "Don't compare", the pair kept for next time)
-  const bar = pick.querySelector<HTMLElement>(".ask")!;
-  if (ask && marked && marked !== compared && !bar.classList.contains("asking")) {
-    bar.classList.add("asking");
-    bar.classList.remove("nudge");
-    void bar.offsetWidth;
-    bar.classList.add("nudge");
-    bar.querySelector<HTMLButtonElement>(".yes")!.focus();
-    return;
-  }
-  bar.classList.remove("asking", "nudge");
-  pick.hidden = true;
-};
-/** Compare (the panel's menu, its icon): the commit graph, or why there is none (not a git repository). */
-function openPick(): void {
-  if (pick && !pick.hidden) return closePick();
-  if (!pick) {
-    pick = document.createElement("div");
-    pick.id = "phx-pick";
-    pick.innerHTML = `<header><b>Compare with an earlier version</b><button type="button" class="close">Close</button><div class="ends"><span class="end f"><i>From</i><span class="v">click a commit</span><button type="button" class="x" data-end="from" aria-label="Clear From" hidden>×</button></span><span class="arrow">→</span><span class="end t"><i>To</i><span class="v">the working tree</span><button type="button" class="x" data-end="to" aria-label="To the working tree" hidden>×</button></span></div><small>Click one end, then the other (or drag between them) · Double-click: a commit's own changes</small></header><div class="ask"><span class="q">Choose From and To</span><button type="button" class="no">Don't compare</button><button type="button" class="yes" disabled>Compare</button></div>`;
-    pick.querySelector<HTMLButtonElement>(".close")!.onclick = () => closePick();
-    for (const x of pick.querySelectorAll<HTMLButtonElement>(".ends .x")) x.onclick = () => graph?.clear(x.dataset.end as "from" | "to");
-    const ask = pick.querySelector<HTMLElement>(".ask")!;
-    ask.querySelector<HTMLButtonElement>(".yes")!.onclick = () => graph?.run();
-    ask.querySelector<HTMLButtonElement>(".no")!.onclick = () => closePick(false);
-    document.body.append(pick);
-    graph = new Commits(pick, {
-      load: async (skip, limit) => {
-        const r = await sock.request({ op: "diff_log", skip, limit });
-        return r.ok ? ((r.json?.commits ?? []) as Commit[]) : (r.error ?? "no git repository here");
-      },
-      marked: (from, to, w) => {
-        marked = from ? `${from}..${to ?? ""}` : "";
-        const f = pick!.querySelector<HTMLElement>(".ends .f")!, t = pick!.querySelector<HTMLElement>(".ends .t")!;
-        f.querySelector(".v")!.textContent = from ? w.from : "click a commit";
-        f.classList.toggle("set", !!from);
-        f.querySelector<HTMLElement>(".x")!.hidden = !from;
-        t.querySelector(".v")!.textContent = w.to;
-        t.querySelector<HTMLElement>(".x")!.hidden = !to;
-        ask.querySelector(".q")!.textContent = from ? `Compare ${w.from.split(" ")[0]} → ${to ? w.to.split(" ")[0] : "the working tree"}${marked === compared ? " (shown now)" : ""}` : "Choose From and To";
-        ask.querySelector<HTMLButtonElement>(".yes")!.disabled = !from;
-        if (!from) ask.classList.remove("asking");
-      },
-      pick: (from, to) => {
-        compared = `${from}..${to ?? ""}`;
-        const q = pick!.querySelector(".ask .q")!;
-        if (!q.textContent!.endsWith(" (shown now)")) q.textContent += " (shown now)";
-        closePick(false);
-        const short = (id: string) => id.slice(0, 7);
-        void controls.start({ from, to }, short(from), to ? `to ${short(to)}` : "working tree");
-      },
-    });
-    void graph.load();
-  }
-  pick.hidden = false;
-  pick.querySelector<HTMLElement>(".ask")!.classList.remove("asking", "nudge");
-}
-// (a click outside the picker: it goes, or asks first if a pair is marked; the Compare button's own click toggles it)
-addEventListener("pointerdown", (e) => {
-  if (!pick || pick.hidden || e.composedPath().some((n) => n === pick || (n as Element).id === "b-compare")) return;
-  closePick();
-}, { capture: true });
-addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && pick && !pick.hidden) (closePick(), e.stopImmediatePropagation());
-  else if (e.key === "Enter" && pick && !pick.hidden && !(e.target as Element)?.closest?.("button") && graph?.run()) (e.preventDefault(), e.stopImmediatePropagation());
-}, { capture: true });
 
 // ---- Printing: the PDF, not this page ----
 // (Ctrl+P here printed the page itself: the toolbar and the pages'
@@ -803,7 +790,7 @@ const printPdf = async () => {
       f.contentWindow!.print();
     } catch {
       window.open(url, "_blank");
-      panel.msg("The PDF opened in a new tab: print it from there", false, true);
+      panel.msg("The PDF opened in a new tab. Print it from there.", false, true);
     }
   };
   f.src = url;
@@ -813,12 +800,136 @@ addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  // (a folder watch's document: Ctrl+P finds a document, as in an
+  // editor, and only that; its printing is the … menu's Print PDF)
+  if (folderQuick) return folderQuick.toggle();
   void printPdf();
 }, { capture: true });
+// (Print PDF in the … menu, under Download PDF: a folder watch's document
+// has no other way to print, and any watch's is found there too)
+{
+  const PRINT_ICON = "M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z";
+  const root = document.querySelector("phitex-preview")?.shadowRoot;
+  const pdf = root?.querySelector<HTMLElement>("#x-pdf");
+  if (root && pdf && !root.querySelector("#x-print")) {
+    const b = pdf.cloneNode(true) as HTMLElement;
+    b.id = "x-print";
+    b.querySelector("path")?.setAttribute("d", PRINT_ICON);
+    for (const sp of b.querySelectorAll("span")) if (sp.textContent === "Download PDF") sp.textContent = "Print PDF";
+    b.onclick = () => {
+      // (the menu closed as its own button closes it)
+      root.querySelector<HTMLElement>("#b-more")?.click();
+      void printPdf();
+    };
+    pdf.after(b);
+  }
+}
+
+// ---- A folder watch's document (`phitex watch DIR`): its Files column and quick open ----
+// (served under the folder's address as d/ID/: the folder's file manager is at ../../ws)
+let folderQuick: QuickOpen | undefined;
+/** A folder watch's document: its path from the folder, the tab's title (two main.tex told apart). */
+let folderDoc: string | undefined;
+{
+  const m = /\/d\/([0-9a-f]{12})\/$/.exec(location.pathname);
+  if (m) folderMode(m[1]);
+  // (the watch's own keys in the keys' help, `?`: a folder's document has its Files and quick open)
+  panel.addKeys([
+    ...(m
+      ? ([["b", "Show or hide the Files column"], ["Ctrl+P", "Find a document by name. To print, use Print PDF in the … menu."], ["x (terminal)", "Stop the highlighted document (also: Stop in the folder's Running list)"]] as [string, string][])
+      : ([["Ctrl+P", "Print the PDF"]] as [string, string][])),
+    ["`", "Show the terminal"],
+  ]);
+}
+function folderMode(id: string): void {
+  const here = new URLSearchParams(location.search).get("path");
+  const url = new URL(`../../ws?doc=${id}${here ? `&path=${encodeURIComponent(here)}` : ""}`, location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const link = new FolderLink(url);
+  const esc = (p: string) => p.split("/").map(encodeURIComponent).join("/");
+  const host: FilesHost = {
+    docHref: (d, path) => new URL(`../${d}/?path=${encodeURIComponent(path)}`, location.href).href,
+    rawHref: (p) => new URL(`../../raw/${esc(p)}`, location.href).href,
+    dirHref: (p) => new URL(`../../${p ? `#dir=${encodeURIComponent(p)}` : ""}`, location.href).href,
+    compact: true,
+    quickOpen: () => folderQuick?.toggle(),
+    prefsKey: "phitex.files.column",
+  };
+  const col = document.createElement("aside");
+  col.className = "fcol";
+  col.setAttribute("aria-label", "Files");
+  const head = document.createElement("div");
+  head.className = "fcol-head";
+  const title = document.createElement("span");
+  title.textContent = "Files";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "fm-ib";
+  close.title = "Hide files (b)";
+  close.setAttribute("aria-label", "Hide files");
+  close.append(fileIcon("close", 16));
+  head.append(title, Object.assign(document.createElement("span"), { className: "fm-grow" }), close);
+  col.append(head);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ib";
+  button.id = "b-files";
+  button.title = "Files (b)";
+  button.setAttribute("aria-label", "Files");
+  button.append(fileIcon("folder", 18));
+  const shown = panel.hostColumn(filesColumnCss() + FILES_CSS, col, button);
+  let on = innerWidth >= 900;
+  try {
+    const kept = localStorage.getItem("phitex.files");
+    if (kept !== null) on = kept === "1";
+  } catch {
+    /* (the default) */
+  }
+  const show = (v: boolean) => {
+    on = v;
+    shown(v);
+    try {
+      localStorage.setItem("phitex.files", v ? "1" : "0");
+    } catch {
+      /* (not kept) */
+    }
+  };
+  // (a narrow window: the column would cover the pages, so it starts hidden)
+  if (innerWidth < 700) on = false;
+  shown(on);
+  button.onclick = () => show(!on);
+  close.onclick = () => show(false);
+  const root = col.getRootNode() as ShadowRoot;
+  folderQuick = new QuickOpen(root.querySelector(".win") ?? root, host, link, "To print, use the … menu");
+  let files: FileList | undefined;
+  link.onHello = (h) => {
+    if (!h.doc) return;
+    host.current = h.doc.path;
+    folderDoc = h.doc.path;
+    showTitle();
+    if (files) return;
+    files = new FileList(host, link, h.doc.dir);
+    col.append(files.el);
+  };
+  // (a part opened that names its root: the root is shown, and why)
+  const note = new URLSearchParams(location.search).get("note");
+  if (note) {
+    panel.msg(note, false, true);
+    const q = new URLSearchParams(location.search);
+    q.delete("note");
+    history.replaceState(null, "", `${location.pathname}${q.size ? `?${q}` : ""}${location.hash}`);
+  }
+  addEventListener("keydown", (e) => {
+    if (e.key !== "b" || e.ctrlKey || e.metaKey || e.altKey || typing(e)) return;
+    e.preventDefault();
+    show(!on);
+    if (on) files?.focus();
+  });
+}
 
 let started = false;
 sock.onOpen = () => {
-  panel.msg("connected to phitex watch");
+  panel.msg("Connected to phitex watch");
   panel.connection(true);
   if (started) return void session.resync();
   started = true;
@@ -841,19 +952,19 @@ sock.onOpen = () => {
 // (never connected: the card says why, not "Reading" forever)
 const unreached = async () => {
   if (started) return;
-  if (!(await sock.there())) return panel.error("phitex watch isn't answering here: is it still running? (trying again)");
+  if (!(await sock.there())) return panel.error("phitex watch isn't responding. Is it still running? Trying again…");
   if (sock.ws?.readyState === WebSocket.CONNECTING)
     return panel.error(
-      "phitex watch answers, but the browser hasn't opened the WebSocket to it yet. Firefox opens one at a time to this machine and waits longer after failures: another tab connecting to 127.0.0.1 (an old phitex viewer?) holds it back. Closing such tabs lets it through.",
+      "phitex watch is running, but the browser hasn't opened a connection to it yet. Firefox opens only one connection at a time to this machine and waits longer after failures, so another tab connecting to 127.0.0.1, such as an old PhiTeX viewer, can hold it up. Close those tabs to let it through.",
     );
-  panel.error("phitex watch answers, but the browser refused the WebSocket to it (trying again): a browser add-on blocking connections to 127.0.0.1? Try a private window, or allow 127.0.0.1 in the add-on.");
+  panel.error("phitex watch is running, but the browser refused to connect to it. A browser add-on may be blocking connections to 127.0.0.1. Try a private window, or allow 127.0.0.1 in the add-on. Trying again…");
 };
 sock.onClose = () => {
   if (!started) return void unreached();
-  panel.msg("not connected to phitex watch (retrying)", true);
-  panel.connection(false, "phitex watch stopped, or the connection dropped. Reconnecting…");
+  panel.msg("Not connected to phitex watch. Retrying…", true);
+  panel.connection(false, "phitex watch stopped or the connection dropped. Reconnecting…");
   // (the watch's last status line, its viewer count with it, no longer holds)
-  status = { kind: "status", text: "not connected to phitex watch" };
+  status = { kind: "status", text: "Not connected to phitex watch" };
   busy = "";
   showBar();
 };
@@ -871,6 +982,13 @@ type Said = { kind: string; text?: string; ok?: boolean | null; event?: unknown 
 
 document.head.append(Object.assign(document.createElement("style"), {
   textContent: `
+/* (the watch's palette and font, light or dark with the system: the bar's and the terminal's own, beside their rules; it
+   lived in the commit picker's sheet, and went with it (0372d5120), leaving both unstyled, the log over the pages) */
+#phx-bar, #phx-con { --bg: #ffffff; --fg: #1b222c; --fg2: #5d6778; --line: #e3e6ec; --hover: #eef1f6; --danger: #c23a2f; --warning: #a3620a; --accent: #1d3e72;
+  font: 13px/1.4 "Noto Sans", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) {
+  #phx-bar, #phx-con { --bg: #1b212b; --fg: #e7e9ee; --fg2: #98a1b0; --line: #262d38; --hover: #222935; --danger: #f0786d; --warning: #e5a54b; --accent: #8fb3ec; color-scheme: dark; }
+}
 #phx-bar { position: fixed; left: 0; right: 0; bottom: 0; height: 24px; z-index: 15; display: flex; align-items: center; gap: 10px;
   padding: 0 10px; font-size: 12px; font-variant-numeric: tabular-nums; background: var(--bg); color: var(--fg2); border-top: 1px solid var(--line);
   cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; }
@@ -896,18 +1014,18 @@ document.head.append(Object.assign(document.createElement("style"), {
 #phx-con .log { flex: 1; overflow: auto; margin: 0; padding: 8px 10px; font: 12px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; word-break: break-word; }
 #phx-con .error { color: var(--danger); } #phx-con .warning { color: var(--warning); } #phx-con .note, #phx-con .dim { color: var(--fg2); }
 #phx-con .ok { color: var(--fg); } #phx-con .busy { color: var(--fg2); }
-}`,
+`,
 }));
 // (the pages above the bar)
 pane.style.bottom = "24px";
 const bar = document.createElement("div");
 bar.id = "phx-bar";
-bar.title = "phitex watch's status: click (or `) for everything it printed";
+bar.title = "phitex watch status. Click (or press `) to see everything it printed.";
 bar.innerHTML = `<span class="dot"></span><span class="text">phitex watch</span><span class="new" hidden></span><span class="hint">Terminal (\`)</span>`;
 const con = document.createElement("div");
 con.id = "phx-con";
 con.hidden = true;
-con.innerHTML = `<header><b>Terminal</b><small>what phitex watch printed</small><button type="button" data-a="rebuild" title="Build again (r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
+con.innerHTML = `<header><b>Terminal</b><small>Output from phitex watch</small><button type="button" data-a="rebuild" title="Build again (or press r in the terminal)">Rebuild</button><button type="button" data-a="clear">Clear</button><button type="button" data-a="close">Close</button></header><pre class="log"></pre>`;
 document.body.append(con, bar);
 const log = con.querySelector<HTMLElement>(".log")!;
 const dot = bar.querySelector<HTMLElement>(".dot")!;
@@ -931,7 +1049,8 @@ const favicon = (() => {
 
 /** The tab's title and icon: the document and what the watch is doing ("paper.tex · Building…", "· 2 errors", "· Built", "· Not connected"). */
 const showTitle = () => {
-  const file = (status.text ?? "").split(" · ")[0] || "phitex watch";
+  const said = (status.text ?? "").split(" · ")[0] || "phitex watch";
+  const file = folderDoc && said !== "phitex watch" ? folderDoc : said;
   const connected = !/not connected/.test(status.text ?? "");
   const errs = /(\d+) errors?/.exec(status.text ?? "")?.[1];
   const [what, colour] = !connected
@@ -945,7 +1064,7 @@ const showTitle = () => {
           : ["Loading…", "#8a93a3"];
   document.title = connected && file !== "phitex watch" ? `${file} · ${what}` : `${what} · phitex watch`;
   // (the openings that show it: a prompt's, a title bar's)
-  if (/\.(tex|ltx)$/.test(file)) panel.docName(file);
+  if (/\.(tex|ltx)$/.test(said)) panel.docName(said);
   favicon(colour);
 };
 
@@ -978,7 +1097,7 @@ const said = (s: Said, live: boolean) => {
     const parts = busy.split(" · ");
     if (parts.length >= 3) {
       const [phase, time] = [parts[1], parts[2]];
-      if (phase.startsWith("making")) panel.loadStep(1, `Making the format, once per PhiTeX update · ${time}`);
+      if (phase.startsWith("making")) panel.loadStep(1, `Preparing the format (once per PhiTeX update) · ${time}`);
       else if (phase === "format") panel.loadStep(1, `Loading the format · ${time}`);
       else panel.loadStep(2, `Preparing the live preview · ${time}`);
     }
@@ -1039,16 +1158,16 @@ let follow = "cursor";
 /** A setting of the user's phitex.toml set (`prefs`): the watch's error, if any. */
 const setPref = async (k: string, v: unknown): Promise<string | undefined> => {
   const r = await sock.request({ op: "prefs", set: { [k]: v } });
-  return r.ok ? undefined : (r.error ?? "not saved");
+  return r.ok ? undefined : (r.error ?? "Not saved");
 };
 
 /** The watch's rows of the Settings dialog: the user's file's (set here) and the project's (shown: its phitex.toml's, or the command line's). */
 async function watchSettings(): Promise<SettingsGroup[]> {
   const [r, info, cache, rv] = await Promise.all([sock.request({ op: "prefs" }), sock.request({ op: "info", what: "settings" }), sock.request({ op: "cache" }), sock.request({ op: "review_state" })]);
-  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read them: ${r.error ?? "not available"}` }] }];
+  if (!r.ok) return [{ title: "Preview", rows: [{ id: "prefs", label: "Your settings", kind: "info", value: "", disabled: `Couldn't read your settings: ${r.error ?? "not available"}` }] }];
   const p = r.json ?? {}, at = info.ok ? (info.json ?? {}) : {};
   const file = String(p.file ?? "phitex.toml");
-  const project = "In the project's phitex.toml (or the command line): the page never changes a project's files";
+  const project = "Set in the project's phitex.toml or on the command line. This page never changes project files.";
   const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
   const toggle = (id: string, label: string, help: string): SettingRow => ({ id, label, help, kind: "toggle", value: !!p[id], set: (v) => setPref(id, v) });
   const cores = Number(p.cores ?? 1);
@@ -1056,12 +1175,10 @@ async function watchSettings(): Promise<SettingsGroup[]> {
     {
       title: "Preview",
       rows: [
-        { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
-        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml (or a `% !TEX program` line)", kind: "info", value: String(at.engine ?? "") },
         {
           id: "follow",
           label: "Highlight follows",
-          help: "Where your editor is, on the page: as the cursor moves, what you select, or a double-click alone",
+          help: "When the page highlights your editor's position: as the cursor moves, when you select text, or only when you double-click",
           kind: "choice",
           options: [["cursor", "Cursor"], ["selection", "Selection"], ["dblclick", "Double-click"]],
           value: String(p.follow ?? "cursor"),
@@ -1070,31 +1187,38 @@ async function watchSettings(): Promise<SettingsGroup[]> {
       ],
     },
     {
-      title: "Build",
+      title: "Project",
       rows: [
-        toggle("watch-write", "Write the PDF into the folder", "After each build, the PDF with its .synctex.gz, as phitex build does. From the next phitex watch on."),
-        toggle("watch-ask-write", "Ask at quit whether to write the PDF", "When nothing was written while watching, quitting asks whether to write the PDF here. Off: it writes nothing and asks nothing."),
-        toggle("synctex", "SyncTeX file with a written PDF", "JOB.synctex.gz beside the PDF, for a PDF viewer's jumps to the source."),
+        { id: "w-main", label: "Main file", help: project, kind: "info", value: String(at.main ?? "") },
+        { id: "w-engine", label: "Engine", help: "Set `engine` in the project's phitex.toml or add a `% !TEX program` line", kind: "info", value: String(at.engine ?? "") },
+      ],
+    },
+    {
+      title: "Builds",
+      rows: [
+        toggle("watch-write", "Write the PDF to the folder", "After each build, write the PDF and its .synctex.gz to the folder, like phitex build does. Takes effect the next time you start phitex watch."),
+        toggle("watch-ask-write", "Ask to write the PDF when quitting", "If no PDF was written while watching, ask whether to write one when you quit. When off, nothing is written and nothing is asked."),
+        toggle("synctex", "Write a SyncTeX file with the PDF", "Writes JOB.synctex.gz next to the PDF so PDF viewers can jump to the source."),
         {
           id: "threads",
           label: "Threads",
-          help: at.jobs ? `This watch runs with -j ${at.jobs}, over this. After a restart of phitex watch.` : "After a restart of phitex watch. The output is the same at any count.",
+          help: at.jobs ? `This watch was started with -j ${at.jobs}, which overrides this setting. Takes effect after you restart phitex watch.` : "Takes effect after you restart phitex watch. The output is the same with any number of threads.",
           kind: "select",
           options: [["0", `One per core (${cores})`], ...Array.from({ length: cores }, (_, i): [string, string] => [String(i + 1), String(i + 1)])],
           value: String(p.threads ?? 0),
           set: (v) => setPref("threads", Number(v)),
         },
-        { id: "w-files", label: "TeX's files", help: "From TeX Live or from Shelf: `files` in your phitex.toml or the project's, or --shelf", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" },
+        { id: "w-files", label: "TeX files", help: "Where TeX files come from: TeX Live or Shelf. Set `files` in your phitex.toml or the project's, or use --shelf.", kind: "info", value: at.files === "shelf" ? "Shelf" : "TeX Live" },
       ],
     },
     {
       title: "Packages",
       rows: [
-        { id: "cache", label: "The cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} in ${cache.json?.dir ?? "its folder"}: packages and formats, fetched again when a build needs them` : "Its size: not available", kind: "action", button: "Clear", set: () => void clearCache() },
+        { id: "cache", label: "Cache", help: cache.ok ? `${mb(Number(cache.json?.bytes ?? 0))} of packages and formats in ${cache.json?.dir ?? "the cache folder"}. They are downloaded again when a build needs them.` : "Size not available", kind: "action", button: "Clear", set: () => void clearCache() },
         {
           id: "cache-limit",
-          label: "Keep at most",
-          help: "Past it, the least recently used go first",
+          label: "Cache size limit",
+          help: "When the cache grows past this, the least recently used files are removed first",
           kind: "choice",
           options: [["500MB", "500 MB"], ["1GB", "1 GB"], ["4GB", "4 GB"], ["16GB", "16 GB"]],
           value: { 5e8: "500MB", 1e9: "1GB", 4e9: "4GB", 16e9: "16GB" }[Number(p["cache-limit"] ?? 4e9)] ?? "",
@@ -1108,32 +1232,32 @@ async function watchSettings(): Promise<SettingsGroup[]> {
         {
           id: "experimental-review",
           label: "Review your agent's edits",
-          help: "Its edits to your files shown here change by change, to accept, reject or comment on (the Changes tab beside the pages). Off: nothing of it is shown or kept. For this watch now, and from the next on.",
+          help: "Show your agent's edits change by change so you can accept, reject or comment on them in the Changes tab next to the pages. When off, nothing is shown or kept. Applies now and to future watches.",
           kind: "toggle",
           value: !!p["experimental-review"],
           set: async (v) => {
             const r = await sock.request({ op: "review_changes", on: !!v });
-            if (!r.ok) return r.error ?? "not changed";
+            if (!r.ok) return r.error ?? "Not changed";
             return (await setPref("experimental-review", !!v)) ?? undefined;
           },
         },
         {
           id: "review-mode",
           label: "Your agent's changes",
-          help: "Edits: it edits the files, its changes show on the pages and wait for you. Proposes: they are kept apart until you accept them (the agent writes in .phitex/work/). For this watch now, and your default from the next.",
+          help: "Edits: your agent edits the files directly, and its changes show on the pages and wait for your review. Proposes: your agent writes to .phitex/work/ and its changes are kept separate until you accept them. Applies now and becomes your default for future watches.",
           kind: "choice",
           options: [["direct", "Edits"], ["propose", "Proposes"]],
           value: String(rv.json?.mode ?? p["review-mode"] ?? "direct"),
           set: async (v) => {
             const r = await sock.request({ op: "review_mode", mode: v });
-            if (!r.ok) return r.error ?? "not changed";
+            if (!r.ok) return r.error ?? "Not changed";
             return (await setPref("review-mode", v)) ?? undefined;
           },
         },
       ],
     },
-    { title: "Updates and tips", rows: [toggle("update-check", "Say when a newer PhiTeX is out", "Asked once a day, in the terminal.")] },
-    { title: "Where", rows: [{ id: "w-file", label: "Your settings", help: "Every document and port: `phitex config` lists them all", kind: "info", value: file }] },
+    { title: "Updates and tips", rows: [toggle("update-check", "Tell me when a new PhiTeX version is out", "Checks once a day and tells you in the terminal.")] },
+    { title: "Settings file", rows: [{ id: "w-file", label: "Your settings", help: "Used for every document and port. Run `phitex config` to list them all.", kind: "info", value: file }] },
   ];
 }
 
@@ -1153,3 +1277,19 @@ sock.onOpen = () => (opened(), void backlog(), void prefs());
 showBar();
 
 
+
+/** The Files column beside the pages (a folder watch's document), in the panel's shadow root. */
+function filesColumnCss(): string {
+  return `
+.fcol { display: flex; flex-direction: column; flex: none; width: 272px; min-height: 0; overflow: hidden; background: var(--ph-bar); border-right: 1px solid var(--ph-border); color: var(--ph-fg); font: var(--ph-size)/1.4 var(--ph-font); --fm-ok: #1f8a4c; --fm-folder: #d08a12; }
+.fcol[hidden] { display: none; }
+.fcol > .fm { flex: 1; }
+.fcol-head { display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--ph-border); font-weight: 650; font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--ph-fg2); }
+.fcol-head svg { fill: currentColor; }
+.ib#b-files svg { fill: currentColor; }
+.ib#b-files[aria-pressed=true] { color: var(--ph-accent); }
+@media (prefers-color-scheme: dark) { .win.watch:not(.light) .fcol { --fm-ok: #4cc27f; --fm-folder: #e3a840; --fm-pdf: #f0786d; --fm-image: #5cc48c; --fm-idle: #8fb3ec; } }
+.win.watch.dark .fcol { --fm-ok: #4cc27f; --fm-folder: #e3a840; --fm-pdf: #f0786d; --fm-image: #5cc48c; --fm-idle: #8fb3ec; }
+@container (max-width: 640px) { .fcol { position: absolute; inset: 0 auto 0 0; z-index: 6; width: min(300px, 86%); box-shadow: 4px 0 18px rgb(0 0 0 / 22%); } }
+`;
+}

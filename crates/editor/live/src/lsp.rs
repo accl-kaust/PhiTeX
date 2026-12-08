@@ -432,6 +432,10 @@ struct State {
     /// or one seen): `textDocument/documentHighlight` no longer moves the
     /// pages, or each cursor move would be two forward searches.
     own_cursor: bool,
+    /// The client is one of PhiTeX's own plugins (`initializationOptions.
+    /// client`): it shows the viewer's address itself. Any other editor's
+    /// LSP client (vim-lsp, Helix, Kate) is shown it as a message.
+    plugin: bool,
     /// `shutdown` came: an `exit` after it is the session's proper end.
     shut_down: bool,
     /// The update notice `phitex/status` carries (the host's: native, the
@@ -552,6 +556,7 @@ impl Server {
             .unwrap_or(false);
         st.settings = Settings::of(&p["initializationOptions"]);
         st.own_cursor = p["initializationOptions"]["phitexCursor"] == true;
+        st.plugin = p["initializationOptions"]["client"].is_object();
         if let Some(r) = root {
             st.root = r;
         }
@@ -569,6 +574,20 @@ impl Server {
     /// open.
     pub fn text(&self, name: &str) -> Option<String> {
         lock(&self.st).docs.get(name).cloned()
+    }
+
+    /// The files open in the editor (their names from the root), each with
+    /// its buffer's text: what a new session of the watch is given before
+    /// its first build, as the editor gave the last one.
+    pub fn buffers(&self) -> Vec<(String, String)> {
+        let st = lock(&self.st);
+        let mut v: Vec<(String, String)> = st
+            .docs
+            .iter()
+            .map(|(n, t)| (n.clone(), t.clone()))
+            .collect();
+        v.sort();
+        v
     }
 
     /// The update notice `phitex/status` carries from now on
@@ -642,6 +661,18 @@ impl Server {
     pub fn accept(&self, root: &Path, main: &str) {
         {
             let mut st = lock(&self.st);
+            // (in the editor's spelling: `root` is the host's canonical
+            // path, and an editor whose folder is reached by a link names
+            // its files by the link; a place shown by the canonical one
+            // would open the file again in a second tab)
+            let spelt = (st.root.file)
+                .then(|| Path::new(&st.root.base).to_path_buf())
+                .filter(|c| !c.as_os_str().is_empty())
+                .and_then(|c| {
+                    let real = self.host.canonical(&c)?;
+                    Some(c.join(root.strip_prefix(&real).ok()?))
+                });
+            let root = spelt.as_deref().unwrap_or(root);
             st.root = Root {
                 base: root.to_string_lossy().trim_end_matches('/').to_owned(),
                 file: true,
@@ -663,11 +694,20 @@ impl Server {
 
     /// The viewer is at `url`: logged, and opened by `phitex.openViewer`.
     pub fn viewer(&self, url: &str) {
-        lock(&self.st).viewer = Some(url.to_owned());
+        let plugin = {
+            let mut st = lock(&self.st);
+            st.viewer = Some(url.to_owned());
+            st.plugin
+        };
         self.log(
             3,
             &format!("phitex watch: the viewer is at {url} (phitex.openViewer opens it)"),
         );
+        // (an editor with no PhiTeX plugin has no command for it: the
+        // address shown, and where to find it again)
+        if !plugin {
+            self.show_message(3, &viewer_message(url));
+        }
     }
 
     /// The viewer's address, if there is one.
@@ -1014,6 +1054,12 @@ impl Server {
                 p.engine.get_or_insert(message);
             } else if d["code"] == "format" {
                 p.format.get_or_insert(message);
+            }
+            // (a problem with no line, a float's warning whose float
+            // cannot be told: counted, shown in the viewer's list, never
+            // put on a line of the editor's, its first)
+            if d["line"].is_null() && d["severity"] == "warning" {
+                continue;
             }
             let file = d["file"].as_str().unwrap_or(&main);
             by.entry(self.uri(file))
@@ -1569,6 +1615,14 @@ fn found(text: &str) -> Vec<Found> {
         }
     }
     out
+}
+
+/// The message an editor with no PhiTeX plugin is shown as the watch
+/// starts: the viewer's address, and how to find it again.
+pub fn viewer_message(url: &str) -> String {
+    format!(
+        "PhiTeX: the pages are at {url} (open it in a browser; `phitex session list` shows it again)"
+    )
 }
 
 /// A text's outline as LSP `DocumentSymbol`s (docs/spec-editor-protocol.md

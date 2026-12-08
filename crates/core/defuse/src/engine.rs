@@ -293,7 +293,14 @@ pub struct Engine {
     /// (`sched::allow_final_rerun`): each evaluation, and each edit taken
     /// during one (`sched::absorb`), a document of its own.
     pub(crate) final_gen: AtomicU64,
+    /// A test's hook into `relocate` ([`Engine::set_move_hook`]).
+    pub(crate) move_hook: std::sync::OnceLock<MoveHook>,
 }
+
+/// A test's hook into a relocation (`commit::relocate`), called with the
+/// point it is at ("lift": about to lift a node of the moved subtree but
+/// the moved node; "done": at its end), the placer and the node.
+pub type MoveHook = Box<dyn Fn(&'static str, NodeId, NodeId) + Send + Sync>;
 
 /// The buckets of [`Engine::field_epochs`].
 const EPOCH_BUCKETS: usize = 4096;
@@ -566,7 +573,15 @@ impl Engine {
             committing: AtomicU64::new(0),
             commit_peak: AtomicU64::new(0),
             last_report: Mx::new(None),
+            move_hook: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Sets the hook a relocation calls at its points ([`MoveHook`]):
+    /// for tests that hold one at a point while another commit goes on.
+    #[doc(hidden)]
+    pub fn set_move_hook(&self, f: MoveHook) {
+        let _ = self.move_hook.set(f);
     }
 
     pub fn values(&self) -> &Values {
@@ -2134,27 +2149,27 @@ impl Engine {
             let Some(n) = self.nodes.get(i) else { continue };
             n.text.read().iter().for_each(|&x| keep(x));
             if let Some(r) = n.last.lock().as_ref() {
-                keep(r.output);
-                // (the state a resumed run goes on from, `Ctx::park`)
-                r.state.into_iter().for_each(&mut *keep);
-                for d in &r.defs {
-                    keep(d.f.0);
-                    keep(d.value);
-                    // (an append's items: what the value is made from
-                    // where the list it grows moves)
-                    if let Some(crate::Rel::Append(x)) = d.rel {
-                        keep(x);
-                    }
-                }
-                for &(f, x) in &r.contribs {
-                    keep(f.0);
+                r.roots(keep);
+            }
+            // (and the record the last commit replaced, which a run takes
+            // again where every read of it gives what it gave,
+            // `Ctx::prior_run_stands`: its output, definitions and
+            // contributions become the node's again. Left out, a
+            // collection freed what it alone held, and the run that took
+            // it put freed ids on the line: the biblatex manual at -j4,
+            // a finisher's or a piece's values "used after its collection"
+            // in an observe build, no output file or a hang in a release
+            // one)
+            if let Some(r) = n.prior.lock().as_ref() {
+                r.roots(keep);
+            }
+            // (the predictions' relations its placer's walk still owes,
+            // `commit::settle_predictions`: an append's items there may be
+            // a record's its own commit has replaced since)
+            for &(f, rel) in n.owed.lock().iter() {
+                keep(f.0);
+                if let Some(crate::Rel::Append(x)) = rel {
                     keep(x);
-                }
-                for rd in r.reads.iter() {
-                    if let Some(f) = rd.kind().field() {
-                        keep(f.0);
-                    }
-                    rd.seen().into_iter().for_each(&mut *keep);
                 }
             }
             for (f, _, r) in n.bounded.lock().iter() {

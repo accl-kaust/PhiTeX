@@ -2233,6 +2233,12 @@ impl State {
         std::mem::take(&mut self.pp_dirty)
     }
 
+    /// Whether a page parameter changed since the last
+    /// [`State::take_page_params`], the flag left as it is.
+    pub(crate) fn page_params_changed(&self) -> bool {
+        self.pp_dirty
+    }
+
     /// A binding changed in place (§1079, §1247), nothing saved:
     /// `base` when the binding is the run's base level's (then it is
     /// the run's definition there, `global` at level one), else a

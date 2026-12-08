@@ -35,16 +35,18 @@ const VSCODE = `
   --ph-danger: var(--vscode-errorForeground, #f85149); --ph-warning: var(--vscode-editorWarning-foreground, #cca700);
   --ph-info: var(--vscode-editorInfo-foreground, #3794ff); --ph-link: var(--vscode-textLink-foreground, #4daafc);
   --ph-progress: var(--vscode-progressBar-background, #0078d4);
+  --ph-sb-thumb: var(--vscode-scrollbarSlider-background, rgb(121 121 121 / 40%)); --ph-sb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgb(100 100 100 / 70%));
+  --ph-sb-active: var(--vscode-scrollbarSlider-activeBackground, rgb(191 191 191 / 40%));
   --ph-radius: 2px; --ph-pill: 2px; --ph-font: var(--vscode-font-family, system-ui, sans-serif); --ph-size: var(--vscode-font-size, 13px); --ph-bar-h: 35px;
 `;
 /** The watch: its own look, from the logo's colours. */
-const WATCH = `
+export const WATCH = `
   --ph-bar: #ffffff; --ph-fg: #1b222c; --ph-fg2: #5d6778; --ph-border: #e3e6ec; --ph-hover: #eef1f6; --ph-stage: #eceef2;
   --ph-menu: #ffffff; --ph-accent: #1d3e72; --ph-accent-hover: #16325d; --ph-accent-fg: #fff;
   --ph-danger: #c23a2f; --ph-warning: #a3620a; --ph-info: #1d3e72; --ph-link: #1d3e72; --ph-progress: #f58f2d;
   --ph-radius: 6px; --ph-pill: 9999px; --ph-font: "Noto Sans", system-ui, sans-serif; --ph-size: 13px; --ph-bar-h: 40px;
 `;
-const WATCH_DARK = `
+export const WATCH_DARK = `
   --ph-bar: #161b23; --ph-fg: #e7e9ee; --ph-fg2: #98a1b0; --ph-border: #262d38; --ph-hover: #222935; --ph-stage: #0f1319;
   --ph-menu: #1b212b; --ph-accent: #2c5aa0; --ph-accent-hover: #3567b3; --ph-danger: #f0786d; --ph-warning: #e5a54b;
   --ph-info: #8fb3ec; --ph-link: #8fb3ec;
@@ -103,11 +105,22 @@ header:active { cursor: grabbing; }
 .status { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; min-width: 0;
   border-radius: var(--ph-radius); color: var(--ph-fg2); cursor: pointer; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .status:hover, .status[aria-expanded="true"] { background: var(--ph-hover); color: var(--ph-fg); }
-/* (squeezed: its detail goes first, then its words end in an ellipsis; the leading word kept) */
+/* (squeezed: its time goes first, whole (it wraps onto a hidden second line: never cut to "· 0.'"), then
+   its words end in an ellipsis; the words are always there, never a bare time) */
+.status { flex-wrap: wrap; align-content: flex-start; }
+.status > * { line-height: 26px; }
 .status b { flex: 0 1 auto; min-width: 4.5ch; font-weight: 400; color: var(--ph-fg); overflow: hidden; text-overflow: ellipsis; }
-#stmore { flex: 0 1000 auto; min-width: 0; overflow: hidden; }
-.bar > .status { min-width: calc(4.5ch + 12px); }
+#stmore { flex: none; }
+/* (a fixed slot: its words change as builds come, the buttons after it never move; a narrow bar squeezes it, as wide as the bar, not its words) */
+.bar > .status { flex: 0 1 auto; width: calc(26ch + 12px); min-width: calc(4.5ch + 12px); }
 .status.err b { color: var(--ph-danger); }
+/* (errors named, two targets: the words open the problems, the time the timings, each its own hover) */
+.status.err:hover { background: none; }
+.status.err b:hover, .status.err #stmore:hover { background: var(--ph-hover); border-radius: 4px; }
+.status.err b:hover { text-decoration: underline; }
+.status.err #stmore:hover { color: var(--ph-fg); }
+/* (the problem e / F8 is at) */
+.diags .phx-card.at { outline: 2px solid var(--ph-accent); outline-offset: -2px; }
 .pageno { display: inline-flex; align-items: center; gap: 4px; color: var(--ph-fg2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* (the count three digits wide at least, as the page box: panel.ts's nav) */
 .pageno #pgn { display: inline-block; min-width: 3ch; }
@@ -131,16 +144,21 @@ header:active { cursor: grabbing; }
 #findn.none { color: var(--ph-danger); }
 /* narrower: what gives way, in order: the zoom's long label, find's box, then (560) the buttons the ⋯ menu also has, then the page box beside an open find */
 .bar > :not(.status):not(.grow) { flex: none; }
+.chg-btn { gap: 5px; padding: 0 7px; }
+.chg-btn .chg-glyph { font: 600 15px ui-monospace, "DM Mono", monospace; line-height: 1; }
+.chg-btn.on { background: var(--ph-hover); color: var(--ph-fg); box-shadow: inset 0 0 0 1px var(--ph-border); }
 .bar > .grow { flex: 1 1 0; min-width: 0; }
 @container (max-width: 820px) { #zl { display: none; } #zs { display: inline; } }
 @container (max-width: 760px) {
   /* (find open: Compare and Download step aside, to the ⋯ menu, which has them) */
-  .bar:has(.find:not([hidden])) :is(#b-compare, #pdf) { display: none; }
+  .bar:has(.find:not([hidden])) :is(#b-changes, #pdf, .chg-chip) { display: none; }
   .bar:has(.find:not([hidden])) #x-compare.narrow:not([hidden]) { display: flex !important; }
 }
 @container (max-width: 700px) { .find input { width: 110px; } #findn { min-width: 0; } }
 @container (max-width: 560px) {
   .wide { display: none !important; }
+  /* (Comparing's chip: ✕ Stop alone, ± Changes beside it says the rest) */
+  .bar .chg-chip-open { display: none; }
 }
 @container (max-width: 460px) {
   .bar:has(.find:not([hidden])) .pageno { display: none; }
@@ -269,7 +287,14 @@ header:active { cursor: grabbing; }
 .side { display: none; flex: none; width: 240px; overflow: auto; background: var(--ph-bar); border-right: 1px solid var(--ph-border); color: var(--ph-fg); }
 .win.side-on .side { display: block; }
 .win.side-on.side-empty .side { display: none; }
+/* (a column's handle on its inner edge: dragged, or ← → with the focus; a line on hover) */
+.grip { position: absolute; z-index: 7; width: 9px; margin-left: -5px; cursor: col-resize; touch-action: none; outline: none; }
+.grip[hidden] { display: none; }
+.grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; background: var(--ph-accent); opacity: 0; transition: opacity .15s .1s; }
+.grip:hover::after, .grip.drag::after, .grip:focus-visible::after { opacity: .8; }
+.win.resizing, .win.resizing * { cursor: col-resize !important; user-select: none; }
 @container (max-width: 560px) { .win.side-on .side { position: absolute; inset: 0 auto 0 0; z-index: 5; box-shadow: 4px 0 16px rgb(0 0 0 / 20%); } }
+.stage:focus { outline: none; }
 .stage { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--ph-stage); text-align: center; overscroll-behavior: contain; will-change: scroll-position; }
 .win.docked .stage { overflow-y: scroll; }
 .win.docked .viewer { min-height: 100%; }
@@ -282,10 +307,14 @@ header:active { cursor: grabbing; }
 /* (a page the build has not shipped alone yet: it comes at the build's end, said, not a blank sheet) */
 .slot.later::before { content: "Drawn when the build ends"; position: absolute; inset: 0; display: grid; place-items: center; color: #8a8f98; font: 500 clamp(9px, 2.6cqw, 18px)/1.3 var(--ph-font); }
 .slot canvas { display: block; width: 100%; height: 100%; margin: 0; }
+/* (the pages' size not known yet (no page drawn): laid out at a guess, not shown, nor what is on them; viewer.ts sized) */
+.unsized > .slot { visibility: hidden; }
 /* (a page streamed while the build runs and drawn without some of what it draws with: a quiet mark, gone when the build's page replaces it) */
-.slot.preview::after { content: "Preview: final colours and shading when the build ends"; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: 999px; background: rgb(20 24 31 / 55%); color: #fff; font: 500 clamp(8px, 1.7cqw, 12px)/1.5 var(--ph-font); pointer-events: none; }
 .win.dark-pdf .slot, .win.docked.pdf-dark .slot { background: ${DARK_PAGE}; }
 .win.dark-pdf .slot canvas, .win.docked.pdf-dark .slot canvas { filter: ${DARK_PDF_FILTER}; }
+/* (Page colours: the pages' white to the page's colour, black to the text's, by a colour matrix (Panel.pageApply); Dark PDF wins) */
+.win > svg.phx-theme { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+.win.paged .slot canvas, .win.paged .peek .pv canvas { filter: url(#phx-page-colours); }
 .phx-page { position: relative; width: 100%; height: 100%; background: #fff; }
 .phx-page canvas { display: block; width: 100%; height: 100%; }
 /* the reading aid (wasp.ts): bands over the lines, blended: lighten on a white page (black ink takes the colour, the paper stays
@@ -295,10 +324,10 @@ header:active { cursor: grabbing; }
 .phx-wasp .wi { stop-color: #000; }
 .phx-wasp .w0 { stop-color: var(--ph-wasp0, #1747d6); }
 .phx-wasp .w1 { stop-color: var(--ph-wasp1, #d0202a); }
-.win.dark-pdf .phx-wasp, .win.docked.pdf-dark .phx-wasp { mix-blend-mode: darken; }
-.win.dark-pdf .phx-wasp .wi, .win.docked.pdf-dark .phx-wasp .wi { stop-color: #fff; }
-.win.dark-pdf .phx-wasp .w0, .win.docked.pdf-dark .phx-wasp .w0 { stop-color: var(--ph-wasp0-dark, #6e98ff); }
-.win.dark-pdf .phx-wasp .w1, .win.docked.pdf-dark .phx-wasp .w1 { stop-color: var(--ph-wasp1-dark, #ff7b72); }
+.win.dark-pdf .phx-wasp, .win.docked.pdf-dark .phx-wasp, .win.paged-dark .phx-wasp { mix-blend-mode: darken; }
+.win.dark-pdf .phx-wasp .wi, .win.docked.pdf-dark .phx-wasp .wi, .win.paged-dark .phx-wasp .wi { stop-color: #fff; }
+.win.dark-pdf .phx-wasp .w0, .win.docked.pdf-dark .phx-wasp .w0, .win.paged-dark .phx-wasp .w0 { stop-color: var(--ph-wasp0-dark, #6e98ff); }
+.win.dark-pdf .phx-wasp .w1, .win.docked.pdf-dark .phx-wasp .w1, .win.paged-dark .phx-wasp .w1 { stop-color: var(--ph-wasp1-dark, #ff7b72); }
 .phx-text { position: absolute; inset: 0; width: 100%; height: 100%; }
 /* (out of the layout while a zoom gesture runs, Panel.zoomLay: its glyphs laid out again at every size, most of a frame's layout) */
 .zooming .phx-text, .phx-text[data-hold] { display: none; }
@@ -401,28 +430,56 @@ header:active { cursor: grabbing; }
 .pback button:focus-visible { outline: 2px solid var(--ph-link); outline-offset: -2px; }
 .win.dark-pdf .peek .pv canvas, .win.docked.pdf-dark .peek .pv canvas { filter: ${DARK_PDF_FILTER}; }
 .phx-text ::selection { fill: transparent; color: transparent; -webkit-text-fill-color: transparent; background: transparent; }
-.stage.stale .slot { opacity: .45; filter: grayscale(1); }
-.stage.offline .slot { opacity: .4; pointer-events: none; }
-.slot .mark { position: absolute; pointer-events: none; border-radius: 2px; background: rgb(255 214 0 / 45%); mix-blend-mode: multiply;
-  box-shadow: 0 0 0 1px rgb(232 172 0 / 80%); transition: opacity .25s, left .12s ease-out, top .12s ease-out, width .12s ease-out, height .12s ease-out; }
-/* (the text selected on the pages, one block a line: viewer.ts drawSelection) */
-.slot .mark.seltext { background: rgb(0 100 255 / 25%); mix-blend-mode: normal; border-radius: 0; }
+/* (the last pages after a build that shipped none: as they are, crisp and usable, the strip above saying so. The engine lost:
+   dimmed until the user takes it in (Dismiss, Esc, a click on them), then as they are, the strip staying while it lasts) */
+.stage.unacked .slot { opacity: .4; }
+.stage.unacked { cursor: pointer; }
+.slot .mark { position: absolute; pointer-events: none; border-radius: 2px; background: var(--ph-mark-fill, rgb(255 214 0 / 45%)); mix-blend-mode: multiply;
+  box-shadow: 0 0 0 1px var(--ph-mark-line, rgb(232 172 0 / 80%)); transition: opacity .25s, left .12s ease-out, top .12s ease-out, width .12s ease-out, height .12s ease-out; }
+/* (the text selected on the pages, one block a line: viewer.ts drawSelection; a selection's blue alone, never the marker's outline) */
+.slot .mark.seltext { background: rgb(0 100 255 / 25%); mix-blend-mode: normal; border-radius: 0; box-shadow: none; }
+/* (on a dark sheet the marker lights the text: multiplied, it went black on black) */
+.win.paged-dark .slot .mark:not(.seltext):not(.fnd), .win.dark-pdf .slot .mark:not(.seltext):not(.fnd), .win.docked.pdf-dark .slot .mark:not(.seltext):not(.fnd) { mix-blend-mode: screen; }
 .slot .mark.fade { opacity: 0; transition: opacity 1.2s; }
 .slot .mark.sel { transition: none; }
 .slot .mark.fnd { background: rgb(255 214 0 / 40%); box-shadow: none; transition: none; }
 .slot .mark.fnd.cur { background: rgb(255 170 0 / 55%); box-shadow: 0 0 0 1px rgb(150 100 0 / 90%); }
 .slot .culprit { position: absolute; pointer-events: none; }
-/* (the marks along the pages' scrollbar: the problems' places and the diff's changes) */
-.smarks { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; z-index: 4; pointer-events: none; }
-.smarks[hidden] { display: none; }
-.smarks i { position: absolute; right: 1px; width: 6px; height: 3px; margin-top: -1px; border-radius: 1px; pointer-events: auto; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
-/* (a target larger than the tick: it is 3 px tall) */
-.smarks i::before { content: ""; position: absolute; inset: -4px -3px; }
-.smarks i:hover { transform: scale(1.5, 2); }
+/* (the pages' scrollbars, drawn: scrollbars.ts. The browser's own hidden, the stage still the scroller; ours over its edges,
+   as VS Code's editor's: a track, the marks in it at their places in the whole scroll (the problems', the diff's changes,
+   the review's notes), and a translucent thumb over them, so a mark under the thumb is a place in view. 10 px, 14 hovered
+   or dragged; the horizontal one (pages wider than the stage) the same along the bottom, the corner neither's. A neutral
+   grey, half seen through: the stage under it is a host's (Overleaf's PDF pane is dark in its light theme too), not the ink's) */
+.stage { scrollbar-width: none; }
+.stage::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.sbar { --sb: 10px; position: absolute; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: var(--ph-sb-track, rgb(128 128 128 / 8%)); transition: width .12s ease-out, height .12s ease-out, background .12s; }
+.sbar.v { top: 0; right: 0; bottom: 0; width: var(--sb); box-shadow: inset 1px 0 0 var(--ph-sb-edge, rgb(128 128 128 / 16%)); }
+.sbar.h { left: 0; right: 0; bottom: 0; height: var(--sb); box-shadow: inset 0 1px 0 var(--ph-sb-edge, rgb(128 128 128 / 16%)); }
+.sb-both .sbar.v { bottom: 10px; }
+.sb-both .sbar.h { right: 14px; }
+.sbar:hover, .sbar.drag { --sb: 14px; background: var(--ph-sb-track-hover, rgb(128 128 128 / 14%)); }
+.sbar.still:not(:hover) { background: transparent; box-shadow: none; }
+.sbar[hidden] { display: none; }
+.sthumb { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; border-radius: min(var(--ph-radius), 4px);
+  background: var(--ph-sb-thumb, rgb(128 128 128 / 55%)); transition: background .12s; }
+.sbar.v .sthumb { right: 0; }
+.sbar.h .sthumb { bottom: 0; }
+.sbar.still .sthumb { display: none; }
+.sbar:hover .sthumb { background: var(--ph-sb-hover, rgb(128 128 128 / 70%)); }
+.sbar.drag .sthumb { background: var(--ph-sb-active, rgb(128 128 128 / 85%)); }
+.win.sheet-up .sbar { display: none; }
+/* (the marks: the track's width, a few px high, under the thumb) */
+.smarks { position: absolute; inset: 0; }
+.smarks i { position: absolute; left: 0; right: 0; height: 4px; transform: translateY(-50%); border-radius: 1px; cursor: pointer; background: var(--ph-warning, #c77700); transition: transform .1s; }
+/* (a target taller than the tick) */
+.smarks i::before { content: ""; position: absolute; inset: -3px 0; }
+.smarks i:hover { transform: translateY(-50%) scaleY(1.75); }
 .smarks i.error { background: var(--ph-danger, #d93025); }
 .smarks i.change { background: var(--ph-accent, #1d3e72); }
 .smarks i.rv-highlight { background: #c9a800; } .smarks i.rv-note { background: #2f6fd1; } .smarks i.rv-comment { background: #e08a1e; }
 .smarks i.rv-change { background: #1a7f37; } .smarks i.rv-dim { opacity: .4; }
+@media (prefers-reduced-motion: reduce) { .sbar, .sthumb, .smarks i { transition: none; } }
 .phx-card[data-key] { cursor: pointer; }
 /* (an overfull box's bar at its line's end, where pdflatex's draft rule goes, drawn by the viewer only, in the warning's
    amber, as its tooltip and the underfull's outline: draft black read as a broken block, and vanished on a dark page; an underfull's hollow) */
@@ -459,21 +516,34 @@ header:active { cursor: grabbing; }
 .strip { pointer-events: auto; display: none; padding: 6px 12px; text-align: left; font-size: 12px;
   background: var(--ph-menu); color: var(--ph-fg); border-bottom: 1px solid var(--ph-border); border-left: 3px solid var(--sev, var(--ph-warning)); }
 .stage.stale ~ .strips .banner, .approx.on { display: block; }
+.strip.banner.err { --sev: var(--ph-danger); }
+/* the main file asked (a first build on a guess): over the opening's sheet too, until answered */
+.strips:has(.mainask.on) { z-index: 4; }
+.mainask { --sev: var(--ph-info); }
+.mainask.on { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mainask .q { font-weight: 600; }
+.mainask .why { color: var(--ph-fg2); flex-basis: 100%; }
+.mainsel { font: inherit; color: var(--ph-fg); background: var(--ph-bg, transparent); border: 1px solid var(--ph-border); border-radius: var(--ph-radius); padding: 1px 4px; max-width: 100%; }
+.mainask .keep { all: unset; cursor: pointer; padding: 2px 10px; border-radius: var(--ph-pill); background: var(--ph-accent); color: var(--ph-accent-fg); font-weight: 600; }
+.mainask .keep:focus-visible { outline: 2px solid var(--ph-fg); outline-offset: 2px; }
+.card .mainrow { align-items: center; color: var(--ph-fg2); }
 .gone { --sev: var(--ph-danger); font-weight: 600; }
 .stage.offline ~ .strips .gone { display: flex; align-items: baseline; gap: 8px; }
-.gone .x { margin-left: auto; flex: none; cursor: pointer; border: 0; background: none; color: inherit; font: inherit; padding: 0 2px; }
-.offpill { display: none; position: absolute; top: 8px; right: 14px; z-index: 3; padding: 1px 8px; border-radius: var(--ph-pill); font-size: 12px;
-  background: var(--ph-menu); color: var(--ph-danger); border: 1px solid var(--ph-border); pointer-events: none; }
-.win.offline-quiet .offpill { display: block; }
+.gone .x { margin-left: auto; flex: none; cursor: pointer; border: 1px solid currentColor; border-radius: var(--ph-pill); background: none; color: inherit; font: inherit; font-weight: 600; padding: 0 10px; }
+.stage:not(.unacked) ~ .strips .gone .x { display: none; }
 
 /* before any page: the first page's sheet, the opening playing on it, the step under it */
 .opening { position: absolute; z-index: 3; pointer-events: none; left: 0; top: 0; width: 0; height: 0;
   transition: left .3s ease, top .3s ease, width .3s ease, height .3s ease; }
-.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: inline-size; }
+.opening .sheet { position: absolute; inset: 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); container-type: size;
+  /* (the page-shaped box: the largest of the page's shape (--phx-tall, its height over its width) the sheet in view holds, centred;
+     in CSS, so it follows the sheet as it moves (its dive into the page) with nothing fitted again: .art, and an opening's frame, kit.ts) */
+  --phx-tall: 1.4142; --phx-fw: min(100cqw, calc(100cqh / var(--phx-tall))); --phx-fh: min(100cqh, calc(100cqw * var(--phx-tall))); }
 .opening.in .sheet { background: none; box-shadow: none; }
 .win.dark-pdf .opening .sheet, .win.docked.pdf-dark .opening .sheet { background: ${DARK_PAGE}; }
 .win.dark-pdf .opening.in .sheet, .win.docked.pdf-dark .opening.in .sheet { background: none; }
 .opening .phx-open { position: absolute; inset: 0; width: 100%; height: 100%; }
+.opening .sheet > .art { position: absolute; inset: 0; margin: auto; width: var(--phx-fw); height: var(--phx-fh); container-type: inline-size; }
 .steps { position: absolute; left: 10%; right: 10%; bottom: 13%; text-align: center; color: #5d6778; font: 400 13px/1.4 var(--ph-font);
   font-variant-numeric: tabular-nums; transition: opacity .3s; }
 .steps .what { color: #1b222c; }
@@ -513,14 +583,19 @@ header:active { cursor: grabbing; }
 .toast .track i { position: absolute; inset: 0 auto 0 0; background: var(--ph-progress); transition: width .25s; }
 .toast .track.unknown i { width: 30% !important; animation: phx-slide 1.2s ease-in-out infinite; }
 
-/* feature tips: a popover with an arrow at the control it is about */
-.tip { position: absolute; z-index: 30; width: 270px; max-width: calc(100% - 16px); padding: 12px 14px 10px; text-align: left;
+/* feature tips: a popover with an arrow at the control it is about; under the dialogs (a tip left showing never covers Settings) */
+.tip { position: absolute; z-index: 24; width: 270px; max-width: calc(100% - 16px); padding: 12px 14px 10px; text-align: left;
   background: var(--ph-menu); color: var(--ph-fg); border: 1px solid var(--ph-border); border-radius: calc(var(--ph-radius) + 2px); box-shadow: 0 6px 20px rgb(0 0 0 / 25%); }
 .tip::before { content: ""; position: absolute; top: -6px; left: var(--ax, 50%); width: 10px; height: 10px; margin-left: -5px; transform: rotate(45deg);
   background: var(--ph-menu); border-left: 1px solid var(--ph-border); border-top: 1px solid var(--ph-border); }
 .tip .new { display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: var(--ph-pill); font-size: 11px; font-weight: 600; vertical-align: 1px;
   background: var(--ph-accent); color: var(--ph-accent-fg); }
 .tip h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+/* (no margin beside the pages for the card: one line, its title and its buttons; the whole card on a click on its title,
+   never on a hover, which moved its buttons from under the pointer) */
+.tip.compact:not(.open) { width: auto; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 12px; }
+.tip.compact:not(.open) h4 { margin: 0; white-space: nowrap; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.tip.compact:not(.open) :is(.demo, p, .acts .n) { display: none; }
 .tip p { margin: 0 0 10px; color: var(--ph-fg2); }
 .tip .acts { display: flex; align-items: center; gap: 8px; }
 .tip .acts .n { flex: 1; color: var(--ph-fg2); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -652,18 +727,37 @@ header:active { cursor: grabbing; }
   cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .byline:hover { color: var(--ph-fg); }
 .win.docked:not(.own-header) .byline { display: block; }
-/* Settings: the panel's own rows and the host's, one dialog in every host, a tab per group */
-.settings { inset: 12px auto auto 50%; translate: -50% 0; width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; gap: 0; overflow: hidden; }
-.settings > header { padding: 12px 14px 0; }
-/* (the tabs wrap onto a second line when they don't fit: scrolled sideways, with no scrollbar, the last ones were out of reach) */
-.settings .stabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--ph-border); }
-.settings .stabs button { all: unset; cursor: pointer; white-space: nowrap; padding: 6px 8px 7px; font-size: 13px; color: var(--ph-fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+/* (no margin beside the pages for it: under the opening's sheet while it plays (a strip kept for it), then faded once the
+   pages are in, back on a hover over its corner; never over a page) */
+.win.byline-tight:not(.sheet-up) .byline { opacity: 0; transition: opacity .5s ease 1.5s; }
+.win.byline-tight:not(.sheet-up) .byline:hover, .win.byline-tight:not(.sheet-up) .byline:focus-visible { opacity: 1; transition-delay: 0s; }
+/* Settings: the panel's own rows and the host's, one dialog in every host: a tab per section (one line at any width), sub-headings inside, a search over them all */
+.settings { inset: 12px auto auto 50%; translate: -50% 0; width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; gap: 0; overflow: hidden; container-type: inline-size; }
+.settings > header { padding: 10px 10px 0 16px; gap: 10px; }
+.settings .sfind { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; margin-left: auto; padding: 0 8px; height: 28px; box-sizing: border-box;
+  border: 1px solid var(--ph-border); border-radius: var(--ph-pill); background: var(--ph-menu); color: var(--ph-fg2); font-weight: 400; cursor: text; }
+.settings .sfind:focus-within { border-color: var(--ph-link); color: var(--ph-fg); }
+.settings .sfind input { all: unset; flex: 1; min-width: 0; font-size: 12px; color: var(--ph-fg); }
+.settings .sfind input::placeholder { color: var(--ph-fg2); }
+.settings .sfind input::-webkit-search-cancel-button { cursor: pointer; }
+/* (the sections share the line: five short names, each as wide as it needs and the room left shared, never wrapped, never scrolled) */
+.settings .stabs { display: flex; padding: 6px 10px 0; border-bottom: 1px solid var(--ph-border); }
+.settings .stabs button { all: unset; flex: 1 1 auto; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; padding: 6px 4px 8px; font-size: 13px; color: var(--ph-fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .settings .stabs button:hover { color: var(--ph-fg); }
 .settings .stabs button[aria-selected="true"] { color: var(--ph-fg); font-weight: 600; border-bottom-color: var(--ph-accent); }
 .settings .stabs button:focus-visible { outline: 2px solid var(--ph-link); outline-offset: -2px; }
-.settings .sbody { overflow: auto; padding: 4px 0 8px; }
+.settings.searching .stabs button { color: var(--ph-fg2); }
+.settings .sbody { position: relative; overflow: auto; padding: 0 0 10px; }
+.settings .snone { padding: 18px 16px 22px; text-align: center; font-size: 12px; }
+/* a sub-heading: small capitals over its rows; while searching, its section's name before it */
+.settings .ssec { display: none; }
+.settings.searching .ssec { display: inline; }
+.settings .sgroup + .sgroup { margin-top: 6px; }
+.settings .ssub { margin: 0; padding: 14px 16px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ph-fg2); }
+.settings.searching .sbody > section + section { border-top: 1px solid var(--ph-border); }
 .settings .srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lab ctl" "help help" "err err"; align-items: center; column-gap: 16px; padding: 10px 16px; }
-.settings .srow + .srow { border-top: 1px solid var(--ph-border); }
+.settings .sgroup > .srow:not([hidden]) ~ .srow:not([hidden]) { border-top: 1px solid var(--ph-border); }
+.settings .srow[hidden] { display: none; }
 .settings .srow .lab { grid-area: lab; font-weight: 600; min-width: 0; }
 .settings .srow .ctl { grid-area: ctl; justify-self: end; }
 .settings .srow .help { grid-area: help; margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--ph-fg2); }
@@ -689,7 +783,8 @@ header:active { cursor: grabbing; }
 .settings .pick[aria-checked="true"] .box { box-shadow: none; background: var(--ph-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6 9.6 3.6' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat; }
 .settings .pick:focus-visible .lk { outline: 2px solid var(--ph-link); outline-offset: 2px; }
 /* Colour lines' tab: the presets as swatches, the strength's slider, Custom's two pickers, the sample */
-.settings .srow.swatches { grid-template-areas: "lab lab" "help help" "picks picks" "err err"; }
+.settings .srow.swatches { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lab" "help" "picks" "err"; }
+.settings .srow.swatches > .ctl, .settings .srow.custom > .ctl { display: none; }
 .settings .swatches .tiles { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
 .settings .sw { all: unset; cursor: pointer; display: grid; gap: 5px; justify-items: center; font-size: 12px; color: var(--ph-fg2); }
 .settings .sw .art { display: grid; gap: 3px; width: 100%; box-sizing: border-box; padding: 7px 8px; border-radius: var(--ph-radius); background: #fff; box-shadow: 0 0 0 1px var(--ph-border); }
@@ -700,10 +795,23 @@ header:active { cursor: grabbing; }
 .settings .sw[aria-pressed="true"] .art { box-shadow: 0 0 0 2px var(--ph-accent); }
 .settings .sw:focus-visible .art { outline: 2px solid var(--ph-link); outline-offset: 2px; }
 .settings .sw:disabled { cursor: default; opacity: .55; }
+/* a tile's own row under it (Custom's two pickers), while it is picked */
+.settings .swc { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.settings .srow.sub { display: grid; justify-items: center; gap: 0; padding: 0; border: 0; }
+.settings .srow.sub[hidden] { display: none; }
+.settings .srow.sub .cols { gap: 6px; }
+.settings .srow.sub label { display: grid; justify-items: center; gap: 3px; font-size: 11px; color: var(--ph-fg2); cursor: pointer; }
+.settings .srow.sub .err { margin: 0; font-size: 11px; color: var(--ph-danger); text-align: center; }
+/* a colour's reset beside its picker, while it is not as it came */
+.settings .cols { align-items: center; }
+.settings .rst { all: unset; cursor: pointer; padding: 2px 6px; border-radius: var(--ph-radius); font-size: 12px; color: var(--ph-link); }
+.settings .rst:hover { background: var(--ph-hover); }
+.settings .rst:focus-visible { outline: 2px solid var(--ph-link); outline-offset: 1px; }
+.settings .rst[hidden] { display: none; }
 .settings input[type="range"] { width: 180px; accent-color: var(--ph-accent); }
 .settings .cols { display: inline-flex; gap: 8px; }
 .settings .cols input { width: 34px; height: 24px; padding: 0 2px; border: 1px solid var(--ph-border); border-radius: var(--ph-radius); background: var(--ph-menu); cursor: pointer; }
-.settings .srow.custom { grid-template-areas: "lab lab" "help help" "picks picks"; }
+.settings .srow.custom { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lab" "help" "picks"; }
 .settings .wsample { grid-area: picks; margin-top: 8px; padding: 12px 16px; border-radius: var(--ph-radius); box-shadow: 0 0 0 1px var(--ph-border); background: #fff; color: #000; isolation: isolate; overflow: hidden; text-align: left; font: 13px/1.45 Georgia, "Times New Roman", serif; }
 .settings .wsample.dark { background: #282828; color: #e1e1e1; }
 .settings .wsample span { position: relative; display: block; width: fit-content; white-space: nowrap; }
@@ -724,6 +832,20 @@ header:active { cursor: grabbing; }
 .settings .switch[aria-checked="true"] i { left: 14px; }
 .settings .switch:disabled { cursor: default; }
 .settings .switch:focus-visible, .settings .seg button:focus-visible { outline: 2px solid var(--ph-link); outline-offset: 1px; }
+/* a narrow dialog (a narrow pane): less padding, the tabs smaller */
+@container (max-width: 380px) {
+  .settings > header { padding-left: 12px; }
+  .settings .stabs { padding: 4px 2px 0; }
+  .settings .stabs button { font-size: 12px; padding: 6px 1px 8px; }
+  .settings .srow { padding-left: 12px; padding-right: 12px; }
+  .settings .ssub { padding-left: 12px; }
+  /* (a row's buttons under its label, not squeezing it to a word a line) */
+  .settings .srow.choice, .settings .srow.select, .settings .srow.range { grid-template-columns: minmax(0, 1fr); grid-template-areas: "lab" "help" "ctl" "err"; }
+  .settings .srow.choice .ctl, .settings .srow.select .ctl, .settings .srow.range .ctl { justify-self: start; margin-top: 6px; }
+  .settings .srow.range .ctl, .settings .srow.range input[type="range"] { justify-self: stretch; width: 100%; }
+  .settings .seg { flex-wrap: wrap; border-radius: 12px; }
+  .settings .seg button { padding: 3px 8px; }
+}
 
 /* docked: the panel fills the host's pane under its toolbar */
 .win.docked { position: relative; left: auto !important; top: auto !important; width: 100% !important; height: 100% !important; max-width: none; max-height: none;

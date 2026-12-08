@@ -1000,9 +1000,11 @@ impl Src<'_> {
     }
 }
 
-/// The match of page `g` against the nodes of `ix`.
-pub(crate) fn match_page(g: &PageGlyphs, ix: &Index) -> Matched {
-    match_page_until(g, ix, &|_| false).expect("never stopped")
+/// The match of page `g` against the nodes of `ix`; `own` says which
+/// nodes (by place) are the page's own, those of the pieces its sealed
+/// lines came from ([`keep_pieces`]): of equal texts, theirs.
+pub(crate) fn match_page(g: &PageGlyphs, ix: &Index, own: &dyn Fn(u32) -> bool) -> Matched {
+    match_page_until(g, ix, own, &|_| false).expect("never stopped")
 }
 
 /// [`match_page`], given up (`None`) once `stop` says so, between its
@@ -1012,6 +1014,7 @@ pub(crate) fn match_page(g: &PageGlyphs, ix: &Index) -> Matched {
 pub(crate) fn match_page_until(
     g: &PageGlyphs,
     ix: &Index,
+    own: &dyn Fn(u32) -> bool,
     stop: &dyn Fn(bool) -> bool,
 ) -> Option<Matched> {
     // the glyphs, one a node (its first code)
@@ -1105,6 +1108,22 @@ pub(crate) fn match_page_until(
         .collect();
     // which nodes: the shingles' votes
     let mut votes: FxHashMap<u32, f64> = FxHashMap::default();
+    // (a shingle's vote split among the nodes that have it; where some
+    // of them are the page's own, among those: a text repeated in the
+    // document (a paragraph said again, an equation's terms in another
+    // display) is the copy whose lines the page shows. Split among all,
+    // the cluster of the earlier copies outweighed the page's own and
+    // took its words: issue #59, equations (2) and (3) on (1)'s lines)
+    let mut vote = |mut ns: Vec<u32>| {
+        if ns.len() > 1 && ns.iter().any(|&n| own(n)) {
+            ns.retain(|&n| own(n));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let w = 1.0 / ns.len() as f64;
+        for n in ns {
+            *votes.entry(n).or_default() += w;
+        }
+    };
     // (four words in a row, and four of five with one of the middle
     // left out: a run of glyphs no source word gives, a cross-reference's
     // `??`, a counter, between them)
@@ -1112,25 +1131,17 @@ pub(crate) fn match_page_until(
         .windows(4)
         .map(shingle)
         .chain(whash.windows(5).flat_map(skip_one));
+    let mut any = false;
     for sh in page_shingles {
         if let Some(ns) = ix.shingle_nodes(sh) {
-            let ns: Vec<u32> = ns.collect();
-            #[allow(clippy::cast_precision_loss)]
-            let w = 1.0 / ns.len() as f64;
-            for n in ns {
-                *votes.entry(n).or_default() += w;
-            }
+            any = true;
+            vote(ns.collect());
         }
     }
-    if votes.is_empty() {
+    if !any {
         for &h in &whash {
             if let Some(ns) = ix.single_nodes(h) {
-                let ns: Vec<u32> = ns.collect();
-                #[allow(clippy::cast_precision_loss)]
-                let w = 1.0 / ns.len() as f64;
-                for n in ns {
-                    *votes.entry(n).or_default() += w;
-                }
+                vote(ns.collect());
             }
         }
     }
@@ -1542,12 +1553,56 @@ pub(crate) fn match_page_until(
     // one after it in order themselves: not its own, left; a subfigure's
     // `(b)` matched to a TikZ node's name, the word unique in both,
     // between the words of a figure's text)
+    // (and the page's last word so matched, with no word matched after
+    // it, on a line of its own: a page's number or a running foot's
+    // counter, matched to a digit of the sources past the page's text,
+    // a later page's `x^2`, which gave that line a record at this page's
+    // foot)
     let ran: Vec<usize> = (0..words.len()).filter(|&w| word_done[w]).collect();
+    let line_alone = |wi: usize| {
+        let gl = |a: u32| &glyphs[glyph_atoms.partition_point(|&(_, e)| e <= a)];
+        let Some(&a) = words[wi].first() else {
+            return false;
+        };
+        let g = gl(a);
+        words.iter().enumerate().all(|(k, w)| {
+            k == wi
+                || w.first().is_none_or(|&b| {
+                    let h = gl(b);
+                    (h.v - g.v).abs() > g.size.max(h.size)
+                })
+        })
+    };
+    let unmatch = |wi: usize,
+                   matched_atoms: &mut [Option<(u32, u32, u32)>],
+                   word_done: &mut [bool],
+                   src_used: &mut FxHashMap<(u32, u32), usize>,
+                   word_src: &mut [Option<WordSpan>]| {
+        for &a in &words[wi] {
+            matched_atoms[a as usize] = None;
+        }
+        word_done[wi] = false;
+        if let Some((first, last)) = word_src[wi] {
+            src_used.remove(&first);
+            src_used.remove(&last);
+        }
+        word_src[wi] = None;
+    };
     for wi in 0..words.len() {
         if !word_done[wi] || !alone[wi] {
             continue;
         }
         let at = ran.partition_point(|&w| w < wi);
+        if ran.get(at + 1).is_none() && wi + 1 == words.len() && line_alone(wi) {
+            unmatch(
+                wi,
+                &mut matched_atoms,
+                &mut word_done,
+                &mut src_used,
+                &mut word_src,
+            );
+            continue;
+        }
         let (Some(&pw), Some(&nw)) = (at.checked_sub(1).and_then(|i| ran.get(i)), ran.get(at + 1))
         else {
             continue;
@@ -1558,13 +1613,13 @@ pub(crate) fn match_page_until(
             continue;
         };
         if before <= after && !(before <= first && last <= after) {
-            for &a in &words[wi] {
-                matched_atoms[a as usize] = None;
-            }
-            word_done[wi] = false;
-            src_used.remove(&first);
-            src_used.remove(&last);
-            word_src[wi] = None;
+            unmatch(
+                wi,
+                &mut matched_atoms,
+                &mut word_done,
+                &mut src_used,
+                &mut word_src,
+            );
         }
     }
     // the characters left between two matched ones of one node: matched
@@ -2683,6 +2738,9 @@ struct Made {
     texts: Vec<Option<Arc<str>>>,
     bytes: Mutex<FxHashMap<u32, Arc<Bytes>>>,
     canon: OnceLock<(Vec<u32>, Vec<u32>)>,
+    /// Per node of the index, the piece whose lines its text is set in
+    /// ([`Ctx::own`]), made at the first ask.
+    owners: OnceLock<Vec<i64>>,
 }
 
 impl std::ops::Deref for Ctx<'_> {
@@ -2899,6 +2957,7 @@ impl State {
             texts,
             bytes: Mutex::new(FxHashMap::default()),
             canon: OnceLock::new(),
+            owners: OnceLock::new(),
         });
         if inp.key != 0 {
             *self.made.locked() = Some((inp.key, m.clone()));
@@ -2926,7 +2985,8 @@ impl State {
         {
             return Some(m);
         }
-        let m = Arc::new(match_page_until(g, &cx.index, stop)?);
+        let own = cx.own(id);
+        let m = Arc::new(match_page_until(g, &cx.index, &own, stop)?);
         let mut all = self.matches.locked();
         if all.len() > 1 << 16 {
             all.clear();
@@ -2937,6 +2997,54 @@ impl State {
 }
 
 impl Ctx<'_> {
+    /// Per node of the index (in the document's order), the piece whose
+    /// lines its text is set in: the node's own where some page's lines
+    /// came from it, else the one before it (a paragraph's text after a
+    /// display, a node the paragraph begun in an earlier one goes on in);
+    /// `i64::MIN` before the first.
+    fn owners(&self) -> &[i64] {
+        self.m.owners.get_or_init(|| {
+            let mut all: Vec<i64> = {
+                let memo = piece_memo().locked();
+                self.inp
+                    .shown
+                    .iter()
+                    .filter_map(|&id| memo.get(&(self.inp.inst, id)).cloned())
+                    .flat_map(|ps| ps.to_vec())
+                    .collect()
+            };
+            all.sort_unstable();
+            all.dedup();
+            let mut cur = i64::MIN;
+            self.index
+                .nodes
+                .iter()
+                .map(|nd| {
+                    if let Some(sp) = self.spans.get(&nd.raw)
+                        && all.binary_search(&sp.of.cast_signed()).is_ok()
+                    {
+                        cur = sp.of.cast_signed();
+                    }
+                    cur
+                })
+                .collect()
+        })
+    }
+
+    /// Which nodes (by place in the index) are page `id`'s own: those set
+    /// in the lines of a piece its sealed lines came from ([`keep_pieces`],
+    /// [`Ctx::owners`]; none kept, none).
+    fn own(&self, id: u64) -> impl Fn(u32) -> bool + '_ {
+        let pieces = piece_memo().locked().get(&(self.inp.inst, id)).cloned();
+        let owners = pieces.as_ref().map(|_| self.owners());
+        move |n: u32| match (&pieces, owners) {
+            (Some(ps), Some(os)) => os
+                .get(n as usize)
+                .is_some_and(|o| ps.binary_search(o).is_ok()),
+            _ => false,
+        }
+    }
+
     fn bytes(&self, file: u32) -> Arc<Bytes> {
         if let Some(b) = self.bytes.locked().get(&file) {
             return b.clone();
@@ -3085,7 +3193,7 @@ fn answer_until(
     // one made from nothing kept, the page matched again)
     let check = |how: &str, o: &PageOrigins| {
         if crate::exec::env_flag!("PHITEX_ORIGINS_CHECK") {
-            let m = match_page(&g, &cx.index);
+            let m = match_page(&g, &cx.index, &cx.own(id));
             let nodes: Vec<Option<(Span, bool)>> = m
                 .nodes
                 .iter()
@@ -3693,6 +3801,167 @@ fn snapshot_until(
     })
 }
 
+// ---- a page streamed while its build runs ----
+
+/// A page streamed while its build runs (`crate::StreamedPage::origins`):
+/// its glyphs as its writer showed them, kept when it was told, and the
+/// texts they are matched against when asked, on any thread while the
+/// build goes on: the document's text the build was given and the
+/// document files it cut so far (`crate::api::DocFile`). Those are the
+/// text nodes' texts, each cut here at its blank lines, as the nodes are
+/// placed in nothing the evaluation holds: no lock it takes, nothing of
+/// the Build read. The answer is of the page as it was streamed; the
+/// build's own page (another identity) is answered by the Build's
+/// origins once it is in.
+#[derive(Clone)]
+pub struct StreamedOrigins {
+    id: u64,
+    glyphs: Arc<PageGlyphs>,
+    docs: crate::api::DocFiles,
+    /// The document's name (as origins name it) and the text its build
+    /// was given ([`crate::Progress::set_document`]).
+    doc: Option<(String, Arc<str>)>,
+    /// The streamed pages' memos (the index of the texts, the pages'
+    /// matches), shared by every page streamed by the Build's writers.
+    st: Arc<State>,
+}
+
+impl std::fmt::Debug for StreamedOrigins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StreamedOrigins({:x})", self.id)
+    }
+}
+
+/// The memos of the pages streamed ([`StreamedOrigins`]), apart from the
+/// Build's: their texts are not its nodes'.
+pub(crate) fn streamed_state() -> &'static Arc<State> {
+    static S: OnceLock<Arc<State>> = OnceLock::new();
+    S.get_or_init(Arc::default)
+}
+
+impl StreamedOrigins {
+    /// Page `id` (its identity in the link, `crate::pdfout::shown_id`)
+    /// of the values' instance `inst`, as its writer kept its glyphs
+    /// ([`keep`]); none kept, none.
+    pub(crate) fn of(
+        inst: u64,
+        id: u64,
+        docs: &crate::api::DocFiles,
+        doc: Option<(String, Arc<str>)>,
+    ) -> Option<StreamedOrigins> {
+        Some(StreamedOrigins {
+            id,
+            glyphs: kept(inst, id)?,
+            docs: docs.clone(),
+            doc,
+            st: streamed_state().clone(),
+        })
+    }
+
+    /// The texts matched against: the document's, then each document
+    /// file cut so far, by name (as origins name them).
+    fn texts(&self) -> Vec<(String, Arc<str>)> {
+        let mut out: Vec<(String, Arc<str>)> = Vec::new();
+        if let Some((n, t)) = &self.doc {
+            out.push((n.trim_start_matches("./").to_owned(), t.clone()));
+        }
+        let mut files = crate::api::doc_file_texts(&self.docs);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        for (n, t) in files {
+            let n = n.trim_start_matches("./").to_owned();
+            if !out.iter().any(|(m, _)| *m == n) {
+                out.push((n, t));
+            }
+        }
+        out
+    }
+
+    /// The page's glyph origins ([`crate::Build::page_origins`]'s, of
+    /// the page as it was streamed) and the files they name, `pdf` the
+    /// page's own file (a form's codes the writer did not tell are
+    /// counted in it). None: no text to match against.
+    #[must_use]
+    pub fn page(&self, pdf: &[u8]) -> (Vec<String>, Option<Arc<PageOrigins>>) {
+        let texts = self.texts();
+        let Some((doc_name, _)) = texts.first() else {
+            return (Vec::new(), None);
+        };
+        let doc_name = doc_name.clone();
+        let mut spans: Vec<SpanRow> = Vec::new();
+        let mut key = 0x7374_726d_u64;
+        for (f, (name, text)) in texts.iter().enumerate() {
+            key = hash_words(key, &[hash_bytes(f as u64, text.as_bytes())]);
+            for (s, e) in paragraphs(text) {
+                let raw = hash_words(0x7374_726d, &[f as u64, s as u64]);
+                spans.push((raw, Some((name.clone(), text.clone())), s, e, f, raw));
+            }
+        }
+        let gs = [Some(self.glyphs.clone())];
+        let inp = Input {
+            inst: 0,
+            shown: vec![self.id],
+            spans: Arc::from(spans),
+            doc_name,
+            doc_text: "",
+            doc_raw: None,
+            glyphs: Some(&gs),
+            key: key.max(1),
+        };
+        let cx = self.st.ctx(inp);
+        let pdf: Arc<Vec<u8>> = Arc::new(pdf.to_vec());
+        let page = answer(&self.st, &cx, 0, &|| pdf.clone());
+        (self.st.files.locked().clone(), page)
+    }
+
+    /// The bytes of the text node of `file` that holds byte `at` (a
+    /// paragraph, as [`StreamedOrigins::page`] cuts the texts): a page
+    /// showing a glyph from them is one `at`'s lines were placed on.
+    /// None: no such file, or `at` past its end.
+    #[must_use]
+    pub fn node_of(&self, file: &str, at: usize) -> Option<(u32, u32)> {
+        let file = file.trim_start_matches("./");
+        let (_, t) = self
+            .texts()
+            .into_iter()
+            .find(|(n, _)| n == file || format!("{n}.tex") == file)?;
+        let b = Bytes::of(&t);
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        paragraphs(&t)
+            .into_iter()
+            .map(|(s, e)| {
+                (
+                    b.at(u32::try_from(s).unwrap_or(u32::MAX)),
+                    b.at(u32::try_from(e).unwrap_or(u32::MAX)),
+                )
+            })
+            .find(|&(s, e)| s <= at && at < e)
+    }
+}
+
+/// The paragraphs of `t` (its runs of lines not blank), as byte ranges
+/// with their line ends.
+fn paragraphs(t: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut at = 0;
+    for line in t.split_inclusive('\n') {
+        let blank = line.trim().is_empty();
+        match (blank, start) {
+            (false, None) => start = Some(at),
+            (true, Some(s)) => {
+                out.push((s, at));
+                start = None;
+            }
+            _ => {}
+        }
+        at += line.len();
+    }
+    if let Some(s) = start {
+        out.push((s, at));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3745,7 +4014,7 @@ mod tests {
     /// The source range (offsets in its node's text) of each glyph of
     /// `g` placed, not synthesized, in the page's order of its glyphs.
     fn placed(g: &PageGlyphs, ix: &Index) -> Vec<(u32, u32)> {
-        let m = match_page(g, ix);
+        let m = match_page(g, ix, &|_| false);
         m.orgs
             .iter()
             .zip(&g.codes)
@@ -3835,7 +4104,7 @@ mod tests {
         }
         drop(r);
         let g = out.lock().unwrap().take().unwrap();
-        let m = match_page(&g, &ix);
+        let m = match_page(&g, &ix, &|_| false);
         let nodes: Vec<u64> = m
             .orgs
             .iter()
@@ -3916,7 +4185,7 @@ mod tests {
         natives(&mut r, &[("2", 150 * PT)], v);
         drop(r);
         let g = out.lock().unwrap().take().unwrap();
-        let m = match_page(&g, &ix);
+        let m = match_page(&g, &ix, &|_| false);
         // (each native word, a node of its glyphs: its text, and where it
         // was placed: node, bytes)
         let shown: Vec<(String, At)> = m

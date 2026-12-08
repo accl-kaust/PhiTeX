@@ -527,6 +527,9 @@ struct Absorb<'a> {
     /// A format's text's chunks as the environment has them
     /// ([`Graph::ini`]), cut again with each text applied.
     ini: &'a mut crate::chunks::Chunks,
+    /// The build's progress: told each text taken
+    /// ([`crate::Progress::set_document`]).
+    progress: Arc<crate::exec::Progress>,
 }
 
 impl phitex_defuse::EditSource for Absorb<'_> {
@@ -540,6 +543,8 @@ impl phitex_defuse::EditSource for Absorb<'_> {
     fn absorb(&mut self, eng: &Engine) -> Option<u64> {
         let (raw, hint, version) = self.edits.take()?;
         crate::timeline::lap("engine: the edit taken");
+        // (the pages it streams matched against it when asked)
+        self.progress.document_text(raw.clone());
         // (the units hold the last text as a file, [`as_file`]: a range of
         // the last text is one of theirs only where that text ended its
         // lines already; a text cut off mid-line, as a file read while
@@ -3344,6 +3349,21 @@ pub(crate) fn rest_lines(rest: &RestLines, text: &str, pieces: &[(ValueId, usize
 /// The build's cut document files, by name ([`DocFile`]).
 pub(crate) type DocFiles = Arc<std::sync::Mutex<FxHashMap<String, Arc<std::sync::Mutex<DocFile>>>>>;
 
+/// Each document file cut so far ([`DocFile`]): its path and its text,
+/// each file's lock held only while its text is copied (a page streamed
+/// is matched against them, [`crate::origins::StreamedOrigins`], while
+/// the evaluation cuts more).
+pub(crate) fn doc_file_texts(docs: &DocFiles) -> Vec<(String, Arc<str>)> {
+    let files: Vec<Arc<std::sync::Mutex<DocFile>>> = docs.locked().values().cloned().collect();
+    files
+        .iter()
+        .map(|d| {
+            let d = d.locked();
+            (d.path.clone(), Arc::from(d.text.as_str()))
+        })
+        .collect()
+}
+
 /// The provider's answers for cut files in an evaluation, by name: each
 /// file cut once.
 type DocCuts = std::sync::Mutex<FxHashMap<String, Arc<OnceLock<Option<ValueId>>>>>;
@@ -3579,11 +3599,13 @@ impl Graph {
         let stream_on: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let stream_objs: Arc<std::sync::Mutex<crate::pdfout::StreamObjs>> = Arc::default();
         let watch: Arc<std::sync::RwLock<Option<crate::exec::Watch>>> = Arc::default();
+        let docs: DocFiles = Arc::default();
         let pdfpage = eng.register(Arc::new(crate::pdfout::PdfPage {
             origins: origins_on.clone(),
             stream: stream_on.clone(),
             watch: watch.clone(),
             objs: stream_objs.clone(),
+            docs: docs.clone(),
         }));
         let xe: Arc<std::sync::OnceLock<crate::xetex::XeTeX>> = Arc::default();
         let xdvpage = eng.register(Arc::new(crate::xdvpdf::XdvPage {
@@ -3591,6 +3613,8 @@ impl Graph {
             watch: watch.clone(),
             xe: xe.clone(),
             start: Arc::default(),
+            origins: origins_on.clone(),
+            docs: docs.clone(),
         }));
         let readback = eng.register(Arc::new(crate::ops::ReadBack(shared.clone())));
         let pic = eng.register(Arc::new(crate::pic::Pic(shared.clone())));
@@ -3637,7 +3661,7 @@ impl Graph {
             pkg_log: Arc::new(Mutex::new(Vec::new())),
             rec_ran: Arc::default(),
             pkg_loads: Arc::new(std::sync::RwLock::new(None)),
-            docs: Arc::default(),
+            docs,
             rest_lines: Arc::default(),
             syms: Arc::default(),
             out_ok: Arc::new(Mutex::new(None)),
@@ -5447,6 +5471,7 @@ struct OutMemo {
             Option<ValueId>,
             usize,
             u64,
+            u64,
         ),
         (Arc<Vec<u8>>, String),
     )>,
@@ -5676,6 +5701,48 @@ fn culprit(
     None
 }
 
+/// Whether `message` is one TeX gives at the end of the text, with no
+/// line read: §338's runaway ("File ended while scanning use of
+/// \textbf") or §360's abort.
+fn at_text_end(message: &str) -> bool {
+    message.starts_with("File ended while scanning")
+        || message == "*** (job aborted, no legal \\end found)"
+}
+
+/// Just after the first brace `text[from..]` leaves open, as its source
+/// reads (`\{` and `\}` no braces, a comment read past to its line's
+/// end): where a runaway argument or definition began.
+fn runaway_open(text: &str, from: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    let mut open: Vec<usize> = Vec::new();
+    let mut i = from.min(b.len());
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                i += 1;
+                if b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                    while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+            b'%' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'{' => open.push(i),
+            b'}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    open.first().map(|&k| k + 1)
+}
+
 /// Whether `message` is an error of a font not found: fontspec's (`The
 /// font "X" cannot be found`), TeX's (`Font \\x="X" not loadable:
 /// Metric (TFM) file or installed font not found`), NFSS's (`Font
@@ -5763,6 +5830,17 @@ fn named_cs(msg: &str) -> Option<String> {
             .filter(|c| !c.is_whitespace())
             .map(|c| format!("\\{c}"))
     }
+}
+
+/// [`last_cs_token`]'s first.
+fn first_cs_token(text: &str, cs: &str) -> Option<usize> {
+    let word = cs.len() > 2 || cs.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic);
+    text.match_indices(cs)
+        .find(|&(k, _)| {
+            (!word || !text[k + cs.len()..].starts_with(|c: char| c.is_ascii_alphabetic()))
+                && !text[..k].ends_with('\\')
+        })
+        .map(|(k, _)| k)
 }
 
 /// Where `cs` is last in `text` as a token: a control word not followed
@@ -7007,6 +7085,12 @@ pub struct Build {
     /// [`Build::absorb_pending`] evaluates them with the text sent, one
     /// evaluation (its stats the nodes both ran).
     staged: bool,
+    /// The job's bindings with this process's date, where a loaded build
+    /// had only its date move ([`Build::reask_environment`]): pushed at
+    /// the start of the next evaluation that runs for another change, its
+    /// readers re-asked then; until then the saved build's date holds and
+    /// a reopened document whose sources did not change runs nothing.
+    date_due: Option<Vec<(Field, ValueId)>>,
     /// Whether the build has evaluated (its cold build done).
     evaluated: bool,
     /// Glyph origins' memos ([`Build::page_origins`]), shared with the
@@ -7279,6 +7363,7 @@ impl Build {
             serial: next_serial(),
             loads_ran: false,
             staged: false,
+            date_due: None,
             evaluated: false,
             origins: Arc::default(),
             stages: 0,
@@ -7516,6 +7601,13 @@ impl Build {
         if self.nothing_to_settle() {
             return;
         }
+        // (a loaded build's date, kept while nothing else changed: this
+        // evaluation runs, so its date is now the job's)
+        if let Some(job) = self.date_due.take() {
+            self.g.job = job;
+            let env = self.g.environment(self.opts.fixpoint);
+            self.g.push_env_as(env, true);
+        }
         self.settles += 1;
         self.staged = false;
         let t_all = std::time::Instant::now();
@@ -7572,6 +7664,7 @@ impl Build {
             applied: 0,
             dlines: &mut self.dlines,
             ini: &mut self.ini,
+            progress: self.g.watch.progress.clone(),
         };
         let t_before = t_all.elapsed();
         crate::timeline::lap("engine: the edit's inputs");
@@ -9403,6 +9496,17 @@ impl Build {
             self.g.eng.acc_value(self.unit, v.field("log")),
             self.g.eng.acc_value(self.unit, v.field("pagehash")),
             self.g.eval_errors.len(),
+            // (the heads of the lines the log shows from a place on, as the
+            // text has them now, `crate::log::HEAD_MARK`)
+            phitex_defuse::hash_bytes(
+                0,
+                self.memo
+                    .locked()
+                    .log
+                    .heads_now(&|r| self.line_text(r))
+                    .concat()
+                    .as_bytes(),
+            ),
             // (the lines before the text's nodes: the log's reports name
             // lines by them, `crate::log::LINE_MARK`)
             self.g.ops.docs.locked().values().fold(
@@ -9427,6 +9531,74 @@ impl Build {
         x
     }
 
+    /// A line as the text holds it, `\n` and `\r` and trailing spaces
+    /// left out (as web2c's `input_line` reads it): what the log shows of
+    /// its head ([`crate::log::HEAD_MARK`]'s request, [`crate::log::LineText`]).
+    fn line_text(&self, req: &str) -> Option<String> {
+        let nth = |text: &str, l: i64| {
+            let i = usize::try_from(l.checked_sub(1)?).ok()?;
+            text.split('\n')
+                .nth(i)
+                .map(|x| x.trim_end_matches(['\r', ' ']).to_owned())
+        };
+        let (kind, rest) = req.split_once(':')?;
+        if kind == "f" {
+            // (line LINE of file NAME: the document's, or a file's text)
+            let (l, name) = rest.split_once(':')?;
+            let l = l.parse::<i64>().ok()?;
+            let bare = name.strip_prefix("./").unwrap_or(name);
+            let main = self.opts.name.strip_prefix("./").unwrap_or(&self.opts.name);
+            if bare == main || name == DOC_NAME {
+                return nth(&self.text, l);
+            }
+            let text = self.g.file_text(name).or_else(|| self.g.file_text(bare))?;
+            return nth(&text, l);
+        }
+        let (n, k) = rest.split_once(':')?;
+        self.piece_line_text(n.parse().ok()?, k.parse().ok()?)
+    }
+
+    /// Line `k` of node `n`'s text as the text holds it (the document's,
+    /// or a cut file's): [`Build::line_text`]'s piece.
+    fn piece_line_text(&self, n: u64, k: u32) -> Option<String> {
+        let nth = |text: &str, l: i64| {
+            let i = usize::try_from(l.checked_sub(1)?).ok()?;
+            text.split('\n')
+                .nth(i)
+                .map(|x| x.trim_end_matches(['\r', ' ']).to_owned())
+        };
+        if let Some(&d) = self.dlines.get(&n) {
+            return nth(&self.text, d + i64::from(k));
+        }
+        if let Some(t) = self.g.ops.docs.locked().values().find_map(|d| {
+            let d = d.locked();
+            let l = d.dlines.get(&n).copied()?;
+            nth(&d.text, l + i64::from(k))
+        }) {
+            return Some(t);
+        }
+        // (a piece of the rest of a file a run read the first lines of
+        // itself, [`rest_lines`]: its file named by its first frame's
+        // origin)
+        let v = self.g.eng.values();
+        let (frames, l) = self
+            .g
+            .ops
+            .rest_lines
+            .locked()
+            .iter()
+            .find_map(|(&f, &l)| (v.stable_raw(f) == n).then_some((f, l)))?;
+        let first = list_of(v, frames).first().copied()?;
+        let name = str_of(v, *list_of(v, first).get(5)?);
+        let bare = name.strip_prefix("./").unwrap_or(&name);
+        let main = self.opts.name.strip_prefix("./").unwrap_or(&self.opts.name);
+        if bare == main || name == DOC_NAME {
+            return nth(&self.text, l + i64::from(k));
+        }
+        let text = self.g.file_text(&name).or_else(|| self.g.file_text(bare))?;
+        nth(&text, l + i64::from(k))
+    }
+
     fn output_made(&self) -> (Arc<Vec<u8>>, String) {
         let v = self.g.eng.values();
         let mut dvi: Arc<Vec<u8>> = self
@@ -9449,6 +9621,7 @@ impl Build {
                     .or_else(|| doc_file_line(&self.g.ops.docs, n))
                     .or_else(|| rest_line(v, &self.g.ops.rest_lines, n))
             },
+            &|r| self.line_text(r),
         );
         // (TeX's fatal error removes pdfTeX's PDF file only: XeTeX's XDV
         // is closed with the pages shipped and xelatex's xdvipdfmx makes
@@ -9553,6 +9726,7 @@ impl Build {
                     .or_else(|| doc_file_line(&self.g.ops.docs, n))
                     .or_else(|| rest_line(v, &self.g.ops.rest_lines, n))
             },
+            &|r| self.line_text(r),
             &crate::log::TermParts {
                 head,
                 end: &end,
@@ -9843,6 +10017,9 @@ impl Build {
             // (the document's text node the line is in: where a culprit
             // is looked for past the line, [`culprit`])
             let mut node_from: Option<usize> = None;
+            // (where TeX read no line: the node's text, its start to the
+            // next node's, where an undefined name is looked for)
+            let mut node_text: Option<(usize, usize)> = None;
             let (file, text, at): (String, &str, usize) = if int(3) >= 0 && in_doc {
                 // a line of the document's own text: the position the
                 // node's frame carries is the byte in the document as the
@@ -9968,6 +10145,9 @@ impl Build {
                 let node = u64::from_ne_bytes(int(4).to_ne_bytes());
                 let i = top(node);
                 let from = spans.get(i).copied().unwrap_or(0);
+                if seg.is_empty() {
+                    node_text = Some((from, spans.get(i + 1).copied().unwrap_or(doc.len())));
+                }
                 // (the line as the text holds it: its characters, or, read
                 // by XeTeX, their UTF-8 bytes one character each)
                 let held: String = if xe {
@@ -9984,6 +10164,20 @@ impl Build {
                     })
                     .map_or(from, |k| column_in(doc, from + k, &units, xe));
                 let at = if self.nodes.is_empty() { 0 } else { at };
+                // (the text's end met with an argument or a definition
+                // open, §338, and §360's abort after it: TeX read no line
+                // there, `<*> paper.tex`. Placed after the brace the
+                // runaway opened, the first one the text from the node's
+                // start leaves open, where the culprit is the command
+                // before it (`\textbf{bold words`, `\section{Results`);
+                // else at the text's end. At the node's start, it named
+                // the paragraph the run began at, lines above, an
+                // abstract's for a `\textbf` left open in the last one)
+                let at = if seg.is_empty() && at_text_end(&message) {
+                    runaway_open(doc, from).unwrap_or(doc.len())
+                } else {
+                    at
+                };
                 (docname.clone(), doc, at)
             };
             // the line around `at`, a byte of the text (the document's,
@@ -10059,10 +10253,38 @@ impl Build {
             let found = if undefined {
                 // (the name alone: TeX reads on past it where it was in an
                 // argument, `\\textlang{arabic}{... \\foo ...}` read whole)
-                before
+                let just = before
                     .rfind('\\')
-                    .map(|k| (ls + k, ls + k + cs_len(&before[k..])))
-            } else if kind == 1 || kind == 3 {
+                    .map(|k| (ls + k, ls + k + cs_len(&before[k..])));
+                // (the name TeX read, [`crate::run::Run::diag_at`]: the one
+                // on the line where it is the last read; else its last
+                // spelling in the text TeX read it from, the node's, lines
+                // above; where TeX read no line (a beamer frame's body, read
+                // whole as an argument and run from its tokens: `\arwTHE` on
+                // line 165, TeX at `l.175 \end{frame}`), its first in the
+                // node's text; else none, never another command of the line
+                // (`{\darkslide` underlined as not defined))
+                match xs.get(9).map(|&x| str_of(v, x)).filter(|n| !n.is_empty()) {
+                    Some(n) => just
+                        .filter(|&(a, z)| text.get(a..z) == Some(n.as_str()))
+                        .or_else(|| {
+                            if let Some((a, z)) = node_text {
+                                first_cs_token(text.get(a..z)?, &n)
+                                    .map(|k| (a + k, a + k + n.len()))
+                            } else {
+                                let from = node_from.map_or(ls, |f| f.min(ls));
+                                last_cs_token(&text[from..b], &n)
+                                    .map(|k| (from + k, from + k + n.len()))
+                            }
+                        })
+                        .or(Some((b, b))),
+                    None => just,
+                }
+            } else if (kind == 1 || kind == 3) && !message.starts_with("*** (job aborted") {
+                // (§360's abort names `\end` as what it found none of: no
+                // culprit, the place the text's end has, [`at_text_end`];
+                // as a culprit, the last `\end{align}` read before the
+                // runaway, a line above the runaway's error)
                 // (from the node's start, and at least from the line
                 // with text before this one: a command that looked ahead
                 // for an optional argument, `\newfontfamily\x{F}`, fails
@@ -10089,9 +10311,11 @@ impl Build {
             };
             // (places in `text`, made the file's bytes below)
             let (start, end) = found.unwrap_or((b, b));
-            // (a culprit on a line read before TeX's: the diagnostic's
-            // line is the culprit's, TeX's stays in the context)
-            let place_line = if start < ls {
+            // (a culprit on a line read before TeX's, or after the node's
+            // start where TeX read no line (its tokens run, a beamer
+            // frame's body): the diagnostic's line is the culprit's,
+            // TeX's stays in the context)
+            let place_line = if start < ls || start > le {
                 if file == docname {
                     doc_lines.partition_point(|&k| k <= start)
                 } else {
@@ -10106,8 +10330,16 @@ impl Build {
             // UTF-8 where they are, not one character a byte)
             let (shown_before, shown_after) = (shown(&before), shown(&after));
             let lead = format!("l.{line} ");
+            // (the levels above TeX's line, as the log lays them out: a
+            // macro's, its arguments, tokens put back, `crate::context`)
+            let above = xs
+                .get(10)
+                .map(|&x| crate::log::context_lines(&str_of(v, x)))
+                .filter(|a| !a.is_empty())
+                .map(|a| a + "\n")
+                .unwrap_or_default();
             let context = format!(
-                "{lead}{shown_before}\n{}{shown_after}",
+                "{above}{lead}{shown_before}\n{}{shown_after}",
                 " ".repeat(lead.len() + shown_before.chars().count())
             );
             let help = if undefined {
@@ -11158,6 +11390,19 @@ fn job_env(
     let env = g.environment(opts.fixpoint);
     g.push_env(env);
 }
+
+/// The job's bindings that are its date ([`job_sets`]): the PDF's
+/// (`pdfdate`, XeTeX's `epoch`), the DVI comment's, and `\time`, `\day`,
+/// `\month`, `\year`.
+pub(crate) const DATE_FIELDS: &[&str] = &[
+    "pdfdate",
+    crate::xdvpdf::EPOCH,
+    "dvicomment",
+    "param:time",
+    "param:day",
+    "param:month",
+    "param:year",
+];
 
 /// The job's bindings (its name, program, date, shell escape, TCX), as
 /// the options give them over the format's (`base`): [`job_env`]'s, and

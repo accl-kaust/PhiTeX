@@ -960,8 +960,50 @@ pub struct Entry {
     pub kids: Vec<Entry>,
 }
 
-/// A PDF text string: UTF-16BE after its byte order mark, else
-/// `PDFDocEncoding` (Latin-1 where TeX's bookmarks use it).
+/// `PDFDocEncoding`'s characters that are not Latin-1's (PDF 2.0,
+/// table D.2): 0x18 to 0x1F, then 0x80 to 0xA0 (none: undefined there).
+const PDFDOC_LOW: [char; 8] = [
+    '\u{2D8}', '\u{2C7}', '\u{2C6}', '\u{2D9}', '\u{2DD}', '\u{2DB}', '\u{2DA}', '\u{2DC}',
+];
+const PDFDOC_HIGH: [Option<char>; 33] = [
+    Some('\u{2022}'),
+    Some('\u{2020}'),
+    Some('\u{2021}'),
+    Some('\u{2026}'),
+    Some('\u{2014}'),
+    Some('\u{2013}'),
+    Some('\u{192}'),
+    Some('\u{2044}'),
+    Some('\u{2039}'),
+    Some('\u{203A}'),
+    Some('\u{2212}'),
+    Some('\u{2030}'),
+    Some('\u{201E}'),
+    Some('\u{201C}'),
+    Some('\u{201D}'),
+    Some('\u{2018}'),
+    Some('\u{2019}'),
+    Some('\u{201A}'),
+    Some('\u{2122}'),
+    Some('\u{FB01}'),
+    Some('\u{FB02}'),
+    Some('\u{141}'),
+    Some('\u{152}'),
+    Some('\u{160}'),
+    Some('\u{178}'),
+    Some('\u{17D}'),
+    Some('\u{131}'),
+    Some('\u{142}'),
+    Some('\u{153}'),
+    Some('\u{161}'),
+    Some('\u{17E}'),
+    None,
+    Some('\u{20AC}'),
+];
+
+/// A PDF text string: UTF-16BE after its byte order mark, UTF-8 after
+/// its own, else `PDFDocEncoding` (Latin-1 but for 0x18 to 0x1F and 0x80
+/// to 0xA0).
 fn text_string(b: &[u8]) -> String {
     if let Some(u) = b.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = u
@@ -974,7 +1016,13 @@ fn text_string(b: &[u8]) -> String {
     } else if let Some(u) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         String::from_utf8_lossy(u).into_owned()
     } else {
-        b.iter().map(|&c| char::from(c)).collect()
+        b.iter()
+            .map(|&c| match c {
+                0x18..=0x1F => PDFDOC_LOW[usize::from(c - 0x18)],
+                0x80..=0xA0 => PDFDOC_HIGH[usize::from(c - 0x80)].unwrap_or('\u{FFFD}'),
+                _ => char::from(c),
+            })
+            .collect()
     }
 }
 
@@ -1444,6 +1492,15 @@ impl Renderer {
         out
     }
 
+    /// The PDF's title: its Info dictionary's `/Title`, as text (none:
+    /// it has none, or not a string).
+    pub fn title(&mut self, pdf: &Arc<[u8]>) -> Option<String> {
+        let doc = self.open(pdf)?;
+        let out = doc.pdf.metadata().title.as_deref().map(text_string);
+        self.keep_doc(doc);
+        out
+    }
+
     /// The PDF's outline (its bookmarks), its entries' pages and places.
     pub fn outline(&mut self, pdf: &Arc<[u8]>) -> Vec<Entry> {
         let Some(mut doc) = self.open(pdf) else {
@@ -1501,8 +1558,13 @@ impl Renderer {
             &mut self.boxes,
             (&mut doc.contents, &doc.bytes),
         );
+        // (its text for the viewer, at this scale: kept with the frame only.
+        // The page's text ([`Renderer::text`]) is read at one point a
+        // point, whatever was drawn before: from pixels at a scale, a place
+        // came back a few units in the last place off, and one a hair from
+        // a hundredth (a heading at 601.515 pt) said 601.51 or 601.52 by
+        // the zoom the page was drawn at first)
         let text = lines_of(&chars, s);
-        doc.texts.insert(k, text.clone());
         let links = links_of(pdf, pages, page, &mut doc.names);
 
         // (the bands: the drawings cut where they leave a gap, rows, then

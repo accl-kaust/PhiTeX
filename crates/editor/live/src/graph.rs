@@ -16,8 +16,9 @@
 //!   anything is decoded;
 //! - its payload: the keys ([`Key`], each by name, so a refusal names the
 //!   one that differs), the format's key, the manifest ([`Manifest`]: the
-//!   main text, the files the builds read with their stat keys, the files
-//!   read outside the environment), and the build ([`phitex_tex::Build::save`]).
+//!   main text, the files the builds read with their stat keys, the paths
+//!   of those keys the job wrote, the files read outside the
+//!   environment), and the build ([`phitex_tex::Build::save`]).
 //!
 //! Written to a temporary file, synced and renamed by the host
 //! ([`crate::host::Store::put_durable`]): a crash leaves the old file or
@@ -62,7 +63,7 @@ pub fn sync() -> bool {
 const MAGIC: &[u8; 8] = b"PXGFILE\x01";
 /// The file's layout's version: any change of it bumps it (the build's
 /// own bytes carry their own, under [`phitex_tex::engine_id`]).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The chunks hashed apart.
 const CHUNK: usize = 1 << 20;
 const HEAD: usize = 8 + 4 + 8 + 4 + 4;
@@ -110,6 +111,10 @@ pub struct Manifest {
     pub inputs: Vec<(String, bool, Option<String>, bool)>,
     /// The stat keys of the files found, as they were when read.
     pub stamps: Vec<(String, Vec<u8>)>,
+    /// The paths among [`Manifest::stamps`] whose key is the one the job
+    /// wrote the file with (`crate::session::Session`'s `wrote`): a name
+    /// not found then and found at one of them now is the build's own.
+    pub wrote: Vec<String>,
     /// What the builds read outside the environment ([`Outside`]).
     pub outside: OutsideLog,
     /// The cold build's wall (ms): an edit's stuck bound is made of it.
@@ -456,6 +461,10 @@ pub fn encode_start(
         e.s(p);
         e.by(k);
     }
+    e.n(manifest.wrote.len());
+    for p in &manifest.wrote {
+        e.s(p);
+    }
     e.n(manifest.outside.finds.len());
     for ((kind, name, fmt, prog), found) in &manifest.outside.finds {
         e.0.push(*kind);
@@ -596,6 +605,11 @@ pub fn decode(b: &[u8]) -> Result<Parts<'_>, String> {
     for _ in 0..n {
         stamps.push((d.s()?, d.by()?.to_vec()));
     }
+    let n = d.n()?;
+    let mut wrote = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n {
+        wrote.push(d.s()?);
+    }
     let mut outside = OutsideLog::default();
     for _ in 0..d.n()? {
         let kind = d.byte()?;
@@ -621,6 +635,7 @@ pub fn decode(b: &[u8]) -> Result<Parts<'_>, String> {
             text,
             inputs,
             stamps,
+            wrote,
             outside,
             cold_ms,
         },
@@ -765,7 +780,11 @@ mod tests {
                 ),
                 ("a.aux".into(), false, None, false),
             ],
-            stamps: vec![("/tl/article.cls".into(), vec![9; 24])],
+            stamps: vec![
+                ("/tl/article.cls".into(), vec![9; 24]),
+                ("./a.aux".into(), vec![3; 24]),
+            ],
+            wrote: vec!["./a.aux".into()],
             outside,
             cold_ms: 1234,
         };

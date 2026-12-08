@@ -244,11 +244,13 @@ pub(crate) fn set_index(tsv: &[u8], release: &[u8], table: &[u8], bundled: &str)
     0
 }
 
-/// Opens a document: JSON `{main, text, engine?, threads?, ini?, shell?}`
-/// (`text`: the main file's text, as an editor holds it; `engine`: the
-/// program, pdflatex by default, latex, xelatex, pdftex, tex...; `ini`:
-/// the text is the whole job, no format; `shell`: the host runs
-/// `\write18`'s allowed commands, else they are refused). The project's
+/// Opens a document: JSON `{main, text, engine?, threads?, ini?, shell?,
+/// date?}` (`text`: the main file's text, as an editor holds it;
+/// `engine`: the program, pdflatex by default, latex, xelatex, pdftex,
+/// tex...; `ini`: the text is the whole job, no format; `shell`: the host
+/// runs `\write18`'s allowed commands, else they are refused; `date`: the
+/// job's local date and time as seconds whose UTC fields they are, 0 for
+/// TeX Live's `SOURCE_DATE_EPOCH=0`, else now in UTC). The project's
 /// other files are given before (`ph_provide`). Answered at once (0; 1:
 /// not JSON; 2: no session thread; 3: an engine not known, why in the
 /// answer's bytes); the session thread builds and tells its events. A
@@ -290,11 +292,16 @@ pub(crate) fn open(req: &[u8]) -> i32 {
     };
     let shell = req["shell"].as_bool().unwrap_or(false);
     // (the persisted graph: the host keeps it, `ph_graph_give` before the
-    // open, `ph_graph` once told it is saved; off unless the host says)
-    let graph = req["graph"].as_bool().unwrap_or(false);
+    // open, `ph_graph` once told it is saved; off unless the host says.
+    // "load": the graph given loaded, none saved: a document built from
+    // another's graph, whose own graph the host does not keep (Compare's
+    // marked-up document, on the editor's worker: each save, tens of MB
+    // made and dropped, took that worker from the editor's edits)
+    let graph = req["graph"].as_bool().unwrap_or(false) || req["graph"] == "load";
+    let saves = graph && req["graph"] != "load";
     tell_panics();
     close();
-    let generation = new_open(graph);
+    let generation = new_open(graph, saves);
     spawn_workers();
     // (the main file is the project's too: what the editor's edits apply
     // to before it has a buffer, and a double-click's source)
@@ -305,11 +312,31 @@ pub(crate) fn open(req: &[u8]) -> i32 {
         shell: shell.then(|| Arc::clone(shell_hook()) as Arc<dyn phitex_tex::ShellHook>),
     });
     let sink = Arc::new(live::Memory::default());
-    let mut job = job(&main, engine, ini, threads);
+    // (the job's date, `\today`'s and the PDF's: the host's `date`, in
+    // seconds whose UTC fields are its local date and time (a browser's
+    // `Date`: TeX Live's clock is the local time), or 0 for fixed bytes;
+    // else now, in UTC. Taken once, at the open: every build of the
+    // session has the same, as a watch's. It was 0 always, and every
+    // title page said "January 1, 1970", the Diff's too)
+    let date = req["date"].as_i64().unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+    });
+    let mut job = job(&main, engine, ini, threads, date);
     if let Some(on) = rc.synctex {
         job.synctex = on;
     }
     files().set_search(rc.search);
+    // (TeX runs in the main file's folder, as latexmk -cd and `phitex watch
+    // DIR/main.tex` run it: its names from there; Overleaf's output
+    // directory, the project's root, first: `rootOutDir`)
+    files().set_job(
+        main.rsplit_once('/').map_or("", |(d, _)| d),
+        req["rootOutDir"].as_bool().unwrap_or(false),
+    );
+    // (the host's project on a case-insensitive file system: a name in another case found, as pdflatex there finds it)
+    files().set_case_insensitive(req["caseInsensitive"].as_bool().unwrap_or(false));
     if !rc.notes.is_empty() {
         event(&json!({"event": "latexmkrc", "notes": rc.notes}));
     }
@@ -514,14 +541,25 @@ fn latexmk(req: &Value) -> Latexmk {
 }
 
 /// The job a document is opened with: the watch's, its outputs in memory.
-fn job(main: &str, engine: phitex_live::tex::Engine, ini: bool, threads: Option<usize>) -> Job {
+fn job(
+    main: &str,
+    engine: phitex_live::tex::Engine,
+    ini: bool,
+    threads: Option<usize>,
+    date: i64,
+) -> Job {
     Job {
         engine,
         ini,
         etex: engine.etex,
         file: main.to_owned(),
         path: PathBuf::from(main),
-        jobname: main.strip_suffix(".tex").unwrap_or(main).to_owned(),
+        // (the file's name, its folder not: pdflatex's `\jobname` wherever it
+        // runs, and the PDF's /ID made of `JOB.pdf`)
+        jobname: {
+            let base = main.rsplit_once('/').map_or(main, |(_, b)| b);
+            base.strip_suffix(".tex").unwrap_or(base).to_owned()
+        },
         out_dir: PathBuf::from("."),
         threads,
         spec: None,
@@ -532,8 +570,7 @@ fn job(main: &str, engine: phitex_live::tex::Engine, ini: bool, threads: Option<
         origins: true,
         recorder: false,
         shell_escape: false,
-        // (as SOURCE_DATE_EPOCH=0: the same bytes every build)
-        pdf_date: 0,
+        pdf_date: date,
         // (the files read back, .aux and .toc, to their fixpoint, as the
         // watch runs them)
         fixpoint: true,
@@ -641,16 +678,20 @@ impl Idle {
 
 /// The opens so far; the graph saved for the last one, until the host
 /// takes it (`ph_graph`), with the open it is of.
-static GRAPHS: Mutex<(u64, Option<Vec<u8>>, bool)> = Mutex::new((0, None, false));
+/// Whether the open's graph is loaded (and what became of it told), and
+/// whether its builds' graphs are saved.
+static GRAPHS: Mutex<(u64, Option<Vec<u8>>, bool, bool)> = Mutex::new((0, None, false, false));
 
-/// A document opens (`graph`: its graph kept): its number. Whatever an
-/// earlier one saved and the host did not take is dropped, and graphs
-/// are given to the host from now on only if `graph`.
-fn new_open(graph: bool) -> u64 {
+/// A document opens (`graph`: a graph given is loaded; `saves`: its
+/// builds' graphs saved): its number. Whatever an earlier one saved and
+/// the host did not take is dropped, and graphs are given to the host
+/// from now on only if `saves`.
+fn new_open(graph: bool, saves: bool) -> u64 {
     let mut g = lock(&GRAPHS);
     g.0 += 1;
     g.1 = None;
     g.2 = graph;
+    g.3 = saves;
     if !graph {
         kept().give_graph(None);
     }
@@ -758,7 +799,7 @@ fn save_slice(
     idle.last_bytes = bytes.len();
     let n = bytes.len();
     let mut g = lock(&GRAPHS);
-    if g.0 != idle.generation || !g.2 {
+    if g.0 != idle.generation || !g.3 {
         return false;
     }
     g.1 = Some(bytes);
@@ -810,8 +851,13 @@ fn step(doc: &mut Document, output: &Output, idle: &mut Idle) {
     }
     // (the graph's news first, then the build's: a host that has what it
     // waits for at the build's event knows by then whether it was loaded)
-    if built && lock(&GRAPHS).2 {
-        idle.due = true;
+    let (loads, saves) = {
+        let g = lock(&GRAPHS);
+        (g.2, g.3)
+    };
+    if built && loads {
+        // (a save due only where the host keeps this document's graphs)
+        idle.due = saves;
         let notes = doc.session().graph_notes();
         let dropped = kept().graph_dropped();
         if !notes.is_empty() || dropped {

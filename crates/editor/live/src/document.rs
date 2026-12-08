@@ -178,15 +178,7 @@ impl Document {
             session
                 .status()
                 .meter()
-                .on_streamed(Box::new(move |p, pages| {
-                    if let Ok(k) = usize::try_from(p.page.saturating_sub(1)) {
-                        if p.gone {
-                            v.withdraw_page(k);
-                        } else {
-                            v.stream_page(k, p.hash, p.pdf.clone(), pages, p.exact);
-                        }
-                    }
-                }));
+                .on_streamed(Box::new(move |p, pages| v.streamed(p, pages)));
             let l = lsp.clone();
             session
                 .status()
@@ -411,7 +403,9 @@ impl Document {
         let written = if r.internal.is_some() {
             Err(String::new())
         } else {
-            s.write(&r, true)
+            // (no page shipped: the last PDF file kept, never one of no
+            // bytes)
+            s.write(&r, r.pages() > 0)
         };
         let main = written.as_ref().ok().and_then(|w| w.main.clone());
         let pdf = viewer_pdf(s, &r, None, || {
@@ -602,8 +596,10 @@ mod tests {
 
     /// An editor's cursor and selection over the language server
     /// (`phitex/cursor` with a range) reach the viewer as bytes of the
-    /// buffer, the glyph origins' space: `follow` (the cursor, its word,
-    /// its line) and `select`.
+    /// buffer, the glyph origins' space: a selection as `select` alone
+    /// (its range, not the word the cursor at its end stands before), a
+    /// cursor with none as `follow` (its word, its line) and an empty
+    /// `select` (the last selection cleared).
     #[test]
     fn the_cursor_and_selection_reach_the_viewer_in_bytes() {
         let mut d = Document::new(session(&pages(1), Arc::new(Memory::default())), "doc.tex");
@@ -619,11 +615,28 @@ mod tests {
             "textDocument": {"uri": "file:///p/doc.tex", "text": text}}}),
         );
         step(&mut d);
+        // (a selection over "caf\u{e9} ", its end before "au")
+        server.handle(
+            &json!({"jsonrpc": "2.0", "method": "phitex/cursor", "params": {
+            "textDocument": {"uri": "file:///p/doc.tex"},
+            "position": {"line": 0, "character": 7},
+            "range": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 7}}}}),
+        );
+        let ev = step(&mut d);
+        let select = ev.iter().find(|e| e["event"] == "select").expect("select");
+        assert_eq!(
+            select,
+            &json!({"event": "select", "file": "doc.tex", "from": 2, "to": 8}),
+            "{ev:?}"
+        );
+        assert!(!ev.iter().any(|e| e["event"] == "follow"), "{ev:?}");
+        assert!(!ev.iter().any(|e| e["event"] == "reveal"), "{ev:?}");
+        // (the selection ended, the cursor left at "caf\u{e9}": its word)
         server.handle(
             &json!({"jsonrpc": "2.0", "method": "phitex/cursor", "params": {
             "textDocument": {"uri": "file:///p/doc.tex"},
             "position": {"line": 0, "character": 6},
-            "range": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 6}}}}),
+            "range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 6}}}}),
         );
         let ev = step(&mut d);
         let follow = ev.iter().find(|e| e["event"] == "follow").expect("follow");
@@ -635,10 +648,9 @@ mod tests {
         let select = ev.iter().find(|e| e["event"] == "select").expect("select");
         assert_eq!(
             select,
-            &json!({"event": "select", "file": "doc.tex", "from": 2, "to": 7}),
+            &json!({"event": "select", "file": "doc.tex", "from": 7, "to": 7}),
             "{ev:?}"
         );
-        assert!(!ev.iter().any(|e| e["event"] == "reveal"), "{ev:?}");
     }
 
     /// A store in memory.
@@ -968,13 +980,16 @@ mod tests {
 
     impl Disk {
         fn put(&self, name: &str, dir: &str, text: &str) {
+            self.put_bytes(name, dir, text.as_bytes());
+        }
+        fn put_bytes(&self, name: &str, dir: &str, bytes: &[u8]) {
             lock(&self.0).insert(
                 name.to_owned(),
-                (
-                    PathBuf::from(format!("{dir}{name}")),
-                    text.as_bytes().to_vec(),
-                ),
+                (PathBuf::from(format!("{dir}{name}")), bytes.to_vec()),
             );
+        }
+        fn remove(&self, name: &str) {
+            lock(&self.0).remove(name);
         }
     }
 
@@ -1026,8 +1041,18 @@ mod tests {
         disk: &Arc<Disk>,
         store: Option<&Arc<Graphs>>,
     ) -> (Vec<u8>, String, u64, Vec<String>) {
+        graph_build_as(job(), text, disk, store)
+    }
+
+    /// [`graph_build`] of job `job`.
+    fn graph_build_as(
+        job: Job,
+        text: &str,
+        disk: &Arc<Disk>,
+        store: Option<&Arc<Graphs>>,
+    ) -> (Vec<u8>, String, u64, Vec<String>) {
         let mut s = Session::new(
-            job(),
+            job,
             Arc::from(text),
             disk.clone(),
             store.map(|s| s.clone() as Arc<dyn crate::host::Store>),
@@ -1040,7 +1065,7 @@ mod tests {
         s.wait_streamed();
         let _ = s.save_graph();
         let out = r.main_output().map(|(_, b)| b.to_vec()).unwrap_or_default();
-        assert!(!out.is_empty(), "no output");
+        assert!(!out.is_empty(), "no output: {}", r.out.log);
         (
             out,
             r.out.log.clone(),
@@ -1162,6 +1187,112 @@ mod tests {
             "{notes:?}"
         );
         assert_eq!((ran, &out), (0, &c));
+    }
+
+    /// A loaded graph trusts no answer it saved: every file a build read
+    /// or looked for and did not find is asked again, the host's keys
+    /// those of the bytes (the browser's, VS Code's: the same bytes, the
+    /// same key), the files in a folder, a figure's binary bytes among
+    /// them (`\openin`, and pdfTeX's `\pdffilesize`). Each session's
+    /// build has the bytes of a clean build of the same files: a file
+    /// missing at the save that is there now, one there that changed or
+    /// went, one that went and came back with the bytes it had (the key
+    /// kept for its read at the first save is no key of a file the job
+    /// wrote), and another document saved under the same key, which
+    /// lacked the files, then this one's again.
+    #[test]
+    fn a_loaded_graph_asks_every_file_again() {
+        const RED8: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8,
+            8, 2, 0, 0, 0, 75, 109, 41, 220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 248, 207,
+            192, 128, 21, 49, 12, 45, 9, 0, 40, 255, 63, 193, 206, 119, 200, 79, 0, 0, 0, 0, 73,
+            69, 78, 68, 174, 66, 96, 130,
+        ];
+        const BLUE16: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16,
+            8, 2, 0, 0, 0, 144, 145, 104, 54, 0, 0, 0, 21, 73, 68, 65, 84, 120, 218, 99, 96, 96,
+            248, 79, 34, 26, 213, 48, 170, 97, 216, 106, 0, 0, 146, 219, 255, 1, 208, 62, 163, 210,
+            0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let head = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\pdfcompresslevel=0 \\vsize=100pt \\hsize=100pt \\output={\\shipout\\box255} \\hbox{\\vrule width 5pt height 5pt}\\penalty-10000 ";
+        // (this document: a file it may not find, and a figure, each in a folder)
+        let text = format!(
+            "{head}\\openin1=sub/extra \\ifeof1 \\else \\closein1 \\input sub/extra \\fi \\openin2=figs/fig.png \\ifeof2 \\else \\closein2 \\hbox{{\\vrule width \\pdffilesize{{figs/fig.png}}pt height 2pt}}\\penalty-10000 \\fi \\hbox{{\\vrule width 7pt height 7pt}}\\penalty-10000 \\end\n"
+        );
+        // (another document, saved under the same key: neither file)
+        let other = format!("{head}\\input chap \\end\n");
+        let pdftex = || Job {
+            engine: crate::tex::engine("pdftex").unwrap(),
+            ..job()
+        };
+        let disk = Arc::new(Disk::default());
+        disk.put(
+            "chap.tex",
+            "/p/",
+            "\\hbox{\\vrule width 10pt height 5pt}\\penalty-10000 ",
+        );
+        let extra = "\\hbox{\\vrule width 30pt height 3pt}\\penalty-10000 ";
+        let store = Arc::new(Graphs::default());
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        // (a session's build of `text` with the graph saved last: loaded,
+        // and the clean build's bytes)
+        let mut step = |what: &str, text: &str, moved: &[&str]| {
+            let (out, log, _, notes) = graph_build_as(pdftex(), text, &disk, Some(&store));
+            let (c, cl, ..) = graph_build_as(pdftex(), text, &disk, None);
+            assert!(
+                notes.iter().any(|l| l.starts_with("graph: loaded")),
+                "{what}: {notes:?}"
+            );
+            let line = notes
+                .iter()
+                .find(|l| l.starts_with("graph: loaded"))
+                .cloned()
+                .unwrap_or_default();
+            for m in moved {
+                assert!(line.contains(m), "{what}: {m} not moved: {line}");
+            }
+            assert!(out == c, "{what}: not the clean build's bytes: {line}");
+            assert_eq!(log, cl, "{what}");
+            assert!(
+                notes.iter().any(|l| l.starts_with("graph: saved")),
+                "{what}: {notes:?}"
+            );
+            seen.push(c);
+        };
+        // (saved with the figure there and the file not)
+        disk.put_bytes("figs/fig.png", "/p/", RED8);
+        let (_, _, _, notes) = graph_build_as(pdftex(), &text, &disk, Some(&store));
+        assert!(
+            notes.iter().any(|l| l.starts_with("graph: saved")),
+            "{notes:?}"
+        );
+        // (missing then, there now)
+        disk.put("sub/extra.tex", "/p/", extra);
+        step("the file came", &text, &["sub/extra"]);
+        // (the figure's bytes changed)
+        disk.put_bytes("figs/fig.png", "/p/", BLUE16);
+        step("the figure changed", &text, &["figs/fig.png"]);
+        // (both gone)
+        disk.remove("figs/fig.png");
+        disk.remove("sub/extra.tex");
+        step("both went", &text, &["figs/fig.png", "sub/extra"]);
+        // (both back, with the bytes they had when last read)
+        disk.put_bytes("figs/fig.png", "/p/", BLUE16);
+        disk.put("sub/extra.tex", "/p/", extra);
+        step("both came back", &text, &["figs/fig.png", "sub/extra"]);
+        // (another document under the same key, without them; then this
+        // one with them again)
+        disk.remove("figs/fig.png");
+        disk.remove("sub/extra.tex");
+        step("another document", &other, &[]);
+        disk.put_bytes("figs/fig.png", "/p/", BLUE16);
+        disk.put("sub/extra.tex", "/p/", extra);
+        step("this document again", &text, &["figs/fig.png", "sub/extra"]);
+        // (each step's output its own: the files reached the pages)
+        assert_ne!(seen[0], seen[1], "the figure's change reached the pages");
+        assert_ne!(seen[1], seen[2], "the files' going reached the pages");
+        assert_eq!(seen[1], seen[3]);
+        assert_eq!(seen[3], seen[5]);
     }
 
     /// A save given up (`Session::save_graph_until`: what a host that
@@ -3256,6 +3387,252 @@ mod tests {
             glyphs("abcxyzqw").is_subset(&has),
             "an edit's page embeds every glyph streamed: {has:?}"
         );
+    }
+
+    /// The `origins` op's codes of one array (`file`, `start`, ...):
+    /// base64 of little-endian words.
+    fn words_of(v: &Value, key: &str) -> Vec<u32> {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let s = v[key].as_str().unwrap_or("");
+        let mut bits = 0u32;
+        let mut n = 0;
+        let mut bytes = Vec::new();
+        for c in s.bytes().filter(|&c| c != b'=') {
+            let d = u32::try_from(A.iter().position(|&a| a == c).unwrap()).unwrap();
+            bits = bits << 6 | d;
+            n += 6;
+            if n >= 8 {
+                n -= 8;
+                bytes.push(u8::try_from(bits >> n & 0xff).unwrap());
+            }
+        }
+        bytes
+            .chunks(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()
+    }
+
+    /// The pages a clean build streams answer the viewer's sync while it
+    /// runs: each page's glyph origins (`origins`) as it is told, and the
+    /// pages a paragraph of the source was placed on (`page_of`), with no
+    /// wait for the build's end (they waited for it: a long first build's
+    /// pages, shown, had no double-click to the source, no cursor marks).
+    /// Each page's origins as the build's own answer them once it is in;
+    /// a place on a page not streamed yet "pending", not "nowhere". At one
+    /// thread and four.
+    #[test]
+    fn streamed_pages_answer_their_origins_while_the_build_runs() {
+        let mut doc = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfoutput=1 \\vsize=100pt \\hsize=200pt \\pdfpagewidth=220pt \\pdfpageheight=120pt \\baselineskip=12pt \\tolerance=10000 \\parfillskip=0pt plus 1fil \\output={\\shipout\\box255} \\pdfmapline{cmr10 CMR10 <cmr10.pfb}\\font\\r=cmr10 \\r\n\n".to_owned();
+        let names = [
+            "apple", "birch", "cedar", "daisy", "ember", "fjord", "grove", "heron", "iris",
+            "juniper", "kelp", "lotus", "maple", "nectar", "orchid", "pine", "quill", "reed",
+        ];
+        for (i, n) in names.iter().enumerate() {
+            for j in 0..12 {
+                doc.push_str(&format!(
+                    "{n} wanders {} by the {n}stone ",
+                    names[(i + j) % names.len()]
+                ));
+            }
+            doc.push_str("\n\n");
+        }
+        let last_at = doc.len() - 40;
+        doc.push_str("\\end\n");
+        let host: Arc<dyn Host> = Arc::new(Files(HashMap::from([
+            (
+                "cmr10.tfm".to_owned(),
+                include_bytes!("../../../fonts/tfm/tests/fixtures/cmr10.tfm").to_vec(),
+            ),
+            (
+                "cmr10.pfb".to_owned(),
+                include_bytes!("../../../output/pdf/tests/fixtures/cmr10.pfb").to_vec(),
+            ),
+        ])));
+        for threads in [1, 4] {
+            let session = Session::new(
+                Job {
+                    engine: crate::tex::engine("pdftex").unwrap(),
+                    threads: Some(threads),
+                    origins: true,
+                    ..job()
+                },
+                Arc::from(doc.as_str()),
+                host.clone(),
+                None,
+                Arc::new(Memory::default()),
+                Arc::new(Status::default()),
+            );
+            // (each page's answers as it is told, while the build runs)
+            let told: Arc<Mutex<HashMap<u64, (Value, Value)>>> = Arc::default();
+            let viewer: Arc<std::sync::OnceLock<Arc<Viewer>>> = Arc::default();
+            let (t, vw) = (told.clone(), viewer.clone());
+            let building = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let b = building.clone();
+            let mut d = Document::new_with_emit(session, "doc.tex", move |e| {
+                if e["event"] == "building" {
+                    b.store(e["on"] == true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if e["event"] == "page"
+                    && let (Some(v), Some(k)) = (vw.get(), e["k"].as_u64())
+                {
+                    assert!(
+                        b.load(std::sync::atomic::Ordering::SeqCst),
+                        "told while it builds"
+                    );
+                    let o = v.answer(&json!({"id": 1, "op": "origins", "page": k}));
+                    let o: Value = serde_json::from_str(&o).unwrap();
+                    // (a word of its own: its pages; and the last
+                    // paragraph's, on the last page)
+                    let at = words_of(&o["json"], "start")
+                        .into_iter()
+                        .zip(words_of(&o["json"], "file"))
+                        .find(|&(_, f)| f != u32::MAX)
+                        .map_or(0, |x| x.0);
+                    let page_of = |at: usize| -> Value {
+                        let p = v.answer(
+                            &json!({"id": 2, "op": "page_of", "file": "doc.tex", "at": at}),
+                        );
+                        serde_json::from_str::<Value>(&p).unwrap()["json"].clone()
+                    };
+                    let own = page_of(at as usize);
+                    let last = page_of(last_at);
+                    lock(&t).insert(
+                        k,
+                        (
+                            o["json"].clone(),
+                            json!({"own": own, "at": at, "last": last}),
+                        ),
+                    );
+                }
+            });
+            let _ = viewer.set(d.viewer().clone());
+            step(&mut d);
+            let told = lock(&told).clone();
+            let v = d.viewer().clone();
+            let pages: Value =
+                serde_json::from_str(&v.answer(&json!({"id": 4, "op": "pages"}))).unwrap();
+            let n = pages["json"]["pages"].as_array().map_or(0, Vec::len);
+            assert!(n >= 6, "{threads} threads: a document of pages ({n})");
+            assert_eq!(told.len(), n, "{threads} threads: every page streamed");
+            // (the build's own answers, once it is in: asked, made by the
+            // owner, asked again)
+            let mut agree = (0usize, 0usize);
+            let mut finals: HashMap<usize, Value> = HashMap::new();
+            for (&k, (o, _)) in &told {
+                assert!(
+                    o["pending"].is_null(),
+                    "{threads} threads: page {k} answered while streaming: {o}"
+                );
+                let req = json!({"id": 3, "op": "origins", "page": k});
+                let mut fin: Value = serde_json::from_str(&v.answer(&req)).unwrap();
+                for _ in 0..3 {
+                    if fin["json"]["pending"] != true {
+                        break;
+                    }
+                    step(&mut d);
+                    fin = serde_json::from_str(&v.answer(&req)).unwrap();
+                }
+                let fin = &fin["json"];
+                finals.insert(usize::try_from(k).unwrap(), fin.clone());
+                assert_eq!(o["n"], fin["n"], "{threads} threads: page {k}'s codes");
+                let name = |a: &Value, i: u32| a["files"][i as usize].as_str().map(str::to_owned);
+                let (fs, ss, es) = (
+                    words_of(o, "file"),
+                    words_of(o, "start"),
+                    words_of(o, "end"),
+                );
+                let (ff, sf, ef) = (
+                    words_of(fin, "file"),
+                    words_of(fin, "start"),
+                    words_of(fin, "end"),
+                );
+                assert!(
+                    fs.iter().any(|&f| name(o, f).as_deref() == Some("doc.tex")),
+                    "{threads} threads: page {k} has the document's glyphs"
+                );
+                for i in 0..fs.len().min(ff.len()) {
+                    if ff[i] == u32::MAX {
+                        continue;
+                    }
+                    agree.1 += 1;
+                    if name(o, fs[i]) == name(fin, ff[i]) && ss[i] == sf[i] && es[i] == ef[i] {
+                        agree.0 += 1;
+                    }
+                }
+            }
+            assert!(
+                agree.0 * 100 >= agree.1 * 98,
+                "{threads} threads: the streamed pages' origins are the build's: {} of {} glyphs",
+                agree.0,
+                agree.1
+            );
+            // (`page_of` while streaming: a place on a page streamed
+            // answered with that page, as the build's answer has it; the
+            // last paragraph's "pending" until its page is streamed)
+            // (the pages the build's own origins show a glyph of the
+            // paragraph holding `at` on)
+            let placed = |at: usize| -> Vec<usize> {
+                let a = doc[..at].rfind("\n\n").map_or(0, |x| x + 2);
+                let b = doc[at..].find("\n\n").map_or(doc.len(), |x| at + x);
+                let mut ks: Vec<usize> = finals
+                    .iter()
+                    .filter(|(_, f)| {
+                        let (ff, sf) = (words_of(f, "file"), words_of(f, "start"));
+                        ff.iter().zip(&sf).any(|(&x, &st)| {
+                            x != u32::MAX
+                                && f["files"][x as usize] == "doc.tex"
+                                && (a..b).contains(&(st as usize))
+                        })
+                    })
+                    .map(|(&k, _)| k)
+                    .collect();
+                ks.sort_unstable();
+                ks
+            };
+            let last_pages = placed(last_at);
+            assert!(
+                !last_pages.is_empty(),
+                "{threads} threads: the last paragraph placed"
+            );
+            for (&k, (_, p)) in &told {
+                let k = usize::try_from(k).unwrap();
+                let own = p["own"]["pages"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{threads} threads: page {k}'s own word: {p}"));
+                let own: Vec<usize> = own
+                    .iter()
+                    .map(|x| usize::try_from(x.as_u64().unwrap()).unwrap())
+                    .collect();
+                assert!(
+                    own.contains(&k),
+                    "{threads} threads: page {k}'s own word placed on it: {own:?}"
+                );
+                let at = usize::try_from(p["at"].as_u64().unwrap()).unwrap();
+                let want = placed(at);
+                assert!(
+                    own.iter().all(|x| want.contains(x)),
+                    "{threads} threads: page {k}'s word at {at}: {own:?}, the build's {want:?}"
+                );
+                match p["last"]["pages"].as_array() {
+                    Some(ks) => {
+                        assert!(
+                            ks.iter().all(|x| last_pages
+                                .contains(&usize::try_from(x.as_u64().unwrap()).unwrap())),
+                            "{threads} threads: the last paragraph: {ks:?}, the build's {last_pages:?}"
+                        );
+                    }
+                    None => assert_eq!(
+                        p["last"]["pending"], true,
+                        "{threads} threads: page {k}: {p}"
+                    ),
+                }
+            }
+            let first = told[&0].1["last"].clone();
+            assert_eq!(
+                first["pending"], true,
+                "{threads} threads: the last paragraph while only the first page is streamed: {first}"
+            );
+        }
     }
 
     /// An edit of one paragraph runs again the writer of the page it is on

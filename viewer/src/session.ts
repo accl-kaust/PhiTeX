@@ -8,7 +8,7 @@
 // corehost.ts), and the preview is drawn by a PreviewSink (the shadow-DOM
 // panel; in VS Code the same panel in a webview, told over messages).
 
-import { Batch, byteOffset, charOffset, textSum, type Edit } from "./edits.ts";
+import { Batch, byteOffset, charOffset, diff, textSum, type Edit } from "./edits.ts";
 
 /** One work a citation cites, as the engine read it (the `cites` op): its key, its label as the .aux has it, where its entry is typeset ([page, baseline] in the origins' points). */
 export interface CiteAnswer {
@@ -61,7 +61,7 @@ export interface EditorHost {
 
 /** The core's requests (worker.ts's `Req`, less the routing fields). */
 export type CoreReq =
-  | { op: "open"; main: string; files: Record<string, string>; fuel: number; engine?: Engine; workers?: 1; latexmk?: { files: Record<string, string>; exact: boolean }; projectFiles?: string[] }
+  | { op: "open"; main: string; files: Record<string, string>; fuel: number; engine?: Engine; workers?: 1; latexmk?: { files: Record<string, string>; exact: boolean }; projectFiles?: string[]; clean?: boolean; rootOutDir?: boolean; caseInsensitive?: boolean }
   | { op: "edit"; file: string; start: number; end: number; text: string; page: number; dpi: number }
   | { op: "set_file"; file: string; text: string }
   | { op: "png"; page: number; dpi: number; scale?: number; view?: [number, number, number, number] }
@@ -233,7 +233,7 @@ export interface PreviewSink {
    * (a plain rebuild); then "ready", once.
    */
   warmup?(w: { state: "preparing" | "ready"; since?: number; slow?: boolean }): void;
-  /** The document's outline (its PDF's bookmarks), after each build: Options.remote's, the `outline` op's. */
+  /** The document's outline (its PDF's bookmarks, else its .toc's entries), after each build: Options.remote's, the `outline` op's. */
   outline?(items: Entry[]): void;
   /** The session's citation lookup, given once (the `cites` op: the citation under a point of page `k`, in the origins' points; null: none, or no answer). */
   citesBy?(ask: (k: number, x: number, y: number) => Promise<CiteAnswer[] | null>): void;
@@ -244,7 +244,8 @@ export interface PreviewSink {
   /** A repaint is on screen, `ms` after the keystroke that made it. */
   painted?(ms: number): void;
   /** A build finished in `ms` (`first`: the cold one): the timing popover's bars. A watch's host says it from its own socket. */
-  buildTime?(ms: number, first: boolean): void;
+  /** `changed`: the pages it changed, as the core counts them (undefined: a core that does not say). */
+  buildTime?(ms: number, first: boolean, changed?: number): void;
   /** Put the editor at `file`'s [from, to) (UTF-16 offsets), opening it if need be. */
   goto?(file: string, from: number, to: number, focus?: boolean): void;
   /** The editor's selection, highlighted on its pages until it changes ([] clears). */
@@ -278,11 +279,19 @@ export interface PreviewSink {
   /** The connection to the engine lost (with why) or back: the view dims its pages while it is lost. */
   connection?(up: boolean, why?: string): void;
   check?(r: { ok: boolean; ms: number; mismatch?: string }): void;
-  mains?(names: string[], main: string | null): void;
+  /** `ask`: no main file chosen for the project yet, the main a guess: the viewer asks which it is. */
+  mains?(names: string[], main: string | null, ask?: boolean): void;
 }
 
 export interface Options {
   fuel: number;
+  /**
+   * TeX looks in the project's root before the main file's folder, which
+   * it runs in: Overleaf's (`latexmk -cd -outdir=$COMPILE_DIR`, whose
+   * output directory TeX Live searches first). Off: a name is from the
+   * main file's folder alone, as pdflatex and latexmk run there find it.
+   */
+  rootOutDir?: boolean;
   /** 1: the one-worker start (the offscreen document's two-worker start otherwise, where the machine allows it). */
   workers?: 1;
   dpi: number;
@@ -355,18 +364,7 @@ export function guessMain(files: Record<string, string>): string | null {
   return names.sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 
-/** `text` replacing `old`, as the one edit of their differing middle (null: same). */
-export function diff(old: string, text: string): Edit | null {
-  if (old === text) return null;
-  let a = 0;
-  while (a < old.length && a < text.length && old[a] === text[a]) a++;
-  let z = 0;
-  while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
-  // (never split a surrogate pair)
-  if (a > 0 && /[\udc00-\udfff]/.test(old[a] ?? "")) a--;
-  if (z > 0 && /[\udc00-\udfff]/.test(old[old.length - z] ?? "")) z--;
-  return { from: a, to: old.length - z, text: text.slice(a, text.length - z) };
-}
+export { diff };
 
 export class PreviewSession {
   private o: Options;
@@ -406,17 +404,30 @@ export class PreviewSession {
    * progress says (`phase: "fetching"`): the view says which. (A pack it
    * could not get is the build's trouble, said by the host, not here.)
    */
-  private onFetching(e: { pack: string; name: string }): void {
+  private onFetching(e: { pack: string; name: string; done?: number; total?: number }): void {
     this.tr("package: core fetches", e);
     this.pkg.source = this.source.label;
-    // (one at a time, in order: the one before it has arrived)
-    const prev = this.inBuild.at(-1);
-    if (prev) this.pkg.loading = this.pkg.loading.filter((n) => n !== prev);
-    if (prev) this.pkg.done = [...(this.pkg.done ?? []), prev];
-    this.inBuild.push(e.pack);
-    this.pkg.loading = [...this.pkg.loading, e.pack];
+    // (the core tells each pack twice, its ask and its arrival (crates/editor/live/src/progress.rs,
+    // Meter::fetch; one it could not get arrives too), with the build's packs done and asked so
+    // far: an ask counts one more asked, an arrival one more done. Each record had been taken
+    // for an ask, the one before it for arrived: a build's last pack, its arrival read as one more
+    // ask, stayed loading after the build was in, "Fetching packages… · 1 fetched" for ever (a
+    // \ref undefined, its bold ?? the first use of cmbx10.pfb))
+    const done = e.done ?? 0, total = e.total ?? 0;
+    const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
+    this.fetchSeen = { done, total };
+    if (arrived) {
+      this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
+      this.inBuild = this.inBuild.filter((n) => n !== e.pack);
+      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...(this.pkg.done ?? []), e.pack];
+    } else if (!this.pkg.loading.includes(e.pack)) {
+      this.inBuild.push(e.pack);
+      this.pkg.loading = [...this.pkg.loading, e.pack];
+    }
     this.tellPackages();
   }
+  /** The last fetch record's packs done and asked in its build (a new build counts from none). */
+  private fetchSeen = { done: 0, total: 0 };
 
   /**
    * A pack the host fetches for the core (a core that fetches its own: the
@@ -432,7 +443,7 @@ export class PreviewSession {
       if (!p.done?.includes(e.id)) p.loading = [...p.loading, e.id];
     } else if (e.state === "done") {
       if (!p.done?.includes(e.id)) ((p.done = [...(p.done ?? []), e.id]), (p.bytes = (p.bytes ?? 0) + (e.bytes ?? 0)));
-    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "could not be fetched" }];
+    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "Download failed" }];
     this.tellPackages();
   }
 
@@ -459,8 +470,8 @@ export class PreviewSession {
       if (this.ended.length && (ev === "settled" || ev === "failed" || ev === "trapped")) for (const f of this.ended.splice(0)) f(e as { event: string });
       // (a build's time, from every core and the watch alike: the popover's first-build and edit bars; a pass while the job's files settle is not one)
       if (ev === "settled") {
-        const b = e as { ms?: number; cold?: boolean; settling?: boolean };
-        if (typeof b.ms === "number" && !b.settling) this.sink.buildTime?.(b.ms, !!b.cold);
+        const b = e as { ms?: number; cold?: boolean; settling?: boolean; pages_changed?: number };
+        if (typeof b.ms === "number" && !b.settling) this.sink.buildTime?.(b.ms, !!b.cold, b.pages_changed);
       }
       if (e.event === "follow") return this.followBytes(e.file, e.at, e.word, e.line);
       if (e.event === "select") return void this.selectBytes(e.file, e.from, e.to);
@@ -493,6 +504,12 @@ export class PreviewSession {
       if (e.event === "pack") return this.onPack(e);
       // (the open's rc files: what they set that was not applied, said once an open)
       if (e.event === "latexmkrc") return void ((this.rcNotes = latexmkNotes(e.notes)), this.statusSoon());
+      // (a page the core's build streamed (`{k, hash}`, the live core's, as the
+      // watch's) or took back: laid out while the build runs, as the watch's
+      // are. Before, only a streamed open's pages (the old core's `{pages,
+      // hashes}`) were: the live core's first build showed no page till its end)
+      const shipped = e as { event?: string; k?: unknown };
+      if ((shipped.event === "page" && typeof shipped.k === "number") || shipped.event === "withdrawn") return this.onWatch(e as unknown as WatchEvent);
       if (e.event === "page" || e.event === "progress" || e.event === "done") this.onStream(e as StreamEvent);
     });
     this.core = {
@@ -667,7 +684,8 @@ export class PreviewSession {
    * Clean recompile: the project's files as Overleaf has them now, packages
    * that failed or were not found asked for again, and a fresh core session
    * (discovery, first paint, then the incremental program), nothing kept from
-   * the last job but the packages already fetched.
+   * the last job but the packages already fetched: the document's saved graph
+   * not taken either (the open's `clean`), the build made from the start.
    */
   async clean(files: Record<string, string>): Promise<void> {
     // (the project's files as they are: one removed or renamed is gone from the open too)
@@ -678,15 +696,19 @@ export class PreviewSession {
     this.pkg.failed = [];
     this.texError = undefined;
     this.hashes = [];
+    this.fresh = true;
     return this.reopen();
   }
+
+  /** The next open from the start (a Clean recompile): the document's saved graph not taken, `{op: "open", clean}`. */
+  private fresh = false;
 
   /** Whether the open's sources used minted (the worker then has its runner). */
   private minted = false;
 
   /** A fresh core session from the texts with every queued edit in. */
   async reopen(): Promise<void> {
-    if (!this.main) return this.sink.error("no main .tex file found");
+    if (!this.main) return this.sink.error("No main .tex file found");
     for (const [f, b] of this.batches) this.files[f] = b.text;
     this.batches.clear();
     const t = this.now();
@@ -716,7 +738,9 @@ export class PreviewSession {
     this.rcFiles = new Set(Object.keys(rc ?? {}));
     this.rcNotes = [];
     const latexmk = rc && { files: rc, exact: false };
-    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files) });
+    const clean = this.fresh;
+    this.fresh = false;
+    const r = await this.core.request({ op: "open", main: this.main, files: { ...this.pkgFiles, ...shims, ...this.files }, fuel: this.o.fuel, engine, workers: this.o.workers, latexmk, projectFiles: rc && Object.keys(this.files), clean, rootOutDir: this.o.rootOutDir });
     if (!r.ok) return this.sink.error((typeof r.json?.error === "string" ? r.json.error : undefined) ?? r.error ?? "open failed");
     this.sink.connection?.(true);
     // (streamed: the pages come as they are shipped, onStream; then its end,
@@ -729,7 +753,7 @@ export class PreviewSession {
       const d = await new Promise<Extract<StreamEvent, { event: "done" }>>((res) => (this.streamEnd = res));
       this.sink.busy?.(false);
       this.sink.streaming?.(null);
-      if (!d.ok || !d.json) return this.sink.error(d.error ?? "the build stopped");
+      if (!d.ok || !d.json) return this.sink.error(d.error ?? "The build stopped");
       r.json = d.json;
     }
     this.opened = true;
@@ -1007,7 +1031,7 @@ export class PreviewSession {
     // a problem's underline, asked as the tab opened) looked up on them; a
     // build made before the tab sends no origins event to say so)
     if (!had && this.hashes.length) this.sink.origins?.();
-    // (no page shipped: the view keeps what it shows, dimmed; see the sink)
+    // (no page shipped: the view keeps what it shows, as it is; see the sink)
     if (this.hashes.length) this.sink.layout(this.hashes, this.previews);
     // (the collaborators on the new pages)
     this.drawPeers();
@@ -1029,10 +1053,17 @@ export class PreviewSession {
   /** Page `k`, for a view that wants it. */
   async fetch(k: number): Promise<void> {
     if (!this.opened) return;
+    // (the page asked for: its hash now, before the answer)
+    const asked = this.hashes[k] ?? null;
     const r = await this.core.request({ op: "png", page: k, dpi: this.dpi() });
     const img = image(r);
-    // (the hash of the page drawn: the draw worker's PDF may be a build behind or ahead)
-    if (img) this.sink.page(img, k, this.pages, r.json?.hash ?? this.hashes[k] ?? null);
+    // (the hash of the page drawn: the one the answer says, else the one it
+    // was asked for. The core draws the page it has when it answers, no older
+    // than the one asked for; the pages known when the answer comes may be a
+    // build's that came meanwhile. Said to be theirs, a page streamed mid-build
+    // and drawn as the build came in passed for the build's page, never asked
+    // for again: in Overleaf a band of the frame before stayed on, #56)
+    if (img) this.sink.page(img, k, this.pages, r.json?.hash ?? asked);
   }
 
   /** Part of page `k` (`view`, fractions of it) at `scale` pixels a point, for a link's window zoomed in: not the pages' drawing, which stays as it is. */
@@ -1150,6 +1181,11 @@ export class PreviewSession {
   private glyphGen = 0;
 
   private glyphsOf(k: number): Promise<Glyph[]> {
+    return this.glyphsMade(k).then((gs) => gs ?? []);
+  }
+
+  /** Page `k`'s glyphs, or null while its origins are not made (asked again later: a page streaming, a diff's before its build is in). */
+  private glyphsMade(k: number): Promise<Glyph[] | null> {
     // (by the page's hash: an unchanged page keeps its glyphs, mapped through edits)
     const key = `${k}:${this.hashes[k] ?? ""}`;
     const have = this.glyphCache.get(key);
@@ -1158,12 +1194,12 @@ export class PreviewSession {
     // collaborators all ask for a page an edit changed, at once)
     let p = this.glyphsAsked.get(key);
     if (!p) {
-      const mine: Promise<Glyph[]> = this.glyphsFetch(k, key).finally(() => this.glyphsAsked.get(key) === mine && this.glyphsAsked.delete(key));
+      const mine: Promise<Glyph[] | null> = this.glyphsFetch(k, key).finally(() => this.glyphsAsked.get(key) === mine && this.glyphsAsked.delete(key));
       this.glyphsAsked.set(key, (p = mine));
     }
     return p;
   }
-  private glyphsAsked = new Map<string, Promise<Glyph[]>>();
+  private glyphsAsked = new Map<string, Promise<Glyph[] | null>>();
   /** The watch's `origins` events seen: a page's answer asked before the latest is of the origins before it. */
   private originsSeen = 0;
 
@@ -1202,7 +1238,7 @@ export class PreviewSession {
     return r;
   }
 
-  private async glyphsFetch(k: number, key: string): Promise<Glyph[]> {
+  private async glyphsFetch(k: number, key: string): Promise<Glyph[] | null> {
     const seen = this.originsSeen;
     const gen = this.originsGen;
     // (a page's origins are made when asked, that page alone: asked again
@@ -1211,8 +1247,9 @@ export class PreviewSession {
     // (the origins came while this was asked, the answer made before
     // them: the page asked again, as the event's lookups do, if it is
     // still there)
-    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsOf(k) : [];
-    if (!r || !r.ok || !r.json || r.json.pending) return [];
+    if (seen !== this.originsSeen || gen !== this.originsGen) return k < this.hashes.length ? this.glyphsMade(k) : [];
+    // (not made: not "no glyphs")
+    if (!r || !r.ok || !r.json || r.json.pending) return null;
     // (the job's names: "main" for main.tex, "ch/intro.tex", "article.cls")
     const path = (n: string) => {
       n = n.replace(/^\.\//, "");
@@ -1257,20 +1294,46 @@ export class PreviewSession {
    * Bytes [a, b) of `file`'s text selected (the glyph origins' offsets):
    * the glyphs that came from them, on every page, highlighted (an empty
    * selection clears them). [`selectSource`]'s, and an LSP editor's
-   * (`{event: "select"}`).
+   * (`{event: "select"}`). Drawn at once from the pages' glyphs here, then
+   * again as each page not here yet comes (the pages the selection's start
+   * was placed on first), so the whole range shows however many pages a
+   * long document has; a newer selection (or a clear) ends an older one's
+   * asks, which never draw over it.
    */
   async selectBytes(file: string, a: number, b: number): Promise<void> {
     if (!this.opened) return;
+    const gen = ++this.selectGen;
     if (a === b) return this.sink.marks?.([]);
-    const out: { k: number; boxes: [number, number, number, number][] }[] = [];
-    for (let k = 0; k < Math.max(this.hashes.length, this.pages); k++) {
-      const all = this.cached(k) ?? (await this.glyphsOf(k));
+    const hits = new Map<number, [number, number, number, number][]>();
+    const look = (k: number, all: Glyph[]): boolean => {
       const hit = all.filter((g) => g.file === file && !g.synth && g.start < b && g.end > a);
-      if (hit.length) out.push({ k, boxes: boxes(hit, all) });
+      if (!hit.length) return false;
+      hits.set(k, boxes(hit, all));
+      return true;
+    };
+    const draw = () => this.sink.marks?.([...hits].sort((x, y) => x[0] - y[0]).map(([k, bx]) => ({ k, boxes: bx })));
+    const missing: number[] = [];
+    for (let k = 0; k < Math.max(this.hashes.length, this.pages); k++) {
+      const all = this.cached(k);
+      if (all) look(k, all);
+      else missing.push(k);
     }
-    this.tr("select→page", { file, a, b, pages: out.map((m) => m.k) });
-    this.sink.marks?.(out);
+    // (what is here now, at once: an older selection's marks never left
+    // standing while the pages not here are asked for)
+    draw();
+    if (missing.length) {
+      const r = await this.untilMade({ op: "page_of", file, at: a }, () => gen !== this.selectGen);
+      if (gen !== this.selectGen) return;
+      const placed = (Array.isArray(r?.json?.pages) ? (r?.json?.pages as number[]) : []).filter((k) => missing.includes(k));
+      for (const k of [...placed, ...missing.filter((k) => !placed.includes(k))]) {
+        const all = await this.glyphsOf(k);
+        if (gen !== this.selectGen) return;
+        if (look(k, all)) draw();
+      }
+    }
+    this.tr("select→page", { file, a, b, pages: [...hits.keys()].sort((x, y) => x - y) });
   }
+  private selectGen = 0;
 
   /**
    * Text selected on the pages ([x, y top, w, h] boxes in PDF points, by
@@ -1521,6 +1584,16 @@ export class PreviewSession {
    * none of it is typeset.
    */
   async boxesOf(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[]> {
+    return (await this.placesOf(file, start, end)) ?? [];
+  }
+
+  /**
+   * As [`boxesOf`], but null while the place is not known: not on the
+   * pages whose origins are made, and a page's not made yet (a build's pages
+   * streaming, a diff's before its build is in). A problem's place, which
+   * is not "nowhere" till every page has said so.
+   */
+  async placesOf(file: string, start: number, end: number): Promise<{ k: number; boxes: [number, number, number, number][] }[] | null> {
     if (!this.opened) return [];
     // (a problem names its file as TeX opened it: "./main.tex" is main.tex)
     file = file.replace(/^\.\//, "");
@@ -1530,9 +1603,14 @@ export class PreviewSession {
     // (the nearest typeset glyph to it, for a culprit that is not typeset:
     // an undefined command's name, a missing brace)
     let near: { k: number; g: Glyph; d: number; all: Glyph[] } | null = null;
+    let unmade = false;
     for (const k of order) {
       if (k >= this.hashes.length) continue;
-      const all = this.cached(k) ?? (await this.glyphsOf(k));
+      const all = this.cached(k) ?? (await this.glyphsMade(k));
+      if (!all) {
+        unmade = true;
+        continue;
+      }
       // (a page looked up for this range before, unchanged since: as it was)
       const memo = this.culprits.get(all) ?? this.culprits.set(all, new Map()).get(all)!;
       const id = `${file}\0${start}\0${end}`;
@@ -1553,6 +1631,8 @@ export class PreviewSession {
       if (m.boxes) out.push({ k, boxes: m.boxes });
       if (m.g && (!near || m.d < near.d)) near = { k, g: m.g, d: m.d, all };
     }
+    // (not on the pages made, nor its nearest glyph sure: it may be on one to come)
+    if (!out.length && unmade) return null;
     if (!out.length && near && near.d <= NEAR_CULPRIT) {
       // (its word: the glyphs next to it with no gap between their bytes)
       const mine = near.all.filter((x) => x.file === file && !x.synth).sort((x, y) => x.start - y.start);
@@ -1592,6 +1672,18 @@ export class PreviewSession {
     const r = await this.core.request({ op: "pdf" });
     this.sink.latency(`PDF made in ${(this.now() - t).toFixed(1)} ms`);
     return r.pdf;
+  }
+
+  /**
+   * The PDF's title (its Info dictionary's /Title, as the core read it from the last
+   * build's PDF): what its download is named (filename.ts' fileStem); null: none, or a
+   * core without the `title` op.
+   */
+  async title(): Promise<string | null> {
+    await this.chain;
+    const r = await this.core.request({ op: "title" } as never).catch(() => null);
+    const t = r?.ok ? r.json?.title : null;
+    return typeof t === "string" ? t : null;
   }
 
   /** `file` is now `text`: only the differing middle is sent. */
@@ -1685,6 +1777,21 @@ export class PreviewSession {
     return this.chain;
   }
 
+  /**
+   * Every edit given so far sent, built and its pages laid out. flush()
+   * alone is not that: called while a send loop runs, it is that loop's
+   * end, and an edit given while the loop laid its pages out (after its
+   * last look at the batches) is sent only by the flush its end schedules,
+   * after: what was read then (Compare's marks of the diff's pages) was
+   * the build before it's, taken as the edit's.
+   */
+  async built(): Promise<void> {
+    for (;;) {
+      await this.flush();
+      if (!this.opened || this.paused || ![...this.batches.values()].some((b) => b.size)) return;
+    }
+  }
+
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
@@ -1715,18 +1822,23 @@ export class PreviewSession {
     if (r.ok) this.onWatch({ event: "diagnostics", items: (r.json?.items ?? []) as Problem[] });
   }
 
-  /** The document's outline asked for now and given to the view (it shows the contents). */
+  /**
+   * The document's outline asked for now and given to the view (it shows the contents): the
+   * PDF's bookmarks, else the entries of its `.toc`, which the core makes when asked (the
+   * answer "pending" asked again; given up once a newer build's outline is asked).
+   */
   async outline(): Promise<void> {
     if (!this.sink.outline) return;
-    const r = await this.core.request({ op: "outline" } as never);
-    if (r.ok) this.sink.outline((r.json?.items ?? []) as Entry[]);
+    const gen = ++this.outlineGen;
+    const r = await this.untilMade({ op: "outline" } as never, () => gen !== this.outlineGen).catch(() => null);
+    if (r?.ok && !r.json?.pending && gen === this.outlineGen) this.sink.outline((r.json?.items ?? []) as Entry[]);
   }
+  private outlineGen = 0;
 
   /** After a build: the outline, only while the view shows it (else asked when it does). */
   private async watchOutline(): Promise<void> {
     if (!this.sink.outline || this.sink.outlineWanted?.() === false) return;
-    const r = await this.core.request({ op: "outline" } as never);
-    if (r.ok) this.sink.outline((r.json?.items ?? []) as Entry[]);
+    await this.outline();
   }
 
   private onWatch(e: WatchEvent): void {
@@ -1763,7 +1875,7 @@ export class PreviewSession {
         // The loading card lists the file asked for ("amsmath.sty", as $/progress's
         // "Fetching amsmath.sty (12 of 40)" says it), so it goes as `pack`, the card's item;
         // the pack's id goes as `name`, which a failure's text names: swapped on purpose)
-        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack });
+        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack, done: e.done, total: e.total });
         // (typesetting before a page is in: what was fetched is in, the loading card at its last step)
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
           this.pkg.done = [...(this.pkg.done ?? []), ...this.pkg.loading];
@@ -1866,7 +1978,7 @@ export class PreviewSession {
     }
     const t0 = this.since.get(file) ?? this.now();
     const tSend = this.now();
-    const edits = b.take();
+    const e = b.take();
     this.files[file] = b.text;
     // (minted appearing in a project opened without it, by a paste or a
     // whole replace: opened again, so the worker loads its runner first;
@@ -1891,58 +2003,57 @@ export class PreviewSession {
         }
       }
     }
-    for (const [i, e] of edits.entries()) {
-      const last = i === edits.length - 1;
-      this.builds++;
-      // (the end of its build, if the core queues it: listened for before it is sent, so an early one is not missed)
-      let done: ((e: { event: string }) => void) | undefined;
-      const ended = last ? new Promise<{ event: string }>((res) => ((done = res), this.ended.push(res))) : null;
-      const unheard = () => (this.ended = this.ended.filter((f) => f !== done));
-      const r = await this.core.request({ op: "edit", file, ...e, page: last ? this.page : -1, dpi: this.dpi() });
-      if (!r.ok) {
-        unheard();
-        this.sink.error((typeof r.json?.error === "string" ? r.json.error : undefined) ?? r.error ?? "edit failed");
-        if (r.error?.includes("trapped")) await this.reopen();
-        return false;
-      }
-      if (!last) continue;
-      if (!r.json?.queued) unheard();
-      const tBack = this.now();
-      const j = r.json;
-      // (a core that queues the edit and says its build with `settled`:
-      // timed then, from this keystroke)
-      if (j.queued) {
-        this.queued = { t0, tSend, tBack };
-        this.setPages(j.pages);
-        // (its build waited for and its page drawn before the next round:
-        // sent at once, the next edit's build ran first, and the page's
-        // frame (core1 answers between builds) waited behind it, "waiting
-        // for the engine 1.2 s" while typing)
-        const end = await ended!;
-        if (end.event === "settled") (await this.layout(), this.queuedLatency(end as Extract<WatchEvent, { event: "settled" }>));
-        continue;
-      }
-      this.setPages(j.pages);
-      this.noteError(j);
-      this.status(this.pending);
-      const img = image(r);
-      if (img) this.sink.page(img, this.page, this.pages, j.painted_hash ?? null);
-      else if (!this.sink.layout) await this.showPage();
-      const e2e = this.now() - t0;
-      this.sink.painted?.(e2e);
-      this.sink.latency(
-        `${e2e.toFixed(0)} ms keystroke→page · core ${j.paint_ms.toFixed(1)} ms · ${this.keystrokes} edits → ${this.builds} builds`,
-        [
-          `first paint      ${j.paint_ms.toFixed(2)} ms (in the core: edit_view, the page painted)`,
-          `fixed point      ${j.total_ms.toFixed(2)} ms (every page, the .aux/.bbl loops)${j.wrong ? " · first paint was superseded" : ""}`,
-          `keystroke→page   ${e2e.toFixed(1)} ms = queued ${(tSend - t0).toFixed(1)} + round trip ${(tBack - tSend).toFixed(1)} + paint ${(this.now() - tBack).toFixed(1)}`,
-          `rebuilt          ${j.stats.rebuilt} of ${j.stats.rebuilt + j.stats.reused} chunks, ${j.stats.passes} pass${j.stats.passes === 1 ? "" : "es"}`,
-          `batching         ${this.keystrokes} edits → ${this.builds} builds (one in flight; the rest merged)`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      );
+    // (the batch as one change: the core builds it once; nothing when its
+    // edits undid each other)
+    if (!e) return true;
+    this.builds++;
+    // (the end of its build, if the core queues it: listened for before it is sent, so an early one is not missed)
+    let done: ((e: { event: string }) => void) | undefined;
+    const ended = new Promise<{ event: string }>((res) => ((done = res), this.ended.push(res)));
+    const unheard = () => (this.ended = this.ended.filter((f) => f !== done));
+    const r = await this.core.request({ op: "edit", file, ...e, page: this.page, dpi: this.dpi() });
+    if (!r.ok) {
+      unheard();
+      this.sink.error((typeof r.json?.error === "string" ? r.json.error : undefined) ?? r.error ?? "edit failed");
+      if (r.error?.includes("trapped")) await this.reopen();
+      return false;
     }
+    if (!r.json?.queued) unheard();
+    const tBack = this.now();
+    const j = r.json;
+    // (a core that queues the edit and says its build with `settled`:
+    // timed then, from this keystroke)
+    if (j.queued) {
+      this.queued = { t0, tSend, tBack };
+      this.setPages(j.pages);
+      // (its build waited for and its page drawn before the next round:
+      // sent at once, the next edit's build ran first, and the page's
+      // frame (core1 answers between builds) waited behind it, "waiting
+      // for the engine 1.2 s" while typing)
+      const end = await ended;
+      if (end.event === "settled") (await this.layout(), this.queuedLatency(end as Extract<WatchEvent, { event: "settled" }>));
+      return true;
+    }
+    this.setPages(j.pages);
+    this.noteError(j);
+    this.status(this.pending);
+    const img = image(r);
+    if (img) this.sink.page(img, this.page, this.pages, j.painted_hash ?? null);
+    else if (!this.sink.layout) await this.showPage();
+    const e2e = this.now() - t0;
+    this.sink.painted?.(e2e);
+    this.sink.latency(
+      `${e2e.toFixed(0)} ms keystroke→page · core ${j.paint_ms.toFixed(1)} ms · ${this.keystrokes} edits → ${this.builds} builds`,
+      [
+        `first paint      ${j.paint_ms.toFixed(2)} ms (in the core: edit_view, the page painted)`,
+        `fixed point      ${j.total_ms.toFixed(2)} ms (every page, the .aux/.bbl loops)${j.wrong ? " · first paint was superseded" : ""}`,
+        `keystroke→page   ${e2e.toFixed(1)} ms = queued ${(tSend - t0).toFixed(1)} + round trip ${(tBack - tSend).toFixed(1)} + paint ${(this.now() - tBack).toFixed(1)}`,
+        `rebuilt          ${j.stats.rebuilt} of ${j.stats.rebuilt + j.stats.reused} chunks, ${j.stats.passes} pass${j.stats.passes === 1 ? "" : "es"}`,
+        `batching         ${this.keystrokes} edits → ${this.builds} builds (one in flight; the rest merged)`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
     return true;
   }
 

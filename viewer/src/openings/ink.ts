@@ -50,12 +50,12 @@ export function ink(box: HTMLElement, dark: boolean): Opening {
   const drop = () => {
     const d = document.createElement("div");
     d.className = "drop";
-    el.insertBefore(d, $(".cap"));
+    $(".cap").before(d);
     setTimeout(() => {
       d.remove();
       const r = document.createElement("div");
       r.className = "ring";
-      el.insertBefore(r, blot);
+      blot.before(r);
       setTimeout(() => r.remove(), 1150);
     }, 540);
   };

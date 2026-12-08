@@ -49,8 +49,16 @@ pub enum Verb {
     /// Wait until a build has read the files as they are now
     ///
     /// Answers at once when the last build did; else waits for the build
-    /// that does, never an older one.
+    /// that does, never an older one. A file open in an editor with other
+    /// text than the disk's is built from the editor's text (it wins while
+    /// the editor has it open; the disk's is built once the editor takes
+    /// it): the answer says which text a build read, file by file, and
+    /// --disk waits for the disk's.
     Wait {
+        /// …for a build of the files as they are on disk, not an editor's
+        /// other text of one (built once the editor takes the disk's)
+        #[arg(long, conflicts_with = "notes")]
+        disk: bool,
         /// …and for its warnings (made when the editing pauses)
         #[arg(long)]
         warnings: bool,
@@ -153,6 +161,21 @@ pub enum Verb {
     Stop,
     /// The running watches
     List,
+    /// `phitex png`: a page, or what a label labels, drawn from a build of
+    /// the document (a running watch's, else one started for it)
+    #[command(hide = true)]
+    Look {
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        page: Option<String>,
+        #[arg(long)]
+        label: Vec<String>,
+        #[arg(long)]
+        out: Option<String>,
+        #[arg(long, default_value_t = 150)]
+        dpi: u32,
+    },
     /// The notes left in the viewer (open ones; --all: every one)
     Notes {
         #[arg(long)]
@@ -178,9 +201,16 @@ pub enum Verb {
     /// Your edits the user has not accepted yet, the verdicts and the
     /// comments on them
     Changes,
-    /// Draw what a label labels (a figure or table with its caption, a
-    /// subfigure, an equation, a heading), or what a source line made,
-    /// cropped, as a PNG: its path, page and box
+    /// Draw pages of the live build as PNG: those the last build changed
+    /// (the default), --page N-M, what a line made (--at FILE:LINE) or
+    /// what a label labels
+    ///
+    /// The live build, not the PDF on disk: while a watch runs, a PDF
+    /// file may be older than what the watch has built (`session pdf`
+    /// writes the live one). Several pages make one contact sheet, a grid
+    /// under their page numbers (at most 12; the rest said). A line a
+    /// beamer frame shows on several overlay pages draws them all on one
+    /// sheet (--overlay last: the last one alone).
     ///
     /// Waits for a build of the files as they are now (as `wait`), then
     /// draws from its exact PDF; no other program is run. What a label
@@ -194,11 +224,28 @@ pub enum Verb {
     /// name the page at once and tell the text around it apart; without
     /// them every page is looked at.
     Png {
-        /// The label (as in \label{LABEL}) of what to draw
+        /// The label (as in \label{LABEL}) of what to draw; `--label
+        /// LABEL` too
+        #[arg(
+            value_name = "LABEL",
+            conflicts_with_all = ["label", "at", "change", "changed", "page"]
+        )]
+        name: Option<String>,
+        /// The pages the last build changed (the default): one PNG, or one
+        /// sheet of several
+        #[arg(long, conflicts_with_all = ["label", "at", "change", "page"])]
+        changed: bool,
+        /// Pages N, N-M or a list (1-4,6), from 1, as `phitex png --page`
+        #[arg(long, value_name = "N", conflicts_with_all = ["label", "at", "change"])]
+        page: Option<String>,
+        /// With --at: of the overlay pages the line is on, only the last
+        #[arg(long, value_name = "WHICH", value_parser = ["last"], requires = "at")]
+        overlay: Option<String>,
+        /// The label of what to draw (as LABEL)
         #[arg(
             long,
             value_name = "LABEL",
-            required_unless_present_any = ["at", "change"],
+            hide = true,
             conflicts_with_all = ["at", "change"]
         )]
         label: Option<String>,
@@ -262,12 +309,15 @@ pub enum Verb {
     ///
     /// As `png` finds it.
     Where {
-        /// The label (as in \label{LABEL})
+        /// The label (as in \label{LABEL}); `--label LABEL` too
         #[arg(
             value_name = "LABEL",
-            required_unless_present = "at",
-            conflicts_with = "at"
+            required_unless_present_any = ["label", "at"],
+            conflicts_with_all = ["label", "at"]
         )]
+        name: Option<String>,
+        /// The label (as LABEL)
+        #[arg(long, value_name = "LABEL", hide = true, conflicts_with = "at")]
         label: Option<String>,
         /// What line LINE (from 1) of FILE made, instead
         #[arg(long, value_name = "FILE:LINE")]
@@ -279,6 +329,35 @@ pub enum Verb {
         #[arg(long, value_name = "TIME")]
         timeout: Option<String>,
     },
+}
+
+/// The warning when the watch `v` (its discovery object) runs another
+/// phitex than this one: its `version`, and its `build` where the
+/// versions are the same ([`crate::build_id`]; a nightly's version is its
+/// own, a source build's is not). A watch older than
+/// [`crate::FIRST_WITH_BUILD_ID`] says no build: another binary all the
+/// same. None: the same.
+pub fn mismatch(v: &Value) -> Option<String> {
+    let ours = env!("CARGO_PKG_VERSION");
+    let ours_build = crate::build_id();
+    let older = format!("older than {}", crate::FIRST_WITH_BUILD_ID);
+    let (a, b) = match (v["version"].as_str(), v["build"].as_str()) {
+        (Some(tv), Some(tb)) if tv == ours && tb == ours_build => return None,
+        (Some(tv), _) if tv != ours => (ours.to_owned(), tv.to_owned()),
+        (Some(_), Some(tb)) => (ours_build, tb.to_owned()),
+        (Some(tv), None) => (ours_build, format!("{tv} of an unknown build ({older})")),
+        (None, _) => (ours.to_owned(), format!("unknown ({older})")),
+    };
+    Some(format!(
+        "Warning: phitex version mismatch! (phitex session is {a}, phitex watch is {b})"
+    ))
+}
+
+/// [`mismatch`]'s warning on standard error, if any.
+fn warn_mismatch(v: &Value) {
+    if let Some(w) = mismatch(v) {
+        eprintln!("{w}");
+    }
 }
 
 /// Why a verb could not be done, and the status it exits with.
@@ -424,6 +503,35 @@ fn find_here(pid: Option<u32>, file: Option<&str>) -> Result<Value, Failed> {
 /// from here (another PID namespace, its socket not answering: a sandbox
 /// without the host's network).
 fn not_found(here: &Path, folders: &[(PathBuf, String)]) -> String {
+    // (the watch `session start` started here, ended without `session
+    // stop`: a sandbox ends a command's processes as the command ends)
+    if let Some((rec, v)) = here.ancestors().find_map(|d| {
+        let p = d.join(".phitex").join("session.json");
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+        Some((p, v))
+    }) && crate::attach::ended(&v)
+    {
+        let _ = std::fs::remove_file(&rec);
+        let log = std::fs::read_to_string(rec.with_file_name("session.log")).unwrap_or_default();
+        if let Some(l) = log
+            .lines()
+            .find(|l| l.starts_with("phitex watch: unused for"))
+        {
+            return format!(
+                "the watch `phitex session start` started here (pid {}) ended itself ({}): `phitex session start` starts one again",
+                v["pid"],
+                l.trim_start_matches("phitex watch: ")
+            );
+        }
+        return format!(
+            "the watch `phitex session start` started here (pid {}, at {}) has ended without `phitex session stop`: \
+             it may have been ended with the command that started it (a sandbox that ends a command's processes, as Codex's does), \
+             or have failed (its log: {}). `phitex build` builds without a watch; `phitex session start` starts one again",
+            v["pid"],
+            v["started"].as_str().unwrap_or("?"),
+            rec.with_file_name("session.log").display()
+        );
+    }
     let unreachable = folders
         .iter()
         .flat_map(|(d, _)| crate::attach::files_in(d))
@@ -445,20 +553,36 @@ fn not_found(here: &Path, folders: &[(PathBuf, String)]) -> String {
         .iter()
         .map(|(d, why)| format!("{} ({why})", d.display()))
         .collect();
+    let seen: Vec<Value> = folders
+        .iter()
+        .flat_map(|(d, _)| crate::attach::files_in(d))
+        .map(|(_, v)| v)
+        .collect();
+    let hidden = crate::attach::hidden_runtime();
+    let unseen =
+        crate::attach::unseen_block(&crate::attach::unseen_watches(&seen), hidden.as_deref())
+            .map(|b| format!("\n{b}"))
+            .unwrap_or_default();
     format!(
-        "no phitex watch runs here (looked in {}): start one with `phitex session start`, \
+        "no phitex watch runs here (looked in {}){}\nstart one with `phitex session start`, \
          or, if one runs in your terminal and this is a sandbox: --session <its viewer's URL> (or PHITEX_SESSION=<URL> once), \
          or make its sessions folder visible here (read-only will do)",
-        looked.join(", ")
+        looked.join(", "),
+        unseen
     )
 }
 
-/// A connection to a watch's socket, `initialize`d.
+/// A connection to a watch's socket, `initialize`d, and the watch's
+/// discovery object: a request waiting on it ends when the watch does.
 struct Conn {
     r: BufReader<TcpStream>,
     w: TcpStream,
     next: u64,
+    watch: Value,
 }
+
+/// How often a request waiting on the watch looks whether it still runs.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 fn send(w: &mut TcpStream, v: &Value) -> std::io::Result<()> {
     let body = v.to_string();
@@ -478,6 +602,7 @@ impl Conn {
             r: BufReader::new(s),
             w,
             next: 1,
+            watch: v.clone(),
         };
         let root = v["root"].as_str().unwrap_or("");
         c.call(
@@ -487,6 +612,49 @@ impl Conn {
             None,
         )?;
         Ok(c)
+    }
+
+    /// Waits until the socket has a byte to read (or its end), looking
+    /// every [`LOOK_EVERY`] whether the watch still runs
+    /// ([`crate::attach::ended`]): a watch that ends closes its socket
+    /// itself; one gone without that (its socket held open by another, as
+    /// a sandbox's network or a process that inherited it may) is seen
+    /// here. `within`: from `t0`, the time to wait.
+    fn wait_readable(
+        &mut self,
+        t0: Instant,
+        within: Option<Duration>,
+        late: &dyn Fn(Duration) -> Failed,
+    ) -> Result<(), Failed> {
+        let s = self.r.get_ref();
+        loop {
+            let left = match within {
+                Some(w) => match w.checked_sub(t0.elapsed()) {
+                    Some(d) if !d.is_zero() => d.min(LOOK_EVERY),
+                    _ => return Err(late(w)),
+                },
+                None => LOOK_EVERY,
+            };
+            let _ = s.set_read_timeout(Some(left));
+            match s.peek(&mut [0u8; 1]) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if crate::attach::ended(&self.watch) {
+                        let pid = &self.watch["pid"];
+                        return Err(no_session(format!(
+                            "the watch (pid {pid}) ended while this waited"
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                // (a byte, the end, or an error: the read says which)
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Request `method`: its result (the notifications in between passed
@@ -504,10 +672,37 @@ impl Conn {
             &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
         )
         .map_err(|e| no_session(format!("the watch's socket: {e}")))?;
-        let _ = self.r.get_ref().set_read_timeout(within);
+        let t0 = Instant::now();
+        let pid = self.watch["pid"].clone();
+        let late = |w: Duration| {
+            Failed(
+                EXIT_TIMEOUT,
+                format!(
+                    "the watch (pid {pid}) did not answer within {}",
+                    crate::ui::ms(w)
+                ),
+            )
+        };
         loop {
+            // (the answer waited for here, LOOK_EVERY at a time, whether
+            // the watch still runs looked at in between by this thread:
+            // on Windows a read blocked on the socket is not ended by
+            // another thread's `shutdown` of a clone of it, a handle of
+            // its own, and a request to a watch gone with its socket held
+            // open waited for ever)
+            if self.r.buffer().is_empty() {
+                self.wait_readable(t0, within, &late)?;
+            }
+            let _ = self.r.get_ref().set_read_timeout(within);
             let Some(m) = crate::lsp::read(&mut self.r) else {
-                return Err(no_session("the watch ended (its socket closed)"));
+                if let Some(w) = within
+                    && t0.elapsed() >= w
+                {
+                    return Err(late(w));
+                }
+                return Err(no_session(format!(
+                    "the watch (pid {pid}) ended (its socket closed)"
+                )));
             };
             if m["id"].as_u64() != Some(id) || m.get("method").is_some() {
                 continue;
@@ -551,6 +746,20 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
     let out = |v: &Value| println!("{v}");
     match verb {
         Verb::List => Ok(crate::attach::sessions(ui, as_json)),
+        Verb::Look {
+            file,
+            page,
+            label,
+            out: to,
+            dpi,
+        } => look(
+            file.as_deref(),
+            page.as_deref(),
+            label,
+            to.as_deref(),
+            *dpi,
+            as_json,
+        ),
         Verb::Start {
             file,
             timeout,
@@ -566,7 +775,10 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
         ),
         Verb::Notes { open: _, all } => {
             // (no watch: the notes file read as it is)
-            let v = if let Ok(mut c) = find(pid, None).and_then(|s| Conn::open(&s)) {
+            let v = if let Ok(mut c) = find(pid, None)
+                .inspect(warn_mismatch)
+                .and_then(|s| Conn::open(&s))
+            {
                 c.call("phitex/notes/list", &json!({"all": all}), None)?
             } else {
                 let root = std::env::current_dir().unwrap_or_default();
@@ -589,6 +801,7 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
         }
         _ => {
             let s = find(pid, None)?;
+            warn_mismatch(&s);
             let mut c = Conn::open(&s)?;
             match verb {
                 Verb::Status => {
@@ -604,6 +817,7 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     Ok(build_code(&v))
                 }
                 Verb::Wait {
+                    disk,
                     warnings,
                     pdf,
                     notes,
@@ -616,7 +830,7 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     let ms = t.map_or(0, |d| d.as_millis());
                     let v = c.call(
                         "phitex/session/wait",
-                        &json!({"warnings": warnings, "pdf": pdf, "notes": notes, "timeout_ms": ms}),
+                        &json!({"warnings": warnings, "pdf": pdf, "notes": notes, "disk": disk, "timeout_ms": ms}),
                         t.map(|d| d + Duration::from_secs(30)),
                     )?;
                     if as_json {
@@ -633,19 +847,38 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                         print_proposals(&v, st);
                     } else {
                         print_status(&v, st, v["waited_ms"].as_f64());
-                        for f in v["held"].as_array().into_iter().flatten() {
-                            println!(
-                                "{}",
-                                st.yellow(&format!(
-                                    "note: {} is open in an editor with other text: your change on disk is built once the editor takes it",
-                                    f.as_str().unwrap_or("")
-                                ))
-                            );
-                        }
                     }
                     if v["timed_out"] == true {
-                        if !as_json && !*notes {
-                            ui.error("timed out: no build has read the files as they are now");
+                        let held: Vec<&str> = v["held"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        if !as_json && !*notes && *disk && !held.is_empty() {
+                            ui.error(&format!(
+                                "timed out: {} open in an editor with other text, which the watch builds instead (an open editor's text wins): \
+                                 your change on disk is built once the editor takes it (reloads the file, or is closed)",
+                                held.join(", ")
+                            ));
+                        } else if !as_json && !*notes {
+                            let unread: Vec<&str> = v["unread"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .collect();
+                            if unread.is_empty() {
+                                ui.error("timed out: no build has read the files as they are now");
+                            } else {
+                                ui.error(&format!(
+                                    "timed out: no build has read {} as {} now: the watch is busy, or saw no change of {} \
+                                     (`phitex session rebuild` reads every input again)",
+                                    unread.join(", "),
+                                    if unread.len() == 1 { "it is" } else { "they are" },
+                                    if unread.len() == 1 { "it" } else { "them" }
+                                ));
+                            }
                         }
                         return Ok(EXIT_TIMEOUT);
                     }
@@ -671,6 +904,15 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     } else {
                         let root = PathBuf::from(s["root"].as_str().unwrap_or("."));
                         let list = v["problems"].as_array().cloned().unwrap_or_default();
+                        if v["stale"] == true {
+                            println!(
+                                "{}",
+                                st.yellow(&format!(
+                                    "build {}'s problems: the files changed since it read them (`phitex session wait` waits for a build of them)",
+                                    v["build"]
+                                ))
+                            );
+                        }
                         if list.is_empty() {
                             println!("no problems (build {})", v["build"]);
                         } else if *summary {
@@ -694,6 +936,16 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                         out(&v);
                     } else {
                         print_status(&v, st, None);
+                        // (incremental, or from nothing: said)
+                        if let Some(w) = v["why"].as_str().filter(|w| !w.is_empty()) {
+                            // (the watch's word for a build from nothing, said as a reader says it)
+                            let w = if w == "cold" {
+                                "a clean build, from nothing"
+                            } else {
+                                w
+                            };
+                            println!("{}", st.dim(&format!("built: {w}")));
+                        }
                     }
                     Ok(build_code(&v))
                 }
@@ -751,9 +1003,13 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     Ok(0)
                 }
                 Verb::Png {
+                    name,
                     label,
                     at,
                     compare: Some(rev),
+                    changed: _,
+                    page: _,
+                    overlay: _,
                     change,
                     dpi,
                     out: to,
@@ -766,12 +1022,12 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                         &mut c,
                         &root,
                         rev,
-                        label.as_deref(),
+                        label.as_deref().or(name.as_deref()),
                         at.as_deref(),
                         *change,
                         context.as_deref(),
                     )?;
-                    let v = draw(&f, &what, *dpi, to.as_deref(), false)?;
+                    let v = draw(&f, &what, *dpi, to.as_deref(), false, &root)?;
                     if as_json {
                         out(&v);
                     } else {
@@ -786,6 +1042,7 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     Ok(0)
                 }
                 Verb::Png {
+                    name,
                     label,
                     at,
                     compare: None,
@@ -795,10 +1052,74 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     context,
                     diff,
                     timeout,
+                    changed,
+                    page,
+                    overlay,
                 } => {
-                    let what = What::of(label.as_deref(), at.as_deref())?;
-                    let f = locate(&mut c, &s, &what, context.as_deref(), timeout.as_deref())?;
-                    let v = draw(&f, &what, *dpi, to.as_deref(), *diff)?;
+                    let root = PathBuf::from(s["root"].as_str().unwrap_or("."));
+                    // (pages: --page, else --changed, the default)
+                    if *changed
+                        || page.is_some()
+                        || (name.is_none() && label.is_none() && at.is_none())
+                    {
+                        let v = draw_pages(
+                            &mut c,
+                            page.as_deref(),
+                            *dpi,
+                            to.as_deref(),
+                            &root,
+                            timeout.as_deref(),
+                        )?;
+                        if as_json {
+                            out(&v);
+                        } else {
+                            print_pages(&v);
+                        }
+                        return Ok(0);
+                    }
+                    let what = What::of(label.as_deref().or(name.as_deref()), at.as_deref())?;
+                    let mut f = locate(&mut c, &s, &what, context.as_deref(), timeout.as_deref())?;
+                    // (a line on several pages, a beamer frame's overlays:
+                    // all of them on one sheet, or the last alone)
+                    if f.line_pages.len() > 1 && !*diff {
+                        if overlay.as_deref() == Some("last") {
+                            if let Some(&k) = f.line_pages.last() {
+                                f.page = k;
+                            }
+                        } else {
+                            let ks: Vec<usize> = f.line_pages.iter().map(|k| k + 1).collect();
+                            let mut v = sheet_of(
+                                &f.pdf,
+                                f.build,
+                                &ks,
+                                *dpi,
+                                to.as_deref(),
+                                &root,
+                                &what.slug(),
+                            )?;
+                            v["at"] = json!(what.said());
+                            if as_json {
+                                out(&v);
+                            } else {
+                                println!(
+                                    "{}: on pages {} (overlays, build {}); --overlay last draws the last alone",
+                                    what.said(),
+                                    crate::view::ranges(&ks),
+                                    f.build
+                                );
+                                print_pages(&v);
+                            }
+                            return Ok(0);
+                        }
+                    }
+                    let v = draw(
+                        &f,
+                        &what,
+                        *dpi,
+                        to.as_deref(),
+                        *diff,
+                        &PathBuf::from(s["root"].as_str().unwrap_or(".")),
+                    )?;
                     if as_json {
                         out(&v);
                     } else {
@@ -850,12 +1171,13 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     ))
                 }
                 Verb::Where {
+                    name,
                     label,
                     at,
                     context,
                     timeout,
                 } => {
-                    let what = What::of(label.as_deref(), at.as_deref())?;
+                    let what = What::of(label.as_deref().or(name.as_deref()), at.as_deref())?;
                     let f = locate(&mut c, &s, &what, context.as_deref(), timeout.as_deref())?;
                     if as_json {
                         out(&found_json(&f, &what));
@@ -879,6 +1201,16 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                             ));
                         }
                         std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let rec = Path::new(s["root"].as_str().unwrap_or("."))
+                        .join(".phitex")
+                        .join("session.json");
+                    if std::fs::read(&rec)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                        .is_some_and(|r| r["pid"].as_u64() == Some(pid))
+                    {
+                        let _ = std::fs::remove_file(&rec);
                     }
                     if as_json {
                         out(&json!({"stopped": pid}));
@@ -994,7 +1326,9 @@ fn run(verb: &Verb, pid: Option<&str>, as_json: bool, st: Style, ui: &Ui) -> Res
                     }
                     Ok(0)
                 }
-                Verb::List | Verb::Start { .. } | Verb::Notes { .. } => unreachable!(),
+                Verb::List | Verb::Start { .. } | Verb::Notes { .. } | Verb::Look { .. } => {
+                    unreachable!()
+                }
             }
         }
     }
@@ -1205,6 +1539,7 @@ fn compare_part(
             number: None,
             printed: None,
             approximate: false,
+            line_pages: Vec::new(),
         },
         what,
     ))
@@ -1258,12 +1593,31 @@ fn problem_line(p: &Value, st: Style) -> String {
     };
     let msg = p["message"].as_str().unwrap_or("");
     let sev = p["severity"].as_str().unwrap_or("");
+    // (TeX's context: the l.N line cut where TeX stopped, the rest under
+    // it, or a macro's expansion; an undefined command named from it)
+    let context: Vec<&str> = p["detail"]
+        .as_str()
+        .unwrap_or("")
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let named = undefined_name(msg, &context);
+    let msg = match &named {
+        Some(n) => format!("{msg} {n}"),
+        None => msg.to_owned(),
+    };
     let msg = match sev {
-        "error" => st.red(msg),
-        "warning" => st.yellow(msg),
-        _ => msg.to_owned(),
+        "error" => st.red(&msg),
+        "warning" => st.yellow(&msg),
+        _ => msg,
     };
     let mut out = format!("{place}{msg}");
+    if sev == "error" {
+        for l in &context {
+            out.push_str(&format!("\n  | {l}"));
+        }
+    }
     // (an error's help: what TeX or PhiTeX says to do, the engine to
     // name for a package's engine check)
     if sev == "error" {
@@ -1276,7 +1630,77 @@ fn problem_line(p: &Value, st: Style) -> String {
             out.push_str(&format!("\n  {}", st.dim(h)));
         }
     }
+    // (where to look: the page it is on, drawn)
+    if let (f, Some(l)) = (file, p["line"].as_u64())
+        && !f.is_empty()
+    {
+        out.push_str(&format!(
+            "\n  {}",
+            st.dim(&format!("see it: phitex session png --at {f}:{l}"))
+        ));
+    }
     out
+}
+
+/// The command an "Undefined control sequence" is of: the last control
+/// sequence on the top line of TeX's context (`l.3 Sync \faSyncAlt`),
+/// where TeX stopped reading.
+fn undefined_name(msg: &str, context: &[&str]) -> Option<String> {
+    if !msg.starts_with("Undefined control sequence") {
+        return None;
+    }
+    let top = context.first()?.trim_end();
+    let k = top.rfind('\\')?;
+    let name = &top[k..];
+    // (a control sequence's name ends the line, nothing after it: else
+    // TeX stopped inside a macro whose level the context leaves out, and
+    // the line's last name is not the one)
+    let rest: Vec<char> = name[1..].chars().collect();
+    let letters = !rest.is_empty() && rest.iter().all(|c| c.is_ascii_alphabetic() || *c == '@');
+    (letters || rest.len() == 1).then(|| name.to_owned())
+}
+
+/// The line `wait` and `status` end with: what the build changed and the
+/// command that shows it (`build 5 · ok · pages 25–26 changed · see them:
+/// phitex session png --changed`), or, with errors, the first error's
+/// place and the command that draws it.
+fn next_line(v: &Value) -> Option<String> {
+    let b = v["build"].as_u64()?;
+    let ok = v["ok"] != false;
+    let first_error = v["problems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            let f = p["file"].as_str()?.trim_start_matches("./");
+            let l = p["line"].as_u64()?;
+            (p["severity"] == "error" && !f.is_empty()).then(|| format!("{f}:{l}"))
+        });
+    if !ok {
+        let n = v["errors"].as_u64().unwrap_or(0);
+        let errs = format!("{n} error{}", if n == 1 { "" } else { "s" });
+        return Some(match first_error {
+            Some(at) => format!("build {b} · {errs} · see it: phitex session png --at {at}"),
+            None => format!("build {b} · {errs} · phitex session problems lists them"),
+        });
+    }
+    let changed: Vec<usize> = v["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| usize::try_from(k.as_u64()?).ok())
+        .collect();
+    Some(match changed.len() {
+        0 => format!("build {b} · ok · no page changed · see one: phitex session png --page N"),
+        1 => format!(
+            "build {b} · ok · page {} changed · see it: phitex session png --changed",
+            changed[0]
+        ),
+        _ => format!(
+            "build {b} · ok · pages {} changed · see them: phitex session png --changed",
+            crate::view::ranges(&changed)
+        ),
+    })
 }
 
 /// The engine and the output folder the watch runs, and how each was
@@ -1432,10 +1856,62 @@ fn print_status(v: &Value, st: Style, waited: Option<f64>) {
             crate::ui::ms(Duration::from_secs_f64(ms / 1e3))
         )));
     }
+    if let Some(n) = v["superseded_by"].as_u64() {
+        parts.push(format!(
+            "its warnings never made (build {n}, of other text, came after)"
+        ));
+    }
+    let used: Vec<(&str, &str)> = v["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((s["file"].as_str()?, s["used"].as_str()?)))
+        .collect();
+    let of_editor: Vec<&str> = used
+        .iter()
+        .filter(|(_, u)| *u == "editor")
+        .map(|(f, _)| *f)
+        .collect();
+    if !of_editor.is_empty() {
+        parts.push(st.yellow(&format!(
+            "built from the editor's text of {}",
+            of_editor.join(", ")
+        )));
+    }
     println!("{}", parts.join(" · "));
-    for p in v["problems"].as_array().into_iter().flatten() {
+    for l in sources_lines(&used) {
+        println!("{}", st.yellow(&l));
+    }
+    let problems = v["problems"].as_array().map_or(&[][..], Vec::as_slice);
+    if !of_editor.is_empty() && !problems.is_empty() {
+        println!("the problems of the editor's text, not of the files on disk:");
+    }
+    for p in problems {
         println!("{}", problem_line(p, st));
     }
+    if let Some(l) = next_line(v) {
+        println!("{l}");
+    }
+}
+
+/// What a build read of the files an editor holds with other text than
+/// the disk's (`[(file, used)]`, used `editor`, `disk` or `older`): a
+/// line each, and how to build the other.
+fn sources_lines(used: &[(&str, &str)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (f, u) in used {
+        out.push(match *u {
+            "editor" => format!(
+                "{f}: this build read the editor's text, not the file on disk (an open editor's text wins): a change on disk is not in it; \
+                 it is built once the editor takes it (reloads the file, or is closed): `phitex session wait --disk` waits for that build"
+            ),
+            "disk" => format!(
+                "{f}: this build read the file on disk; an editor holds other text, which the watch's next build reads (an open editor's text wins)"
+            ),
+            _ => format!("{f}: this build read an older text, neither the editor's nor the disk's"),
+        });
+    }
+    out
 }
 
 fn edited_text(e: &Value) -> String {
@@ -1751,6 +2227,30 @@ fn print_changes(v: &Value, st: Style) {
 }
 
 /// `start`: the watch for FILE found or started, then its first build.
+/// The main file `session start` builds when none is named and no
+/// phitex.toml here names one (none: it does): the one `.tex` file here
+/// with a `\documentclass`, `main.tex` among several.
+fn main_here() -> Result<Option<String>, Failed> {
+    let here = std::env::current_dir().map_err(|e| Failed(EXIT_REFUSED, e.to_string()))?;
+    if crate::config::find(&here)
+        .ok()
+        .flatten()
+        .is_some_and(|(_, c)| c.main.is_some())
+    {
+        return Ok(None);
+    }
+    crate::lsp::find_main(&here).map(Some).ok_or_else(|| {
+        Failed(
+            EXIT_REFUSED,
+            format!(
+                "no main file here: no phitex.toml names one, and {} has no single .tex file with a \\documentclass (nor a main.tex among several): \
+                 name it, `phitex session start FILE`",
+                here.display()
+            ),
+        )
+    })
+}
+
 fn start(
     file: Option<&str>,
     timeout: Option<&str>,
@@ -1764,9 +2264,41 @@ fn start(
         None => Some(Duration::from_secs(600)),
     };
     let t0 = Instant::now();
-    let (v, started) = match find(None, file) {
-        Ok(v) => (v, false),
-        Err(_) => (launch(file, args, t)?, true),
+    let named = match file {
+        Some(f) => Some(f.to_owned()),
+        None => main_here()?,
+    };
+    let file = named.as_deref();
+    let (v, started) = if let Ok(v) = find(None, file) {
+        warn_mismatch(&v);
+        (v, false)
+    } else {
+        // (a watch this one cannot see may be of this document: said,
+        // the agent's own watch started all the same)
+        let seen: Vec<Value> = crate::attach::read_folders()
+            .iter()
+            .flat_map(|(d, _)| crate::attach::files_in(d))
+            .map(|(_, v)| v)
+            .collect();
+        let hidden = crate::attach::hidden_runtime();
+        // (one whose command line names this main file's name)
+        let name = file
+            .and_then(|f| Path::new(f).file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        for (pid, cmd) in crate::attach::unseen_watches(&seen)
+            .into_iter()
+            .filter(|(_, cmd)| name.as_ref().is_some_and(|n| cmd.contains(n.as_str())))
+        {
+            eprintln!(
+                "phitex: note: a watch of a {} runs out of reach from here (pid {pid}, `{cmd}`){}: if it is this document's, `phitex session --session <its viewer's URL>` works with it",
+                name.as_deref().unwrap_or("main file"),
+                hidden
+                    .as_deref()
+                    .map(|h| format!("; {h}"))
+                    .unwrap_or_default()
+            );
+        }
+        (launch(file, args, t, Launch::Session)?, true)
     };
     let left = t.map(|d| d.saturating_sub(t0.elapsed()));
     let mut c = Conn::open(&v)?;
@@ -1789,6 +2321,14 @@ fn start(
                    "log": log.display().to_string(), "started": started, "status": w})
         );
     } else {
+        // (in a PID namespace of a sandbox's own the pid is the sandbox's,
+        // and the watch may end with the command: said, not a bare pid)
+        if started && let Some(why) = crate::attach::sandbox_sign() {
+            eprintln!(
+                "phitex: warning: this is a sandbox ({why}): the watch ends when it does. If each command runs in a sandbox of its own, \
+                 the next `phitex session` will find none: build with `phitex build`, then look with `phitex png --label LABEL`"
+            );
+        }
         println!(
             "{} pid {} · viewer {} · log {}",
             if started { "started" } else { "running" },
@@ -1811,7 +2351,265 @@ fn start(
 }
 
 /// A watch started detached: its discovery file once it is there.
-fn launch(file: Option<&str>, args: &[String], t: Option<Duration>) -> Result<Value, Failed> {
+/// `phitex png`'s pages: `3`, `1-4`, `1,3,5-6` (from 1).
+fn page_list(spec: &str) -> Result<Vec<usize>, Failed> {
+    let bad = || {
+        Failed(
+            EXIT_REFUSED,
+            format!("--page {spec}: N, N-M or a list of them, such as 1-4,6"),
+        )
+    };
+    let mut out = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (usize, usize) = (
+            a.trim().parse().map_err(|_| bad())?,
+            b.trim().parse().map_err(|_| bad())?,
+        );
+        if a == 0 || b < a {
+            return Err(bad());
+        }
+        out.extend(a..=b);
+    }
+    if out.is_empty() {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
+/// `phitex png`: the pages `pages` (`--page 1-4`) and what each of
+/// `labels` labels, of the document `file` (as `session start` finds it),
+/// drawn as PNGs at `dpi` from one build: a running watch's, else one
+/// started now (nothing written into the project, nothing said) and
+/// stopped after. Written to .phitex/png/ in the project, or `to` (a
+/// folder where several are drawn); each one's path printed.
+fn look(
+    file: Option<&str>,
+    pages: Option<&str>,
+    labels: &[String],
+    to: Option<&str>,
+    dpi: u32,
+    as_json: bool,
+) -> Result<i32, Failed> {
+    let pages = pages.map(page_list).transpose()?.unwrap_or_default();
+    if pages.is_empty() && labels.is_empty() {
+        return Err(Failed(
+            EXIT_REFUSED,
+            "--page N or --label LABEL: what to draw".into(),
+        ));
+    }
+    let named = match file {
+        Some(f) => Some(f.to_owned()),
+        None => main_here()?,
+    };
+    let file = named.as_deref();
+    let (s, started) = if let Ok(v) = find(None, file) {
+        warn_mismatch(&v);
+        (v, false)
+    } else {
+        can_start()?;
+        (
+            launch(file, &[], Some(Duration::from_secs(600)), Launch::OneShot)?,
+            true,
+        )
+    };
+    let root = PathBuf::from(s["root"].as_str().unwrap_or("."));
+    let here = std::env::current_dir().unwrap_or_default();
+    let several = pages.len() + labels.len() > 1;
+    // (where each goes: -o PATH a file for one, a folder for several)
+    let out_of = |name: &str| -> Option<String> {
+        let t = to?;
+        let p = here.join(t);
+        Some(if several || p.is_dir() || t.ends_with('/') {
+            p.join(name).display().to_string()
+        } else {
+            p.display().to_string()
+        })
+    };
+    let mut c = Conn::open(&s)?;
+    let done = (|| -> Result<Vec<Value>, Failed> {
+        let mut drawn = Vec::new();
+        for l in labels {
+            let what = What::of(Some(l), None)?;
+            let f = locate(&mut c, &s, &what, None, Some("10m"))?;
+            let name = format!("{}.png", what.slug());
+            drawn.push(draw(
+                &f,
+                &what,
+                dpi,
+                out_of(&name).as_deref(),
+                false,
+                &root,
+            )?);
+        }
+        if pages.is_empty() {
+            return Ok(drawn);
+        }
+        let w = c.call(
+            "phitex/session/wait",
+            &json!({"timeout_ms": 600_000}),
+            Some(Duration::from_secs(630)),
+        )?;
+        if w["timed_out"] == true {
+            return Err(Failed(
+                EXIT_TIMEOUT,
+                "timed out: no build of the files as they are now".into(),
+            ));
+        }
+        let count = w["pages"].as_u64().unwrap_or(0);
+        if let Some(&k) = pages.iter().find(|&&k| k as u64 > count) {
+            return Err(Failed(
+                EXIT_REFUSED,
+                format!(
+                    "--page {k}: the document has {count} page{}",
+                    if count == 1 { "" } else { "s" }
+                ),
+            ));
+        }
+        // (the exact PDF under .phitex/, not beside the main file)
+        let build = w["build"].as_u64().unwrap_or(0);
+        let pdf = root
+            .join(".phitex/png/builds")
+            .join(format!("page-build{build}.pdf"));
+        if let Some(d) = pdf.parent() {
+            std::fs::create_dir_all(d)
+                .map_err(|e| Failed(EXIT_REFUSED, format!("{}: {e}", d.display())))?;
+        }
+        let v = c.call(
+            "phitex/session/pdf",
+            &json!({"to": pdf.display().to_string(), "synctex": false}),
+            Some(Duration::from_secs(600)),
+        )?;
+        let pdf = PathBuf::from(v["pdf"].as_str().unwrap_or(""));
+        let bytes: std::sync::Arc<[u8]> = std::fs::read(&pdf)
+            .map_err(|e| Failed(EXIT_REFUSED, format!("{}: {e}", pdf.display())))?
+            .into();
+        let mut r = phitex_render::Renderer::new();
+        for k in pages {
+            let (pw, ph, _) = r.marks(&bytes, k - 1).ok_or_else(|| {
+                Failed(
+                    EXIT_REFUSED,
+                    format!("page {k} of {} not read", pdf.display()),
+                )
+            })?;
+            let f = Found {
+                build,
+                page: k - 1,
+                rect: [0.0, 0.0, pw, ph],
+                pdf: pdf.clone(),
+                before: None,
+                number: None,
+                printed: None,
+                approximate: false,
+                line_pages: Vec::new(),
+            };
+            let what = What::Label(format!("page-{k}"));
+            let name = format!("page-{k}.png");
+            drawn.push(draw(
+                &f,
+                &what,
+                dpi,
+                out_of(&name).as_deref(),
+                false,
+                &root,
+            )?);
+        }
+        Ok(drawn)
+    })();
+    if started {
+        // (the watch started for this: ended)
+        let _ = c.call("phitex/session/stop", &json!({}), None);
+        drop(c);
+        let t0 = Instant::now();
+        while crate::attach::alive(&s) && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(root.join(".phitex").join("session.json"));
+    }
+    for v in done? {
+        if as_json {
+            println!("{v}");
+        } else {
+            println!(
+                "{} ({}x{} px, {dpi} dpi)",
+                v["png"].as_str().unwrap_or(""),
+                v["width"],
+                v["height"]
+            );
+        }
+    }
+    Ok(0)
+}
+
+/// What `session start` needs, looked at before a watch is started, so
+/// that a sandbox that cannot have one is said at once, not after the
+/// first build's wait: the sessions folder written, a socket on 127.0.0.1
+/// opened and reached. The sessions folder.
+fn can_start() -> Result<PathBuf, Failed> {
+    let instead = "`phitex build` builds without a watch (it needs neither)";
+    let sessions = crate::attach::dir().map_err(|e| {
+        Failed(
+            EXIT_REFUSED,
+            format!("phitex session cannot run here: the sessions folder cannot be made: {e} (a sandbox?); {instead}"),
+        )
+    })?;
+    let probe = sessions.join(format!(".probe-{}", std::process::id()));
+    let wrote = std::fs::write(&probe, b"");
+    let _ = std::fs::remove_file(&probe);
+    if let Err(e) = wrote {
+        return Err(Failed(
+            EXIT_REFUSED,
+            format!(
+                "phitex session cannot run here: {} cannot be written ({e}): a sandbox that keeps it read-only? {instead}",
+                sessions.display()
+            ),
+        ));
+    }
+    let reached = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| {
+        let a = l.local_addr()?;
+        TcpStream::connect_timeout(&a, Duration::from_secs(2)).map(|_| drop(l))
+    });
+    if let Err(e) = reached {
+        return Err(Failed(
+            EXIT_REFUSED,
+            format!(
+                "phitex session cannot run here: no socket on 127.0.0.1 ({e}): a sandbox without network? {instead}"
+            ),
+        ));
+    }
+    // (Codex runs each command in a sandbox of its own and ends its
+    // processes with it: a watch started here would be gone before the
+    // next command)
+    if let Some(v) = ["CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"]
+        .iter()
+        .find(|v| std::env::var_os(v).is_some())
+    {
+        return Err(Failed(
+            EXIT_REFUSED,
+            format!(
+                "phitex session cannot keep a watch here: this is Codex's sandbox ({v} is set), which ends each command's processes when the command ends. \
+                 Build with `phitex build`, then look with `phitex png --label LABEL` (or --page N)"
+            ),
+        ));
+    }
+    Ok(sessions)
+}
+
+/// How [`launch`] starts a watch: `session start`'s writes the PDF
+/// (--write) and says it started; `phitex png`'s writes nothing into the
+/// project and says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    Session,
+    OneShot,
+}
+
+fn launch(
+    file: Option<&str>,
+    args: &[String],
+    t: Option<Duration>,
+    how: Launch,
+) -> Result<Value, Failed> {
     let here = std::env::current_dir().map_err(|e| Failed(EXIT_REFUSED, e.to_string()))?;
     let dir = here.join(".phitex");
     if let Some(said) = crate::review::make_dir(&here).map_err(|e| Failed(EXIT_REFUSED, e))? {
@@ -1823,8 +2621,7 @@ fn launch(file: Option<&str>, args: &[String], t: Option<Duration>) -> Result<Va
     let err = log
         .try_clone()
         .map_err(|e| Failed(EXIT_REFUSED, e.to_string()))?;
-    let sessions =
-        crate::attach::dir().map_err(|e| no_session(format!("the sessions folder: {e}")))?;
+    let sessions = can_start()?;
     // (the folder watched before the watch starts: its file seen when made)
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |e| {
@@ -1846,7 +2643,16 @@ fn launch(file: Option<&str>, args: &[String], t: Option<Duration>) -> Result<Va
     )?;
     let exe = std::env::current_exe().map_err(|e| Failed(EXIT_REFUSED, e.to_string()))?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("watch").arg("--write");
+    cmd.arg("watch");
+    if how == Launch::Session {
+        // (the PDF written beside the main file, as `phitex build` does;
+        // no .synctex.gz beside it unless asked: the viewer has the
+        // pages' origins)
+        cmd.arg("--write");
+        if !args.iter().any(|a| a == "--synctex") {
+            cmd.arg("--no-synctex");
+        }
+    }
     cmd.args(args);
     if let Some(f) = file {
         cmd.arg(f);
@@ -1854,7 +2660,8 @@ fn launch(file: Option<&str>, args: &[String], t: Option<Duration>) -> Result<Va
     cmd.stdin(std::process::Stdio::null())
         .stdout(log)
         .stderr(err)
-        .env("NO_COLOR", "1");
+        .env("NO_COLOR", "1")
+        .env("PHITEX_SESSION_START", "1");
     // (its own process group: the agent's Ctrl+C does not end it)
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -1862,6 +2669,18 @@ fn launch(file: Option<&str>, args: &[String], t: Option<Duration>) -> Result<Va
         .spawn()
         .map_err(|e| Failed(EXIT_REFUSED, format!("phitex watch: {e}")))?;
     let pid = child.id();
+    // (the watch this folder's `session start` started: its end without
+    // `session stop` is said by the next verb, [`not_found`])
+    let _ = std::fs::write(
+        dir.join("session.json"),
+        json!({"pid": pid, "started": jiff::Timestamp::now().to_string()}).to_string(),
+    );
+    if how == Launch::Session {
+        eprintln!(
+            "phitex: started the watch (pid {pid}); waiting for its first build (its log: {})",
+            log_path.display()
+        );
+    }
     let mine = sessions.join(format!("{pid}.json"));
     let t0 = Instant::now();
     loop {
@@ -1963,6 +2782,9 @@ struct Found {
     /// Found from the label's PDF destination, its source not found: the
     /// part a guess around it.
     approximate: bool,
+    /// A source line's: every page (from 0) whose glyphs it made, in
+    /// order (a beamer frame's overlays); empty: not known, or a label.
+    line_pages: Vec<usize>,
 }
 
 /// `\newlabel{L}{{NUMBER}{PAGE}{TITLE}{ANCHOR}{…}}`'s groups.
@@ -2332,6 +3154,7 @@ fn locate(
             number,
             printed,
             approximate: true,
+            line_pages: Vec::new(),
         });
     }
     // (the element's words, as its source has them)
@@ -2370,9 +3193,17 @@ fn locate(
         .filter(|&p| p >= 1)
         .map(|p| vec![p - 1, p, p.saturating_sub(2)])
         .unwrap_or_default();
+    let printed_page = printed
+        .as_deref()
+        .and_then(|p| p.parse::<usize>().ok())
+        .and_then(|p| p.checked_sub(1));
     let mut best: Option<Shown> = None;
     let mut seen = std::collections::HashSet::new();
-    for pass in [candidates, aux, (0..count).collect()] {
+    // (the engine's pages and the .aux's looked at together, the best of
+    // them taken: the engine's alone, after an edit moved the text to a
+    // file of its own, can be a page that shows some of its words, not it)
+    let first: Vec<usize> = candidates.into_iter().chain(aux).collect();
+    for pass in [first, (0..count).collect()] {
         for k in pass {
             if k >= count || !seen.insert(k) {
                 continue;
@@ -2382,7 +3213,14 @@ fn locate(
             };
             let words = crate::shot::page_words(&marks);
             for found in crate::shot::find(&tokens, &words) {
-                if best.as_ref().is_none_or(|b| found.score > b.found.score) {
+                // (alike, the page the .aux puts it on: a heading's two
+                // words are on the page that names it too)
+                if best.as_ref().is_none_or(|b| {
+                    found.score > b.found.score
+                        || ((found.score - b.found.score).abs() < 1e-9
+                            && Some(k) == printed_page
+                            && b.page != k)
+                }) {
                     best = Some(Shown {
                         page: k,
                         size: (w, h),
@@ -2399,6 +3237,62 @@ fn locate(
         {
             break;
         }
+    }
+    let in_range_of = |names: &[String], c: &crate::shot::Code| {
+        names.get(c.file as usize).is_some_and(|n| {
+            ranges.iter().any(|(f, a, b)| {
+                crate::shot::same_file(n, f)
+                    && (c.start as usize) < *b
+                    && (c.end as usize).max(c.start as usize + 1) > *a
+            })
+        })
+    };
+    // (the page whose glyph origins place the most glyphs in the
+    // element's source, of those the engine placed it on: the element's
+    // page for certain, where its words are few or a neighbour's too, as
+    // a display's math is)
+    let shot_names: Vec<String> = strs(&v["files"]);
+    let by_origins = v["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let k = usize::try_from(p["page"].as_u64()?).ok()?;
+            let n = page_codes(p)
+                .iter()
+                .filter(|c| c.end > c.start && in_range_of(&shot_names, c))
+                .count();
+            (n > 0).then_some((k, n))
+        })
+        .max_by_key(|&(k, n)| (n, std::cmp::Reverse(k)));
+    // (taken where it is the page the .aux puts it on, or shows some of
+    // its words where the words' page is not that one: the origins of a
+    // page an edit moved a file's text off, a section moved to a new
+    // \input file, can name that file's bytes for glyphs no longer its
+    // own, where the .aux and the words agree on another page)
+    if let Some((k, _)) = by_origins
+        && best.as_ref().is_none_or(|b| b.page != k)
+        && let Some((w, h, marks)) = r.marks(&bytes, k)
+        && let words = crate::shot::page_words(&marks)
+        && let found = crate::shot::find(&tokens, &words)
+            .into_iter()
+            .next()
+            .unwrap_or(crate::shot::Found {
+                pairs: Vec::new(),
+                score: 0.0,
+            })
+        && (best.is_none()
+            || printed_page == Some(k)
+            || (!found.pairs.is_empty()
+                && best.as_ref().is_none_or(|b| Some(b.page) != printed_page)))
+    {
+        best = Some(Shown {
+            page: k,
+            size: (w, h),
+            marks,
+            words,
+            found,
+        });
     }
     let Some(shown) = best else {
         return Err(Failed(
@@ -2417,7 +3311,7 @@ fn locate(
         .flatten()
         .find(|p| p["page"].as_u64() == u64::try_from(k).ok())
         .cloned();
-    let mut names: Vec<String> = strs(&v["files"]);
+    let mut names: Vec<String> = shot_names;
     if pv.is_none() {
         let v2 = shot(c, &[], &[k])?;
         pv = v2["pages"].as_array().and_then(|p| p.first()).cloned();
@@ -2431,15 +3325,7 @@ fn locate(
                 && (top.join(n).is_file() || top.join(format!("{n}.tex")).is_file())
         })
     };
-    let in_range = |c: &crate::shot::Code| {
-        names.get(c.file as usize).is_some_and(|n| {
-            ranges.iter().any(|(f, a, b)| {
-                crate::shot::same_file(n, f)
-                    && (c.start as usize) < *b
-                    && (c.end as usize).max(c.start as usize + 1) > *a
-            })
-        })
-    };
+    let in_range = |c: &crate::shot::Code| in_range_of(&names, c);
     // (each glyph: the element's, found; another element's, its typed
     // text as the origins place it; or neither)
     let texts: std::cell::RefCell<std::collections::HashMap<u32, Option<Vec<u8>>>> =
@@ -2456,14 +3342,34 @@ fn locate(
             .is_some_and(|t| crate::shot::whole_words(t, a, b))
     });
     let code_at = crate::shot::codes_at(&codes);
+    // (a glyph the origins place in the element's source is its own,
+    // math and macros' glyphs too: an equation's left-hand side and
+    // number, a theorem's last display; not one placed at a point, no
+    // bytes its own, as a neighbour's macro text, a subfigure's "(b)", is
+    // put at the end of the text before it; a word of it matched
+    // elsewhere is not, where the origins say that glyph is another
+    // element's text, as a word of an equation's in the theorem's text
+    // around it)
+    let mut mine_bytes: Option<(usize, usize)> = None;
     let mut class: Vec<crate::shot::Class> = shown
         .marks
         .iter()
         .map(|m| match m.kind {
             phitex_render::MarkKind::Glyph { x, y, .. } => match code_at(x, y) {
-                Some(c) if sure[c] && user(codes[c].file) && !in_range(&codes[c]) => {
-                    crate::shot::Class::Sure(c)
+                Some(c) if codes[c].end > codes[c].start && in_range(&codes[c]) => {
+                    let cc = &codes[c];
+                    if names
+                        .get(cc.file as usize)
+                        .is_some_and(|n| crate::shot::same_file(n, &file))
+                    {
+                        let (s0, e0) =
+                            (cc.start as usize, (cc.end as usize).max(cc.start as usize));
+                        mine_bytes =
+                            Some(mine_bytes.map_or((s0, e0), |(x0, y0)| (x0.min(s0), y0.max(e0))));
+                    }
+                    crate::shot::Class::Mine
                 }
+                Some(c) if sure[c] && user(codes[c].file) => crate::shot::Class::Sure(c),
                 _ => crate::shot::Class::Neutral,
             },
             _ => crate::shot::Class::Neutral,
@@ -2471,7 +3377,9 @@ fn locate(
         .collect();
     for &(wi, _) in &shown.found.pairs {
         for &m in &shown.words[wi].marks {
-            class[m] = crate::shot::Class::Mine;
+            if !matches!(class[m], crate::shot::Class::Sure(_)) {
+                class[m] = crate::shot::Class::Mine;
+            }
         }
     }
     let shown_bytes = (
@@ -2480,6 +3388,7 @@ fn locate(
             .pairs
             .iter()
             .map(|p| tokens[p.1].start)
+            .chain(mine_bytes.map(|m| m.0))
             .min()
             .unwrap_or(a),
         shown
@@ -2487,6 +3396,7 @@ fn locate(
             .pairs
             .iter()
             .map(|p| tokens[p.1].end)
+            .chain(mine_bytes.map(|m| m.1))
             .max()
             .unwrap_or(b),
     );
@@ -2522,7 +3432,56 @@ fn locate(
         number,
         printed,
         approximate: false,
+        line_pages: line_pages(c, &shot, &ranges, &in_range_of, k, count, what)?,
     })
+}
+
+/// A source line's pages: the run of consecutive pages through `k` (from
+/// 0) whose glyph origins it made, a beamer frame's overlays (each built
+/// from the same bytes); empty for a label, or a line not on page `k`.
+fn line_pages(
+    c: &mut Conn,
+    shot: &dyn Fn(&mut Conn, &[(String, usize, usize)], &[usize]) -> Result<Value, Failed>,
+    ranges: &[(String, usize, usize)],
+    in_range_of: &dyn Fn(&[String], &crate::shot::Code) -> bool,
+    k: usize,
+    count: usize,
+    what: &What,
+) -> Result<Vec<usize>, Failed> {
+    if !matches!(what, What::Line(..)) {
+        return Ok(Vec::new());
+    }
+    let near: Vec<usize> = (k.saturating_sub(20)..(k + 21).min(count)).collect();
+    let v = shot(c, ranges, &near)?;
+    let names: Vec<String> = v["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .collect();
+    let on: std::collections::BTreeSet<usize> = v["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let page = usize::try_from(p["page"].as_u64()?).ok()?;
+            page_codes(p)
+                .iter()
+                .any(|c| c.end > c.start && in_range_of(&names, c))
+                .then_some(page)
+        })
+        .collect();
+    if !on.contains(&k) {
+        return Ok(Vec::new());
+    }
+    let (mut a, mut b) = (k, k);
+    while a > 0 && on.contains(&(a - 1)) {
+        a -= 1;
+    }
+    while on.contains(&(b + 1)) {
+        b += 1;
+    }
+    Ok((a..=b).collect())
 }
 
 fn found_json(f: &Found, what: &What) -> Value {
@@ -2540,6 +3499,190 @@ fn found_json(f: &Found, what: &What) -> Value {
 }
 
 /// `fig:x: page 3, 72.00 96.00 300.00 250.00 pt (Figure 2; build 7)`.
+/// `session png --changed` / `--page N-M`: the live build's pages (the
+/// last build's changed ones, or `pages`), drawn after a `wait` for a
+/// build of the files as they are: one page a PNG, several one sheet.
+fn draw_pages(
+    c: &mut Conn,
+    pages: Option<&str>,
+    dpi: u32,
+    to: Option<&str>,
+    root: &Path,
+    timeout: Option<&str>,
+) -> Result<Value, Failed> {
+    let t = match timeout {
+        Some(t) => duration(t).map_err(|e| Failed(EXIT_REFUSED, e))?,
+        None => Some(Duration::from_secs(60)),
+    };
+    let w = c.call(
+        "phitex/session/wait",
+        &json!({"timeout_ms": t.map_or(0, |d| d.as_millis())}),
+        t.map(|d| d + Duration::from_secs(30)),
+    )?;
+    if w["timed_out"] == true {
+        return Err(Failed(
+            EXIT_TIMEOUT,
+            "timed out: no build has read the files as they are now".into(),
+        ));
+    }
+    let build = w["build"].as_u64().unwrap_or(0);
+    let count = usize::try_from(w["pages"].as_u64().unwrap_or(0)).unwrap_or(0);
+    let ks: Vec<usize> = match pages {
+        Some(p) => page_list(p)?,
+        None => w["changed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|k| usize::try_from(k.as_u64()?).ok())
+            .collect(),
+    };
+    if let Some(&k) = ks.iter().find(|&&k| k > count) {
+        return Err(Failed(
+            EXIT_REFUSED,
+            format!(
+                "--page {k}: the document has {count} page{}",
+                if count == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    if ks.is_empty() {
+        return Ok(json!({"build": build, "pages": [], "pngs": [],
+            "said": format!("build {build} changed no page: phitex session png --page N draws one")}));
+    }
+    if let Some(said) = crate::review::make_dir(root).map_err(|e| Failed(EXIT_REFUSED, e))? {
+        eprintln!("phitex: {said}");
+    }
+    // (the build's exact PDF, as `png --label` draws from)
+    let v = c.call(
+        "phitex/session/shot",
+        &json!({"dir": ".phitex/png/builds", "at": [], "pages": [], "label": null}),
+        Some(Duration::from_secs(600)),
+    )?;
+    let pdf = PathBuf::from(v["pdf"].as_str().unwrap_or(""));
+    let build = v["build"].as_u64().unwrap_or(build);
+    let slug = if pages.is_some() { "pages" } else { "changed" };
+    sheet_of(&pdf, build, &ks, dpi, to, root, slug)
+}
+
+/// Pages `ks` (from 1) of `pdf` (build `build`): one page drawn whole at
+/// `dpi`, several on one sheet ([`crate::sheet`], at most
+/// [`crate::sheet::MAX`]: the rest said); written to `to` or
+/// .phitex/png/NAME-buildN.png. `{build, pages, drawn, more, png, width,
+/// height}`.
+fn sheet_of(
+    pdf: &Path,
+    build: u64,
+    ks: &[usize],
+    dpi: u32,
+    to: Option<&str>,
+    root: &Path,
+    name: &str,
+) -> Result<Value, Failed> {
+    if !(10..=2400).contains(&dpi) {
+        return Err(Failed(
+            EXIT_REFUSED,
+            format!("--dpi {dpi}: from 10 to 2400"),
+        ));
+    }
+    let bytes: std::sync::Arc<[u8]> = std::fs::read(pdf)
+        .map_err(|e| Failed(EXIT_REFUSED, format!("{}: {e}", pdf.display())))?
+        .into();
+    let mut r = phitex_render::Renderer::new();
+    let drawn: Vec<usize> = ks.iter().copied().take(crate::sheet::MAX).collect();
+    let mut cells = Vec::new();
+    for &k in &drawn {
+        let (pw, ph, _) = r.marks(&bytes, k - 1).ok_or_else(|| {
+            Failed(
+                EXIT_REFUSED,
+                format!("page {k} of {} not read", pdf.display()),
+            )
+        })?;
+        // (one page at the dpi asked; on a sheet, each as wide as reads well)
+        let scale = if ks.len() == 1 {
+            f64::from(dpi) / 72.0
+        } else {
+            crate::sheet::CELL_W / pw.max(1.0)
+        };
+        let strip = r
+            .draw_part(&bytes, k - 1, [0.0, 0.0, pw, ph], scale)
+            .ok_or_else(|| {
+                Failed(
+                    EXIT_REFUSED,
+                    format!("page {k} of {} not drawn", pdf.display()),
+                )
+            })?;
+        cells.push((k, strip));
+    }
+    let (w, h, rgba) = if cells.len() == 1 {
+        let (_, s) = cells.remove(0);
+        (s.w, s.h, s.rgba)
+    } else {
+        crate::sheet::sheet(&cells)
+    };
+    let file = if drawn.len() == 1 {
+        format!("page-{}-build{build}.png", drawn[0])
+    } else {
+        format!(
+            "{name}-{}-build{build}.png",
+            crate::view::ranges(&drawn).replace(['–', ',', ' '], "_")
+        )
+    };
+    let path = match to {
+        Some(t) => std::env::current_dir().unwrap_or_default().join(t),
+        None => root.join(".phitex").join("png").join(file),
+    };
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)
+            .map_err(|e| Failed(EXIT_REFUSED, format!("{}: {e}", d.display())))?;
+    }
+    std::fs::write(&path, crate::shot::png(w, h, &rgba))
+        .map_err(|e| Failed(EXIT_REFUSED, format!("{}: {e}", path.display())))?;
+    Ok(json!({
+        "build": build,
+        "pages": drawn,
+        "more": ks.len() - drawn.len(),
+        "png": path.display().to_string(),
+        "width": w,
+        "height": h,
+        "sheet": drawn.len() > 1,
+    }))
+}
+
+/// `draw_pages`' answer: what was drawn and where.
+fn print_pages(v: &Value) {
+    if let Some(s) = v["said"].as_str() {
+        println!("{s}");
+        return;
+    }
+    let ks: Vec<usize> = v["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| usize::try_from(k.as_u64()?).ok())
+        .collect();
+    let more = v["more"].as_u64().unwrap_or(0);
+    let what = if ks.len() == 1 {
+        format!("page {}", ks[0])
+    } else {
+        format!("pages {} on one sheet", crate::view::ranges(&ks))
+    };
+    println!(
+        "{what} (build {}){}",
+        v["build"],
+        if more > 0 {
+            format!(", +{more} more not drawn (--page N-M draws them)")
+        } else {
+            String::new()
+        }
+    );
+    println!(
+        "{} ({}x{} px)",
+        v["png"].as_str().unwrap_or(""),
+        v["width"],
+        v["height"]
+    );
+}
+
 fn where_line(f: &Found, what: &What) -> String {
     let mut about = Vec::new();
     if let Some(n) = &f.number {
@@ -2570,7 +3713,14 @@ fn where_line(f: &Found, what: &What) -> String {
 /// `png`'s drawing of what [`locate`] found: written as a PNG at `dpi`
 /// to `to` (from here) or .phitex/png/; with `diff`, the build before's
 /// beside it.
-fn draw(f: &Found, what: &What, dpi: u32, to: Option<&str>, diff: bool) -> Result<Value, Failed> {
+fn draw(
+    f: &Found,
+    what: &What,
+    dpi: u32,
+    to: Option<&str>,
+    diff: bool,
+    root: &Path,
+) -> Result<Value, Failed> {
     if !(10..=2400).contains(&dpi) {
         return Err(Failed(
             EXIT_REFUSED,
@@ -2591,12 +3741,8 @@ fn draw(f: &Found, what: &What, dpi: u32, to: Option<&str>, diff: bool) -> Resul
             format!("page {} of {} not drawn", f.page + 1, f.pdf.display()),
         )
     })?;
-    // (beside the builds' PDFs: .phitex/png/)
-    let dir = f
-        .pdf
-        .parent()
-        .and_then(Path::parent)
-        .map_or_else(|| PathBuf::from(".phitex/png"), Path::to_path_buf);
+    // (the project's .phitex/png/)
+    let dir = root.join(".phitex").join("png");
     let mut v = found_json(f, what);
     let (bytes, w, h, name) = if diff {
         let Some((m, before)) = &f.before else {
@@ -2754,6 +3900,70 @@ mod tests {
     }
 
     use super::*;
+
+    /// A request waiting on a watch whose process is gone ends, though
+    /// its socket stays open (held by another, as a sandbox's network or
+    /// a process that inherited it may): every verb's request, with no
+    /// time limit.
+    #[test]
+    fn a_request_ends_when_its_watch_is_gone_with_its_socket_open() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+        let port = l.local_addr().expect("it").port();
+        let held = std::thread::spawn(move || l.accept().map(|(s, _)| s));
+        let s = TcpStream::connect(("127.0.0.1", port)).expect("connected");
+        let _server = held.join().expect("joined").expect("accepted");
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a process");
+        let pid = child.id();
+        child.wait().expect("it ends");
+        let mut c = Conn {
+            r: BufReader::new(s.try_clone().expect("it")),
+            w: s,
+            next: 1,
+            watch: json!({"pid": pid, "lsp": {"host": "127.0.0.1", "port": port}}),
+        };
+        let t0 = Instant::now();
+        let Err(e) = c.call("phitex/session/wait", &json!({}), None) else {
+            panic!("answered");
+        };
+        assert_eq!(e.0, EXIT_NO_SESSION, "{}", e.1);
+        assert!(e.1.contains("ended while this waited"), "{}", e.1);
+        assert!(t0.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_watch_of_another_phitex_is_warned_of() {
+        let ours = env!("CARGO_PKG_VERSION");
+        let same = json!({"version": ours, "build": crate::build_id()});
+        assert_eq!(mismatch(&same), None);
+        assert_eq!(
+            mismatch(&json!({"version": "0.9.1", "build": "x"})),
+            Some(format!(
+                "Warning: phitex version mismatch! (phitex session is {ours}, phitex watch is 0.9.1)"
+            ))
+        );
+        // (a source build of the same version, another engine)
+        let other = json!({"version": ours, "build": format!("{ours} (engine 0)")});
+        assert_eq!(
+            mismatch(&other),
+            Some(format!(
+                "Warning: phitex version mismatch! (phitex session is {}, phitex watch is {ours} (engine 0))",
+                crate::build_id()
+            ))
+        );
+        // (an older watch: no build said)
+        assert_eq!(
+            mismatch(&json!({})),
+            Some(format!(
+                "Warning: phitex version mismatch! (phitex session is {ours}, phitex watch is unknown (older than {}))",
+                crate::FIRST_WITH_BUILD_ID
+            ))
+        );
+        assert!(
+            mismatch(&json!({"version": ours})).is_some_and(|w| w.contains("of an unknown build"))
+        );
+    }
 
     #[test]
     fn times() {
