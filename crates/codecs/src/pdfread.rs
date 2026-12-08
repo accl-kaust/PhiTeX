@@ -695,8 +695,12 @@ pub struct Page {
 }
 
 /// The page tree's nodes, each with its kids and their counts
-/// ([`Doc::kid_counts`]).
-type Kids = BTreeMap<Ref, Arc<[(Ref, i64)]>>;
+/// ([`Doc::kid_counts`]) and its dictionary without its `/Kids` (what
+/// [`Doc::page`] reads of a node it passes: the attributes its pages
+/// inherit). A walk to a page otherwise parsed each node on its way
+/// again, a node of an icon font's 6,000 pages a `/Kids` array of 6,000
+/// references, for each page looked up.
+type Kids = BTreeMap<Ref, (Arc<[(Ref, i64)]>, Arc<Dict>)>;
 
 /// An open PDF file (a clone shares its bytes and the object streams
 /// read so far).
@@ -1740,19 +1744,21 @@ impl Doc {
             if rel < 0 || rel >= count || parents.contains(&node) {
                 return None;
             }
-            let Obj::Dict(d) = self.fetch(node) else {
-                return None;
-            };
-            let attrs = Attrs::new(up.as_ref(), self, &d);
-            let Obj::Array(kids) = self.lookup(&d, b"Kids") else {
-                return Some(attrs.page(node));
-            };
             let counted;
-            let ks = if let Some(ks) = self.kids.get(&node) {
-                &ks[..]
+            let (attrs, ks) = if let Some((ks, head)) = self.kids.get(&node) {
+                // (read when the file was opened: a dictionary with an
+                // array of kids, the same each time it is fetched)
+                (Attrs::new(up.as_ref(), self, head), &ks[..])
             } else {
+                let Obj::Dict(d) = self.fetch(node) else {
+                    return None;
+                };
+                let attrs = Attrs::new(up.as_ref(), self, &d);
+                let Obj::Array(kids) = self.lookup(&d, b"Kids") else {
+                    return Some(attrs.page(node));
+                };
                 counted = self.kid_counts(&kids).0;
-                &counted[..]
+                (attrs, &counted[..])
             };
             let mut next = None;
             for &(kr, c) in ks {
@@ -1811,7 +1817,8 @@ impl Doc {
                 continue;
             };
             let (ks, nodes) = self.kid_counts(&kids);
-            out.insert(node, Arc::from(ks));
+            let head = Dict(d.0.into_iter().filter(|(k, _)| k != b"Kids").collect());
+            out.insert(node, (Arc::from(ks), Arc::new(head)));
             todo.extend(nodes);
         }
         out

@@ -1449,6 +1449,31 @@ impl Fonts {
     }
 }
 
+/// An image file's bytes hashed with `seed` (`\\pdfximage`'s record of
+/// the image, `crate::pdfprim`), memoized by their allocation as
+/// [`blob_hash`] is: each `\\pdfximage` of one file shares its `Arc`
+/// ([`text_bytes`]), and hashing the whole file for each was a fifth of
+/// an icon set's manual (tablericons: one PDF of 6,000 pages, each
+/// included).
+pub(crate) fn image_hash(seed: u64, b: &Arc<[u8]>) -> u64 {
+    type Memo = Mutex<FxHashMap<(usize, u64), (std::sync::Weak<[u8]>, u64)>>;
+    static M: OnceLock<Memo> = OnceLock::new();
+    let key = (Arc::as_ptr(b).cast::<u8>() as usize, seed);
+    let m = M.get_or_init(|| Mutex::new(FxHashMap::default()));
+    if let Some((w, h)) = m.locked().get(&key)
+        && w.upgrade().is_some_and(|a| Arc::ptr_eq(&a, b))
+    {
+        return *h;
+    }
+    let h = phitex_defuse::hash_bytes(seed, b);
+    let mut m = m.locked();
+    if m.len() > 4096 {
+        m.retain(|_, (w, _)| w.strong_count() > 0);
+    }
+    m.insert(key, (Arc::downgrade(b), h));
+    h
+}
+
 /// The content hash of a file's bytes, memoized by their allocation
 /// (every page's fonts share the files' `Arc`s, [`file_bytes`]); a
 /// `Weak` checks the allocation is still the one hashed. The empty

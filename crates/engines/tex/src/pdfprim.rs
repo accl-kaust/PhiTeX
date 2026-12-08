@@ -3617,7 +3617,7 @@ fn ximage(r: &mut Run<'_, '_>, immediate: bool) -> R<()> {
             // (14: the file's bytes, hashed: a page that shows the image
             // is another page when they change, its size or not,
             // `crate::pdfout`'s `images_shown`)
-            v.int(phitex_defuse::hash_bytes(0x696d_6167_6500, &data).cast_signed()),
+            v.int(crate::pdfout::image_hash(0x696d_6167_6500, &data).cast_signed()),
         ]),
         true,
     );
