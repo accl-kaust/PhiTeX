@@ -242,7 +242,7 @@ fn forced_mid() -> String {
 /// rest, inside the outer group and a conditional the macro opened (no
 /// candidate can cut it there), sets three paragraphs with the outer
 /// group's locals, that global and what an `\aftergroup` token the inner
-/// group left does (docs/spec-group-cuts.md).
+/// group left does.
 fn slide_doc(entries: u32, local: u32, after: &str) -> String {
     let mut s = format!(
         "\\count200={entries}\n\\def\\afterthing{{{after}}}\n\\def\\slide{{\\begingroup\\iftrue\n  {{\\count1=0 \\loop\\ifnum\\count1<\\count200 \\advance\\count1 by 1 \\global\\count7=3 \\repeat\\aftergroup\\afterthing}}%\n  \\count5={local} \\def\\x{{local}}%\n"
@@ -263,73 +263,26 @@ fn runs(r: &phitex_tex::Report, op: &str) -> u64 {
     r.runs_by_op.iter().filter(|x| x.0 == op).map(|x| x.1).sum()
 }
 
-/// The group's close inside `\slide` is a cut: the piece up to it runs
-/// again for the edited `\count200` it reads there, and the rest, its
-/// continuation the same (the closed group's locals gone, its `\loop`'s
-/// `\iterate` among them), does not run. Without the cut the slide is
-/// one node, run again whole: no rest of its own.
+/// A group's close is no cut (release 1.0.5, docs/spec-group-cuts.md):
+/// `\slide`'s inner brace group, closed inside its expansion, leaves the
+/// slide one node with no rest of its own, run again whole for an edit
+/// of what the group reads, of the outer group's locals or of what its
+/// `\aftergroup` token does; the output a cold build's.
 #[test]
-fn group_cut_a_read_inside_a_closed_group_reruns_only_the_piece_up_to_it() {
+fn a_group_s_close_inside_a_macro_is_no_cut() {
     let src = slide_doc(5, 7, "\\count6=9 ");
-    let more = slide_doc(40, 7, "\\count6=9 ");
     for threads in [1, 8] {
-        let mut b = build(&format!("gcut-read-{threads}"), &src, threads);
-        assert_eq!(b.output().0, cold("gcut-read", &src), "-j{threads}");
-        assert!(
-            b.stats.group_cuts >= 1,
-            "-j{threads}: the slide is cut at its inner group's close"
+        let mut b = build(&format!("gclose-{threads}"), &src, threads);
+        assert_eq!(b.output().0, cold("gclose", &src), "-j{threads}");
+        assert_eq!(
+            b.nodes_by_op("resume"),
+            0,
+            "-j{threads}: the slide has no rest of its own"
         );
-        assert!(
-            b.nodes_by_op("resume") >= 1,
-            "-j{threads}: the slide's rest is a node of its own"
-        );
-        for (k, text) in [&more, &src].into_iter().enumerate() {
-            let r = common::rebuild(&mut b, text);
-            assert_eq!(
-                b.output().0,
-                cold(&format!("gcut-read-{k}"), text),
-                "-j{threads} edit {k}"
-            );
-            assert!(
-                runs(&r, "exec") >= 1,
-                "-j{threads} edit {k}: the piece reading the count runs again: {r:?}"
-            );
-            assert_eq!(
-                runs(&r, "resume"),
-                0,
-                "-j{threads} edit {k}: the slide's rest does not run: {r:?}"
-            );
-        }
-    }
-}
-
-/// What goes across a group's cut is the state there: the outer group's
-/// locals, the conditional open, the `\aftergroup` token on the input.
-/// Edits of each run what reads them, the output a cold build's; a build
-/// that cuts nowhere makes the same output.
-#[test]
-fn group_cut_carries_the_open_groups_the_conditional_and_the_aftergroup_tokens() {
-    let src = slide_doc(5, 7, "\\count6=9 ");
-    let uncut = {
-        let dir = common::scratch("cuts-gcut-uncut");
-        let opts = Options {
-            threads: Some(1),
-            cut_min: Some(u64::MAX),
-            ..common::options("./d.tex", "d", "", &dir)
-        };
-        let b = common::build(opts, Some(&common::plain()), &src);
-        assert_eq!(b.stats.group_cuts, 0, "a build that cuts nowhere");
-        b.output().0
-    };
-    assert!(
-        common::first_difference(&cold("gcut-state", &src), &uncut).is_none(),
-        "the cut build's output is the uncut one's"
-    );
-    for threads in [1, 8] {
-        let mut b = build(&format!("gcut-state-{threads}"), &src, threads);
         for (k, text) in [
-            slide_doc(5, 8, "\\count6=9 "),
-            slide_doc(5, 8, "\\count6=4 "),
+            slide_doc(40, 7, "\\count6=9 "),
+            slide_doc(40, 8, "\\count6=9 "),
+            slide_doc(40, 8, "\\count6=4 "),
             slide_doc(6, 8, "\\count6=4 \\count5=1 "),
             src.clone(),
         ]
@@ -339,39 +292,18 @@ fn group_cut_carries_the_open_groups_the_conditional_and_the_aftergroup_tokens()
             let r = common::rebuild(&mut b, text);
             assert_eq!(
                 b.output().0,
-                cold(&format!("gcut-state-{k}"), text),
+                cold(&format!("gclose-{k}"), text),
                 "-j{threads} edit {k}"
             );
-            // (the rest reads what each edit moved: the local set after
-            // the cut is in its input, the `\aftergroup` macro's meaning
-            // a read of its own)
-            if k < 3 {
-                assert!(
-                    runs(&r, "resume") >= 1,
-                    "-j{threads} edit {k}: the rest runs for what it reads: {r:?}"
-                );
-            }
+            assert!(
+                runs(&r, "exec") >= 1,
+                "-j{threads} edit {k}: the slide runs again: {r:?}"
+            );
+            assert_eq!(
+                runs(&r, "resume"),
+                0,
+                "-j{threads} edit {k}: no rest to run: {r:?}"
+            );
         }
     }
-}
-
-/// A `\begingroup` scope a macro opens and closes is no cut, nor is a
-/// brace group opened at a line's brace: only a brace group or a box
-/// opened in a macro's expansion still read at its close
-/// (docs/spec-group-cuts.md).
-#[test]
-fn group_cut_not_at_a_semi_simple_group_or_a_line_s_brace() {
-    let semi = slide_doc(5, 7, "\\count6=9 ")
-        .replace("{\\count1=0 \\loop", "\\begingroup\\count1=0 \\loop");
-    let semi = semi.replace(
-        "\\aftergroup\\afterthing}%",
-        "\\aftergroup\\afterthing\\endgroup%",
-    );
-    let b = build("gcut-semi", &semi, 1);
-    assert_eq!(b.output().0, cold("gcut-semi", &semi));
-    assert_eq!(b.stats.group_cuts, 0, "a \\begingroup scope is no cut");
-    let line = doc(12, 6, "{\\count1=5 \\count2=6 }");
-    let b = build("gcut-line", &line, 1);
-    assert_eq!(b.output().0, cold("gcut-line", &line));
-    assert_eq!(b.stats.group_cuts, 0, "a line's brace group is no cut");
 }

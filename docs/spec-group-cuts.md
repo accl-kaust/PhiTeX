@@ -1,9 +1,36 @@
 # Cuts at group closes (2026-11-26)
 
-Status: implemented (`Run::group_cut` in
-`crates/engines/tex/src/cut.rs`, tests `cuts::group_cut_*`). The
-placement race it exposed at eight threads is fixed in defuse (see
-"The relocation race").
+Status: **off in release 1.0.5**: the code is removed from the release
+(no switch is left), and dev keeps it until the design is fixed in
+1.0.6. The rest of this document is the design as built on dev
+(`Run::group_cut` in `crates/engines/tex/src/cut.rs`, tests
+`cuts::group_cut_*` there). The placement race it exposed at eight
+threads is fixed in defuse (see "The relocation race"); that fix stays
+in 1.0.5.
+
+## Off in 1.0.5, and why
+
+Group cuts made a clean build of many documents much slower at one
+thread, enough to fail the gate. Each cut is a node that reads its
+working set again, and in documents whose macros close many small
+brace groups and boxes in their expansions the cuts multiply. Measured
+on the gate's corpus (clean builds, the CI image, mc EPYC 9754):
+
+| document | with group cuts | without |
+|---|---|---|
+| tkz-tab `-j1` | 173 s, 13.6k runs | 96 s, 5.3k runs |
+| the icon manuals (tablericons, openmoji, ...) | 30-40 % slower | |
+| lineno `-j1` | 91 s | 118 s |
+| the 112-page beamer deck, one frame inserted, `-j1` | 4.6 s | about 7.4 s |
+
+tkz-tab at `-j1` flips at the gate's 300 s limit on GitHub's runners.
+What is given up is what group cuts were made for: the beamer frame
+insert (`bench/group-cuts`) goes back from 4.6 s to about 7.4 s at
+`-j1`, as before them; lineno's `-j1` clean build, which they made
+faster, goes back from 91 s to 118 s. Release 1.0.5 takes that trade.
+The fix for 1.0.6 must cut where a moved read is (the `.nav` loop, the
+footline measure) without a node at every small group a package's
+macros close.
 
 ## Why
 

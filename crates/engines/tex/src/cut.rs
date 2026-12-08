@@ -35,20 +35,8 @@
 //! only a split of sequential work: the output is the same wherever the
 //! cuts are, and none at all (`cut_min` = `u64::MAX`).
 //!
-//! Group closes ([`Run::group_cut`], docs/spec-group-cuts.md): a brace
-//! group or a box of the run's own opened in a macro's expansion is a
-//! cut where it closes while that expansion is still being read, only
-//! groups of its own owning no list stay open, and the state is
-//! nameable as above. A box appended to a vertical list at its close is
-//! no cut: it is an item for the page, and the candidate after it is
-//! where the run may end, under that rule. The closed group's local
-//! bindings are gone; the
-//! continuation carries the input's levels (the `\aftergroup` tokens
-//! the close put back among them), the groups still open and the
-//! conditionals. A read inside the closed group that moves (a loop over
-//! a list read back from the last run, a box set to measure a footline)
-//! runs the piece up to the close again, and the rest only if what it
-//! carries or reads moved.
+//! No cut at a group's close: release 1.0.5 has none
+//! (docs/spec-group-cuts.md, why).
 //!
 //! `PHITEX_CUT_CHECK=1`: a continuation, once loaded, is
 //! encoded again and compared with the one it was given; a difference
@@ -59,23 +47,25 @@
 
 use phitex_defuse::ValueId;
 
-use crate::run::{R, Run};
+use crate::run::Run;
 use crate::val::{int_of, list_of};
 
 /// The items (the lists' and the groups' bindings) a continuation may
 /// carry at most.
 pub(crate) const MAX_RESIDUE: usize = 20_000;
 
-/// Why a run is not cut where a page parameter (§980) changed since its
-/// last candidate, a group's close restoring it among the ways: the cut
+/// Why a run is not cut at its text's end where a page parameter (§980)
+/// changed since its last candidate, a group's close restoring it among
+/// the ways: the cut
 /// is at that candidate, so the marker the change makes for the page
 /// builder (`Run::put_page_params`, at the next item, candidate or the
 /// run's end) would come after it, in what the resume runs again, and
 /// the resume, whose table holds the parameter as it now stands, neither
 /// changed it nor carries it in a group: it notes the parameters reaching
-/// it, the earlier marker's. tikz-cd's manual: multicol's `{\topskip\z@
-/// \null}` cut at the group's close left `\topskip` 0pt in force for the
-/// pages after, its columns 3pt off.
+/// it, the earlier marker's. tikz-cd's manual, while a group's close was
+/// a cut too (docs/spec-group-cuts.md): multicol's `{\topskip\z@ \null}`
+/// cut at the group's close left `\topskip` 0pt in force for the pages
+/// after, its columns 3pt off.
 const PAGE_PARAMS_CHANGED: &str = "page parameters changed since the candidate";
 
 /// The commands a run does before it may be cut, by default.
@@ -124,118 +114,6 @@ impl Run<'_, '_> {
             .text_cuts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         true
-    }
-
-    /// At the end of a command that closed a brace group or a box of the
-    /// run's own opened in a macro's expansion that is still being read
-    /// ([`Run::pop_level`], [`cuts_at_close`]): it ends here, its rest a
-    /// continuation (true), where the state is nameable (see the module's
-    /// "Group closes").
-    ///
-    /// No bar of commands: where such a group closes is the macro's text,
-    /// the same whatever the run read before it. A bar moved the cut with
-    /// the work before it (the `.nav` loop is empty in a clean build's
-    /// first round and full in its second), and the pieces after it were
-    /// made anew between the rounds: the 112-page beamer deck's clean
-    /// build took 1.5 to 1.8 times as long with a bar. Groups opened at a
-    /// line's brace, across expansions (an environment's `\begin` and
-    /// `\end`) or by `\begingroup` are no cut: LaTeX's and expl3's
-    /// `\begingroup` scopes are many and small (a paragraph's start,
-    /// `\@ifundefined`), and cut at, amsldoc's clean build took twice as
-    /// long at eight threads. The hot path: a level's close compares its
-    /// group code and walks the input's levels for its list; the run
-    /// looks at the flag once per command.
-    pub(crate) fn group_cut(&mut self) -> R<bool> {
-        let op = self.cx.op();
-        if !self.doc
-            || !(op == self.ops.exec || op == self.ops.resume)
-            || self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX
-        {
-            return Ok(false);
-        }
-        if let Some(why) = self.group_cut_refusal()? {
-            if crate::exec::obs_flag!("PHITEX_CUT_TRACE") {
-                eprintln!(
-                    "cut: node {} at a group's close after {} commands: none ({why})",
-                    self.cx.node().raw(),
-                    self.cmds
-                );
-            }
-            return Ok(false);
-        }
-        if crate::exec::obs_flag!("PHITEX_CUT_TRACE") {
-            eprintln!(
-                "cut: node {} ({}) at a group's close after {} commands, pulled {}: cut, nest {:?}, conds {}, input levels {}",
-                self.cx.node().raw(),
-                self.op_name(),
-                self.cmds,
-                self.pulled,
-                self.nest
-                    .iter()
-                    .map(|l| (l.mode, l.group, l.owns))
-                    .collect::<Vec<_>>(),
-                self.conds.len(),
-                self.input.levels.len()
-            );
-        }
-        self.muts += 1;
-        self.cut = Some(self.cand);
-        self.text_cut = true;
-        self.ops
-            .group_cuts
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(true)
-    }
-
-    /// Why the run may not end at the group's close it is at with a
-    /// continuation, if it may not: the cheap checks first, a look at the
-    /// rest of the input and the main list's items last.
-    fn group_cut_refusal(&mut self) -> R<Option<&'static str>> {
-        // (on the main vertical list, inside groups of its own that own
-        // no list: the continuation carries no list, only the groups'
-        // bindings, as at a forced candidate inside them,
-        // `Run::cuttable_here`; a paragraph or a box of its own open goes
-        // on to the close that ends it)
-        if !self.nest.iter().all(|l| !l.owns && l.group != 0) {
-            return Ok(Some("a list of its own"));
-        }
-        if self.cut.is_some() || self.close_cont.is_some() || self.tool_cut.is_some() {
-            return Ok(Some("cut already"));
-        }
-        if !self.ins_pending.is_empty() {
-            return Ok(Some("insertions pending"));
-        }
-        if self.kids.iter().any(|k| {
-            ![
-                self.ops.put,
-                self.ops.toolnode,
-                self.ops.pdfpage,
-                self.ops.xdvpage,
-            ]
-            .contains(&k.0)
-        }) {
-            return Ok(Some("children"));
-        }
-        if let Some(why) = self.open_state_refusal() {
-            return Ok(Some(why));
-        }
-        if self.main_items_since(self.cand_marks.last().map_or(0, |m| m.contribs)) {
-            return Ok(Some("items pending for the page"));
-        }
-        if self.st.page_params_changed() {
-            return Ok(Some(PAGE_PARAMS_CHANGED));
-        }
-        // (a `\\csname` look-up put off: made before the command after
-        // it, which may bind its name, `Run::csname_defer`)
-        if self.csname_defer.is_some() {
-            return Ok(Some("a look-up put off"));
-        }
-        // (a rest of blank input makes no node: the run reads it, as at a
-        // candidate, `Run::finish_candidate_at`)
-        if self.rest_blank()? {
-            return Ok(Some("blank input left"));
-        }
-        Ok(None)
     }
 
     /// Why the run may not end here with a continuation, if it may not.
@@ -375,18 +253,6 @@ impl Run<'_, '_> {
             );
         }
     }
-}
-
-/// The levels whose close may be a cut ([`Run::group_cut`]): a brace
-/// group (`{`, `\\bgroup`, §1063) and a box (`\\hbox`, `\\vbox`,
-/// `\\vtop`, §1083); never `\\begingroup`, math, an alignment, an
-/// insert or the output routine.
-pub(crate) fn cuts_at_close(group: i64) -> bool {
-    use crate::val::group;
-    matches!(
-        group,
-        group::SIMPLE | group::HBOX | group::ADJUSTED_HBOX | group::VBOX | group::VTOP
-    )
 }
 
 /// Whether `PHITEX_CUT_CHECK` is set (any build: the tests' check).
