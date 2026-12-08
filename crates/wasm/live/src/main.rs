@@ -25,6 +25,8 @@
 //!   commands, the build's progress, problems and status, a source
 //!   place shown (`window/showDocument`). What the host runs itself (the
 //!   document stopped, the settings changed) is an event to it.
+//! - A host can advertise a workspace file with `ph_declare`. Only a
+//!   lookup that needs it asks for its bytes with `phitex.want`.
 //! - A file the build lacks is resolved by Shelf's index (`ph_set_index`,
 //!   phitex-shelf) and its pack asked of the host (`phitex.fetch`), or
 //!   asked by name (`phitex.want`), by the thread that needs it, which

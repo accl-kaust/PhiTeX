@@ -1,8 +1,8 @@
 //! The files the build reads, in the module's shared memory, so every
 //! engine thread sees each one without a copy or a call. Two sources:
 //!
-//! - **By name**, from the host: the project's own files (given before the
-//!   build asks), the extension's bundled texmf/ (the LaTeX kernel), and,
+//! - **By name**, from the host: the project's own files (given up front, or declared
+//!   by path and supplied on their first lookup), the extension's bundled texmf/ (the LaTeX kernel), and,
 //!   without Shelf's index, anything (the host resolves the name itself).
 //! - **Shelf's packs**, through phitex-shelf ([`shelf::Files`], one an
 //!   engine): a name resolved by Shelf's index and the engine's search
@@ -57,6 +57,8 @@ type ContentKey = Arc<OnceLock<Vec<u8>>>;
 #[derive(Default)]
 struct State {
     by_name: HashMap<String, Entry>,
+    /// Workspace paths advertised by the host, fetched on first lookup.
+    declared: HashSet<String>,
     /// The host's files by the path it gave (the project's, as `./name`),
     /// each with its content's key, made at its first ask ([`Files::stamp`]).
     by_given_path: HashMap<String, (ContentKey, Arc<Vec<u8>>)>,
@@ -317,8 +319,14 @@ impl Files {
                 .or_else(|| ix.pack_of(rel))
                 .map(|k| [b"shelf:".as_slice(), k.as_bytes()].concat());
         }
-        let s = self.lock();
         let plain = path.strip_prefix("./").unwrap_or(path);
+        let s = self.lock();
+        let s = if s.declared.contains(plain) && !s.by_given_path.contains_key(plain) {
+            self.by_name(s, plain)?;
+            self.lock()
+        } else {
+            s
+        };
         let (key, b) = s.by_given_path.get(plain)?.clone();
         drop(s);
         Some(
@@ -364,11 +372,11 @@ impl Files {
     }
 
     fn relocate_default(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<String> {
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        if let Some((p, _)) = Self::in_project(&s, &paths) {
+        let paths = Self::paths_of(&self.lock(), name);
+        if let Some((p, _)) = self.in_project(&paths) {
             return Some(p);
         }
+        let s = self.lock();
         let hidden = Self::hidden(&s, name, &paths);
         if !searched(name) && !name.starts_with('/') {
             if s.index.is_some() {
@@ -461,25 +469,42 @@ impl Files {
     /// path is its name.
     fn hidden(s: &State, name: &str, paths: &[String]) -> bool {
         !paths.iter().any(|p| p == name)
-            && matches!(s.by_name.get(name), Some(Entry::Given(Some((p, _)))) if p.starts_with("./"))
+            && (s.declared.contains(name)
+                || matches!(s.by_name.get(name), Some(Entry::Given(Some((p, _)))) if p.starts_with("./")))
     }
 
     /// The project's own file TeX opens as `name` from the job's folder:
     /// the first of [`job_paths`] the host gave as the project's (its path
     /// `./`, not a bundled file's name).
-    fn in_project(s: &State, paths: &[String]) -> Option<Kept> {
-        let given = |p: &str| match s.by_name.get(p) {
-            Some(Entry::Given(Some(f))) if f.0.starts_with("./") => Some(f.clone()),
-            _ => None,
-        };
+    fn in_project(&self, paths: &[String]) -> Option<Kept> {
         paths.iter().find_map(|p| {
-            given(p).or_else(|| {
-                s.fold
-                    .then(|| s.folded.get(&p.to_lowercase()))
-                    .flatten()
-                    .and_then(|n| given(n))
-            })
+            let s = self.lock();
+            let project = |n: &str| {
+                s.declared.contains(n)
+                    || matches!(s.by_name.get(n), Some(Entry::Given(Some((path, _)))) if path.starts_with("./"))
+            };
+            let name = if project(p) {
+                p.clone()
+            } else if s.fold {
+                s.folded.get(&p.to_lowercase()).filter(|n| project(n))?.clone()
+            } else {
+                return None;
+            };
+            self.by_name(s, &name).filter(|(path, _)| path.starts_with("./"))
         })
+    }
+
+    /// Advertise a project path without uploading its bytes. The usual
+    /// host request and shared answer serve all readers of the file.
+    pub fn declare(&self, name: &str) {
+        let mut s = self.lock();
+        s.declared.insert(name.to_owned());
+        s.folded.insert(name.to_lowercase(), name.to_owned());
+        // A newly created local file can shadow a cached negative or bundled answer.
+        if !matches!(s.by_name.get(name), Some(Entry::Asked)) {
+            s.by_name.remove(name);
+            s.by_given_path.remove(name);
+        }
     }
 
     fn find(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<Kept> {
@@ -515,11 +540,11 @@ impl Files {
     /// project's file of that name elsewhere (at the root, for a main
     /// file in a folder) is not found: pdflatex run there does not see it.
     fn find_default(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<Kept> {
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        if let Some(f) = Self::in_project(&s, &paths) {
+        let paths = Self::paths_of(&self.lock(), name);
+        if let Some(f) = self.in_project(&paths) {
             return Some(f);
         }
+        let s = self.lock();
         let hidden = Self::hidden(&s, name, &paths);
         if !searched(name) && !name.starts_with('/') {
             // (from ./ or ../: the current directory's only; a host
@@ -558,7 +583,11 @@ impl Files {
     /// The project's own file `name` as the host gave it: its path (none:
     /// not given, or given as absent).
     pub fn given(&self, name: &str) -> Option<String> {
-        match self.lock().by_name.get(name) {
+        let s = self.lock();
+        if s.declared.contains(name) {
+            return self.by_name(s, name).map(|(p, _)| p);
+        }
+        match s.by_name.get(name) {
             Some(Entry::Given(Some((p, _)))) => Some(p.clone()),
             _ => None,
         }
@@ -573,15 +602,13 @@ impl Files {
         if name.starts_with('/') {
             return None;
         }
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        if let Some((p, _)) = Self::in_project(&s, &paths) {
+        let paths = Self::paths_of(&self.lock(), name);
+        if let Some((p, _)) = self.in_project(&paths) {
             return Some(p);
         }
         if !ask {
             return None;
         }
-        drop(s);
         paths
             .iter()
             .find_map(|p| self.by_name(self.lock(), p).map(|(p, _)| p))
@@ -590,9 +617,8 @@ impl Files {
     /// The project's own file TeX opens as `name` from the job's folder
     /// ([`job_paths`]), as the host gave it: its path (none: not given).
     pub fn job_file(&self, name: &str) -> Option<String> {
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        Self::in_project(&s, &paths).map(|(p, _)| p)
+        let paths = Self::paths_of(&self.lock(), name);
+        self.in_project(&paths).map(|(p, _)| p)
     }
 
     /// Shelf's file `name` (a name, or a path in TeX Live's tree) for
@@ -712,8 +738,9 @@ impl Files {
     pub fn withdraw(&self, name: &str) {
         let name = name.strip_prefix("./").unwrap_or(name);
         let mut s = self.lock();
+        s.declared.remove(name);
         // (asked and not answered yet: a thread waits for the answer)
-        if !matches!(s.by_name.get(name), Some(Entry::Given(_))) {
+        if matches!(s.by_name.get(name), Some(Entry::Asked)) {
             return;
         }
         if s.folded
@@ -934,6 +961,36 @@ mod tests {
             }
         }
         fn fetch(&self, _pack: &str) {}
+    }
+
+    #[test]
+    fn declared_workspace_files_are_requested_only_when_used() {
+        let host = Box::leak(Box::new(Now {
+            files: OnceLock::new(),
+            has: Mutex::new(vec!["fig/used.png".into(), "unused.pdf".into()]),
+        }));
+        let f = Arc::new(Files::default());
+        assert!(host.files.set(f.clone()).is_ok());
+        f.set_host(host);
+        f.set_index(
+            Some(Index::new("", &serde_json::Value::Null)),
+            HashSet::new(),
+        );
+        f.set_job("paper", false);
+        f.declare("fig/used.png");
+        f.declare("unused.pdf");
+        assert!(f.read("./fig/used.png").is_none());
+        assert_eq!(bytes(&f, "../fig/used.png"), Some(b"x".to_vec()));
+        assert!(f.stamp("./fig/used.png").is_some());
+        assert!(f.read("./unused.pdf").is_none());
+
+        // A warm graph can ask for a stamp before an ordinary lookup.
+        f.declare("fig/used.png");
+        assert!(f.read("./fig/used.png").is_none());
+        assert!(f.stamp("./fig/used.png").is_some());
+        f.withdraw("fig/used.png");
+        assert!(f.read("./fig/used.png").is_none());
+        assert!(!f.lock().declared.contains("fig/used.png"));
     }
 
     /// A name the host said was nowhere is kept so (TeX probes many),

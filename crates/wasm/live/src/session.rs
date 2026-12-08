@@ -191,6 +191,11 @@ pub(crate) fn provide(name: &str, file: Option<(String, Vec<u8>)>) {
     files().provide(name, file);
 }
 
+/// The host has this project file and will provide its bytes when asked.
+pub(crate) fn declare(name: &str) {
+    files().declare(name);
+}
+
 /// The host takes back the file it gave as `name` (deleted from the
 /// project): looked up from now on as if never given, by the default
 /// search (Shelf's, where the project's copy shadowed one), the host
