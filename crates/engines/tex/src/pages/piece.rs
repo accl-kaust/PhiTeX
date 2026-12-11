@@ -2364,6 +2364,7 @@ impl Run<'_, '_> {
             .iter()
             .map(|&c| u8::try_from(int_of(v, c)).unwrap_or(0))
             .collect();
+        self.cond_openers.clear();
         self.if_codes = list_of(v, a(3))
             .iter()
             .map(|&c| i32::try_from(int_of(v, c)).unwrap_or(0))

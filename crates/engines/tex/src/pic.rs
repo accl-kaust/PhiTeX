@@ -1407,6 +1407,7 @@ impl Run<'_, '_> {
                     .collect()
             })
             .unwrap_or_default();
+        self.cond_openers.clear();
         self.if_codes = p
             .get(10)
             .map(|&c| {
@@ -1604,6 +1605,7 @@ impl Run<'_, '_> {
         self.input = Input::new();
         self.conds.clear();
         self.if_codes.clear();
+        self.cond_openers.clear();
         self.cond_stop = false;
         self.cond_loaded = false;
         if let Some(p) = self.pic_child.as_mut() {

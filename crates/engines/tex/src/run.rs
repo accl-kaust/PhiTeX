@@ -1037,6 +1037,12 @@ pub(crate) struct Run<'c, 'a> {
     pub conds: Vec<u8>,
     /// The codes (`cur_if`) of `conds`, parallel to it.
     pub if_codes: Vec<i32>,
+    /// The macro's token list each of `if_codes` began in
+    /// ([`crate::input::Input::toks_open`]; 0: none, or carried in), as
+    /// a group's `opener`: a group's close is a cut only where no
+    /// conditional of a macro still being read is open ([`Run::group_cut`]).
+    /// Shorter than `if_codes` where conditionals were carried in.
+    pub cond_openers: Vec<u32>,
     /// Whether this run read the conditionals a node before it left open
     /// ([`COND_STACK`], [`Run::load_cond_stack`]).
     pub cond_loaded: bool,
@@ -1509,6 +1515,7 @@ impl<'c, 'a> Run<'c, 'a> {
             },
             conds: Vec::new(),
             if_codes: Vec::new(),
+            cond_openers: Vec::new(),
             cond_loaded: false,
             cond_stop: false,
             name_buf: String::new(),
@@ -2858,6 +2865,23 @@ impl<'c, 'a> Run<'c, 'a> {
     pub(crate) fn get_f(&mut self, f: Field) -> R<Option<ValueId>> {
         let l = self.loc_of(f);
         self.get_loc(l)
+    }
+
+    /// (observe) The macros being expanded, innermost first, by name.
+    pub(crate) fn trace_macros(&self) -> String {
+        let v = self.v;
+        let mut out = Vec::new();
+        for l in self.input.levels.iter().rev() {
+            if l.kind == crate::input::kind::TOKS && l.ty == crate::input::ty::MACRO && l.name != 0
+            {
+                let t = crate::val::Tok::from_raw(l.name);
+                out.push(v.render(t.encode(v)));
+            }
+            if out.len() >= 8 {
+                break;
+            }
+        }
+        out.join(" < ")
     }
 
     /// (observe) Where a run is, for a trace: the token lists it is
@@ -4962,6 +4986,7 @@ impl<'c, 'a> Run<'c, 'a> {
         let nest_len = self.nest.len();
         let conds = self.conds.clone();
         let codes = self.if_codes.clone();
+        let openers = self.cond_openers.clone();
         let cur = self.cur;
         let (eof, no_pull, claim) = (self.eof, self.no_pull, self.claim_rest);
         let effect = self.effect;
@@ -5100,6 +5125,7 @@ impl<'c, 'a> Run<'c, 'a> {
         self.nest.truncate(nest_len);
         self.conds = conds;
         self.if_codes = codes;
+        self.cond_openers = openers;
         self.cur = cur;
         self.eof = eof;
         self.no_pull = no_pull;

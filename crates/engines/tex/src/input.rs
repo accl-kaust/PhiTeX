@@ -733,7 +733,7 @@ impl Input {
         l
     }
 
-    /// The macro's token list a group opened now opens in
+    /// The macro's token list a group or a conditional opened now opens in
     /// ([`Level::serial`]): the innermost list with tokens left, if no
     /// line or file is above it and it is a macro's expansion; 0
     /// otherwise. A list read to its end is not it (the group cannot
@@ -749,6 +749,17 @@ impl Input {
             }
         }
         0
+    }
+
+    /// Whether the token list numbered `serial` ([`Input::toks_open`])
+    /// has tokens left to read: on the stack, not read to its end.
+    pub(crate) fn toks_left(&self, serial: u32) -> bool {
+        serial != 0
+            && self
+                .levels
+                .iter()
+                .rev()
+                .any(|l| l.kind == kind::TOKS && l.serial == serial && l.a < l.b)
     }
 
     /// Whether the token list numbered `serial` ([`Input::toks_open`])

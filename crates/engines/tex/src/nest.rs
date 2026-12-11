@@ -74,11 +74,12 @@ pub(crate) struct Level {
     pub open_stamp: u64,
     /// `\aftergroup` tokens (§282).
     pub ag: Vec<Tok>,
-    /// For a brace group or a box, the macro's token list it opened in
-    /// ([`crate::input::Input::toks_open`]); 0 for any other level, and
-    /// for one opened at a line's or a file's brace or carried in by a
-    /// continuation: its close is a cut only while that list is still
-    /// being read ([`Run::group_cut`]).
+    /// For a group, the macro's token list it opened in
+    /// ([`crate::input::Input::toks_open`]); 0 for a paragraph, and for
+    /// one opened at a line's or a file's brace or carried in by a
+    /// continuation. A brace group's or a box's close is a cut only while
+    /// that list is still being read, and only while no group left open
+    /// has its list still being read ([`Run::group_cut`]).
     pub opener: u32,
 }
 
@@ -230,7 +231,7 @@ impl Run<'_, '_> {
         l.save_base = sb;
         l.def_base = db;
         l.open_stamp = st;
-        if crate::cut::cuts_at_close(l.group) {
+        if l.group != 0 {
             l.opener = self.input.toks_open();
         }
     }

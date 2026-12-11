@@ -235,26 +235,47 @@ fn forced_mid() -> String {
     s
 }
 
-/// A document whose `\slide` reads `\count200` only inside a group it
+/// A document whose slide reads `\count200` only inside a group it
 /// closes before the rest of its work, as beamer's `\beamer@setuplinks`
-/// reads the `.nav` list in `{... \dohead}`: the group's `\loop` runs
-/// `\count200` times and sets a global that does not depend on it; the
-/// rest, inside the outer group and a conditional the macro opened (no
-/// candidate can cut it there), sets three paragraphs with the outer
-/// group's locals, that global and what an `\aftergroup` token the inner
-/// group left does (docs/spec-group-cuts.md).
+/// reads the `.nav` list in `{... \dohead}` inside the
+/// `beamer@frameslide` environment: `\slide` opens a group and a
+/// conditional, as an environment's `\begin` does, and its expansion
+/// ends in `\setuplinks`, whose group's `\loop` runs `\count200` times
+/// and sets a global that does not depend on it; the rest, inside the
+/// outer group and the conditional (no candidate can cut it there), sets
+/// three paragraphs of the document's text with the outer group's
+/// locals, that global and what an `\aftergroup` token the inner group
+/// left does, up to `\endslide` (docs/spec-group-cuts.md).
 fn slide_doc(entries: u32, local: u32, after: &str) -> String {
+    slide_doc_as(entries, local, after, false)
+}
+
+/// [`slide_doc`]; `own`: the outer group, the conditional and the
+/// paragraphs are all `\slide`'s own text, still being read at the inner
+/// group's close (KOMA's `\scr@sect` around `\@hangfrom`).
+fn slide_doc_as(entries: u32, local: u32, after: &str, own: bool) -> String {
     let mut s = format!(
-        "\\count200={entries}\n\\def\\afterthing{{{after}}}\n\\def\\slide{{\\begingroup\\iftrue\n  {{\\count1=0 \\loop\\ifnum\\count1<\\count200 \\advance\\count1 by 1 \\global\\count7=3 \\repeat\\aftergroup\\afterthing}}%\n  \\count5={local} \\def\\x{{local}}%\n"
+        "\\count200={entries}\n\\def\\afterthing{{{after}}}\n\\def\\setuplinks{{{{\\count1=0 \\loop\\ifnum\\count1<\\count200 \\advance\\count1 by 1 \\global\\count7=3 \\repeat\\aftergroup\\afterthing}}%\n  \\count5={local} \\def\\x{{local}}}}\n"
     );
+    let mut body = String::new();
     for j in 0..3 {
         let _ = writeln!(
-            s,
+            body,
             "  Slide paragraph {j} with the count \\the\\count5, the macro \\x, the global \\the\\count7 and \\the\\count6, long enough to make a line or two when set in the plain format's ten point roman.\\par"
         );
     }
-    s.push_str("\\fi\\endgroup}\n\n");
-    s.push_str(&doc(12, 6, "\\slide"));
+    if own {
+        let _ = writeln!(
+            s,
+            "\\def\\slide{{\\begingroup\\iftrue\\setuplinks\n{body}\\fi\\endgroup}}\n"
+        );
+        s.push_str(&doc(12, 6, "\\slide"));
+    } else {
+        s.push_str(
+            "\\def\\slide{\\begingroup\\iftrue\\setuplinks}\n\\def\\endslide{\\fi\\endgroup}\n\n",
+        );
+        s.push_str(&doc(12, 6, &format!("\\slide\n{body}\\endslide")));
+    }
     s
 }
 
@@ -425,4 +446,35 @@ fn page_param_cut(name: &str, src: &str) {
             "{name} -j{threads}: the pages after the cut have \\topskip as restored"
         );
     }
+}
+
+/// A brace group's close inside a macro's own group or conditional, the
+/// macro still being read, is no cut: a step of that one command's work
+/// (KOMA's `\scr@sect` around `\@hangfrom`; longtable's `\LT@make@row`,
+/// whose group is inside its `\ifx`, there only once the `.aux` has the
+/// table's widths, so the cut would appear in the second round). The
+/// same slide with its group and conditional opened by an ended
+/// expansion, as an environment's `\begin`, is cut (docs/spec-group-cuts.md).
+#[test]
+fn group_cut_not_inside_a_macro_s_own_group_or_conditional() {
+    let own = slide_doc_as(5, 7, "\\count6=9 ", true);
+    let b = build("gcut-own", &own, 1);
+    assert_eq!(b.output().0, cold("gcut-own", &own));
+    assert_eq!(
+        b.stats.group_cuts, 0,
+        "a close inside the macro's own group and conditional is no cut"
+    );
+    // (the conditional alone is the macro's: the group is the text's)
+    let cond = slide_doc(5, 7, "\\count6=9 ")
+        .replace("\\def\\setuplinks{{", "\\def\\setuplinks{\\iftrue{");
+    let cond = cond.replace("\\def\\x{local}}", "\\def\\x{local}\\fi}");
+    let b = build("gcut-own-cond", &cond, 1);
+    assert_eq!(b.output().0, cold("gcut-own-cond", &cond));
+    assert_eq!(
+        b.stats.group_cuts, 0,
+        "a close inside the macro's own conditional is no cut"
+    );
+    let env = slide_doc(5, 7, "\\count6=9 ");
+    let b = build("gcut-env", &env, 1);
+    assert!(b.stats.group_cuts >= 1, "the environment-like slide is cut");
 }
