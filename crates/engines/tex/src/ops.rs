@@ -596,6 +596,7 @@ impl Operation for Exec {
                 if let Some((c, k)) = crate::run::carried_conds(r.v, &args) {
                     r.conds = c;
                     r.if_codes = k;
+                    r.cond_openers.clear();
                 }
                 // the hint's assumptions, against what is in force here
                 if let Some(m) = crate::hints::verify(r, &hint)? {

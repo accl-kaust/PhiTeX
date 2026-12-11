@@ -38,17 +38,32 @@
 //! Group closes ([`Run::group_cut`], docs/spec-group-cuts.md): a brace
 //! group or a box of the run's own opened in a macro's expansion is a
 //! cut where it closes while that expansion is still being read, only
-//! groups of its own owning no list stay open, and the state is
-//! nameable as above. A box appended to a vertical list at its close is
-//! no cut: it is an item for the page, and the candidate after it is
-//! where the run may end, under that rule. The closed group's local
-//! bindings are gone; the
-//! continuation carries the input's levels (the `\aftergroup` tokens
-//! the close put back among them), the groups still open and the
-//! conditionals. A read inside the closed group that moves (a loop over
-//! a list read back from the last run, a box set to measure a footline)
-//! runs the piece up to the close again, and the rest only if what it
-//! carries or reads moved.
+//! groups of its own owning no list stay open, none of them and no
+//! conditional open opened by a macro still being read (what stays
+//! open is the document's: an environment's group, not a macro's own),
+//! and the state is nameable as above. A box appended to a vertical
+//! list at its close is no cut: it is an item for the page, and the
+//! candidate after it is where the run may end, under that rule. The
+//! closed group's local bindings are gone; the continuation carries
+//! the input's levels (the `\aftergroup` tokens the close put back
+//! among them), the groups still open and the conditionals. A read
+//! inside the closed group that moves (a loop over a list read back
+//! from the last run, a box set to measure a footline) runs the piece
+//! up to the close again, and the rest only if what it carries or
+//! reads moved.
+//!
+//! A page parameter (§980) changed since the run's last candidate, its
+//! marker for the page builder not made yet (`State::pp_dirty`: a
+//! `\vsize` set, a group's close restoring a `\topskip`), goes across
+//! the cut with the continuation: the cut is at that candidate, so the
+//! run's own marker, made at its end, falls after it; the rest makes the
+//! marker at its first item, candidate or end, from the parameters as
+//! they stand there, as the run would have (`Run::cont_state`). Refused
+//! instead (1.0.5), the cut was lost wherever a macro sets one: beamer's
+//! `\beamer@calculateheadfoot` sets `\vsize` in every frame, before its
+//! `.nav` loop's group (tikz-cd's manual: multicol's `{\topskip\z@
+//! \null}` cut at the group's close, no marker after it, left `\topskip`
+//! 0pt in force for the pages after).
 //!
 //! `PHITEX_CUT_CHECK=1`: a continuation, once loaded, is
 //! encoded again and compared with the one it was given; a difference
@@ -65,18 +80,6 @@ use crate::val::{int_of, list_of};
 /// The items (the lists' and the groups' bindings) a continuation may
 /// carry at most.
 pub(crate) const MAX_RESIDUE: usize = 20_000;
-
-/// Why a run is not cut where a page parameter (§980) changed since its
-/// last candidate, a group's close restoring it among the ways: the cut
-/// is at that candidate, so the marker the change makes for the page
-/// builder (`Run::put_page_params`, at the next item, candidate or the
-/// run's end) would come after it, in what the resume runs again, and
-/// the resume, whose table holds the parameter as it now stands, neither
-/// changed it nor carries it in a group: it notes the parameters reaching
-/// it, the earlier marker's. tikz-cd's manual: multicol's `{\topskip\z@
-/// \null}` cut at the group's close left `\topskip` 0pt in force for the
-/// pages after, its columns 3pt off.
-const PAGE_PARAMS_CHANGED: &str = "page parameters changed since the candidate";
 
 /// The commands a run does before it may be cut, by default.
 pub(crate) const CUT_MIN: u64 = 3000;
@@ -142,9 +145,33 @@ impl Run<'_, '_> {
     /// `\end`) or by `\begingroup` are no cut: LaTeX's and expl3's
     /// `\begingroup` scopes are many and small (a paragraph's start,
     /// `\@ifundefined`), and cut at, amsldoc's clean build took twice as
-    /// long at eight threads. The hot path: a level's close compares its
-    /// group code and walks the input's levels for its list; the run
-    /// looks at the flag once per command.
+    /// long at eight threads.
+    ///
+    /// Only where what stays open is the document's: no group and no
+    /// conditional left open was opened by a macro whose expansion is
+    /// still being read (each level's and conditional's opener, the token
+    /// list it began in, [`crate::input::Input::toks_left`]); those
+    /// opened by text, by an expansion that has ended (an environment's
+    /// `\begin`) or carried in by a continuation may stay open. A close
+    /// inside a macro's own group or conditional is a step of that one
+    /// command's work: cut there, a package's macros made a node of each
+    /// step of each call, every one reading its working set again
+    /// (KOMA's `\scr@sect` around `\@hangfrom` and `\selectfont`,
+    /// tkz-tab's examples measured in their own groups: tkz-tab's clean
+    /// build 173 s with 13.6k runs against 96 s with 5.3k without group
+    /// cuts, 1.0.5's gate); and a group in a macro's conditional is there
+    /// on some data only (longtable's `\LT@make@row`, a group once the
+    /// `.aux` has the table's widths): the cut appeared in the second
+    /// round, its rest and every node after it in the chain made anew
+    /// (the icon manuals 30-40 % slower). beamer's frame is cut where it
+    /// should be: `\beamer@calculateheadfoot` measures the footline at
+    /// the frame's level, nothing open, and `\beamer@setuplinks` runs
+    /// the `.nav` loop inside the `beamer@frameslide` environment,
+    /// opened by `\begin`, no conditional open (docs/spec-group-cuts.md).
+    /// The hot path: a level's close compares its group code and walks
+    /// the input's levels for its list; a group's or a conditional's
+    /// open walks them for its opener; the run looks at the flag once
+    /// per command.
     pub(crate) fn group_cut(&mut self) -> R<bool> {
         let op = self.cx.op();
         if !self.doc
@@ -156,16 +183,17 @@ impl Run<'_, '_> {
         if let Some(why) = self.group_cut_refusal()? {
             if crate::exec::obs_flag!("PHITEX_CUT_TRACE") {
                 eprintln!(
-                    "cut: node {} at a group's close after {} commands: none ({why})",
+                    "cut: node {} at a group's close after {} commands: none ({why}) | {}",
                     self.cx.node().raw(),
-                    self.cmds
+                    self.cmds,
+                    self.trace_macros()
                 );
             }
             return Ok(false);
         }
         if crate::exec::obs_flag!("PHITEX_CUT_TRACE") {
             eprintln!(
-                "cut: node {} ({}) at a group's close after {} commands, pulled {}: cut, nest {:?}, conds {}, input levels {}",
+                "cut: node {} ({}) at a group's close after {} commands, pulled {}: cut, nest {:?}, conds {}, input levels {} | {}",
                 self.cx.node().raw(),
                 self.op_name(),
                 self.cmds,
@@ -175,7 +203,8 @@ impl Run<'_, '_> {
                     .map(|l| (l.mode, l.group, l.owns))
                     .collect::<Vec<_>>(),
                 self.conds.len(),
-                self.input.levels.len()
+                self.input.levels.len(),
+                self.trace_macros()
             );
         }
         self.muts += 1;
@@ -191,6 +220,21 @@ impl Run<'_, '_> {
     /// continuation, if it may not: the cheap checks first, a look at the
     /// rest of the input and the main list's items last.
     fn group_cut_refusal(&mut self) -> R<Option<&'static str>> {
+        // (what stays open across the cut is the document's: no group
+        // and no conditional a macro still being read opened, see
+        // [`Run::group_cut`])
+        if self
+            .nest
+            .iter()
+            .any(|l| l.group != 0 && self.input.toks_left(l.opener))
+            || self
+                .cond_openers
+                .iter()
+                .take(self.if_codes.len())
+                .any(|&o| self.input.toks_left(o))
+        {
+            return Ok(Some("a macro's own group or conditional open"));
+        }
         // (on the main vertical list, inside groups of its own that own
         // no list: the continuation carries no list, only the groups'
         // bindings, as at a forced candidate inside them,
@@ -222,9 +266,6 @@ impl Run<'_, '_> {
         if self.main_items_since(self.cand_marks.last().map_or(0, |m| m.contribs)) {
             return Ok(Some("items pending for the page"));
         }
-        if self.st.page_params_changed() {
-            return Ok(Some(PAGE_PARAMS_CHANGED));
-        }
         // (a `\\csname` look-up put off: made before the command after
         // it, which may bind its name, `Run::csname_defer`)
         if self.csname_defer.is_some() {
@@ -241,7 +282,7 @@ impl Run<'_, '_> {
     /// Why the run may not end here with a continuation, if it may not.
     fn text_cut_refusal(&self) -> Option<&'static str> {
         let op = self.cx.op();
-        let checks: [(bool, &'static str); 8] = [
+        let checks: [(bool, &'static str); 7] = [
             (
                 !(op == self.ops.exec || op == self.ops.resume) || !self.doc,
                 "not a document's piece",
@@ -279,7 +320,6 @@ impl Run<'_, '_> {
                 self.main_items_since(self.cand_marks.last().map_or(0, |m| m.contribs)),
                 "items pending for the page",
             ),
-            (self.st.page_params_changed(), PAGE_PARAMS_CHANGED),
         ];
         checks
             .iter()

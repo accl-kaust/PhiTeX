@@ -2076,8 +2076,23 @@ impl Run<'_, '_> {
             v.int(i64::from_ne_bytes(st_of(c.stamp).to_ne_bytes())),
             v.int(i64::from(gid_of(c.next_gid))),
         ]);
+        // (the next list id: the rest's lists must not take the ids of the
+        // open lists it carries, and that is all it needs; the run's own
+        // count of the lists it made, closed ones among them, would make
+        // the continuation of a run that set one more box before the cut
+        // another, and run the rest again for nothing: a checkpoint, the
+        // run's own state, keeps it)
+        let next_lid = if raw {
+            self.next_lid
+        } else {
+            self.nest
+                .iter()
+                .map(|l| l.lid)
+                .filter(|&l| !crate::boxscope::is_global(l))
+                .fold(0, i64::min)
+        };
         let misc = v.list(vec![
-            v.int(self.next_lid),
+            v.int(next_lid),
             v.int(self.last_par.0),
             v.int(self.last_par.1),
             // (the lines the run began, in all files: counts a run
@@ -2111,6 +2126,11 @@ impl Run<'_, '_> {
             // cut inside a paragraph, `crate::cut`)
             v.int(i64::from(self.ic_prev)),
             v.int(i64::from(self.ic_space)),
+            // (a page parameter changed since the last candidate, its
+            // marker not made: the rest makes it, `State::pp_dirty`; the
+            // cut is at that candidate, so the run's own marker, made at
+            // its end, is after it, in what the rest goes on with)
+            v.int(i64::from(self.st.page_params_changed())),
         ]);
         let cont = v.list(vec![
             v.list(frames),
@@ -2344,6 +2364,7 @@ impl Run<'_, '_> {
             .iter()
             .map(|&c| u8::try_from(int_of(v, c)).unwrap_or(0))
             .collect();
+        self.cond_openers.clear();
         self.if_codes = list_of(v, a(3))
             .iter()
             .map(|&c| i32::try_from(int_of(v, c)).unwrap_or(0))
@@ -2369,6 +2390,9 @@ impl Run<'_, '_> {
         if m.len() > 20 {
             self.ic_prev = i32::try_from(n(19)).unwrap_or(0);
             self.ic_space = i32::try_from(n(20)).unwrap_or(0);
+        }
+        if n(21) != 0 {
+            self.st.page_params_changed_before();
         }
         Ok(())
     }
