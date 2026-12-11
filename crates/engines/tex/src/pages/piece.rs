@@ -2076,8 +2076,23 @@ impl Run<'_, '_> {
             v.int(i64::from_ne_bytes(st_of(c.stamp).to_ne_bytes())),
             v.int(i64::from(gid_of(c.next_gid))),
         ]);
+        // (the next list id: the rest's lists must not take the ids of the
+        // open lists it carries, and that is all it needs; the run's own
+        // count of the lists it made, closed ones among them, would make
+        // the continuation of a run that set one more box before the cut
+        // another, and run the rest again for nothing: a checkpoint, the
+        // run's own state, keeps it)
+        let next_lid = if raw {
+            self.next_lid
+        } else {
+            self.nest
+                .iter()
+                .map(|l| l.lid)
+                .filter(|&l| !crate::boxscope::is_global(l))
+                .fold(0, i64::min)
+        };
         let misc = v.list(vec![
-            v.int(self.next_lid),
+            v.int(next_lid),
             v.int(self.last_par.0),
             v.int(self.last_par.1),
             // (the lines the run began, in all files: counts a run
