@@ -6,7 +6,6 @@
 #
 # editors: the Linux x86_64 binary the calling run built (input `binary`,
 # its artifact; built here when none is given), its viewer in it:
-#   the watch's viewer in headless Chrome (viewer/browser/watch.test.mjs);
 #   Emacs (editors/emacs/phitex.el) and Neovim 0.11 (editors/nvim/phitex.lua),
 #   headless: the cursor in an \input child builds the main file, the
 #   child's error is its diagnostic, inverse and forward search through
@@ -14,6 +13,9 @@
 #   VS Code's native engine (test/lsp-smoke.mjs: phitex watch --lsp as the
 #   extension drives it): the viewer announced, an unsaved edit changes
 #   the PDF, a clean stop.
+# viewer: the same binary's watch's viewer in headless Chrome
+#   (viewer/browser/watch.test.mjs, changes.test.mjs, colours.test.mjs),
+#   dealt to three jobs (PHITEX_VIEWER_SHARD, viewer/browser/lib.mjs).
 # browsers: the wasm core and the browser build made from this commit (the
 # frontends' phitex/ is this checkout), in Chrome; a shipped format a core
 # would not use (made again, or hyphen-* packs fetched) stops the build
@@ -89,10 +91,9 @@ jobs:
           cargo build --release --locked -p phitex-cli
           mkdir ../bin && cp target/release/phitex ../bin/
       - run: bin/phitex --version
-      # (imagemagick: the browser suite's figures test draws its PNG and JPEG with it)
       - name: Emacs, Neovim 0.11, Node
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq emacs-nox minisign imagemagick
+          sudo apt-get update -qq && sudo apt-get install -y -qq emacs-nox minisign
           curl -fsSL https://github.com/neovim/neovim/releases/download/v0.11.4/nvim-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
@@ -105,20 +106,61 @@ jobs:
         env:
           PHITEX_INSTALL_LIVE: "1"
         run: fe/test/editors/install-check.sh
-      # (the watch's own viewer in headless Chrome against this binary: what
-      # a person clicks, each test a bug a user reported; it ran nowhere
-      # before and drifted from the product)
-      - name: the watch's viewer in a browser (viewer/browser/watch.test.mjs, changes.test.mjs, colours.test.mjs)
-        if: ${{ !cancelled() }}
+  # (the watch's own viewer in headless Chrome against this binary: what a
+  # person clicks, each test a bug a user reported; it ran nowhere before
+  # and drifted from the product. Its tests, about 19 minutes one after
+  # another, dealt to three jobs, each a third of every file's)
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          path: phitex
+          persist-credentials: false
+      - if: inputs.binary != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.binary }}
+          path: dist
+      - if: inputs.binary != ''
+        run: mkdir bin && tar -xzf dist/phitex-x86_64-linux.tar.gz -C bin
+      - if: inputs.binary == ''
+        working-directory: phitex
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang mold
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p phitex-cli
+          mkdir ../bin && cp target/release/phitex ../bin/
+      - run: bin/phitex --version
+      # (imagemagick: the suite's figures test draws its PNG and JPEG with it)
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: the watch's viewer in a browser, shard ${{ matrix.shard }} of 3 (viewer/browser/watch.test.mjs, changes.test.mjs, colours.test.mjs)
         env:
           PHITEX_BIN: ${{ github.workspace }}/bin/phitex
           CHROMIUM: google-chrome
           # (the runner has no TeX Live: TeX's files from Shelf)
           PHITEX_BROWSER_SHELF: "1"
+          PHITEX_VIEWER_SHARD: ${{ matrix.shard }}/3
         run: node --test --test-concurrency=1 phitex/viewer/browser/watch.test.mjs phitex/viewer/browser/changes.test.mjs phitex/viewer/browser/colours.test.mjs
+  # (two jobs, each its own build of the cores and the extension: chrome,
+  # the scenarios in Chrome, the demo and VS Code; firefox, the extension's
+  # Firefox package. One after another they took 28 minutes)
   browsers:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [chrome, firefox]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -172,6 +214,7 @@ jobs:
           PHITEX_CHROME: /usr/bin/google-chrome
         run: node apps/web/test/chrome-probe.mjs
       - name: Overleaf (the extension on the mock)
+        if: matrix.part == 'chrome'
         working-directory: fe
         env:
           PHITEX_CHROME: google-chrome
@@ -253,6 +296,7 @@ jobs:
       # figure replaced, through that path. Chromium has no content.fetch, so the
       # mock-run scenarios above never take it: 1.0.3 opened no project in Firefox)
       - name: Overleaf in Firefox (the extension's Firefox package on the mock)
+        if: matrix.part == 'firefox'
         working-directory: fe
         run: |
           firefox --version
@@ -262,13 +306,13 @@ jobs:
           # (Changes in Firefox: its history read through content.fetch, exact to the character)
           node tools/dev/fx-run.mjs test/scenarios/fx-changes.json
       - name: the demo (build/web, served here)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           PHITEX_CHROME: /usr/bin/google-chrome
         run: node apps/web/test/check.mjs
       - name: the demo's persisted graph (a reload builds nothing; a change made away is built)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           PHITEX_CHROME: /usr/bin/google-chrome
@@ -282,35 +326,35 @@ jobs:
       # segfault in NativeModule::FreeCode under Runtime_TierUpWasmToJSWrapper, or V8's check
       # "jit_page_->allocations_.erase(addr) == 1", in about 1 run in 100)
       - name: VS Code 1.105.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         run: |
           curl -fsSL https://update.code.visualstudio.com/1.105.1/linux-x64/stable -o "$RUNNER_TEMP/vscode.tar.gz"
           tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP"
           echo "VSCODE_HOST=$RUNNER_TEMP/VSCode-linux-x64/code" >> "$GITHUB_ENV"
           ELECTRON_RUN_AS_NODE=1 "$RUNNER_TEMP/VSCode-linux-x64/code" -p '`the extension host: Node ${process.versions.node}, V8 ${process.versions.v8}`'
       - name: VS Code's built-in wasm engine
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           ELECTRON_RUN_AS_NODE: "1"
         run: '"$VSCODE_HOST" build/vscode/dist/smoke.mjs test/scenarios/ci main.tex'
       # (built by tools/build/build-vscode.sh above, beside smoke.mjs)
       - name: VS Code's built-in wasm engine and the disk
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           ELECTRON_RUN_AS_NODE: "1"
         run: '"$VSCODE_HOST" build/vscode/dist/disk.mjs'
       # (a core's end leaves no worker, and the process exits by itself: #46)
       - name: VS Code's built-in wasm engine ended
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           ELECTRON_RUN_AS_NODE: "1"
         run: '"$VSCODE_HOST" build/vscode/dist/end.mjs'
       # (the persisted graph: each open on a core of its own, its PDF a clean build's byte for byte)
       - name: VS Code's built-in wasm engine and its persisted graph
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           ELECTRON_RUN_AS_NODE: "1"
@@ -320,20 +364,20 @@ jobs:
       # of a common parent find their own files as pdflatex run in their folder does (latexmk -cd),
       # Overleaf's root first; a subfile alone and in its main file's run)
       - name: VS Code's built-in wasm engine on issues 61 and 62's folders
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           ELECTRON_RUN_AS_NODE: "1"
         run: '"$VSCODE_HOST" build/vscode/dist/issues.mjs'
       - name: the demo on issues 61 and 62's project ZIP
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         env:
           PHITEX_CHROME: /usr/bin/google-chrome
         run: node apps/web/test/issues.mjs
       # (the extension in VS Code itself (the VS Code 1.105.1 step's): its phitex.preview started, with each engine, on #61's folder)
       - name: the extension's preview start in VS Code
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         run: |
           PHITEX_CODE="$RUNNER_TEMP/VSCode-linux-x64/bin/code" PHITEX_CODE_FLAGS="" xvfb-run -a apps/vscode/test/vscode/run.sh
@@ -341,13 +385,13 @@ jobs:
       # taken within one slice, each save begun at once after its build, the last one whole and
       # loaded with no node run, a change made while closed saved at once)
       - name: the single-threaded core's graph save (core1.wasm, in slices)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
         run: node test/harness/core1-save.ts
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: frontends-shots
+          name: frontends-shots-${{ matrix.part }}
           path: |
             fe/target/mock-run/
             fe/apps/web/shots/

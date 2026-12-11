@@ -48,12 +48,13 @@
 #   gate-shard.sh wasm                  scripts/wasm.sh check: phitex-wasm built
 #                                       (its own build, no store), its documents
 #                                       in Node at -j 4 and 1 against pdfTeX's
-#   gate-shard.sh tests                 every other test binary of the workspace
+#   gate-shard.sh tests [K N]           every other test binary of the workspace
 #                                       (each crate's integration tests, the CLI's
 #                                       on TeX Live among them, and phitex-live's
 #                                       unit tests, which read TeX Live), each
 #                                       test its own process; the CLI's one at a
-#                                       time
+#                                       time; K N: shard K of N of those
+#                                       tests (shards.py, as the latex shard)
 #   gate-shard.sh ams ORACLE_MD5 CTL    amsldoc --exact-pdf at -j 1, 8 and 16;
 #                                       cold watch timing at -j 1/8/16, the
 #                                       head beside control CTL's recorded
@@ -528,7 +529,11 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
     # own process from its crate's directory. Two lanes at once: the CLI's
     # tests one at a time (they share that tmp directory, its format cache
     # and program links, and one format build holds about 4 GB), the rest
-    # GATE_TEST_PAR at a time)
+    # GATE_TEST_PAR at a time). tests K N: shard K of N of those tests,
+    # dealt by their measured walls (scripts/ci/shards.py's family tests,
+    # ci/shard-times.tsv; every test in one shard of gate.yml's, checked);
+    # no K N: all of them
+    k=${1:-} n=${2:-}
     fetched
     d=$w/bin/wtests
     if [ ! -s "$d/list.txt" ]; then
@@ -548,12 +553,24 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
       else
         red "tests: the font index: $(tail -1 "$r/otf-index.txt")"
       fi
+      # (each binary's tests but the ignored; with K N, this shard's of them)
+      : > "$w/run-all.txt"
+      while IFS=$'\t' read -r f _; do
+        "$d/$f" --list 2>/dev/null | sed -n 's/: test$//p' | sort > "$w/all-$f.txt"
+        "$d/$f" --list --ignored 2>/dev/null | sed -n 's/: test$//p' | sort > "$w/ign-$f.txt"
+        comm -23 "$w/all-$f.txt" "$w/ign-$f.txt" > "$w/run-$f.txt"
+        sed "s/^/$f::/" "$w/run-$f.txt" >> "$w/run-all.txt"
+      done < "$d/list.txt"
+      if [ -n "$n" ]; then
+        python3 -I scripts/ci/shards.py pick tests "$k" "$n" < "$w/run-all.txt" > "$r/tests.txt" || red "tests: shards.py pick failed"
+        python3 -I scripts/ci/shards.py check --family tests --names "$w/run-all.txt" >> "$r/red.txt" || status=red
+        while IFS=$'\t' read -r f _; do
+          awk -v p="$f::" 'index($0, p) == 1 { print substr($0, length(p) + 1) }' "$r/tests.txt" > "$w/run-$f.txt"
+        done < "$d/list.txt"
+      fi
       lane() {
         local f pkg dir
         while IFS=$'\t' read -r f pkg dir; do
-          "$d/$f" --list 2>/dev/null | sed -n 's/: test$//p' | sort > "$w/all-$f.txt"
-          "$d/$f" --list --ignored 2>/dev/null | sed -n 's/: test$//p' | sort > "$w/ign-$f.txt"
-          comm -23 "$w/all-$f.txt" "$w/ign-$f.txt" > "$w/run-$f.txt"
           RT_DIR=$dir runtests "$d/$f" "$f::" "$w/run-$f.txt" "$r/t-$f"
           walls "$r/t-$f" "$f::" >> "$r/test-walls.txt"
         done

@@ -32,12 +32,24 @@ tdir=${CARGO_TARGET_DIR:-target}
 mkdir -p "$out"
 fast=(--config 'profile.release.lto="fat"' --config 'profile.release.codegen-units=1' --config 'profile.release.debug=false' --config 'profile.release.panic="abort"')
 reactor="-Zwasi-exec-model=reactor -C target-feature=+simd128"
+# (the two cores side by side, the single-threaded one in a target
+# directory of its own (one cargo would hold the other's lock): each
+# one's fat-LTO link is a single thread, so together they take the time of
+# one and a half; 338 s one after the other, 225 s together on 4 cores,
+# acclnode11)
+t1=$tdir/wasm-live-1
 CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS="$reactor" \
-  cargo build --release "${fast[@]}" -p phitex-wasm-live --target wasm32-wasip1-threads
+  cargo build --release "${fast[@]}" -p phitex-wasm-live --target wasm32-wasip1-threads &
+p0=$!
+CARGO_TARGET_DIR=$t1 CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="$reactor" \
+  cargo build --release "${fast[@]}" -p phitex-wasm-live --target wasm32-wasip1 &
+p1=$!
+e0=0 e1=0
+wait $p0 || e0=$?
+wait $p1 || e1=$?
+[ $e0 = 0 ] && [ $e1 = 0 ] || { echo "wasm-live: the cores' builds failed (threads: exit $e0, one thread: exit $e1)" >&2; exit 1; }
 cp "$tdir/wasm32-wasip1-threads/release/core.wasm" "$out/core.wasm"
-CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="$reactor" \
-  cargo build --release "${fast[@]}" -p phitex-wasm-live --target wasm32-wasip1
-cp "$tdir/wasm32-wasip1/release/core.wasm" "$out/core1.wasm"
+cp "$t1/wasm32-wasip1/release/core.wasm" "$out/core1.wasm"
 # (small: size over speed, one codegen unit)
 cargo build --release --config 'profile.release.opt-level="s"' --config 'profile.release.lto=true' \
   --config 'profile.release.codegen-units=1' --config 'profile.release.debug=false' --config 'profile.release.panic="abort"' \
