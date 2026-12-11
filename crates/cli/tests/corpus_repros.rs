@@ -78,8 +78,8 @@ fn build_out(name: &str, threads: usize, ext: &str) -> (Vec<u8>, String) {
 /// other's output, "can't write ./NAME.pdf").
 fn build_out_in(name: &str, tag: &str, threads: usize, ext: &str) -> (Vec<u8>, String) {
     let dir = scratch(&format!("{name}{tag}"), threads);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    // (none of an earlier run's state in the cache either)
+    crate::fresh::dir(&dir, &cache());
     let tex = format!("{name}.tex");
     std::fs::copy(fixtures().join(&tex), dir.join(&tex)).expect("the repro");
     // (the files it reads beside it: `NAME/`'s)

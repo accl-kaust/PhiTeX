@@ -23,8 +23,11 @@ fn scratch(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("dirwatch")
         .join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("a scratch directory");
+    // (none of an earlier run's state in the cache either)
+    crate::fresh::dir(
+        &d,
+        &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phitex-cache"),
+    );
     d.canonicalize().expect("canonical")
 }
 

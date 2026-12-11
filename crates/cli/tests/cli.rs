@@ -72,13 +72,13 @@ fn cache() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phitex-cache")
 }
 
-/// A fresh directory for a test's run.
+/// A fresh directory for a test's run, none of an earlier run's state
+/// in the cache either ([`crate::fresh::dir`]).
 fn scratch(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("cli")
         .join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("a scratch directory");
+    crate::fresh::dir(&d, &cache());
     d
 }
 
