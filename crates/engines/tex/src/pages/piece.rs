@@ -2111,6 +2111,11 @@ impl Run<'_, '_> {
             // cut inside a paragraph, `crate::cut`)
             v.int(i64::from(self.ic_prev)),
             v.int(i64::from(self.ic_space)),
+            // (a page parameter changed since the last candidate, its
+            // marker not made: the rest makes it, `State::pp_dirty`; the
+            // cut is at that candidate, so the run's own marker, made at
+            // its end, is after it, in what the rest goes on with)
+            v.int(i64::from(self.st.page_params_changed())),
         ]);
         let cont = v.list(vec![
             v.list(frames),
@@ -2369,6 +2374,9 @@ impl Run<'_, '_> {
         if m.len() > 20 {
             self.ic_prev = i32::try_from(n(19)).unwrap_or(0);
             self.ic_space = i32::try_from(n(20)).unwrap_or(0);
+        }
+        if n(21) != 0 {
+            self.st.page_params_changed_before();
         }
         Ok(())
     }

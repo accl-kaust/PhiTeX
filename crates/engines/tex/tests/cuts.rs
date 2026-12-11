@@ -375,3 +375,54 @@ fn group_cut_not_at_a_semi_simple_group_or_a_line_s_brace() {
     assert_eq!(b.output().0, cold("gcut-line", &line));
     assert_eq!(b.stats.group_cuts, 0, "a line's brace group is no cut");
 }
+
+/// A page parameter changed since the run's last candidate goes across a
+/// cut at a group's close: multicol's `{\topskip\z@\null}` restores
+/// `\topskip` at the close, after the box's candidate, and the rest makes
+/// the marker of the restored value for the page builder, as the uncut
+/// run does at its next item. Refused before (1.0.5), the cut was lost
+/// wherever a macro sets a page parameter (beamer's `\vsize` before its
+/// `.nav` loop's group); taken without the marker, the pages after kept
+/// `\topskip` 0pt (tikz-cd's manual, its columns 3pt off). The page
+/// break after the close is multicol's `\penalty\@M`: the pages after it
+/// are the ones a lost marker set wrong.
+#[test]
+fn group_cut_carries_a_page_parameter_changed_since_the_candidate() {
+    for (name, m) in [
+        (
+            "topskip",
+            "\\nointerlineskip{\\topskip=0pt\\null}\\penalty-10000\\relax",
+        ),
+        (
+            "vsize",
+            "\\vsize=5in\\nointerlineskip{\\topskip=0pt\\null}\\penalty-10000\\relax",
+        ),
+    ] {
+        page_param_cut(name, &format!("\\def\\m{{{m}}}\n{}", doc(60, 12, "\\m")));
+    }
+}
+
+/// [`group_cut_carries_a_page_parameter_changed_since_the_candidate`]'s
+/// check of one document: cut, and the uncut build's output.
+fn page_param_cut(name: &str, src: &str) {
+    let uncut = {
+        let dir = common::scratch(&format!("cuts-gcut-pp-{name}-uncut"));
+        let opts = Options {
+            threads: Some(1),
+            cut_min: Some(u64::MAX),
+            ..common::options("./d.tex", "d", "", &dir)
+        };
+        common::build(opts, Some(&common::plain()), src).output().0
+    };
+    for threads in [1, 8] {
+        let b = build(&format!("gcut-pp-{name}-{threads}"), src, threads);
+        assert!(
+            b.stats.group_cuts >= 1,
+            "{name} -j{threads}: cut at the group's close that restores \\topskip"
+        );
+        assert!(
+            common::first_difference(&b.output().0, &uncut).is_none(),
+            "{name} -j{threads}: the pages after the cut have \\topskip as restored"
+        );
+    }
+}
