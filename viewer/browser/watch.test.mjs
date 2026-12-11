@@ -3,12 +3,12 @@
 // reported, then checks it stays fixed.
 //
 //   PHITEX_BIN=target/fastdev/phitex node --test --test-concurrency=1 viewer/browser/watch.test.mjs
-import { test, before, after, afterEach } from "node:test";
+import { before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Browser, SHELF, Watch, project, sleep, git } from "./lib.mjs";
+import { test, Browser, SHELF, Watch, project, sleep, git } from "./lib.mjs";
 
 // (the PDFs dated alike: an edited one compared with a full build)
 process.env.SOURCE_DATE_EPOCH = "0";
