@@ -362,6 +362,10 @@ fn if_stack(r: &Run<'_, '_>) -> Vec<IfRec> {
 /// `if_codes`.
 pub(crate) fn if_begin(r: &mut Run<'_, '_>, code: i32) {
     r.muts += 1;
+    // (the conditionals below it carried in or begun here: none of a
+    // stale list, `Run::cond_openers`)
+    r.cond_openers.resize(r.if_codes.len(), 0);
+    r.cond_openers.push(r.input.toks_open());
     r.if_codes.push(code);
 }
 
