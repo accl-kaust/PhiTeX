@@ -5,12 +5,12 @@
 // screenshot of each state there (light and dark, wide and narrow).
 //
 //   PHITEX_BIN=target/fastdev/phitex node --test --test-concurrency=1 viewer/browser/dirwatch.test.mjs
-import { test, before, after, afterEach } from "node:test";
+import { before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Browser, Tab, Watch, project, sleep } from "./lib.mjs";
+import { test, Browser, Tab, Watch, project, sleep } from "./lib.mjs";
 
 process.env.SOURCE_DATE_EPOCH = "0";
 process.env.FORCE_SOURCE_DATE = "1";

@@ -4,13 +4,13 @@
 // PHITEX_SHOTS=DIR keeps each state's screenshot there, light and dark.
 //
 //   PHITEX_BIN=target/fastdev/phitex node --test --test-concurrency=1 viewer/browser/changes.test.mjs
-import { test, before, after, afterEach } from "node:test";
+import { before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Browser, Watch, project, sleep, git } from "./lib.mjs";
+import { test, Browser, Watch, project, sleep, git } from "./lib.mjs";
 
 const home = mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-home-"));
 process.env.PHITEX_CACHE_DIR ??= join(home, "cache");

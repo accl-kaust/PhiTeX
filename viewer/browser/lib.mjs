@@ -9,12 +9,30 @@
 // PHITEX_VIEWER_JS=path serves that bundle instead of the binary's own (only
 // to iterate on the viewer without a rebuild; the gate never sets it).
 // CHROMIUM names the browser (default: chromium, else google-chrome).
+// PHITEX_VIEWER_SHARD=K/N runs a file's K-th test of every N (the gate's
+// viewer jobs, .github/workflows/frontends.yml: the suite's 45 tests, about
+// 19 minutes one after another, on three runners), the others skipped.
+import { test as nodeTest } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// node:test's test, the file's tests dealt in turn to PHITEX_VIEWER_SHARD's K of N.
+// Another shard's test is made skipped, not left out: a file with no test
+// runs its before hooks (the browser started) but never its after hooks, and
+// the browser kept it running until the job's time limit (colours.test.mjs,
+// one test, in the shards but the first)
+const shard = /^(\d+)\/(\d+)$/.exec(process.env.PHITEX_VIEWER_SHARD ?? "");
+if (process.env.PHITEX_VIEWER_SHARD && (!shard || +shard[1] >= +shard[2])) throw new Error(`PHITEX_VIEWER_SHARD=${process.env.PHITEX_VIEWER_SHARD}: not K/N with K < N`);
+let nth = 0;
+export function test(...args) {
+  const i = nth++;
+  if (shard && i % +shard[2] !== +shard[1]) return nodeTest(args[0], { skip: `PHITEX_VIEWER_SHARD=${shard[0]}: shard ${i % +shard[2]}'s` }, () => {});
+  return nodeTest(...args);
+}
 
 export function project(files) {
   const dir = mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-browser-"));
