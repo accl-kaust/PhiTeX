@@ -278,6 +278,10 @@ pub struct Options {
     /// ([`Build::pages`]) is new or changed: the page's index (0 the
     /// first), its hash, and the version of the text it is for.
     pub on_page_settled: Option<PageSettled>,
+    /// A test's hook into the build's pictures ([`crate::PicHook`]):
+    /// `None`, none.
+    #[doc(hidden)]
+    pub pic_hook: Option<crate::PicHook>,
     /// Whether a package load never seen runs on the optimistic hint
     /// (`crate::pkgrec`): not `Off`. The output is the same either way.
     pub speculation: Speculation,
@@ -1230,6 +1234,7 @@ impl Default for Options {
             progress: None,
             edits: None,
             on_page_settled: None,
+            pic_hook: None,
             // free on a cold build, helps edits; All (the engine's advice
             // for cold builds) mispredicts most of its runs while the
             // commands answer `Any`
@@ -3681,6 +3686,7 @@ impl Graph {
             text_cuts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             group_cuts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             pic_inline: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            pic_hook: Arc::default(),
             cut_min: Arc::new(std::sync::atomic::AtomicU64::new(crate::cut::CUT_MIN)),
             spec_window: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             give_back_guesses: Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 2]),
@@ -6574,6 +6580,9 @@ fn prelude_env(prelude: Option<&str>, opts: &Options) -> (Arc<Cached>, Option<Fo
     if let Some(x) = &opts.xetex {
         let _ = g.ops.xe.set(x.clone());
     }
+    if let Some(h) = &opts.pic_hook {
+        let _ = g.ops.pic_hook.set(h.clone());
+    }
     if let Some(n) = opts.cut_min {
         g.ops.cut_min.store(n, std::sync::atomic::Ordering::Relaxed);
     }
@@ -7162,6 +7171,9 @@ impl Build {
         );
         if let Some(x) = &opts.xetex {
             let _ = g.ops.xe.set(x.clone());
+        }
+        if let Some(h) = &opts.pic_hook {
+            let _ = g.ops.pic_hook.set(h.clone());
         }
         if let Some(n) = opts.cut_min {
             g.ops.cut_min.store(n, std::sync::atomic::Ordering::Relaxed);

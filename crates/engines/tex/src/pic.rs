@@ -383,20 +383,17 @@ fn trace() -> bool {
     crate::exec::obs_flag!("PHITEX_PIC_TRACE")
 }
 
-/// A test's hook into pictures ([`set_pic_hook`]), called with the point
-/// ("begin": a run at a picture's `\begin`, the picture's place `k` among
-/// the run's pictures of its text; "child": a picture's child about to
-/// run, `k` 0), the node and the body's text hash.
-pub type PicHook = Box<dyn Fn(&'static str, u64, u64, u32) + Send + Sync>;
-
-static PIC_HOOK: std::sync::OnceLock<PicHook> = std::sync::OnceLock::new();
-
-/// Sets the hook pictures call at their points ([`PicHook`]): for tests
-/// that hold a picture's child while its paragraph runs.
-#[doc(hidden)]
-pub fn set_pic_hook(h: PicHook) {
-    let _ = PIC_HOOK.set(h);
-}
+/// A test's hook into its build's pictures ([`crate::Options::pic_hook`]),
+/// called with the point ("begin": a run at a picture's `\begin`, the
+/// picture's place `k` among the run's pictures of its text; "child": a
+/// picture's child about to run, `k` 0), the node and the body's text
+/// hash. The build's own, not the process's: a hook set for the process
+/// saw (and held) the pictures of every build that ran beside its test's,
+/// another test's in the same process
+/// (`latex_pictures_pending_while_their_paragraph_runs_ask_it_once` and
+/// `latex_pictures_that_all_change_take_one_run` red together in the
+/// latex suite at 6 test threads, 3 of 41 runs on mc).
+pub type PicHook = std::sync::Arc<dyn Fn(&'static str, u64, u64, u32) + Send + Sync>;
 
 impl Run<'_, '_> {
     /// At `\begin` read by the command loop: whether the picture's body
@@ -476,7 +473,7 @@ impl Run<'_, '_> {
         // (the field's name: the body's text and its place among this
         // run's pictures of that text, never the run's position)
         let k = self.pic_mark_k(hash);
-        if let Some(h) = PIC_HOOK.get() {
+        if let Some(h) = self.ops.pic_hook.get() {
             h("begin", node, hash, k);
         }
         let field = v.field(&format!("pic:{hash:x}:{k}"));
@@ -1786,7 +1783,7 @@ impl Operation for Pic {
         let _nt = crate::exec::NodeTimer::new("pic", cx.node().raw());
         let _busy = crate::exec::Busy::new(&ops(&self.0).watch, 1, cx.node().raw());
         let args = cx.args().to_vec();
-        if let Some(h) = PIC_HOOK.get() {
+        if let Some(h) = ops(&self.0).pic_hook.get() {
             let hash = args
                 .get(3)
                 .and_then(|&x| cx.values().as_int(x))

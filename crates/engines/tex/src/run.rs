@@ -208,6 +208,9 @@ pub(crate) struct Ops {
     /// Pictures a run read inline where a child was placed or refused
     /// (`crate::pic`; `Stats::pics_inline`).
     pub pic_inline: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// A test's hook into this build's pictures
+    /// ([`crate::Options::pic_hook`]).
+    pub pic_hook: std::sync::Arc<std::sync::OnceLock<crate::pic::PicHook>>,
     /// The commands a run does before it may be cut at its text's end
     /// ([`crate::Options::cut_min`], `crate::cut`).
     pub cut_min: std::sync::Arc<std::sync::atomic::AtomicU64>,
