@@ -383,3 +383,39 @@ fn a_page_read_after_pages_fired_in_a_group_ends_the_run_at_the_last() {
         );
     }
 }
+
+/// `\end` comes round again after a routine that gives back what it
+/// did not ship (§1054): each round contributes its box, `\vfill` and
+/// penalty under the one source, and the page that fires at the second
+/// round's penalty holds the first round's, which the fire before made
+/// 10000 (§1013), as it holds the fresh one. The finisher's page part
+/// fires where the page builder over the profiles fired it, at the fresh
+/// penalty: no engine diagnostic (an observe build stops on it), at one
+/// thread and eight; the same pages at both.
+#[test]
+fn end_comes_round_again_its_earlier_penalty_10000() {
+    let dir = common::scratch("pages2-end-again");
+    let mut src = "\\catcode`\\{=1 \\catcode`\\}=2 \\vsize=100pt \\hsize=100pt \\parindent=0pt \\baselineskip=12pt \\topskip=10pt \\maxdepth=2pt \\output={\\setbox0\\vsplit255 to 50pt \\shipout\\box0 \\unvbox255 }".to_owned();
+    for i in 0..40 {
+        let _ = write!(src, "\\vrule width {}pt height 5pt depth 1pt\\par ", 10 + i);
+    }
+    src.push_str("\\end\n");
+    let mut pages = Vec::new();
+    for threads in [1, 8] {
+        let opts = Options {
+            threads: Some(threads),
+            ..common::options("./e.tex", "e", "", &dir)
+        };
+        let b = common::build(opts, None, &src);
+        let ds: Vec<_> = b
+            .diagnostics()
+            .iter()
+            .filter(|d| d.severity == phitex_tex::Severity::Diagnostic)
+            .map(|d| d.message.clone())
+            .collect();
+        assert!(ds.is_empty(), "-j{threads}: {ds:#?}");
+        pages.push(b.pages().len());
+    }
+    assert!(pages[0] > 4, "pages {pages:?}");
+    assert_eq!(pages[0], pages[1], "the same pages at one thread and eight");
+}
