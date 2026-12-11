@@ -2152,6 +2152,10 @@ impl Run<'_, '_> {
             assert!(!cfg!(any(debug_assertions, feature = "observe")), "{msg}");
             self.engine_diag(&msg);
         }
+        // (the sources 10000 on this page: all the loop made so but the
+        // break this fire made so, which is its own value here; one 10000
+        // already, an `\end`'s penalty, stays so, the fresh round of it
+        // this page fires at read from the `\end` it comes of, [`build_t`])
         let inf: Vec<Src> = lc
             .inf
             .iter()

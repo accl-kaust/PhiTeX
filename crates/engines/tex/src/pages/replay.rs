@@ -340,8 +340,10 @@ pub(crate) struct LoopFire {
     pub held_unnamed: Option<&'static str>,
     /// The marks on the page, in order (ids in [`LoopCarry::marks`]).
     pub marks: Vec<u32>,
-    /// The best break where it is a penalty (§1013: 10000 after this
-    /// fire, not before).
+    /// The best break where it is a penalty this fire turns 10000
+    /// (§1013: after this fire, not before): none where its source is
+    /// 10000 already, an `\end`'s penalty an earlier page fired at, whose
+    /// earlier round on this page stays 10000 ([`build_t`]).
     pub brk: Option<Src>,
     /// What goes back to the contributions (§1017), with their sources:
     /// the page from its best break on, the item that fired it, the
@@ -624,15 +626,19 @@ pub(crate) fn build_t(
                 };
                 let held = held_srcs(&f, &srcs, &ins, holding, &list_of_ins);
                 let held_unnamed = held.as_ref().err().copied();
-                // (§1013: the best break, a penalty, is 10000 from here on)
+                // (§1013: the best break, a penalty, is 10000 from here on;
+                // `brk` only where this fire makes it so. A source 10000
+                // already is an `\end`'s penalty an earlier page fired at:
+                // each round of `\end` contributes it afresh under the one
+                // source (§1054), and this page holds the earlier round's,
+                // carried as 10000, before the fresh one it fires at)
                 let mut brk = None;
-                if f.output_penalty < phitex_typeset::linebreak::INF_PENALTY {
-                    brk = srcs.get(f.best).map_or(s.src, |b| b.src);
-                    if let Some(b) = brk
-                        && !lc.inf.contains(&b)
-                    {
-                        lc.inf.push(b);
-                    }
+                if f.output_penalty < phitex_typeset::linebreak::INF_PENALTY
+                    && let Some(b) = srcs.get(f.best).map_or(s.src, |b| b.src)
+                    && !lc.inf.contains(&b)
+                {
+                    lc.inf.push(b);
+                    brk = Some(b);
                 }
                 let mut carried: Vec<SrcRef> = srcs.get(f.best..).unwrap_or_default().to_vec();
                 if topskip {
