@@ -503,6 +503,16 @@ stays the viewer's `outline` op: it has pages, not source places.)
   nowhere, Shelf's copy of the name too), as the answer to
   `phitex.want` or before it is asked. Each giving is the file's key (a
   Rebuild reads a file again when it was given again).
+  `ph_declare(name, name_len)` names a project file (its path from the
+  project's root) without its bytes: the project's from then on, as a
+  given one, its bytes asked by `phitex.want` (answered by `ph_provide`
+  at `./name`) only when a lookup, or a loaded graph's check of its key,
+  first needs them; a folder of large PDFs the document never reads
+  costs nothing. Declared again (changed on disk), the bytes had are
+  dropped: the next lookup asks again, a new key. Only the engine's
+  threads ever wait for such an answer, never a host's call, so thread 0
+  answers it as any `want` (VS Code declares the project's figures,
+  PDFs and fonts, and gives its text files).
   `ph_withdraw(name, name_len)` takes a name back (a file deleted from
   the project): looked up from then on as a name never given, by Shelf's
   index where there is one (a class the project had a copy of, its

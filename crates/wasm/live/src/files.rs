@@ -2,8 +2,10 @@
 //! engine thread sees each one without a copy or a call. Two sources:
 //!
 //! - **By name**, from the host: the project's own files (given before the
-//!   build asks), the extension's bundled texmf/ (the LaTeX kernel), and,
-//!   without Shelf's index, anything (the host resolves the name itself).
+//!   build asks, or declared, [`Files::declare`]: named before, their
+//!   bytes asked when a build first needs them), the extension's bundled
+//!   texmf/ (the LaTeX kernel), and, without Shelf's index, anything (the
+//!   host resolves the name itself).
 //! - **Shelf's packs**, through phitex-shelf ([`shelf::Files`], one an
 //!   engine): a name resolved by Shelf's index and the engine's search
 //!   order, its pack and the packs its loading reads fetched (each once,
@@ -21,6 +23,18 @@
 //! where a name is ([`Files::locate`], which waits as above) and the bytes
 //! at that path ([`Files::read`], from memory: what was located was
 //! given), each file shared, copied only into the engine's hands.
+//!
+//! What may wait for the host: every lookup that answers with a path or a
+//! key ([`Files::locate`], [`Files::relocate`], [`Files::stamp`],
+//! [`Files::given`], [`Files::job_file`], [`Files::project_font`]), a
+//! declared file's bytes asked there, so a path handed out is one whose
+//! bytes are here. They are the engine host's ([`crate::live::Shelf`]),
+//! called by the session's document and its build: on the session thread
+//! and the engine's threads (threads), inside `ph_step` (none, the host
+//! answering inside `want`); never on the host's thread 0, which answers
+//! the asks: none is reached from a host's call (`ph_request`, `ph_lsp`,
+//! `ph_frame`, ...). [`Files::read`] never asks: the viewer's and the
+//! language server's reads come from those calls.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -57,6 +71,10 @@ type ContentKey = Arc<OnceLock<Vec<u8>>>;
 #[derive(Default)]
 struct State {
     by_name: HashMap<String, Entry>,
+    /// The project's files the host declared ([`Files::declare`]), by
+    /// path from its root: the project's, their bytes asked of the host
+    /// (`want`) at their first lookup.
+    declared: HashSet<String>,
     /// The host's files by the path it gave (the project's, as `./name`),
     /// each with its content's key, made at its first ask ([`Files::stamp`]).
     by_given_path: HashMap<String, (ContentKey, Arc<Vec<u8>>)>,
@@ -317,8 +335,14 @@ impl Files {
                 .or_else(|| ix.pack_of(rel))
                 .map(|k| [b"shelf:".as_slice(), k.as_bytes()].concat());
         }
-        let s = self.lock();
+        let mut s = self.lock();
         let plain = path.strip_prefix("./").unwrap_or(path);
+        // (a declared file not asked yet: asked now, a loaded graph's
+        // input checked before any build read it)
+        if !s.by_given_path.contains_key(plain) && s.declared.contains(plain) {
+            self.by_name(s, plain);
+            s = self.lock();
+        }
         let (key, b) = s.by_given_path.get(plain)?.clone();
         drop(s);
         Some(
@@ -364,11 +388,11 @@ impl Files {
     }
 
     fn relocate_default(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<String> {
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        if let Some((p, _)) = Self::in_project(&s, &paths) {
+        let paths = Self::paths_of(&self.lock(), name);
+        if let Some((p, _)) = self.in_project(&paths) {
             return Some(p);
         }
+        let s = self.lock();
         let hidden = Self::hidden(&s, name, &paths);
         if !searched(name) && !name.starts_with('/') {
             if s.index.is_some() {
@@ -457,29 +481,67 @@ impl Files {
 
     /// Whether `name` itself is the project's file at the root that TeX
     /// run in the job's folder does not see there (not one of `paths`):
-    /// a file given with a `./` path is the project's, a bundled one's
-    /// path is its name.
+    /// a file given with a `./` path, or declared, is the project's, a
+    /// bundled one's path is its name.
     fn hidden(s: &State, name: &str, paths: &[String]) -> bool {
-        !paths.iter().any(|p| p == name)
-            && matches!(s.by_name.get(name), Some(Entry::Given(Some((p, _)))) if p.starts_with("./"))
+        !paths.iter().any(|p| p == name) && Self::projects(s, name)
+    }
+
+    /// Whether `name` is the project's file: given with a `./` path, or
+    /// declared ([`Files::declare`]).
+    fn projects(s: &State, name: &str) -> bool {
+        s.declared.contains(name)
+            || matches!(s.by_name.get(name), Some(Entry::Given(Some((p, _)))) if p.starts_with("./"))
     }
 
     /// The project's own file TeX opens as `name` from the job's folder:
-    /// the first of [`job_paths`] the host gave as the project's (its path
-    /// `./`, not a bundled file's name).
-    fn in_project(s: &State, paths: &[String]) -> Option<Kept> {
-        let given = |p: &str| match s.by_name.get(p) {
-            Some(Entry::Given(Some(f))) if f.0.starts_with("./") => Some(f.clone()),
-            _ => None,
-        };
+    /// the first of [`job_paths`] the host gave or declared as the
+    /// project's (its path `./`, not a bundled file's name). A declared
+    /// file's bytes are asked of the host here, waited for: never on the
+    /// host's thread (the module's doc).
+    fn in_project(&self, paths: &[String]) -> Option<Kept> {
         paths.iter().find_map(|p| {
-            given(p).or_else(|| {
+            let s = self.lock();
+            let name = if Self::projects(&s, p) {
+                p.clone()
+            } else {
                 s.fold
                     .then(|| s.folded.get(&p.to_lowercase()))
                     .flatten()
-                    .and_then(|n| given(n))
-            })
+                    .filter(|n| Self::projects(&s, n))?
+                    .clone()
+            };
+            if let Some(Entry::Given(f)) = s.by_name.get(&name) {
+                return f.clone().filter(|(p, _)| p.starts_with("./"));
+            }
+            // (declared, not asked yet, or asked and on its way)
+            self.by_name(s, &name).filter(|(p, _)| p.starts_with("./"))
         })
+    }
+
+    /// The host has the project's file `name` (its path from the root, no
+    /// `./`; `ph_declare`), its bytes not given: asked of it (`want`,
+    /// answered by [`Files::provide`] at `./name`) when a lookup first
+    /// needs them, as a given file is the project's from now on (found
+    /// from the job's folder, over Shelf's of that name). Declared again
+    /// (changed on disk), the answer had is dropped, so the next lookup
+    /// and a Rebuild's stamp ask again: as a giving, a new key. A name
+    /// asked and not answered yet stays asked (a thread waits for it; the
+    /// host answers with its bytes as they are then).
+    pub fn declare(&self, name: &str) {
+        let name = name.strip_prefix("./").unwrap_or(name);
+        let mut s = self.lock();
+        s.declared.insert(name.to_owned());
+        s.folded.insert(name.to_lowercase(), name.to_owned());
+        match s.by_name.get(name) {
+            Some(Entry::Asked) | None => {}
+            Some(Entry::Given(_)) => {
+                if let Some(Entry::Given(Some((p, _)))) = s.by_name.remove(name) {
+                    let p = p.strip_prefix("./").unwrap_or(&p).to_owned();
+                    s.by_given_path.remove(&p);
+                }
+            }
+        }
     }
 
     fn find(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<Kept> {
@@ -515,11 +577,11 @@ impl Files {
     /// project's file of that name elsewhere (at the root, for a main
     /// file in a folder) is not found: pdflatex run there does not see it.
     fn find_default(self: &Arc<Self>, name: &str, engine: &'static str) -> Option<Kept> {
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        if let Some(f) = Self::in_project(&s, &paths) {
+        let paths = Self::paths_of(&self.lock(), name);
+        if let Some(f) = self.in_project(&paths) {
             return Some(f);
         }
+        let s = self.lock();
         let hidden = Self::hidden(&s, name, &paths);
         if !searched(name) && !name.starts_with('/') {
             // (from ./ or ../: the current directory's only; a host
@@ -556,9 +618,14 @@ impl Files {
     }
 
     /// The project's own file `name` as the host gave it: its path (none:
-    /// not given, or given as absent).
+    /// not given, or given as absent). Declared: its bytes asked of the
+    /// host first, waited for (never on the host's thread).
     pub fn given(&self, name: &str) -> Option<String> {
-        match self.lock().by_name.get(name) {
+        let s = self.lock();
+        if s.declared.contains(name) && !matches!(s.by_name.get(name), Some(Entry::Given(_))) {
+            return self.by_name(s, name).map(|(p, _)| p);
+        }
+        match s.by_name.get(name) {
             Some(Entry::Given(Some((p, _)))) => Some(p.clone()),
             _ => None,
         }
@@ -573,15 +640,13 @@ impl Files {
         if name.starts_with('/') {
             return None;
         }
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        if let Some((p, _)) = Self::in_project(&s, &paths) {
+        let paths = Self::paths_of(&self.lock(), name);
+        if let Some((p, _)) = self.in_project(&paths) {
             return Some(p);
         }
         if !ask {
             return None;
         }
-        drop(s);
         paths
             .iter()
             .find_map(|p| self.by_name(self.lock(), p).map(|(p, _)| p))
@@ -589,10 +654,11 @@ impl Files {
 
     /// The project's own file TeX opens as `name` from the job's folder
     /// ([`job_paths`]), as the host gave it: its path (none: not given).
+    /// A declared one's bytes asked first, waited for (never on the
+    /// host's thread).
     pub fn job_file(&self, name: &str) -> Option<String> {
-        let s = self.lock();
-        let paths = Self::paths_of(&s, name);
-        Self::in_project(&s, &paths).map(|(p, _)| p)
+        let paths = Self::paths_of(&self.lock(), name);
+        self.in_project(&paths).map(|(p, _)| p)
     }
 
     /// Shelf's file `name` (a name, or a path in TeX Live's tree) for
@@ -712,6 +778,14 @@ impl Files {
     pub fn withdraw(&self, name: &str) {
         let name = name.strip_prefix("./").unwrap_or(name);
         let mut s = self.lock();
+        // (declared: the project's no more, whatever its answer)
+        if s.declared.remove(name)
+            && s.folded
+                .get(&name.to_lowercase())
+                .is_some_and(|n| n == name)
+        {
+            s.folded.remove(&name.to_lowercase());
+        }
         // (asked and not answered yet: a thread waits for the answer)
         if !matches!(s.by_name.get(name), Some(Entry::Given(_))) {
             return;
@@ -913,6 +987,193 @@ mod tests {
             f.read("./fonts/My.otf").as_deref().map(Vec::as_slice),
             Some(&b"otf"[..])
         );
+    }
+
+    /// A host whose project files are on its disk, declared, each `want`
+    /// counted and answered within the call at `./name` (absent: not on
+    /// its disk).
+    struct Disk {
+        files: OnceLock<Arc<Files>>,
+        bytes: Mutex<HashMap<String, Vec<u8>>>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Disk {
+        fn new(disk: &[(&str, &[u8])]) -> (&'static Disk, Arc<Files>) {
+            let host: &'static Disk = Box::leak(Box::new(Disk {
+                files: OnceLock::new(),
+                bytes: Mutex::new(
+                    disk.iter()
+                        .map(|(n, b)| ((*n).to_owned(), b.to_vec()))
+                        .collect(),
+                ),
+                asked: Mutex::new(Vec::new()),
+            }));
+            let f = Arc::new(Files::default());
+            let _ = host.files.set(f.clone());
+            f.set_host(host);
+            // (Shelf's index, empty: a name not the project's is Shelf's, never the host's)
+            f.set_index(
+                Some(Index::new("", &serde_json::Value::Null)),
+                HashSet::new(),
+            );
+            for (n, _) in disk {
+                f.declare(n);
+            }
+            (host, f)
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) {
+            self.bytes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.to_owned(), bytes.to_vec());
+        }
+    }
+
+    /// `name` as the build finds and reads it.
+    fn found(f: &Arc<Files>, name: &str) -> Option<Vec<u8>> {
+        let p = f.locate(name, "pdftex")?;
+        f.read(&p).map(|b| b.to_vec())
+    }
+
+    impl Host for Disk {
+        fn want(&self, name: &str) {
+            self.asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name.to_owned());
+            let got = self
+                .bytes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(name)
+                .map(|b| (format!("./{name}"), b.clone()));
+            if let Some(f) = self.files.get() {
+                f.provide(name, got);
+            }
+        }
+        fn fetch(&self, _pack: &str) {}
+    }
+
+    /// A declared file's bytes are asked of the host at its first lookup,
+    /// once, from the main file's folder as a given file is found (`../`
+    /// to the root's, the root's not seen by its bare name there); one the
+    /// build never looks up is never asked; nothing is asked at the
+    /// declaring. The read-only path answers (`read`) never ask.
+    #[test]
+    fn a_declared_file_is_asked_at_its_first_lookup_only() {
+        let (host, f) = Disk::new(&[
+            ("fig/used.png", b"png"),
+            ("unused.pdf", b"big"),
+            ("paper/local.pdf", b"local"),
+        ]);
+        f.set_job("paper", false);
+        assert!(host.asked().is_empty(), "nothing asked at the declaring");
+        // (read never asks: the viewer's and the language server's, on the host's thread)
+        assert_eq!(f.read("./fig/used.png"), None);
+        assert_eq!(host.asked(), Vec::<String>::new());
+        assert_eq!(found(&f, "../fig/used.png").as_deref(), Some(&b"png"[..]));
+        assert_eq!(found(&f, "../fig/used.png").as_deref(), Some(&b"png"[..]));
+        assert_eq!(found(&f, "local.pdf").as_deref(), Some(&b"local"[..]));
+        // (the root's, by its bare name from the folder: not seen, and not asked)
+        assert_eq!(f.locate("unused.pdf", "pdftex"), None);
+        assert_eq!(host.asked(), ["fig/used.png", "paper/local.pdf"]);
+        assert_eq!(
+            f.read("./fig/used.png").as_deref().map(Vec::as_slice),
+            Some(&b"png"[..])
+        );
+        // (dvipdfmx's and METAFONT's lookups, the path given only with its bytes here)
+        assert_eq!(
+            f.job_file("local.pdf").as_deref(),
+            Some("./paper/local.pdf")
+        );
+        assert_eq!(f.given("fig/used.png").as_deref(), Some("./fig/used.png"));
+        assert_eq!(host.asked(), ["fig/used.png", "paper/local.pdf"]);
+    }
+
+    /// A persisted graph's check of a declared input before any build
+    /// read it: its stamp asks for its bytes (the key is their content's:
+    /// the same as a giving of them), and its read is then from memory;
+    /// its relocation finds it the project's. A declared file the host
+    /// no longer has is nowhere, Shelf's copy not taken.
+    #[test]
+    fn a_declared_files_stamp_asks_for_it_first() {
+        let (host, f) = Disk::new(&[("fig/a.png", b"one"), ("gone.png", b"x")]);
+        let other = Files::default();
+        other.provide(
+            "fig/a.png",
+            Some(("./fig/a.png".to_owned(), b"one".to_vec())),
+        );
+        assert_eq!(f.stamp("./fig/a.png"), other.stamp("./fig/a.png"));
+        assert_eq!(host.asked(), ["fig/a.png"]);
+        assert_eq!(
+            f.read("./fig/a.png").as_deref().map(Vec::as_slice),
+            Some(&b"one"[..])
+        );
+        assert_eq!(
+            f.relocate("fig/a.png", "pdftex").as_deref(),
+            Some("./fig/a.png")
+        );
+        assert_eq!(host.asked(), ["fig/a.png"], "asked once");
+        host.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove("gone.png");
+        assert_eq!(f.stamp("./gone.png"), None);
+        assert_eq!(f.locate("gone.png", "pdftex"), None);
+    }
+
+    /// Declared again (changed on disk), a file's bytes had are dropped:
+    /// its next lookup and stamp ask again and see the new bytes, a new
+    /// key (a Rebuild reads it again); declared again with the same bytes,
+    /// the same key (nothing read again). A name never asked declared
+    /// again asks nothing.
+    #[test]
+    fn a_file_declared_again_is_asked_again() {
+        let (host, f) = Disk::new(&[("a.png", b"one"), ("b.pdf", b"b")]);
+        let one = f.stamp("./a.png");
+        assert!(one.is_some());
+        f.declare("a.png");
+        assert_eq!(f.read("./a.png"), None, "the old bytes dropped");
+        assert_eq!(f.stamp("./a.png"), one, "the same bytes: the same key");
+        host.write("a.png", b"two");
+        f.declare("a.png");
+        let two = f.stamp("./a.png");
+        assert!(two.is_some() && two != one);
+        assert_eq!(found(&f, "a.png").as_deref(), Some(&b"two"[..]));
+        f.declare("b.pdf");
+        assert_eq!(host.asked(), ["a.png", "a.png", "a.png"]);
+        // (a name found nowhere (not Shelf's), then declared: the project's, asked)
+        assert_eq!(f.locate("new.png", "pdftex"), None);
+        host.write("new.png", b"new");
+        f.declare("new.png");
+        assert_eq!(found(&f, "new.png").as_deref(), Some(&b"new"[..]));
+    }
+
+    /// A declared file withdrawn (deleted from the project), asked or
+    /// not: looked up as never given (Shelf's, here nowhere), its stamp
+    /// gone, nothing asked of the host for it.
+    #[test]
+    fn a_declared_file_withdrawn_is_the_projects_no_more() {
+        let (host, f) = Disk::new(&[("a.png", b"one"), ("b.png", b"two")]);
+        f.set_case_insensitive(true);
+        assert!(f.stamp("./a.png").is_some());
+        f.withdraw("a.png");
+        f.withdraw("./b.png");
+        assert_eq!(f.stamp("./a.png"), None);
+        assert_eq!(f.read("./a.png"), None);
+        assert_eq!(f.locate("a.png", "pdftex"), None);
+        assert_eq!(f.locate("B.png", "pdftex"), None);
+        assert_eq!(f.stamp("./b.png"), None);
+        assert_eq!(host.asked(), ["a.png"]);
     }
 
     /// A host that answers within the call, from the names it has now.
