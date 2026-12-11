@@ -420,10 +420,10 @@ case $shard in
     if [[ $parts == *" tests "* ]]; then
       # (every crate's integration tests and phitex-live's unit tests, as
       # `cargo test` builds them: no feature)
-      W="cargo test --profile fasttests --no-run --message-format=json-render-diagnostics"
+      W="cargo test --profile fastdev --no-run --message-format=json-render-diagnostics"
       # (and phitex-otf's otf-index, the XeTeX tests' font index made
       # from it in the tests shard)
-      ( { CARGO_TARGET_DIR=$PWD/target-wtests $W --workspace --test '*' && CARGO_TARGET_DIR=$PWD/target-wtests $W -p phitex-live --lib && CARGO_TARGET_DIR=$PWD/target-wtests cargo build -q --profile fasttests -p phitex-otf --example otf-index; } > "$r/build-wtests.json" 2> "$r/build-wtests.txt"; echo "EXIT $?" >> "$r/build-wtests.txt" ) &
+      ( { CARGO_TARGET_DIR=$PWD/target-wtests $W --workspace --test '*' && CARGO_TARGET_DIR=$PWD/target-wtests $W -p phitex-live --lib && CARGO_TARGET_DIR=$PWD/target-wtests cargo build -q --profile fastdev -p phitex-otf --example otf-index; } > "$r/build-wtests.json" 2> "$r/build-wtests.txt"; echo "EXIT $?" >> "$r/build-wtests.txt" ) &
     fi
     wait
     built
@@ -494,7 +494,7 @@ for l in open(sys.argv[1]):
 open(os.path.join(sys.argv[2], "list.txt"), "w").write("".join(x + "\n" for x in sorted(set(lst))))
 open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in sorted(set(bins))))' "$r/build-wtests.json" "$r/store.tmp/wtests" "latex suites"
         [ -s "$r/store.tmp/wtests/list.txt" ] || red "build (the tests shard's): no test binary"
-        cp target-wtests/fasttests/examples/otf-index "$r/store.tmp/wtests/otf-index" || red "build (the tests shard's): no otf-index"
+        cp target-wtests/fastdev/examples/otf-index "$r/store.tmp/wtests/otf-index" || red "build (the tests shard's): no otf-index"
       fi
       ls -laR "$r/store.tmp" > "$r/store.txt"
       [ $status = green ] && mv "$r/store.tmp" "$r/store"

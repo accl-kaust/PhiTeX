@@ -46,18 +46,6 @@ lto = "thin"
 codegen-units = 16
 incremental = true
 
-# The gate's tests shards' binaries (scripts/accl/gate-shard.sh `build
-# tests`: every crate's integration tests and phitex-live's unit tests):
-# fastdev without the cross-crate thin LTO, each crate's own units still
-# optimised together (lto = false). Its ~25 test programs each ran thin LTO
-# over the whole engine at their link: 357 s against 70 s for the test
-# crates at -j4 (acclnode11, the dependencies built), most of build-tests'
-# 12-18 minutes on GitHub. The CLIs the corpus and timing shards run stay
-# release (fat LTO), the latex and suites programs fastdev.
-[profile.fasttests]
-inherits = "fastdev"
-lto = false
-
 # METAFONT's integer arithmetic is web2c's C: it wraps where Pascal's
 # would trap (mf.web leans on it in a few places), in every profile.
 [profile.dev.package.phitex-mf]
