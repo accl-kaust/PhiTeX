@@ -38,6 +38,12 @@ reactor="-Zwasi-exec-model=reactor -C target-feature=+simd128"
 # one and a half; 338 s one after the other, 225 s together on 4 cores,
 # acclnode11)
 t1=$tdir/wasm-live-1
+# (both target directories made before either cargo starts: a cargo makes a
+# missing one as a temporary directory beside it, renamed into place, and
+# the one-thread cargo's, inside the other's, raced that cargo's making of
+# its parent: "No such file or directory ... wasm-live-1qZ9gwo" on a runner
+# with no cached target, gate run 48872985959)
+mkdir -p "$tdir" "$t1"
 CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS="$reactor" \
   cargo build --release "${fast[@]}" -p phitex-wasm-live --target wasm32-wasip1-threads &
 p0=$!
