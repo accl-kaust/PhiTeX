@@ -592,14 +592,32 @@ impl Colors {
             .ok()
             .and_then(|i| self.starts.get(i))
     }
+
+    /// The pages waiting for their colours' start ([`Colors::waiting`])
+    /// whose start is known now, the pages in `order` (their identities,
+    /// first first), taken out of the waiting: each with its start, to be
+    /// told again ([`Progress::release`]).
+    fn take_known(&mut self, order: &[PageId]) -> Vec<(u64, ColorStart, Waiting)> {
+        self.settle(order);
+        let n = self.starts.len() as u64;
+        let rest = self.waiting.split_off(&(n + 1));
+        let done = std::mem::replace(&mut self.waiting, rest);
+        done.into_iter()
+            .filter_map(|(p, w)| {
+                let st = self.start(p)?.clone();
+                Some((p, st, w))
+            })
+            .collect()
+    }
 }
 
 /// A page's file made again from where its colours begin, on the values
-/// it was made from (none: those values are gone, a collection since, or
-/// the writer could not): its PDF and whether it draws every object as
-/// the build's file will.
+/// it was made from (given none: a page's file made beside the
+/// evaluation, where no values are) (none: those values are gone, a
+/// collection since, or the writer could not): its PDF and whether it
+/// draws every object as the build's file will.
 pub(crate) type Remake =
-    Box<dyn FnOnce(&phitex_defuse::Values, &ColorStart) -> Option<(Vec<u8>, bool)> + Send>;
+    Box<dyn FnOnce(Option<&phitex_defuse::Values>, &ColorStart) -> Option<(Vec<u8>, bool)> + Send>;
 
 /// A page's identity made again from the colours carried into it
 /// ([`Progress::page_colors`]): another page to a viewer.
@@ -707,7 +725,7 @@ impl Progress {
         make: MakeFile,
     ) {
         if cfg!(target_family = "wasm") {
-            self.stream_page(k, hash, writer, origins, make);
+            self.stream_page(k, hash, writer, origins, None, make);
             return;
         }
         // (its writer known to have streamed now, before its file is
@@ -719,7 +737,7 @@ impl Progress {
             .insert(writer.0);
         let me = self.clone();
         self.beside_job(Box::new(move || {
-            me.stream_page(k, hash, writer, origins, make);
+            me.stream_page(k, hash, writer, origins, None, make);
         }));
     }
 
@@ -857,12 +875,12 @@ impl Progress {
         hash: u64,
         writer: (u64, PageId),
         origins: Option<crate::origins::StreamedOrigins>,
+        v: Option<&phitex_defuse::Values>,
         make: impl FnOnce(Option<&ColorStart>, Option<u64>) -> Option<Made>,
     ) {
         let Some(h) = self.on_stream.get() else {
             return;
         };
-        let order = self.order();
         let (start, last) = {
             let mut c = self
                 .colors
@@ -876,6 +894,11 @@ impl Progress {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
+            // (the pages' order read under the lock, as every settling
+            // reads it: an order read before another thread's page
+            // settled, then used after, would cut the starts back to
+            // the pages it knew)
+            let order = self.order();
             c.settle(&order);
             let start = c.start(k).cloned();
             if let Some(st) = &start
@@ -909,27 +932,15 @@ impl Progress {
         };
         let e = self.evaluation();
         let exact = objects && start.is_some();
+        let remake = remake.filter(|_| start.is_none());
         {
             let mut c = self
                 .colors
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match remake.filter(|_| start.is_none()) {
-                Some(remake) => {
-                    c.waiting.insert(
-                        k,
-                        Waiting {
-                            hash,
-                            objects,
-                            remake,
-                            origins: origins.clone(),
-                        },
-                    );
-                }
-                None => {
-                    c.waiting.remove(&k);
-                }
-            }
+            // (waiting for its colours only once it is told, below: a
+            // release told before the file would be overtaken by it)
+            c.waiting.remove(&k);
             c.told.insert(
                 k,
                 Told {
@@ -949,8 +960,131 @@ impl Progress {
             pdf,
             exact,
             gone: false,
-            origins,
+            origins: origins.clone(),
         });
+        // (made before its colours' start was known: waiting for it)
+        if let Some(remake) = remake {
+            let w = Waiting {
+                hash,
+                objects,
+                remake,
+                origins,
+            };
+            self.wait(e, k, file, w, v);
+        }
+    }
+
+    /// Page `k` (from 1), told in evaluation `e` as file `file` made
+    /// before its colours' start was known, waits for it ([`Waiting`]),
+    /// and is told again at once where it is known now. The pages before
+    /// it may have become known while its file was made, their
+    /// [`Progress::page_colors`] past by the time it waits: nothing else
+    /// would tell it again, the page left inexact for good. It waits only
+    /// once told: a release told before its file would be overtaken by it.
+    fn wait(&self, e: u64, k: u64, file: u64, w: Waiting, v: Option<&phitex_defuse::Values>) {
+        let known = {
+            let mut c = self
+                .colors
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // (a newer evaluation began, or the page was withdrawn or
+            // told since by another run: not this file's to wait)
+            if self.evaluation() != e
+                || !c.told_now.contains(&k)
+                || !c
+                    .told
+                    .get(&k)
+                    .is_some_and(|t| t.hash == w.hash && t.file == file && !t.known)
+            {
+                if obs_flag!("PHITEX_STREAM_TRACE") {
+                    eprintln!(
+                        "stream: page {k} does not wait: evaluation {e} now {}",
+                        self.evaluation()
+                    );
+                }
+                return;
+            }
+            c.waiting.insert(k, w);
+            let order = self.order();
+            let known = c.take_known(&order);
+            if obs_flag!("PHITEX_STREAM_TRACE") {
+                eprintln!(
+                    "stream: page {k} waits, {} starts of {} pages known, told again now {:?}",
+                    c.starts.len(),
+                    order.len(),
+                    known.iter().map(|x| x.0).collect::<Vec<_>>()
+                );
+            }
+            known
+        };
+        self.release(e, known, v);
+    }
+
+    /// The pages `known` ([`Colors::take_known`]), streamed in evaluation
+    /// `e` before their colours' start was known, told again from it:
+    /// where none is carried in, exact as they are; else made again on `v`
+    /// from the colours carried in, under another identity (the viewer
+    /// draws it again), and told.
+    fn release(
+        &self,
+        e: u64,
+        known: Vec<(u64, ColorStart, Waiting)>,
+        v: Option<&phitex_defuse::Values>,
+    ) {
+        let Some(h) = self.on_stream.get() else {
+            return;
+        };
+        for (page, start, w) in known {
+            // (no key: made again, a file other than any made from it)
+            let told = |exact: bool| Told {
+                hash: w.hash,
+                exact,
+                start: start.clone(),
+                known: false,
+                file: 0,
+            };
+            if start.is_empty() {
+                if w.objects {
+                    self.colors
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .told
+                        .insert(page, told(true));
+                    (h.page)(StreamedPage {
+                        evaluation: e,
+                        page,
+                        hash: w.hash,
+                        pdf: Vec::new(),
+                        exact: true,
+                        gone: false,
+                        origins: w.origins.clone(),
+                    });
+                }
+            } else if let Some((pdf, exact)) = (w.remake)(v, &start).or_else(|| {
+                if obs_flag!("PHITEX_STREAM_TRACE") {
+                    eprintln!(
+                        "stream: page {page} not made again (values {})",
+                        v.is_some()
+                    );
+                }
+                None
+            }) {
+                self.colors
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .told
+                    .insert(page, told(exact));
+                (h.page)(StreamedPage {
+                    evaluation: e,
+                    page,
+                    hash: crate::exec::recolored(w.hash),
+                    pdf,
+                    exact,
+                    gone: false,
+                    origins: w.origins.clone(),
+                });
+            }
+        }
     }
 
     /// The evaluation's end: each page told in it that does not stand as
@@ -1024,18 +1158,17 @@ impl Progress {
     /// meets the colour stack commands `ops`: where the pages after it
     /// begin known as far as every page before them is. Each page
     /// streamed before that, from no colour carried in
-    /// ([`Progress::stream_page`]), is told again: where none is carried
-    /// in, exact as it is; else made again on `v` from the colours carried
-    /// in, under another identity (the viewer draws it again), and told.
+    /// ([`Progress::stream_page`]), is told again ([`Progress::release`]),
+    /// made again on `v` where colours are carried in.
     pub(crate) fn page_colors(&self, id: PageId, ops: Vec<ColorOp>, v: &phitex_defuse::Values) {
         let e = self.evaluation();
-        let order = self.order();
         let known: Vec<(u64, ColorStart, Waiting)> = {
             let mut c = self
                 .colors
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let c = &mut *c;
+            let order = self.order();
             if c.ops.get(&id) != Some(&ops) {
                 // (the pages after it begin anew from it)
                 if let Some(j) = c.seq.iter().position(|x| *x == id) {
@@ -1049,63 +1182,19 @@ impl Progress {
                 let live: phitex_defuse::FxHashSet<PageId> = order.iter().copied().collect();
                 c.ops.retain(|x, _| live.contains(x));
             }
-            c.settle(&order);
-            let n = c.starts.len() as u64;
-            let rest = c.waiting.split_off(&(n + 1));
-            let done = std::mem::replace(&mut c.waiting, rest);
-            done.into_iter()
-                .filter_map(|(p, w)| {
-                    let st = c.start(p)?.clone();
-                    Some((p, st, w))
-                })
-                .collect()
-        };
-        let Some(h) = self.on_stream.get() else {
-            return;
-        };
-        for (page, start, w) in known {
-            // (no key: made again, a file other than any made from it)
-            let told = |exact: bool| Told {
-                hash: w.hash,
-                exact,
-                start: start.clone(),
-                known: false,
-                file: 0,
-            };
-            if start.is_empty() {
-                if w.objects {
-                    self.colors
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .told
-                        .insert(page, told(true));
-                    (h.page)(StreamedPage {
-                        evaluation: e,
-                        page,
-                        hash: w.hash,
-                        pdf: Vec::new(),
-                        exact: true,
-                        gone: false,
-                        origins: w.origins.clone(),
-                    });
-                }
-            } else if let Some((pdf, exact)) = (w.remake)(v, &start) {
-                self.colors
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .told
-                    .insert(page, told(exact));
-                (h.page)(StreamedPage {
-                    evaluation: e,
-                    page,
-                    hash: crate::exec::recolored(w.hash),
-                    pdf,
-                    exact,
-                    gone: false,
-                    origins: w.origins.clone(),
-                });
+            let known = c.take_known(&order);
+            if obs_flag!("PHITEX_STREAM_TRACE") {
+                eprintln!(
+                    "stream: page {id:?}'s colours, {} starts of {} pages known, told again {:?}, waiting {:?}",
+                    c.starts.len(),
+                    order.len(),
+                    known.iter().map(|x| x.0).collect::<Vec<_>>(),
+                    c.waiting.keys().collect::<Vec<_>>()
+                );
             }
-        }
+            known
+        };
+        self.release(e, known, Some(v));
     }
 
     /// Page `id` ([`PageId`]) of this build makes or adds to the
@@ -1281,11 +1370,14 @@ impl Progress {
             c.claims.clear();
             c.writers.clear();
             c.told_now.clear();
+            // (counted under the lock: a page of the last evaluation that
+            // comes to wait after the clearing sees it begun,
+            // `Progress::stream_page`)
+            self.evaluations.fetch_add(1, Ordering::Relaxed);
         }
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
         self.page.store(0, Ordering::Relaxed);
-        self.evaluations.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The finisher `node`, of the firing at `place` (the ordinary
@@ -1918,7 +2010,7 @@ mod tests {
     /// identity, where that page is now.
     fn stream(p: &Progress, w: u64, f: u64, hash: u64) {
         let k = p.page_of(f, 0).expect("the finisher's page");
-        p.stream_page(k, hash, (w, (f, 0)), None, |_, _| {
+        p.stream_page(k, hash, (w, (f, 0)), None, None, |_, _| {
             Some(Made::File(vec![1], true, None, hash))
         });
     }

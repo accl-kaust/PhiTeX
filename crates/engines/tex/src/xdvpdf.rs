@@ -2079,7 +2079,7 @@ impl phitex_defuse::Operation for XdvPage {
             let remake: Option<crate::exec::Remake> = start.is_none().then(|| {
                 let (p, prog, ops, at) = (p.clone(), progress.clone(), ops.clone(), at.clone());
                 let comment = comment.clone();
-                Box::new(move |_: &Values, start: &crate::exec::ColorStart| {
+                Box::new(move |_: Option<&Values>, start: &crate::exec::ColorStart| {
                     let before = prog.doc_specials_before(k)?;
                     let mut all: Vec<Op> = before.iter().map(|s| Op::Special(s.clone())).collect();
                     all.extend(color_prelude(start));
