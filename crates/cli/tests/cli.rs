@@ -6353,6 +6353,7 @@ fn the_viewers_settings_are_the_users() {
         ("dark-pdf", "theme"),
         ("opening", "tetris,badapple"),
         ("underline", "off"),
+        ("language", "zh-CN"),
         ("threads", "2"),
     ] {
         let (ok, said) = phitex(&["config", key, value]);
@@ -6364,6 +6365,7 @@ fn the_viewers_settings_are_the_users() {
         "dark-pdf = \"theme\"",
         "opening = \"tetris,badapple\"",
         "underline = false",
+        "language = \"zh-CN\"",
         "threads = 2",
     ] {
         assert!(written.contains(line), "{line} not written:\n{written}");
@@ -6372,6 +6374,12 @@ fn the_viewers_settings_are_the_users() {
     let (ok, said) = phitex(&["config", "follow", "always"]);
     assert!(
         !ok && said.contains("cursor, selection, dblclick"),
+        "{said}"
+    );
+    assert_eq!(user(), written);
+    let (ok, said) = phitex(&["config", "language", "fr"]);
+    assert!(
+        !ok && said.contains("auto, en, ar, zh-CN, hi, es"),
         "{said}"
     );
     assert_eq!(user(), written);

@@ -5,6 +5,8 @@
 // is written {KEY} and drawn as a key cap ([`keyed`]): after "Did you
 // know?" a bare ? (or `) read as punctuation.
 
+import { tr } from "./i18n/index.ts";
+
 export interface Hint {
   text: string;
   /** The hosts it is true in (none: every one). */
@@ -12,15 +14,15 @@ export interface Hint {
 }
 
 export const HINTS: Hint[] = [
-  { text: "Double-click a word on the page to go to its source." },
-  { text: "PhiTeX builds automatically as you type. Use Rebuild after changing files outside the editor." },
-  { text: "Press {`} to see everything phitex watch printed in the terminal.", hosts: ["watch"] },
-  { text: "Press {?} over the pages for the keyboard shortcuts.", hosts: ["watch"] },
-  { text: "± Changes marks what changed since an earlier version on the pages, the way latexdiff does.", hosts: ["watch", "vscode"] },
-  { text: "Put \\label after \\caption so that \\ref gives the figure's number, not the section's." },
-  { text: "A ~ is a space where a line never breaks, as in Figure~\\ref{fig:plot}." },
-  { text: "You can pick your favourite loading animation, or turn them off, in Settings › View." },
-  { text: "Donald Knuth began TeX in 1977. Each release adds one more digit of π to its version number (3.141592653)." },
+  { text: tr("hints.double_click_word_on") },
+  { text: tr("hints.phitex_builds_automatically_as") },
+  { text: tr("hints.press_see_everything_phitex"), hosts: ["watch"] },
+  { text: tr("hints.press_over_pages_for"), hosts: ["watch"] },
+  { text: tr("hints.changes_marks_what_changed"), hosts: ["watch", "vscode"] },
+  { text: tr("hints.put_label_after_caption") },
+  { text: tr("hints.space_where_line_never") },
+  { text: tr("hints.you_can_pick_your") },
+  { text: tr("hints.donald_knuth_began_tex") },
 ];
 
 /** The hints true in `host`. */

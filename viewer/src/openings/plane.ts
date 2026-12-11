@@ -13,7 +13,7 @@
 import { html } from "../html.ts";
 import { layer, ending, PAPER, INK, type Opening } from "./kit.ts";
 import { keyed } from "../hints.ts";
-
+import { tr } from "../i18n/index.ts";
 type P = [number, number];
 // (the sheet's six corners, nose up about its middle: the top's middle, top right, bottom right, the bottom's middle, bottom left, top left)
 const FLAT: P[] = [[0, -19.5], [15, -19.5], [15, 19.5], [0, 19.5], [-15, 19.5], [-15, -19.5]];
@@ -31,7 +31,7 @@ const PAGE: P[] = [[42.5, 0], [85, 0], [85, 110], [42.5, 110], [0, 110], [0, 0]]
 const PATH = "M42.5 40 C 70 8, 84 48, 60 62 C 40 74, 22 50, 42.5 40 C 63 30, 50 0, 26 8 C 6 15, 12 40, 42.5 40 Z";
 const HOME = { x: 42.5, y: 38, r: 0, s: 1 };
 const FLY = 0.42;
-const STEPS = ["Reading the project", "Fetching packages", "Typesetting"];
+const STEPS = [tr("openings.reading_project"), tr("openings.fetching_packages"), tr("openings.typesetting")];
 
 const ease = (u: number) => ((u = Math.min(1, Math.max(0, u))), u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2);
 const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
@@ -73,7 +73,7 @@ export function plane(box: HTMLElement, dark: boolean): Opening {
       <path class="crease" fill="none" stroke="${c}" stroke-width=".3"/>
       <path class="next" fill="none" stroke="${c}" stroke-width=".35" stroke-dasharray="1.4 1"/>
     </svg>
-    <div class="cap"><div class="what"><i>1</i><span>Starting</span></div><div class="det"></div><div class="hint"></div></div>`,
+    <div class="cap"><div class="what"><i>1</i><span>${tr("openings.starting_2")}</span></div><div class="det"></div><div class="hint"></div></div>`,
   );
   const $ = <T extends Element>(s: string) => el.querySelector(s) as T;
   const sheet = $(".sheet"), shadow = $(".shadow"), shL = $(".sh-l"), crease = $(".crease"), next = $(".next"), hole = $(".hole"), trail = $(".trail");
@@ -160,7 +160,7 @@ export function plane(box: HTMLElement, dark: boolean): Opening {
     // (the folds: none while the project is read, then as far as the packages have come, the last one for typesetting)
     want = k === 0 ? 0 : k === 1 ? 2.6 * ((pct ?? 0) / 100) : 3;
   };
-  const hint = (text: string) => keyed($(".hint"), text, "Did you know? ");
+  const hint = (text: string) => keyed($(".hint"), text, tr("openings.did_you_know"));
   return ending(
     el,
     () => {

@@ -1,0 +1,18 @@
+{
+  "//": "Literals the i18n lint (viewer/tools/i18n-lint.mjs) lets stay English, by the file they are in (\"*\": any): each a code, not words a person reads.",
+  "*": ["View", "Preview", "Links", "Loading", "Colours", "Page colours", "Colour lines", "Build", "Project", "Builds", "Packages", "Warnings and errors", "Changes", "Diff", "Blame", "General", "Updates and tips", "Language", "Experimental", "Settings file", "Overleaf"],
+  "//*": "The Settings dialog's group titles: names that place a host's rows (panel.ts SECTIONS); groupLabel() says them in the person's language.",
+  "viewer/src/blame.ts": ["AB", "A writer", "now ·", "0123abc", "A subject", "via a branch", "main.tex:1–2", "Show in editor"],
+  "//blame": "The card measured off screen for its size, never shown.",
+  "viewer/src/strips.ts": ["p${*"],
+  "//strips": "A debug line (Copy debug info): English for the developers who read it.",
+  "viewer/src/panel.ts": ["\\\\section{"],
+  "viewer/src/openings/badapple.ts": ["Bad Apple!! · Alstroemeria Records feat. nomico · PV: Anira · original: ZUN"],
+  "viewer/src/openings/dos.ts": ["PhiTeX Setup", "ENTER=Continue F1=Help F3=Exit", "PHITEX"],
+  "viewer/src/openings/mac9.ts": ["File", "Edit", "View", "Special", "Help"],
+  "viewer/src/openings/terminal.ts": ["PHITEX", "✓ page 1 in"],
+  "viewer/src/openings/typewriter.ts": ["ding"],
+  "viewer/src/openings/win98.ts": ["${doc.replace(*", "PhiTeX Setup", "- PhiTeX", "ile", "dit", "iew", "indow", "elp", "⊞ Start"],
+  "//openings": "The loading animations' period pieces (an old installer, an old menu bar, the CLI's own output): their art, as it was.",
+  "crates/cli/viewer/dir.ts": ["${h.root} · phitex watch", "phitex watch: ${h.where ?? h.root}"]
+}

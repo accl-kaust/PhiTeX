@@ -82,6 +82,7 @@ export type CoreReq =
 
 // (the page types the renderer shares: PhiTeX's viewer/src, vendored)
 import type { Link, PageImage } from "./types.ts";
+import { tr } from "./i18n/index.ts";
 export type { PageImage };
 
 /** The longest a request answered "pending" is asked again for, in all (ms). */
@@ -477,7 +478,7 @@ export class PreviewSession {
       if (!p.done?.includes(e.id)) p.loading = [...p.loading, e.id];
     } else if (e.state === "done") {
       if (!p.done?.includes(e.id)) ((p.done = [...(p.done ?? []), e.id]), (p.bytes = (p.bytes ?? 0) + (e.bytes ?? 0)));
-    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "Download failed" }];
+    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: tr("session.download_failed") }];
     this.tellPackages();
   }
 
@@ -595,14 +596,14 @@ export class PreviewSession {
           // same input to the same engine: reopened once, then stopped, however
           // long each takes; counted by time, a slow one would loop forever)
           this.traps++;
-          const why = plainWhy(res.error ?? "The engine restarted.");
+          const why = plainWhy(res.error ?? tr("session.engine_restarted"));
           if (this.traps <= 1) {
             this.sink.error(`${why} Restarting it.`);
             this.sink.connection?.(false, `${why} Restarting it.`);
             this.chain = this.chain.then(() => this.reopen());
           } else {
             this.sink.error(`${why} It happened again, so the preview has stopped. Reload the page to try again.`);
-            this.sink.connection?.(false, `${why} It happened again, so the preview has stopped. Reload the page to try again.`);
+            this.sink.connection?.(false, tr("session.happened_again_so_preview", { why }));
           }
         }
         return res;
@@ -628,7 +629,7 @@ export class PreviewSession {
     core.onLost?.(() => {
       this.opened = false;
       this.sink.error("The engine stopped. Restarting it.");
-      this.sink.connection?.(false, "The engine stopped. Restarting it.");
+      this.sink.connection?.(false, tr("session.engine_stopped_restarting"));
       this.reopen();
     });
   }

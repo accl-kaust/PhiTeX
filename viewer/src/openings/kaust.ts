@@ -11,7 +11,7 @@ import { html, svgArt } from "../html.ts";
 import { layer, ending, wipe, RIBBON, PAPER, type Opening } from "./kit.ts";
 import { LOCKUP, SEEDS } from "../opening-art.ts";
 import { keyed } from "../hints.ts";
-
+import { tr } from "../i18n/index.ts";
 /** A logo's <svg> (the build's art), of class `cls`, hidden from readers. */
 const art = (markup: string, cls: string) => {
   const s = svgArt(markup).firstElementChild!;
@@ -20,7 +20,7 @@ const art = (markup: string, cls: string) => {
   return s;
 };
 
-const STEPS = ["Reading the project", "Fetching packages", "Typesetting"];
+const STEPS = [tr("openings.reading_project"), tr("openings.fetching_packages"), tr("openings.typesetting")];
 
 export function kaust(box: HTMLElement, dark: boolean): Opening {
   const ink0 = dark ? "#e4e6ea" : "#1b222c", mute = dark ? "#a3a9b4" : "#5d6778";
@@ -74,7 +74,7 @@ export function kaust(box: HTMLElement, dark: boolean): Opening {
     for (let i = 0; i < k; i++) fill(i, 100);
     fill(k, pct !== undefined ? pct : "run");
   };
-  const hint = (text: string) => keyed($(".hint"), text, "Did you know? ");
+  const hint = (text: string) => keyed($(".hint"), text, tr("openings.did_you_know"));
   return ending(
     el,
     () => {

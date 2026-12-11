@@ -23,12 +23,12 @@
 //   hunk accepted, rejected or commented on (keys a, r, c; n, p to step).
 //   In `direct` mode the agent's changes waiting are one such card.
 
-import { html } from "./html.ts";
+import { html, rich } from "./html.ts";
 import { contextMenu } from "./ctxmenu.ts";
 import type { Viewer } from "./viewer.ts";
 import type { PageSel } from "./sync.ts";
 import type { TextLine } from "./text.ts";
-
+import { tr } from "./i18n/index.ts";
 type Box = [number, number, number, number];
 
 export interface ReviewPost {
@@ -162,10 +162,10 @@ export interface ReviewPanel {
   scrollMarks?(m: { k: number; y: number; cls: string; title: string; go: () => void }[]): void;
 }
 
-const KIND_WORD: Record<ReviewNote["kind"], string> = { highlight: "Highlight", note: "Note", comment: "Comment" };
-const VERDICT_WORD: Record<ReviewRec["verdict"], string> = { approve: "Approved", request_changes: "Changes requested", reject: "Rejected", comment: "Commented" };
-const STATUS_WORD: Record<ReviewProposal["status"], string> = { open: "Waiting for you", changes_requested: "Changes requested", accepted: "Accepted", rejected: "Rejected", partial: "Partly accepted", done: "Done" };
-const STATE_WORD: Record<NonNullable<ReviewHunk["state"]>, string> = { open: "", accepted: "Accepted", rejected: "Rejected", conflict: "Conflicts with your edit" };
+const KIND_WORD: Record<ReviewNote["kind"], string> = { highlight: tr("review.highlight"), note: tr("review.note"), comment: tr("review.comment") };
+const VERDICT_WORD: Record<ReviewRec["verdict"], string> = { approve: tr("review.approved"), request_changes: tr("review.changes_requested"), reject: tr("review.rejected"), comment: tr("review.commented") };
+const STATUS_WORD: Record<ReviewProposal["status"], string> = { open: tr("review.waiting_for_you"), changes_requested: tr("review.changes_requested"), accepted: tr("review.accepted"), rejected: tr("review.rejected"), partial: tr("review.partly_accepted"), done: tr("review.done") };
+const STATE_WORD: Record<NonNullable<ReviewHunk["state"]>, string> = { open: "", accepted: tr("review.accepted"), rejected: tr("review.rejected"), conflict: tr("review.conflicts_with_your_edit") };
 
 /** The open changes of a proposal (a direct batch's are all waiting). */
 export function openHunks(x: ReviewProposal): ReviewHunk[] {
@@ -200,10 +200,10 @@ export function ago(iso: string, now = Date.now()): string {
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return "";
   const s = Math.max(0, (now - t) / 1000);
-  if (s < 45) return "now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} d ago`;
+  if (s < 45) return tr("review.ago_now");
+  if (s < 3600) return tr("review.ago_min", { n: Math.round(s / 60) });
+  if (s < 86400) return tr("review.ago_h", { n: Math.round(s / 3600) });
+  return tr("review.ago_d", { n: Math.round(s / 86400) });
 }
 
 /**
@@ -240,7 +240,7 @@ export function groupHunks(s: ReviewState): { key: string; title: string; note?:
     const note = h.note ? s.notes.find((n) => n.id === h.note) : undefined;
     const key = note ? `n:${note.id}` : `f:${h.file}`;
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { key, title: note ? `For your ${KIND_WORD[note.kind].toLowerCase()}: “${oneLine(note.thread.find((p) => p.by !== "agent" && p.text)?.text || note.anchor.quote, 60)}”` : h.file, note, hunks: [] }));
+    if (!g) groups.set(key, (g = { key, title: note ? tr("review.for_your_kind", { kind: note.kind, quote: oneLine(note.thread.find((p) => p.by !== "agent" && p.text)?.text || note.anchor.quote, 60) }) : h.file, note, hunks: [] }));
     g.hunks.push(h);
   }
   // (the notes' groups first, then the files', each as they come in the files)
@@ -249,14 +249,14 @@ export function groupHunks(s: ReviewState): { key: string; title: string; note?:
 
 export const REVIEW_CSS = `
 .win.review-on .body { flex-direction: row; }
-.rside { display: none; flex: none; width: var(--rv-w, 340px); min-width: 260px; max-width: 70%; flex-direction: column; background: var(--ph-bar); border-left: 1px solid var(--ph-border); color: var(--ph-fg); min-height: 0; position: relative; }
+.rside { display: none; flex: none; width: var(--rv-w, 340px); min-width: 260px; max-width: 70%; flex-direction: column; background: var(--ph-bar); border-inline-start: 1px solid var(--ph-border); color: var(--ph-fg); min-height: 0; position: relative; }
 .win.review-on .rside { display: flex; }
 @container (max-width: 640px) { .win.review-on .rside { position: absolute; inset: 0 0 0 auto; width: min(100%, 360px); z-index: 6; box-shadow: -4px 0 16px rgb(0 0 0 / 22%); } }
 .rside .rgrip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
 .rside header { display: flex; align-items: center; gap: 2px; padding: 4px 6px 0; border-bottom: 1px solid var(--ph-border); }
 .rside .rtab { border: 0; background: none; padding: 7px 10px; border-bottom: 2px solid transparent; color: var(--ph-fg2); cursor: pointer; font-weight: 600; }
 .rside .rtab[aria-selected="true"] { color: var(--ph-fg); border-bottom-color: var(--ph-accent); }
-.rside .rtab .n { margin-left: 5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ph-fg2); }
+.rside .rtab .n { margin-inline-start: 5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ph-fg2); }
 .rside .ib { border: 0; background: none; padding: 4px; border-radius: var(--ph-radius); cursor: pointer; color: var(--ph-fg2); display: inline-flex; align-items: center; }
 .rside .ib:hover { background: var(--ph-hover); color: var(--ph-fg); }
 .rside .rbody { flex: 1; min-height: 0; overflow: auto; padding: 8px 8px 24px; }
@@ -284,15 +284,15 @@ export const REVIEW_CSS = `
 .rside .chip.draft { color: var(--ph-fg2); } .rside .chip.det { color: var(--ph-warning); } .rside .chip.done { color: #1a7f37; }
 .rside .place { color: var(--ph-link); text-decoration: none; cursor: pointer; font-variant-numeric: tabular-nums; border: 0; background: none; padding: 0; font: inherit; }
 .rside .place:hover { text-decoration: underline; }
-.rside .quote { margin: 6px 0 2px; padding-left: 8px; border-left: 3px solid var(--q, #d0b400); color: var(--ph-fg); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.rside .quote { margin: 6px 0 2px; padding-inline-start: 8px; border-inline-start: 3px solid var(--q, #d0b400); color: var(--ph-fg); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .rside .card.on .quote { -webkit-line-clamp: unset; }
 .rside .quote.spot { color: var(--ph-fg2); font-style: italic; }
 .rside .quote.comment { --q: #e08a1e; } .rside .quote.note { --q: #4b8cf0; }
 .rside .post { margin-top: 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .rside .card:not(.on) .post:not(.update) { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.rside .post .by { font-weight: 600; margin-right: 4px; }
+.rside .post .by { font-weight: 600; margin-inline-end: 4px; }
 .rside .post .by.agent { color: #7a4fc9; }
-.rside .post .when { color: var(--ph-fg2); font-size: 11px; margin-left: 4px; }
+.rside .post .when { color: var(--ph-fg2); font-size: 11px; margin-inline-start: 4px; }
 .rside .post .edited { display: block; margin-top: 2px; font-size: 12px; color: var(--ph-fg2); }
 .rside .post.update { font-size: 12px; color: var(--ph-fg2); }
 .rside .more { color: var(--ph-fg2); font-size: 12px; margin-top: 4px; }
@@ -316,7 +316,7 @@ export const REVIEW_CSS = `
 .rv-compose, .rv-finish { position: absolute; z-index: 31; width: min(340px, calc(100% - 16px)); padding: 10px; background: var(--ph-menu); border: 1px solid var(--ph-border); border-radius: calc(var(--ph-radius) + 2px); box-shadow: 0 8px 28px rgb(0 0 0 / 28%); }
 .rv-compose .q, .rv-finish .q { color: var(--ph-fg2); font-size: 12px; margin-bottom: 6px; overflow-wrap: anywhere; }
 .rv-compose .act, .rv-finish .act { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; align-items: center; }
-.rv-compose .act .hint, .rv-finish .act .hint { margin-right: auto; font-size: 11px; color: var(--ph-fg2); }
+.rv-compose .act .hint, .rv-finish .act .hint { margin-inline-end: auto; font-size: 11px; color: var(--ph-fg2); }
 .rv-finish label { display: flex; gap: 8px; align-items: flex-start; padding: 4px 2px; cursor: pointer; }
 .rv-finish label small { display: block; color: var(--ph-fg2); }
 .slot .rv { position: absolute; pointer-events: none; border-radius: 2px; }
@@ -325,7 +325,7 @@ export const REVIEW_CSS = `
 .slot .rv.n-comment { background: rgb(240 150 40 / 26%); mix-blend-mode: multiply; box-shadow: inset 0 -2px 0 rgb(224 138 30 / 85%); }
 .slot .rv.n-resolved { background: none; box-shadow: inset 0 -1px 0 rgb(120 120 120 / 45%); mix-blend-mode: normal; }
 .slot .rv.h-add { background: rgb(40 170 80 / 18%); box-shadow: inset 0 -2px 0 rgb(30 150 70 / 75%); mix-blend-mode: multiply; }
-.slot .rv.h-del { background: rgb(220 50 40 / 85%); width: 2px !important; margin-left: -1px; border-radius: 1px; }
+.slot .rv.h-del { background: rgb(220 50 40 / 85%); width: 2px !important; margin-inline-start: -1px; border-radius: 1px; }
 .slot .rv.on { outline: 2px solid var(--ph-accent, #1d3e72); outline-offset: 1px; }
 .slot .rv-pin { pointer-events: auto; position: absolute; right: -2px; transform: translate(100%, -10%); min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px 9px 9px 2px; border: 0; font: 600 10px/18px var(--ph-font, system-ui); color: #fff; cursor: pointer; z-index: 3; box-shadow: 0 1px 3px rgb(0 0 0 / 30%); }
 .slot .rv-pin.n-highlight { background: #b39500; } .slot .rv-pin.n-note { background: #2f6fd1; } .slot .rv-pin.n-comment { background: #d27510; }
@@ -346,12 +346,12 @@ export const REVIEW_CSS = `
 .rside .ldiff { font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ph-border); border-radius: var(--ph-radius); margin: 6px 0 0; max-height: 260px; overflow: auto; }
 .rside .ldiff div { padding: 0 6px; }
 .rside .ldiff .d { background: rgb(255 80 70 / 14%); } .rside .ldiff .a { background: rgb(40 170 80 / 16%); }
-.rside .ldiff .d::before { content: "−"; color: var(--ph-danger); margin-right: 6px; } .rside .ldiff .a::before { content: "+"; color: #1a7f37; margin-right: 6px; }
+.rside .ldiff .d::before { content: "−"; color: var(--ph-danger); margin-inline-end: 6px; } .rside .ldiff .a::before { content: "+"; color: #1a7f37; margin-inline-end: 6px; }
 .rside .keys { font-size: 11px; color: var(--ph-fg2); margin-top: 6px; }
 .rside .keys kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--ph-border); border-radius: 3px; padding: 0 3px; }
 .rside .post .on { color: var(--ph-fg2); font-size: 12px; }
 .rside .pcompose { margin-top: 8px; }
-.slot .rv-h { pointer-events: auto; position: absolute; width: 10px !important; margin-left: -5px; cursor: ew-resize; z-index: 4; background: none; }
+.slot .rv-h { pointer-events: auto; position: absolute; width: 10px !important; margin-inline-start: -5px; cursor: ew-resize; z-index: 4; background: none; }
 .slot .rv-h::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: var(--ph-accent, #1d3e72); }
 .slot .rv-h::after { content: ""; position: absolute; left: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--ph-accent, #1d3e72); }
 .slot .rv-h.start::after { top: -6px; } .slot .rv-h.end::after { bottom: -6px; }
@@ -410,8 +410,8 @@ export class Review {
     this.host = host;
     this.side = document.createElement("aside");
     this.side.className = "rside";
-    this.side.setAttribute("aria-label", "Review");
-    this.side.append(html`<div class="rgrip" title="Drag to resize"></div><header role="tablist"><button type="button" class="rtab" role="tab" data-tab="notes">Notes<span class="n" id="rv-nn"></span></button><button type="button" class="rtab" role="tab" data-tab="changes">Changes<span class="n" id="rv-nc"></span></button><span class="grow"></span><button type="button" class="ib" id="rv-x" title="Close the review (Esc)" aria-label="Close the review">${icon("close")}</button></header><div class="rbody" id="rv-body" role="tabpanel"></div>`);
+    this.side.setAttribute("aria-label", tr("review.review"));
+    this.side.append(html`<div class="rgrip" title="${tr("review.drag_resize")}"></div><header role="tablist"><button type="button" class="rtab" role="tab" data-tab="notes">${tr("review.notes")}<span class="n" id="rv-nn"></span></button><button type="button" class="rtab" role="tab" data-tab="changes">${tr("review.changes")}<span class="n" id="rv-nc"></span></button><span class="grow"></span><button type="button" class="ib" id="rv-x" title="${tr("review.close_review_esc")}" aria-label="${tr("review.close_review")}">${icon("close")}</button></header><div class="rbody" id="rv-body" role="tabpanel"></div>`);
     this.body = this.side.querySelector<HTMLElement>("#rv-body")!;
     p.win.querySelector(".body")!.append(this.side);
     this.side.querySelector("header")!.addEventListener("click", (e) => {
@@ -597,21 +597,21 @@ export class Review {
     const resolved = all.filter((n) => n.status === "resolved").length;
     const shown = all.filter((n) => this.filter === "all" || n.status === this.filter);
     const seg = (v: typeof this.filter, label: string, n: number) => html`<button type="button" data-filter="${v}" aria-pressed="${this.filter === v}">${label} ${n ? String(n) : ""}</button>`;
-    const tools = html`<div class="rtools"><span class="seg" role="group" aria-label="Show">${seg("open", "Open", all.length - resolved)}${seg("resolved", "Resolved", resolved)}${seg("all", "All", 0)}</span><span class="grow"></span>${resolved ? html`<button type="button" class="btn" data-act="clear" title="Delete every resolved note">Clear resolved</button>` : ""}</div>`;
+    const tools = html`<div class="rtools"><span class="seg" role="group" aria-label="${tr("review.show")}">${seg("open", tr("review.open"), all.length - resolved)}${seg("resolved", tr("review.resolved"), resolved)}${seg("all", tr("review.all"), 0)}</span><span class="grow"></span>${resolved ? html`<button type="button" class="btn" data-act="clear" title="${tr("review.delete_every_resolved_note")}">${tr("review.clear_resolved")}</button>` : ""}</div>`;
     if (!all.length)
-      return html`${tools}<div class="empty"><b>No notes yet.</b><br>Select text on a page to highlight it, add a note, or leave a comment for your agent. <b>Alt+click</b> to add a note where there is no text, such as on a figure.<br><br>Your agent reads them with <code>phitex session notes</code>.</div>`;
+      return html`${tools}<div class="empty"><b>${tr("review.no_notes_yet")}</b><br>${tr("review.select_text_on_page")} ${rich(tr("review.alt_click_add_note"))}<br><br>${rich(tr("review.agent_reads_notes"))}</div>`;
     if (!shown.length)
-      return html`${tools}<div class="empty">${this.filter === "open" ? "All notes are resolved." : "No resolved notes."}</div>`;
+      return html`${tools}<div class="empty">${this.filter === "open" ? tr("review.all_notes_are_resolved") : tr("review.no_resolved_notes")}</div>`;
     const order = this.numbers(this.rank);
     const placed = shown.filter((n) => !n.detached).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const detached = shown.filter((n) => n.detached);
-    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>Detached: their text was removed from the source</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
+    return html`${tools}${placed.map((n) => this.noteCard(n))}${detached.length ? html`<h3>${tr("review.detached_their_text_was")}</h3>${detached.map((n) => this.noteCard(n))}` : ""}`;
   }
 
   /** The box editing note `n`'s words (post `i`; its kind with the first). */
   private editBox(n: ReviewNote, i: number): DocumentFragment {
     const kinds = (["highlight", "note", "comment"] as const).map((k) => html`<button type="button" data-kind="${k}" data-id="${n.id}" aria-pressed="${n.kind === k}">${KIND_WORD[k]}</button>`);
-    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="Kind">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="Edit text" placeholder="${i === 0 && n.kind === "highlight" ? "Add text to this highlight (optional)" : "Your text"}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">Save</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">Cancel</button><span class="hint">Ctrl+Enter saves · Esc cancels</span></div></div>`;
+    return html`<div class="editbox">${i === 0 && !n.hunk ? html`<span class="seg" role="group" aria-label="${tr("review.kind")}">${kinds}</span>` : ""}<textarea data-edit="${n.id}" data-i="${String(i)}" data-focus="ed:${n.id}#${String(i)}" rows="3" aria-label="${tr("review.edit_text")}" placeholder="${i === 0 && n.kind === "highlight" ? tr("review.add_text_this_highlight") : tr("review.your_text")}"></textarea><div class="act"><button type="button" class="btn primary" data-act="save-edit" data-id="${n.id}" data-i="${String(i)}">${tr("review.save")}</button><button type="button" class="btn" data-act="cancel-edit" data-id="${n.id}">${tr("review.cancel")}</button><span class="hint">${tr("review.ctrl_enter_saves_esc")}</span></div></div>`;
   }
 
   private noteCard(n: ReviewNote, inHunk = false): DocumentFragment {
@@ -621,29 +621,29 @@ export class Review {
     const a = n.anchor;
     const quote = a.quote
       ? html`<div class="quote ${n.kind}">${oneLine(a.quote, on ? 2000 : 240)}</div>`
-      : html`<div class="quote spot ${n.kind}">A spot on page ${String((a.page ?? 0) + 1)}</div>`;
+      : html`<div class="quote spot ${n.kind}">${tr("review.spot_on_page", { page: (a.page ?? 0) + 1 })}</div>`;
     const editingNote = on && this.editing === n.id;
-    const thread = n.thread.map((p, i) => (on && this.editing === `${n.id}#${i}` ? this.editBox(n, i) : html`${editingNote && i === 0 ? "" : this.post(p)}${on && !inHunk && i > 0 && p.by === "you" ? html`<div class="pact"><button type="button" class="lnk" data-act="edit-post" data-id="${n.id}" data-i="${String(i)}">Edit</button><button type="button" class="lnk" data-act="del-post" data-id="${n.id}" data-i="${String(i)}">Delete</button></div>` : ""}`));
+    const thread = n.thread.map((p, i) => (on && this.editing === `${n.id}#${i}` ? this.editBox(n, i) : html`${editingNote && i === 0 ? "" : this.post(p)}${on && !inHunk && i > 0 && p.by === "you" ? html`<div class="pact"><button type="button" class="lnk" data-act="edit-post" data-id="${n.id}" data-i="${String(i)}">${tr("review.edit")}</button><button type="button" class="lnk" data-act="del-post" data-id="${n.id}" data-i="${String(i)}">${tr("review.delete")}</button></div>` : ""}`));
     if (editingNote) thread.unshift(this.editBox(n, 0));
     const lastBy = n.thread.at(-1)?.by;
     // (a comment asks the agent; a note and a highlight are kept, asking nothing)
     const waiting = n.status === "open" && n.kind === "comment" && lastBy !== "agent" && !n.draft && !n.verdict;
     const reply = on && !n.draft && !this.editing?.startsWith(n.id)
-      ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? "Add a note…" : "Reply…"}" aria-label="Reply to this note" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">Reply</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} Resolve</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} Reopen</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="Edit the text or type (Enter)">${icon("note", 14)} Edit</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="Delete (Delete key)">${icon("delete", 14)} Delete</button></div><div class="hint">Ctrl+Enter replies · Enter on the card edits · Delete deletes · Esc closes</div>`
+      ? html`<textarea data-focus="reply:${n.id}" data-reply="${n.id}" placeholder="${n.kind === "highlight" ? tr("review.add_note") : tr("review.reply_2")}" aria-label="${tr("review.reply_this_note")}" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="reply" data-id="${n.id}" data-focus="send:${n.id}">${tr("review.reply")}</button>${n.status === "open" ? html`<button type="button" class="btn" data-act="resolve" data-id="${n.id}" data-focus="res:${n.id}">${icon("check", 14)} ${tr("review.resolve")}</button>` : html`<button type="button" class="btn" data-act="reopen" data-id="${n.id}" data-focus="reo:${n.id}">${icon("undo", 14)} ${tr("review.reopen")}</button>`}<span class="grow"></span>${inHunk ? "" : html`<button type="button" class="btn" data-act="edit" data-id="${n.id}" data-focus="edit:${n.id}" title="${tr("review.edit_text_or_type")}">${icon("note", 14)} ${tr("review.edit")}</button>`}<button type="button" class="btn" data-act="delete" data-id="${n.id}" data-focus="del:${n.id}" title="${tr("review.delete_delete_key")}">${icon("delete", 14)} ${tr("review.delete")}</button></div><div class="hint">${tr("review.ctrl_enter_replies_enter")}</div>`
       : "";
     const answered = (n.hunks ?? []).length;
-    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`${KIND_WORD[n.kind]} at ${a.file} line ${a.line}${n.status === "resolved" ? ", resolved" : ""}`}"><div class="top">${num ? html`<span class="num" title="${`Marked ${num} on the page`}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">Pending</span>` : ""}${n.detached ? html`<span class="chip det" title="Its text was removed. The note is shown where the text used to be.">Detached</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">Resolved</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="Open in the editor">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">Waiting for your agent</div>` : ""}${!on && answered ? html`<div class="more">${String(answered)} change${answered === 1 ? " responds" : "s respond"} to this note. See Changes.</div>` : ""}${reply}</div>`;
+    return html`<div class="card note${on ? " on" : ""}${n.status === "resolved" ? " resolved" : ""}" data-id="${n.id}" data-focus="card:${n.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${tr(n.status === "resolved" ? "review.kind_at_line_resolved" : "review.kind_at_line", { kind: KIND_WORD[n.kind], file: a.file, line: a.line })}"><div class="top">${num ? html`<span class="num" title="${tr("review.marked_on_page", { num })}">${num}</span>` : ""}<span class="chip ${n.kind}">${KIND_WORD[n.kind]}</span>${n.draft ? html`<span class="chip draft">${tr("review.pending")}</span>` : ""}${n.detached ? html`<span class="chip det" title="${tr("review.its_text_was_removed")}">${tr("review.detached")}</span>` : ""}${n.status === "resolved" ? html`<span class="chip done">${tr("review.resolved")}</span>` : ""}${inHunk ? "" : html`<button type="button" class="place" data-goto="${a.file}" data-line="${String(a.line)}" title="${tr("review.open_editor")}">${placeOf(a.file, a.line)}</button>`}<span class="grow"></span><span title="${n.updated}">${ago(n.updated)}</span></div>${inHunk ? "" : quote}${thread}${!on && waiting ? html`<div class="more">${tr("review.waiting_for_your_agent")}</div>` : ""}${!on && answered ? html`<div class="more">${tr("review.n_changes_respond", { n: answered })}</div>` : ""}${reply}</div>`;
   }
 
   private post(p: ReviewPost): DocumentFragment {
     if (p.changes?.length)
-      return html`<div class="post update"><span class="by agent">Agent</span>revised it<span class="when">${ago(p.at)}</span>${p.text ? html`<div class="txt">${p.text}</div>` : ""}${p.changes.slice(0, 8).map((c) => html`<div class="diff"><span class="ctx">${c.file}:${String(c.line)} </span>${c.old ? html`<del>${oneLine(c.old, 160)}</del>` : ""}${c.new ? html`<ins>${oneLine(c.new, 160)}</ins>` : ""}</div>`)}${p.changes.length > 8 ? html`<div class="more">and ${String(p.changes.length - 8)} more</div>` : ""}</div>`;
+      return html`<div class="post update"><span class="by agent">${tr("review.agent")}</span>${tr("review.revised")}<span class="when">${ago(p.at)}</span>${p.text ? html`<div class="txt">${p.text}</div>` : ""}${p.changes.slice(0, 8).map((c) => html`<div class="diff"><span class="ctx">${c.file}:${String(c.line)} </span>${c.old ? html`<del>${oneLine(c.old, 160)}</del>` : ""}${c.new ? html`<ins>${oneLine(c.new, 160)}</ins>` : ""}</div>`)}${p.changes.length > 8 ? html`<div class="more">${tr("review.and_n_more", { n: p.changes.length - 8 })}</div>` : ""}</div>`;
     if (p.diff && p.by !== "agent")
-      return html`<div class="post"><span class="by">You</span><span class="txt">${p.text}</span><span class="when" title="${p.at}">${ago(p.at)}</span><div class="on">on ${placeOf(p.diff.file, p.diff.line)}: ${p.diff.old ? html`<del>${oneLine(p.diff.old, 60)}</del>` : ""}${p.diff.new ? html`<ins>${oneLine(p.diff.new, 60)}</ins>` : ""}</div></div>`;
+      return html`<div class="post"><span class="by">${tr("review.you")}</span><span class="txt">${p.text}</span><span class="when" title="${p.at}">${ago(p.at)}</span><div class="on">on ${placeOf(p.diff.file, p.diff.line)}: ${p.diff.old ? html`<del>${oneLine(p.diff.old, 60)}</del>` : ""}${p.diff.new ? html`<ins>${oneLine(p.diff.new, 60)}</ins>` : ""}</div></div>`;
     if (p.diff)
-      return html`<div class="post update"><span class="by agent">Agent</span>changed it<span class="when">${ago(p.at)}</span><div class="diff">${p.diff.old ? html`<del>${oneLine(p.diff.old, 160)}</del>` : ""}${p.diff.new ? html`<ins>${oneLine(p.diff.new, 160)}</ins>` : ""}</div></div>`;
+      return html`<div class="post update"><span class="by agent">${tr("review.agent")}</span>${tr("review.changed")}<span class="when">${ago(p.at)}</span><div class="diff">${p.diff.old ? html`<del>${oneLine(p.diff.old, 160)}</del>` : ""}${p.diff.new ? html`<ins>${oneLine(p.diff.new, 160)}</ins>` : ""}</div></div>`;
     const edited = (p.edited ?? []).map((e) => html`<button type="button" class="place" data-goto="${e.file}" data-line="${String(e.from_line)}" data-from="${String(e.start)}" data-to="${String(e.end)}">${placeOf(e.file, e.from_line, e.to_line)}</button> `);
-    return html`<div class="post"><span class="by ${p.by === "agent" ? "agent" : ""}">${p.by === "agent" ? "Agent" : "You"}</span><span class="txt">${p.text}</span><span class="when" title="${p.edited_at ? `Edited ${p.edited_at}` : p.at}">${ago(p.at)}${p.edited_at ? " · edited" : ""}</span>${edited.length ? html`<span class="edited">Edited ${edited}</span>` : ""}</div>`;
+    return html`<div class="post"><span class="by ${p.by === "agent" ? "agent" : ""}">${p.by === "agent" ? tr("review.agent") : tr("review.you")}</span><span class="txt">${p.text}</span><span class="when" title="${p.edited_at ? tr("review.edited", { at: p.edited_at }) : p.at}">${ago(p.at)}${p.edited_at ? tr("review.edited_2") : ""}</span>${edited.length ? html`<span class="edited">${tr("review.edited_word")} ${edited}</span>` : ""}</div>`;
   }
 
   private changesView(): DocumentFragment {
@@ -651,40 +651,40 @@ export class Review {
     const props = this.s.proposals ?? [];
     const drafts = this.s.notes.filter((n) => n.draft);
     const bar = drafts.length
-      ? html`<div class="rbar"><span><b>${String(drafts.length)}</b> comment${drafts.length === 1 ? "" : "s"} in your review</span><span class="grow"></span><button type="button" class="btn primary" data-act="finish">Finish review</button></div>`
+      ? html`<div class="rbar"><span>${rich(tr("review.n_comments_in_review", { n: drafts.length }))}</span><span class="grow"></span><button type="button" class="btn primary" data-act="finish">${tr("review.finish_review")}</button></div>`
       : "";
     const last = this.s.reviews.at(-1);
-    const rec = last ? html`<div class="reviewrec">Last review: ${VERDICT_WORD[last.verdict]}${last.summary ? `: ${oneLine(last.summary, 80)}` : ""} · ${ago(last.at)}</div>` : "";
+    const rec = last ? html`<div class="reviewrec">${tr("review.last_review", { verdict: last.summary ? `${VERDICT_WORD[last.verdict]}: ${oneLine(last.summary, 80)}` : VERDICT_WORD[last.verdict], ago: ago(last.at) })}</div>` : "";
     const segb = (m: "direct" | "propose", label: string, title: string) => html`<button type="button" data-mode="${m}" aria-pressed="${mode === m}" title="${title}">${label}</button>`;
-    const modes = html`<div class="rtools"><span class="hint">Your agent</span><span class="seg" role="group" aria-label="How your agent submits changes">${segb("direct", "Edits", "Your agent edits the files directly. Its changes show on the pages and wait for your review.")}${segb("propose", "Proposes", "Your agent's changes are kept separate until you accept them. Use Show diff to see them on the pages.")}</span></div>`;
+    const modes = html`<div class="rtools"><span class="hint">${tr("review.your_agent")}</span><span class="seg" role="group" aria-label="${tr("review.how_your_agent_submits")}">${segb("direct", tr("review.edits"), tr("review.your_agent_edits_files"))}${segb("propose", tr("review.proposes"), tr("review.your_agent_s_changes"))}</span></div>`;
     // (the direct batch: the agent's changes waiting, in either mode)
     const batch = this.s.hunks.length ? this.batchCard(props.find((x) => x.mode === "direct" && x.status !== "done")) : "";
     const live = props.filter((x) => x.mode === "propose" && (x.status === "open" || x.status === "changes_requested"));
     const decided = props.filter((x) => x.mode === "propose" && !live.includes(x));
     const empty = !this.s.hunks.length && !live.length
       ? mode === "propose"
-        ? html`<div class="empty"><b>No proposals waiting.</b><br>Your agent writes its changes in <code>.phitex/work/</code> and sends them with <code>phitex session propose -m "why"</code>. Your files and pages stay unchanged until you accept them here.<br><br>Accept everything at once or change by change. <b>Show diff</b> typesets the proposal against your text.</div>`
-        : html`<div class="empty"><b>No changes waiting.</b><br>Edits your agent makes to the files show up here word by word, so you can accept or reject them. ${this.s.git ? "Accepting a change stages it in git. Rejecting it restores the staged text." : "Accepted text is kept in .phitex/baseline."}<br><br>Your own edits in an editor connected to this watch are accepted automatically.</div>`
+        ? html`<div class="empty"><b>${tr("review.no_proposals_waiting")}</b><br>${rich(tr("review.agent_writes_proposals"))}<br><br>${rich(tr("review.accept_at_once_show_diff"))}</div>`
+        : html`<div class="empty"><b>${tr("review.no_changes_waiting")}</b><br>${tr("review.edits_show_word_by_word")} ${this.s.git ? tr("review.accepting_change_stages_git") : tr("review.accepted_text_kept_phitex")}<br><br>${tr("review.your_own_edits_editor")}</div>`
       : "";
-    return html`${bar}${rec}${modes}${empty}${live.map((x) => this.propCard(x))}${batch}${decided.length ? html`<h3>Decided</h3>${decided.slice(0, 6).map((x) => this.propCard(x))}` : ""}${this.earlier(!this.s.hunks.length)}`;
+    return html`${bar}${rec}${modes}${empty}${live.map((x) => this.propCard(x))}${batch}${decided.length ? html`<h3>${tr("review.decided")}</h3>${decided.slice(0, 6).map((x) => this.propCard(x))}` : ""}${this.earlier(!this.s.hunks.length)}`;
   }
 
   /** The keys of a card's changes, said under its buttons. */
   private keysHint(): DocumentFragment {
-    return html`<div class="keys"><kbd>n</kbd> <kbd>p</kbd> next / previous change · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>c</kbd> comment</div>`;
+    return html`<div class="keys">${rich(tr("review.keys_hint"))}</div>`;
   }
 
   /** A card's buttons and its compose box (`id`: the proposal, "" the direct batch not named). */
   private cardTools(id: string, open: number, showing: boolean, propose: boolean): DocumentFragment {
     const lines = this.lines.has(id);
-    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open}" title="Accept all pending changes${propose ? " and apply them to your files" : ""}">${icon("check", 14)} Accept all</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open}" title="${propose ? "Reject all pending changes. Your files stay unchanged." : "Reject all changes and restore the accepted text"}">Reject all</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="Ask your agent for changes. It is notified right away.">Request changes</button><button type="button" class="btn" data-pact="comment" data-p="${id}">Comment</button></div><div class="act"><label class="hint" title="Show the changes on the pages, typeset against your text with latexdiff"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> Show diff</label><span class="grow"></span><span class="seg" role="group" aria-label="Show source as"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines}">Words</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines}">Lines</button></span></div>${this.composeBox(id)}`;
+    return html`<div class="act"><button type="button" class="btn accept" data-pact="accept-all" data-p="${id}" disabled="${!open}" title="${tr(propose ? "review.accept_all_pending_apply" : "review.accept_all_pending")}">${icon("check", 14)} ${tr("review.accept_all")}</button><button type="button" class="btn reject" data-pact="reject-all" data-p="${id}" disabled="${!open}" title="${propose ? tr("review.reject_all_pending_changes") : tr("review.reject_all_changes_restore")}">${tr("review.reject_all")}</button><button type="button" class="btn" data-pact="request" data-p="${id}" title="${tr("review.ask_your_agent_for")}">${tr("review.request_changes")}</button><button type="button" class="btn" data-pact="comment" data-p="${id}">${tr("review.comment")}</button></div><div class="act"><label class="hint" title="${tr("review.show_changes_on_pages")}"><input type="checkbox" data-pact="show" data-p="${id}" checked="${showing}"> ${tr("review.show_diff")}</label><span class="grow"></span><span class="seg" role="group" aria-label="${tr("review.show_source_as")}"><button type="button" data-pact="words" data-p="${id}" aria-pressed="${!lines}">${tr("review.words")}</button><button type="button" data-pact="lines" data-p="${id}" aria-pressed="${lines}">${tr("review.lines")}</button></span></div>${this.composeBox(id)}`;
   }
 
   private composeBox(id: string): DocumentFragment | "" {
     const c = this.pcompose;
     if (!c || c.id !== id) return "";
     const h = c.hunk ? this.findHunk(c.hunk) : undefined;
-    return html`<div class="pcompose">${h ? html`<div class="hint">On ${placeOf(h.file, h.line)}</div>` : ""}<textarea data-pc="${id}" data-focus="pc:${id}" rows="2" placeholder="${c.request ? "What should your agent change?" : "Your comment for the agent…"}" aria-label="${c.request ? "Changes to request" : "Comment"}"></textarea><div class="act"><button type="button" class="btn primary" data-pact="send" data-p="${id}">${c.request ? "Request changes" : "Comment"}</button><button type="button" class="btn" data-pact="cancel" data-p="${id}">Cancel</button><span class="hint">Ctrl+Enter sends · Esc cancels</span></div></div>`;
+    return html`<div class="pcompose">${h ? html`<div class="hint">${tr("review.on_place", { place: placeOf(h.file, h.line) })}</div>` : ""}<textarea data-pc="${id}" data-focus="pc:${id}" rows="2" placeholder="${c.request ? tr("review.what_should_your_agent") : tr("review.your_comment_for_agent")}" aria-label="${c.request ? tr("review.changes_request") : tr("review.comment")}"></textarea><div class="act"><button type="button" class="btn primary" data-pact="send" data-p="${id}">${c.request ? tr("review.request_changes") : tr("review.comment")}</button><button type="button" class="btn" data-pact="cancel" data-p="${id}">${tr("review.cancel")}</button><span class="hint">${tr("review.ctrl_enter_sends_esc")}</span></div></div>`;
   }
 
   private findHunk(id: string): ReviewHunk | undefined {
@@ -697,17 +697,17 @@ export class Review {
     const hs = this.s.hunks;
     const files = [...new Set(hs.map((h) => h.file))];
     const groups = groupHunks(this.s);
-    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">Your agent edited these files directly, so the changes already show on the pages. Run <code>phitex session propose</code> to turn them into a proposal and restore the files.</div>` : "";
-    return html`<div class="card pcard batch" data-p="${id}"><div class="top"><span class="chip st-${x?.status ?? "open"}">${STATUS_WORD[x?.status ?? "open"]}</span><span class="grow"></span><span>${x ? ago(x.updated) : ""}</span></div><div class="ptitle">${x?.title || "The agent's changes"}</div>${x?.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${files.join(", ")} · ${String(hs.length)} change${hs.length === 1 ? "" : "s"}${this.s.git ? " · accepting stages them in git" : ""}</div>${flash}${this.cardTools(id, hs.length, this.showing && this.showingP === "", false)}${(x?.thread ?? []).map((p) => this.post(p))}<div class="phunks">${groups.map((g) => html`${groups.length > 1 || g.note ? html`<h3>${g.title}${g.note ? html` <button type="button" class="place" data-note="${g.note.id}">${g.note.id}</button>` : ""}</h3>` : ""}${g.hunks.map((h) => this.hunkCard(h, this.lines.has(id)))}`)}</div>${this.keysHint()}</div>`;
+    const flash = (this.s.mode ?? "direct") === "propose" ? html`<div class="hint">${rich(tr("review.agent_edited_directly"))}</div>` : "";
+    return html`<div class="card pcard batch" data-p="${id}"><div class="top"><span class="chip st-${x?.status ?? "open"}">${STATUS_WORD[x?.status ?? "open"]}</span><span class="grow"></span><span>${x ? ago(x.updated) : ""}</span></div><div class="ptitle">${x?.title || tr("review.agent_s_changes")}</div>${x?.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${files.join(", ")} · ${tr("review.n_changes", { n: hs.length })}${this.s.git ? tr("review.accepting_stages_them_git") : ""}</div>${flash}${this.cardTools(id, hs.length, this.showing && this.showingP === "", false)}${(x?.thread ?? []).map((p) => this.post(p))}<div class="phunks">${groups.map((g) => html`${groups.length > 1 || g.note ? html`<h3>${g.title}${g.note ? html` <button type="button" class="place" data-note="${g.note.id}">${g.note.id}</button>` : ""}</h3>` : ""}${g.hunks.map((h) => this.hunkCard(h, this.lines.has(id)))}`)}</div>${this.keysHint()}</div>`;
   }
 
   /** A proposal: its title, why, files, hunks and thread, and what the user can do with it. */
   private propCard(x: ReviewProposal): DocumentFragment {
     const open = openHunks(x).length;
     const count = (st: string) => x.hunks.filter((h) => h.state === st).length;
-    const said = [count("accepted") && `${count("accepted")} accepted`, count("rejected") && `${count("rejected")} rejected`, count("conflict") && `${count("conflict")} conflicting`].filter(Boolean).join(", ");
+    const said = [count("accepted") && tr("review.n_accepted", { n: count("accepted") }), count("rejected") && tr("review.n_rejected", { n: count("rejected") }), count("conflict") && tr("review.n_conflicting", { n: count("conflict") })].filter(Boolean).join(tr("review.list_sep"));
     const live = x.status === "open" || x.status === "changes_requested";
-    return html`<div class="card pcard" data-p="${x.id}"><div class="top"><span class="chip st-${x.status}">${STATUS_WORD[x.status]}</span><span>${x.id}${x.revision > 1 ? ` · revision ${x.revision}` : ""}</span><span class="grow"></span><span title="${x.updated}">${ago(x.updated)}</span></div><div class="ptitle">${x.title}</div>${x.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${x.files.join(", ")} · ${String(x.hunks.length)} change${x.hunks.length === 1 ? "" : "s"}${said ? ` (${said})` : ""}</div>${live ? this.cardTools(x.id, open, this.showing && this.showingP === x.id, true) : ""}${x.thread.map((p) => this.post(p))}${live ? html`<div class="phunks">${x.hunks.map((h) => this.propHunk(x, h))}</div>${this.keysHint()}` : ""}</div>`;
+    return html`<div class="card pcard" data-p="${x.id}"><div class="top"><span class="chip st-${x.status}">${STATUS_WORD[x.status]}</span><span>${x.id}${x.revision > 1 ? tr("review.revision", { revision: x.revision }) : ""}</span><span class="grow"></span><span title="${x.updated}">${ago(x.updated)}</span></div><div class="ptitle">${x.title}</div>${x.why && x.why !== x.title ? html`<div class="pwhy">${x.why}</div>` : ""}<div class="pmeta">${x.files.join(", ")} · ${tr("review.n_changes", { n: x.hunks.length })}${said ? ` (${said})` : ""}</div>${live ? this.cardTools(x.id, open, this.showing && this.showingP === x.id, true) : ""}${x.thread.map((p) => this.post(p))}${live ? html`<div class="phunks">${x.hunks.map((h) => this.propHunk(x, h))}</div>${this.keysHint()}` : ""}</div>`;
   }
 
   /** The source of a change: its words (deleted and added in line), or its lines. */
@@ -722,9 +722,9 @@ export class Review {
 
   private propHunk(x: ReviewProposal, h: ReviewHunk): DocumentFragment {
     const st = h.state ?? "open";
-    const what = h.whole === "added" ? " (new file)" : h.whole === "deleted" ? " (file deleted)" : "";
+    const what = h.whole === "added" ? tr("review.new_file") : h.whole === "deleted" ? tr("review.file_deleted") : "";
     const open = st === "open";
-    return html`<div class="card hunk phunk st-${st}" data-ph="${h.id}" data-p="${x.id}" data-focus="ph:${h.id}" tabindex="0" aria-label="${`Proposed change at ${h.file} line ${h.line}${what}${st !== "open" ? `, ${STATE_WORD[st]}` : ""}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}${st !== "open" ? html`<span class="chip st-${st}">${STATE_WORD[st]}</span>` : ""}<span class="grow"></span><button type="button" class="btn accept" data-pact="accept" data-p="${x.id}" data-h="${h.id}" disabled="${!open}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-pact="reject" data-p="${x.id}" data-h="${h.id}" disabled="${!open}" aria-label="Reject this change">Reject</button><button type="button" class="ib" data-pact="comment" data-p="${x.id}" data-h="${h.id}" title="Comment on this change" aria-label="Comment on this change">${icon("comment", 16)}</button></div>${this.source(h, this.lines.has(x.id))}</div>`;
+    return html`<div class="card hunk phunk st-${st}" data-ph="${h.id}" data-p="${x.id}" data-focus="ph:${h.id}" tabindex="0" aria-label="${`${tr("review.proposed_change_at", { file: h.file, line: h.line })}${what}${st !== "open" ? `${tr("review.list_sep")}${STATE_WORD[st]}` : ""}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="${tr("review.open_editor")}"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}${st !== "open" ? html`<span class="chip st-${st}">${STATE_WORD[st]}</span>` : ""}<span class="grow"></span><button type="button" class="btn accept" data-pact="accept" data-p="${x.id}" data-h="${h.id}" disabled="${!open}" aria-label="${tr("review.accept_this_change")}">${icon("check", 14)} ${tr("review.accept")}</button><button type="button" class="btn reject" data-pact="reject" data-p="${x.id}" data-h="${h.id}" disabled="${!open}" aria-label="${tr("review.reject_this_change")}">${tr("review.reject")}</button><button type="button" class="ib" data-pact="comment" data-p="${x.id}" data-h="${h.id}" title="${tr("review.comment_on_this_change")}" aria-label="${tr("review.comment_on_this_change")}">${icon("comment", 16)}</button></div>${this.source(h, this.lines.has(x.id))}</div>`;
   }
 
   /** The comments on changes accepted or rejected since, with their verdicts: a review's history. */
@@ -734,9 +734,9 @@ export class Review {
     if (!done.length) return "";
     // (by name, else by what it changed where: alike changes renamed as others were decided)
     const verdict = (n: ReviewNote) => n.verdict ?? (this.s.verdicts ?? []).find((v) => v.hunk.id === n.hunk!.id);
-    return html`<h3>${top ? "Reviewed" : "Reviewed earlier"}</h3>${done.map((n) => {
+    return html`<h3>${top ? tr("review.reviewed") : tr("review.reviewed_earlier")}</h3>${done.map((n) => {
       const v = verdict(n);
-      return html`<div class="card hunk past${this.sel === n.id ? " on" : ""}" data-id="${n.id}" tabindex="0" role="button"><div class="top"><span class="file">${placeOf(n.hunk!.file, n.hunk!.line)}</span>${v ? html`<span class="chip ${v.verdict === "accepted" ? "done" : "det"}">${v.verdict === "accepted" ? "Accepted" : "Rejected"}</span>` : ""}<span class="grow"></span><span>${v ? ago(v.at) : ""}</span></div><div class="diff">${n.hunk!.old ? html`<del>${oneLine(n.hunk!.old, 200)}</del>` : ""}${n.hunk!.new ? html`<ins>${oneLine(n.hunk!.new, 200)}</ins>` : ""}</div><div class="comments">${this.noteCard(n, true)}</div></div>`;
+      return html`<div class="card hunk past${this.sel === n.id ? " on" : ""}" data-id="${n.id}" tabindex="0" role="button"><div class="top"><span class="file">${placeOf(n.hunk!.file, n.hunk!.line)}</span>${v ? html`<span class="chip ${v.verdict === "accepted" ? "done" : "det"}">${v.verdict === "accepted" ? tr("review.accepted") : tr("review.rejected")}</span>` : ""}<span class="grow"></span><span>${v ? ago(v.at) : ""}</span></div><div class="diff">${n.hunk!.old ? html`<del>${oneLine(n.hunk!.old, 200)}</del>` : ""}${n.hunk!.new ? html`<ins>${oneLine(n.hunk!.new, 200)}</ins>` : ""}</div><div class="comments">${this.noteCard(n, true)}</div></div>`;
     })}`;
   }
 
@@ -751,12 +751,12 @@ export class Review {
       at += utf8(t);
       return el;
     });
-    const what = h.whole === "added" ? " (new file)" : h.whole === "deleted" ? " (file deleted)" : "";
+    const what = h.whole === "added" ? tr("review.new_file") : h.whole === "deleted" ? tr("review.file_deleted") : "";
     const diff = lines ? this.source(h, true) : h.whole ? html`<div class="diff">${h.whole === "added" ? html`<ins data-at="${String(h.now[0])}">${oneLine(h.new, 600)}</ins>` : html`<del>${oneLine(h.old, 600)}</del>`}</div>` : html`<div class="diff" data-hunk="${h.id}"><span class="ctx">${h.before}</span>${parts}<span class="ctx">${h.after}</span></div>`;
     const box = on
-      ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="Comment on this change, or select words in it to comment on them…" aria-label="Comment on this change" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">Comment</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="Add this comment to a review and submit them all together">Add to review</button></div>`
+      ? html`<textarea data-focus="hc:${h.id}" data-comment="${h.id}" placeholder="${tr("review.comment_on_this_change_2")}" aria-label="${tr("review.comment_on_this_change")}" rows="2"></textarea><div class="act"><button type="button" class="btn primary" data-act="comment" data-id="${h.id}">${tr("review.comment")}</button><button type="button" class="btn" data-act="draft" data-id="${h.id}" title="${tr("review.add_this_comment_review")}">${tr("review.add_review")}</button></div>`
       : "";
-    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${`Change at ${h.file} line ${h.line}${what}`}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="Open in the editor"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="${this.s.git ? "Accept and stage in git" : "Accept and keep as the accepted text"}" aria-label="Accept this change">${icon("check", 14)} Accept</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="Reject and restore the accepted text" aria-label="Reject this change">Reject</button></div>${diff}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
+    return html`<div class="card hunk${on ? " on" : ""}" data-id="${h.id}" data-focus="card:${h.id}" tabindex="0" role="button" aria-expanded="${on}" aria-label="${tr("review.change_at_line", { file: h.file, line: h.line, what })}"><div class="top"><button type="button" class="place" data-goto="${h.file}" data-line="${String(h.line)}" title="${tr("review.open_editor")}"><span class="file">${placeOf(h.file, h.line, h.end_line)}</span></button>${what}<span class="grow"></span><button type="button" class="btn accept" data-act="accept" data-id="${h.id}" title="${this.s.git ? tr("review.accept_stage_git") : tr("review.accept_keep_as_accepted")}" aria-label="${tr("review.accept_this_change")}">${icon("check", 14)} ${tr("review.accept")}</button><button type="button" class="btn reject" data-act="reject" data-id="${h.id}" title="${tr("review.reject_restore_accepted_text")}" aria-label="${tr("review.reject_this_change")}">${tr("review.reject")}</button></div>${diff}${comments.length ? html`<div class="comments">${comments.map((c) => this.noteCard(c, true))}</div>` : ""}${box}</div>`;
   }
 
   // ---- what the user does in the side ----
@@ -853,7 +853,7 @@ export class Review {
   /** The review mode: this watch's (and said). */
   async setMode(m: "direct" | "propose"): Promise<void> {
     if ((this.s.mode ?? "direct") === m) return;
-    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? "Your agent's changes now arrive as proposals. Your files stay unchanged until you accept one." : "Your agent now edits the files directly. Its changes wait for your review here.");
+    if (await this.req("review_mode", { mode: m })) this.p.msg(m === "propose" ? tr("review.your_agent_s_changes_2") : tr("review.your_agent_now_edits"));
   }
 
   /** Show diff of proposal `id` ("" the direct batch): typeset, or back to the pages. */
@@ -899,17 +899,17 @@ export class Review {
         if (!r) return;
         this.drafts.delete(`p:${id}`);
         this.pcompose = null;
-        this.p.msg(c?.request ? "Changes requested. Your agent has been notified." : "Comment sent to your agent");
+        this.p.msg(c?.request ? tr("review.changes_requested_your_agent") : tr("review.comment_sent_your_agent"));
         return this.render();
       }
       case "accept-all":
       case "reject-all": {
         const n = direct ? this.s.hunks.length : x ? openHunks(x).length : 0;
         const yes = act === "accept-all";
-        if (!yes && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}?${direct ? " The accepted text will be restored." : " Your files stay unchanged."}`)) return;
+        if (!yes && !confirm(tr(direct ? "review.reject_all_restore" : "review.reject_all_unchanged", { n }))) return;
         if (direct && !id) return this.verdict(yes ? "accept" : "reject", "all");
         const r = await this.req(`review_proposal_${yes ? "accept" : "reject"}`, { id, hunks: "all" });
-        if (r) this.p.msg(`${yes ? "Accepted" : "Rejected"} ${String(r.done ?? n)} change${Number(r.done ?? n) === 1 ? "" : "s"}${yes && !direct ? ": applied to your files" : ""}`);
+        if (r) this.p.msg(tr(yes ? (direct ? "review.accepted_n" : "review.accepted_n_applied") : "review.rejected_n", { n: Number(r.done ?? n) }));
         return this.afterDecision(id);
       }
       case "accept":
@@ -924,7 +924,7 @@ export class Review {
         else {
           const r = await this.req(`review_proposal_${act}`, { id, hunks: [h] });
           if (!r) return;
-          this.p.msg(act === "accept" ? (direct ? "Accepted" : "Accepted and applied to your file") : "Rejected");
+          this.p.msg(act === "accept" ? (direct ? tr("review.accepted") : tr("review.accepted_applied_your_file")) : tr("review.rejected"));
         }
         await this.afterDecision(id);
         // (drawn already: focused now; else when the state comes)
@@ -938,14 +938,14 @@ export class Review {
   /** A short message with Undo, gone after a few seconds: a deletion's way back. */
   private toast(text: string, undo: { id?: string; gone: unknown }): void {
     this.toastEl?.remove();
-    const el = html`<div class="rv-toast" role="status"><span>${text}</span><button type="button" class="btn">Undo</button></div>`.firstElementChild as HTMLElement;
+    const el = html`<div class="rv-toast" role="status"><span>${text}</span><button type="button" class="btn">${tr("review.undo")}</button></div>`.firstElementChild as HTMLElement;
     this.p.win.append(el);
     this.toastEl = el;
     const done = setTimeout(() => el.remove(), 6000);
     el.querySelector("button")!.onclick = async () => {
       clearTimeout(done);
       el.remove();
-      if (await this.req("review_restore", undo)) this.p.msg("Restored");
+      if (await this.req("review_restore", undo)) this.p.msg(tr("review.restored"));
     };
   }
 
@@ -991,12 +991,12 @@ export class Review {
       }
       case "del-post": {
         const g = await r("review_delete", { id, post: Number(i) });
-        if (g) this.toast("Reply deleted", { id, gone: g.gone });
+        if (g) this.toast(tr("review.reply_deleted"), { id, gone: g.gone });
         return;
       }
       case "clear": {
         const n = this.s.notes.filter((x) => x.status === "resolved" && !x.hunk).length;
-        if (!confirm(`Delete ${n} resolved note${n === 1 ? "" : "s"}?`)) return;
+        if (!confirm(tr("review.delete_n_resolved", { n }))) return;
         await r("review_clear");
         return;
       }
@@ -1018,11 +1018,11 @@ export class Review {
       case "delete": {
         const n = this.s.notes.find((x) => x.id === id);
         // (the thread goes with it: asked once where the agent took part)
-        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm("Delete this note and its thread? Your agent's replies will be deleted too.")) return;
+        if (n && (n.thread.some((p) => p.by === "agent") || (n.hunks ?? []).length) && !confirm(tr("review.delete_this_note_its"))) return;
         const g = await r("review_delete", { id });
         if (!g) return;
         this.select(null);
-        this.toast(`${n ? KIND_WORD[n.kind] : "Note"} deleted`, { gone: g.gone });
+        this.toast(tr("review.kind_deleted", { kind: n ? n.kind : "note" }), { gone: g.gone });
         return;
       }
       case "accept":
@@ -1032,7 +1032,7 @@ export class Review {
       case "accept-all":
       case "reject-all": {
         const n = this.s.hunks.length;
-        if (act === "reject-all" && !confirm(`Reject all ${n} change${n === 1 ? "" : "s"}? The accepted text will be restored.`)) return;
+        if (act === "reject-all" && !confirm(tr("review.reject_all_restore", { n }))) return;
         await this.verdict(act === "accept-all" ? "accept" : "reject", "all");
         return;
       }
@@ -1057,7 +1057,7 @@ export class Review {
     const r = await this.req(`review_${how}`, { ids });
     if (!r) return;
     const n = Number(r.done ?? 0);
-    this.p.msg(`${how === "accept" ? "Accepted" : "Rejected"} ${n} change${n === 1 ? "" : "s"}${how === "accept" && this.s.git ? " (staged)" : ""}`);
+    this.p.msg(tr(how === "accept" ? (this.s.git ? "review.accepted_n_staged" : "review.accepted_n") : "review.rejected_n", { n }));
     if (at >= 0) {
       // (the state comes as the op's event: after it, the one now there)
       const next = this.s.hunks.find((h) => !list.slice(0, at + 1).includes(h.id)) ?? this.s.hunks.at(-1);
@@ -1089,7 +1089,7 @@ export class Review {
     const { id, ...rest } = (params ?? {}) as { id?: unknown };
     const r = await this.host.request(op, id === undefined ? rest : { ...rest, target: id });
     if (!r.ok) {
-      this.p.msg(r.error ?? "phitex watch did not respond", true);
+      this.p.msg(r.error ?? tr("review.phitex_watch_did_not"), true);
       return null;
     }
     return r.json ?? {};
@@ -1133,7 +1133,7 @@ export class Review {
     if (n && !n.anchor.quote && n.anchor.point && n.anchor.page !== undefined) return void this.p.viewer.scrollToPlace(n.anchor.page, n.anchor.point[1]);
     const at = n ? await this.host.extent(file, a, b, n.anchor.page) : await this.host.boxes(file, a, Math.max(b, a + 1));
     if (at.length) this.p.viewer.scrollToPlace(at[0].k, at[0].boxes[0][1]);
-    else this.p.msg("Not on the pages. None of its text was typeset.");
+    else this.p.msg(tr("review.not_on_pages_none"));
   }
 
   /** Bytes [a, b) of `file` shown on the pages a moment (an edit a thread recorded). */
@@ -1150,7 +1150,7 @@ export class Review {
       const n = this.s.notes.find((x) => x.id === id);
       const h = n ? undefined : this.s.hunks.find((x) => x.id === id);
       if (!n && !h) continue;
-      const title = n ? `${KIND_WORD[n.kind]}: ${oneLine(n.thread.find((p) => p.text)?.text || n.anchor.quote, 80)}` : `Change at ${placeOf(h!.file, h!.line)}: ${oneLine(h!.new || h!.old, 70)}`;
+      const title = n ? `${KIND_WORD[n.kind]}: ${oneLine(n.thread.find((p) => p.text)?.text || n.anchor.quote, 80)}` : tr("review.change_at", { place: placeOf(h!.file, h!.line), text: oneLine(h!.new || h!.old, 70) });
       const cls = n ? `rv-${n.kind}${n.status === "resolved" ? " rv-dim" : ""}` : "rv-change";
       out.push({ k, y, cls, title, go: () => this.select(id, true, true) });
     }
@@ -1170,7 +1170,7 @@ export class Review {
       if (!slot) return;
       const h = document.createElement("div");
       h.className = `rv rv-h ${end ? "end" : "start"}`;
-      h.title = end ? "Drag to move the note's end" : "Drag to move the note's start";
+      h.title = end ? tr("review.drag_move_note_s") : tr("review.drag_move_note_s_2");
       this.p.viewer.place(h, { x: end ? b[0] + b[2] : b[0], y: b[1], h: b[3] });
       h.addEventListener("pointerdown", (e) => this.drag(e, h, n, end));
       slot.append(h);
@@ -1221,7 +1221,7 @@ export class Review {
       // character with none, a hyphen a break made, takes the nearest with one on its line)
       const l = place.line, [x0, x1] = char(l, place.off), n0 = l.text.length;
       const at = await this.host.source([{ k: place.k, rects: [], from: [end ? (l.xs?.[0] ?? l.x) : x0, l.y], to: [end ? x1 : (l.rs?.[n0 - 1] ?? l.x + l.w), l.y] }]);
-      if (!at || at.file !== n.anchor.file) return void (this.p.msg("That spot is not in the note's file", true), this.marks());
+      if (!at || at.file !== n.anchor.file) return void (this.p.msg(tr("review.that_spot_not_note"), true), this.marks());
       // (to the word's end or start there: the host snaps it)
       if (await this.req("review_anchor", end ? { id: n.id, end: Math.max(at.end, n.anchor.start + 1), snap: true } : { id: n.id, start: Math.min(at.start, n.anchor.end - 1), snap: true })) this.select(n.id);
       else this.marks();
@@ -1275,7 +1275,7 @@ export class Review {
       if (n.kind === "highlight" && !said) continue;
       const replies = n.thread.slice(1).filter((p) => p.text).length;
       m.pin = String(num.get(n.id) ?? "•");
-      m.title = `${KIND_WORD[n.kind]} ${m.pin}${n.status === "resolved" ? " (resolved)" : ""}: ${oneLine(n.thread[0]?.text || n.anchor.quote, 80)}${replies ? ` (${replies} repl${replies === 1 ? "y" : "ies"})` : ""}`;
+      m.title = `${KIND_WORD[n.kind]} ${m.pin}${n.status === "resolved" ? tr("review.resolved_3") : ""}: ${oneLine(n.thread[0]?.text || n.anchor.quote, 80)}${replies ? tr("review.n_replies", { n: replies }) : ""}`;
     }
     this.p.viewer.reviewMarks(out);
     this.lastOut = out;
@@ -1327,11 +1327,11 @@ export class Review {
     if (!h) return;
     e.preventDefault();
     contextMenu(this.p.win, e.clientX, e.clientY, [
-      { label: "Accept", cls: "accept", act: () => void this.act("accept", h.id) },
-      { label: "Reject", cls: "reject", act: () => void this.act("reject", h.id) },
-      { label: "Show in the list", sep: true, act: () => ((this.tab = "changes"), this.open(true, "changes"), this.select(h.id, true)) },
-      { label: "Go to source", act: () => this.host.goto(h.file, h.line) },
-    ], `Change at ${h.file} line ${h.line}`);
+      { label: tr("review.accept"), cls: "accept", act: () => void this.act("accept", h.id) },
+      { label: tr("review.reject"), cls: "reject", act: () => void this.act("reject", h.id) },
+      { label: tr("review.show_list"), sep: true, act: () => ((this.tab = "changes"), this.open(true, "changes"), this.select(h.id, true)) },
+      { label: tr("review.go_source"), act: () => this.host.goto(h.file, h.line) },
+    ], tr("review.change_at_line_2", { file: h.file, line: h.line }));
   }
 
   /** A click on the pages: a pin or a mark selects its note or hunk; Alt+click notes a spot. */
@@ -1357,8 +1357,8 @@ export class Review {
     if (e.altKey) {
       e.preventDefault();
       const at = await this.host.spot(k, x, y);
-      if (!at) return this.p.msg("No source near that spot. Nothing there comes from a project file.", true);
-      return this.openCompose(e.clientX, e.clientY, { kind: "note", anchor: { file: at.file, start: at.start, end: at.start, page: k, point: [x, y] } }, "A spot on this page");
+      if (!at) return this.p.msg(tr("review.no_source_near_that"), true);
+      return this.openCompose(e.clientX, e.clientY, { kind: "note", anchor: { file: at.file, start: at.start, end: at.start, page: k, point: [x, y] } }, tr("review.spot_on_this_page"));
     }
     // (a mark under the click: the last drawn on top)
     const hit = this.markAt(slot, e.clientX, e.clientY);
@@ -1388,7 +1388,7 @@ export class Review {
     this.closePop();
     const picked = this.picked;
     // (a selection inside one of the agent's changes: comment on it there)
-    const pop = html`<div class="rv-pop" role="toolbar" aria-label="Note the selection"><button type="button" class="btn" data-k="highlight" title="Highlight (h)">${icon("highlight", 15)} Highlight</button><button type="button" class="btn" data-k="note" title="Add a note for you and your agent (n)">${icon("note", 15)} Note</button><button type="button" class="btn" data-k="comment" title="Ask your agent to do something (c)">${icon("comment", 15)} Comment</button></div>`.firstElementChild as HTMLElement;
+    const pop = html`<div class="rv-pop" role="toolbar" aria-label="${tr("review.note_selection")}"><button type="button" class="btn" data-k="highlight" title="${tr("review.highlight_h")}">${icon("highlight", 15)} ${tr("review.highlight")}</button><button type="button" class="btn" data-k="note" title="${tr("review.add_note_for_you")}">${icon("note", 15)} ${tr("review.note")}</button><button type="button" class="btn" data-k="comment" title="${tr("review.ask_your_agent_do")}">${icon("comment", 15)} ${tr("review.comment")}</button></div>`.firstElementChild as HTMLElement;
     pop.dataset.sig = sig;
     // (above the selection's first line, as a reading app's: the line under it stays readable)
     const first = rects[0] ?? end;
@@ -1439,14 +1439,14 @@ export class Review {
   /** A note of `kind` on the selection `picked` (its source looked up now). */
   private async make(kind: ReviewNote["kind"], picked: PageSel[], end: DOMRect): Promise<void> {
     const src = await this.host.source(picked);
-    if (!src) return void (this.closePop(), this.p.msg("That text doesn't come from a project file. It may be a header or a number added by the document class. Alt+click to add a note to that spot instead.", true));
+    if (!src) return void (this.closePop(), this.p.msg(tr("review.that_text_doesn_t"), true));
     const anchor = { file: src.file, start: src.start, end: src.end, page: picked[0].k };
     const sel = (this.p.root as ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? document.getSelection();
     const seen = sel?.toString() ?? "";
     if (kind === "highlight") {
       this.closePop();
       const r = await this.req("review_note", { kind, anchor });
-      if (r) (this.clearSelection(), this.p.msg("Highlighted"));
+      if (r) (this.clearSelection(), this.p.msg(tr("review.highlighted")));
       return;
     }
     this.openCompose(end.left, end.bottom + 6, { kind, anchor }, seen);
@@ -1455,7 +1455,7 @@ export class Review {
   /** The box to write a note in, at (x, y). */
   private openCompose(x: number, y: number, note: { kind: ReviewNote["kind"]; anchor: object }, quote: string): void {
     this.closePop();
-    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? "Comment for your agent" : "Note"}"><div class="q">${note.kind === "comment" ? "Comment for your agent on" : "Note on"} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? "What should your agent do here?" : "Your note…"}" aria-label="Text" rows="3"></textarea><div class="act"><span class="hint">Ctrl+Enter saves</span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? "Comment" : "Save note"}</button></div></div>`.firstElementChild as HTMLElement;
+    const c = html`<div class="rv-compose" role="dialog" aria-label="${note.kind === "comment" ? tr("review.comment_for_your_agent") : tr("review.note")}"><div class="q">${note.kind === "comment" ? tr("review.comment_for_your_agent_2") : tr("review.note_on")} “${oneLine(quote, 120)}”</div><textarea placeholder="${note.kind === "comment" ? tr("review.what_should_your_agent_2") : tr("review.your_note")}" aria-label="${tr("review.text")}" rows="3"></textarea><div class="act"><span class="hint">${tr("review.ctrl_enter_saves")}</span><button type="button" class="btn" data-x>${tr("review.cancel")}</button><button type="button" class="btn primary" data-save>${note.kind === "comment" ? tr("review.comment") : tr("review.save_note")}</button></div></div>`.firstElementChild as HTMLElement;
     const ta = c.querySelector("textarea")!;
     const save = async () => {
       const text = ta.value.trim();
@@ -1468,7 +1468,7 @@ export class Review {
       this.closePop();
       this.clearSelection();
       this.select(r.id, false, false);
-      this.p.msg(note.kind === "comment" ? "Comment left for your agent" : "Note saved");
+      this.p.msg(note.kind === "comment" ? tr("review.comment_left_for_your") : tr("review.note_saved"));
     };
     c.querySelector<HTMLElement>("[data-save]")!.onclick = () => void save();
     c.querySelector<HTMLElement>("[data-x]")!.onclick = () => this.closePop();
@@ -1495,7 +1495,7 @@ export class Review {
     const on = new Set(drafts.map((n) => n.hunk?.id).filter(Boolean));
     const n = this.s.hunks.filter((h) => on.has(h.id)).length;
     const opt = (v: string, label: string, help: string, checked = false) => html`<label><input type="radio" name="rv-verdict" value="${v}" checked="${checked}"><span>${label}<small>${help}</small></span></label>`;
-    const c = html`<div class="rv-finish" role="dialog" aria-label="Finish your review"><b>Finish your review</b><div class="q">${String(drafts.length)} comment${drafts.length === 1 ? "" : "s"} on ${String(n)} change${n === 1 ? "" : "s"}</div><textarea placeholder="Summary for your agent (optional)" aria-label="Summary" rows="3"></textarea>${opt("comment", "Comment", "Send the comments and decide later", true)}${opt("request_changes", "Request changes", "Your agent revises the changes. Nothing is applied.")}${opt("approve", "Approve", "Accept the changes commented on")}${opt("reject", "Reject", "Reject the changes commented on")}<div class="act"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-go>Submit review</button></div></div>`.firstElementChild as HTMLElement;
+    const c = html`<div class="rv-finish" role="dialog" aria-label="${tr("review.finish_your_review")}"><b>${tr("review.finish_your_review")}</b><div class="q">${tr("review.n_comments_on_changes", { comments: drafts.length, n })}</div><textarea placeholder="${tr("review.summary_for_your_agent")}" aria-label="${tr("review.summary")}" rows="3"></textarea>${opt("comment", tr("review.comment"), tr("review.send_comments_decide_later"), true)}${opt("request_changes", tr("review.request_changes"), tr("review.your_agent_revises_changes"))}${opt("approve", tr("review.approve"), tr("review.accept_changes_commented_on"))}${opt("reject", tr("review.reject"), tr("review.reject_changes_commented_on"))}<div class="act"><button type="button" class="btn" data-x>${tr("review.cancel")}</button><button type="button" class="btn primary" data-go>${tr("review.submit_review")}</button></div></div>`.firstElementChild as HTMLElement;
     c.querySelector<HTMLElement>("[data-x]")!.onclick = () => this.closePop();
     c.querySelector<HTMLElement>("[data-go]")!.onclick = async () => {
       const verdict = c.querySelector<HTMLInputElement>("input[name=rv-verdict]:checked")?.value ?? "comment";
@@ -1503,7 +1503,7 @@ export class Review {
       const r = await this.req("review_submit", { verdict, summary });
       if (!r) return;
       this.closePop();
-      this.p.msg(`Review sent: ${VERDICT_WORD[verdict as ReviewRec["verdict"]].toLowerCase()}`);
+      this.p.msg(tr("review.review_sent", { verdict }));
     };
     c.addEventListener("keydown", (e) => e.key === "Escape" && (e.stopPropagation(), this.closePop()));
     const r = this.side.getBoundingClientRect();

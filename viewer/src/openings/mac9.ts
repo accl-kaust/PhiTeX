@@ -10,7 +10,7 @@
 import { html } from "../html.ts";
 import { layer, ending, ellipsis, type Opening } from "./kit.ts";
 import { keyed } from "../hints.ts";
-
+import { tr } from "../i18n/index.ts";
 const RESTORED = { left: 8, top: 17, width: 84, height: 66 };
 const DESK = "#6a6fb3";
 
@@ -60,8 +60,8 @@ export function mac9(box: HTMLElement, doc = "document.tex"): Opening {
 .phx-m9.max .ic { opacity: 0; transition: opacity .12s; }`,
     html`<div class="mb"><span class="ap"></span><span>File</span><span>Edit</span><span>View</span><span>Special</span><span>Help</span><span class="ck"></span></div>
      <div class="ic"><i></i><span>${pdf}</span></div>
-     <div class="w"><div class="t"><i class="cl"></i><b>Typesetting</b><i class="zm"></i><i class="co"></i></div><div class="b"><div class="doc"></div><div class="msg">Starting…</div><div class="det"></div><div class="bar pole"><span></span></div></div></div>
-     <div class="bal"><b>Did you know?</b><span></span></div>
+     <div class="w"><div class="t"><i class="cl"></i><b>${tr("openings.typesetting")}</b><i class="zm"></i><i class="co"></i></div><div class="b"><div class="doc"></div><div class="msg">${tr("openings.starting")}</div><div class="det"></div><div class="bar pole"><span></span></div></div></div>
+     <div class="bal"><b>${tr("openings.did_you_know_2")}</b><span></span></div>
      <div class="pdfw"><div class="t"><i class="cl"></i><b>${pdf}</b><i class="zm"></i><i class="co"></i></div></div>
      <div class="z"></div><div class="z"></div><div class="z"></div><div class="z"></div><div class="z"></div>`,
   );
@@ -86,8 +86,8 @@ export function mac9(box: HTMLElement, doc = "document.tex"): Opening {
   return ending(
     el,
     () => {
-      step("Done", 100, "");
-      $(".msg").textContent = "Done.";
+      step(tr("openings.done"), 100, "");
+      $(".msg").textContent = tr("openings.done_2");
       at(220, () => (($(".w").style.display = "none"), (bal.style.display = "none"), $(".ic").classList.add("open")));
       at(320, () => {
         // (the Finder's zoom: outline rectangles from the icon to the window, one after another)

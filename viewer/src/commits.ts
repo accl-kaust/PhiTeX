@@ -15,7 +15,7 @@
 // pair chosen handed to `pick`. No dependency on the viewer.
 
 import { html, svg } from "./html.ts";
-
+import { locale, tr } from "./i18n/index.ts";
 /** A commit (Overleaf: an edit session), newest first in topological order (`phitex watch`'s `diff_log` op gives them). */
 export interface Commit {
   id: string;
@@ -135,9 +135,9 @@ export function ago(t: number, now = Date.now() / 1000): string {
   for (const [n, u] of units)
     if (s >= n) {
       const k = Math.floor(s / n);
-      return `${k} ${u}${k === 1 ? "" : "s"} ago`;
+      return tr("blame.ago", { n: k, unit: u });
     }
-  return "just now";
+  return tr("blame.just_now");
 }
 
 /** The merge that brought commit `id` into main's first-parent chain, and the branch's name (its merge's subject, "Merge branch 'x'"; else a ref on the branch). */
@@ -162,7 +162,7 @@ export function mergedVia(cs: Commit[], id: string): { merge: Commit; branch: st
     if (!found) continue;
     const named = /Merge (?:remote-tracking )?branch '([^']+)'/.exec(m.subject)?.[1] ?? /Merge pull request #\d+ from (\S+)/.exec(m.subject)?.[1];
     const ref = [...seen].flatMap((h) => by.get(h)!.refs).find((r) => r.kind === "branch" || r.kind === "remote")?.name;
-    return { merge: m, branch: named ?? ref ?? "a branch" };
+    return { merge: m, branch: named ?? ref ?? tr("commits.branch") };
   }
   return null;
 }
@@ -183,12 +183,12 @@ export const COMMITS_CSS = `
 .phx-commits .row.new { animation: phc-in .2s ease-out both; }
 @keyframes phc-in { from { opacity: 0; transform: translateY(-4px); } }
 .phx-commits svg { flex: none; overflow: visible; }
-.phx-commits .t { min-width: 0; flex: 1; display: grid; padding-right: 10px; }
+.phx-commits .t { min-width: 0; flex: 1; display: grid; padding-inline-end: 10px; }
 .phx-commits .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .phx-commits .s i { color: var(--phc-muted); font-style: normal; }
 .phx-commits .m { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--phc-muted); white-space: nowrap; overflow: hidden; }
 .phx-commits code { font: 500 11px ui-monospace, "DM Mono", monospace; }
-.phx-commits .endtag { font-weight: 700; font-size: 9.5px; letter-spacing: .06em; color: #fff; background: var(--phc-focus); border-radius: 4px; padding: 1px 5px; margin-right: 6px; vertical-align: 1px; }
+.phx-commits .endtag { font-weight: 700; font-size: 9.5px; letter-spacing: .06em; color: #fff; background: var(--phc-focus); border-radius: 4px; padding: 1px 5px; margin-inline-end: 6px; vertical-align: 1px; }
 .phx-commits .ref { font: 600 10.5px ui-monospace, monospace; border-radius: 5px; padding: 0 5px; border: 1px solid var(--phc-line); }
 .phx-commits .ref.tag { color: #b5700f; border-color: currentColor; }
 .phx-commits .ref.head { background: var(--phc-fg); color: var(--phc-bg); border-color: var(--phc-fg); }
@@ -563,7 +563,7 @@ export class Commits {
 
   private html(): DocumentFragment {
     if (this.error) return html`<div class="note err">${this.error}</div>`;
-    if (!this.commits.length) return this.loading || this.more ? Commits.skeleton() : html`<div class="note">${this.host.words?.commit === "version" ? "No history yet: the project's versions show here once Overleaf has saved them" : "No commits in this repository yet"}</div>`;
+    if (!this.commits.length) return this.loading || this.more ? Commits.skeleton() : html`<div class="note">${this.host.words?.commit === "version" ? tr("commits.no_history_yet_project") : tr("commits.no_commits_this_repository")}</div>`;
     const { rows, width } = layout(this.commits);
     const W = (width + 1) * LANE;
     const x = (l: number) => LANE / 2 + l * LANE + 4;
@@ -572,10 +572,10 @@ export class Commits {
     const tree = this.from !== null && !this.to;
     const color = (c: Commit) => this.host.color?.(c) ?? "#8a96a3";
     const hashes = this.host.words?.hashes !== false;
-    const t = this.host.tree === undefined ? { title: "Working tree", detail: "Your files, including uncommitted changes" } : this.host.tree;
+    const t = this.host.tree === undefined ? { title: tr("commits.working_tree"), detail: tr("commits.your_files_including_uncommitted") } : this.host.tree;
     // (the working tree, above all: the range from To down to From marked)
     const top = t
-      ? html`<div class="${`row${tree ? " to" : ""}`}" title="${t.detail}"><svg width="${W}" height="${ROW}"><circle cx="${x(0)}" cy="${ROW / 2}" r="5" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 2"/><line x1="${x(0)}" y1="${ROW / 2 + 5}" x2="${x(0)}" y2="${ROW * 1.5}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 3" stroke-width="1.6"/></svg><span class="t"><span class="s">${tree ? html`<span class="endtag">TO</span>` : ""}<i>${t.title}</i></span><span class="m">${t.detail}</span></span></div>`
+      ? html`<div class="${`row${tree ? " to" : ""}`}" title="${t.detail}"><svg width="${W}" height="${ROW}"><circle cx="${x(0)}" cy="${ROW / 2}" r="5" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 2"/><line x1="${x(0)}" y1="${ROW / 2 + 5}" x2="${x(0)}" y2="${ROW * 1.5}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="2 3" stroke-width="1.6"/></svg><span class="t"><span class="s">${tree ? html`<span class="endtag">${tr("commits.to_tag")}</span>` : ""}<i>${t.title}</i></span><span class="m">${t.detail}</span></span></div>`
       : "";
     const fresh = this.seen.size > 0;
     const lines = this.commits.map((c, i) => {
@@ -586,13 +586,13 @@ export class Commits {
       const pills = c.refs.map((f) => html`<span class="${`ref ${KINDS.has(f.kind) ? f.kind : "branch"}`}" style="${`--phc-bcol:${col}`}">${f.name}</span>`);
       const lo = this.to ? ti : -1;
       const cls = i === fi ? " from" : i === ti ? " to" : fi >= 0 && i > lo && i < fi ? " inrange" : "";
-      const end = i === fi ? html`<span class="endtag">FROM</span>` : i === ti ? html`<span class="endtag">TO</span>` : "";
+      const end = i === fi ? html`<span class="endtag">${tr("commits.from_tag")}</span>` : i === ti ? html`<span class="endtag">${tr("commits.to_tag")}</span>` : "";
       const isNew = fresh && !this.seen.has(c.id);
-      const title = `${c.subject}\n${c.author}, ${new Date(c.time * 1000).toLocaleString()}\nClick to set one end · Shift-click to set To · Double-click to compare with its parent`;
-      return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>merge:</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
+      const title = `${c.subject}\n${c.author}, ${new Date(c.time * 1000).toLocaleString(locale())}\n${tr("commits.click_set_end")}`;
+      return html`<div class="${`row${cls}${isNew ? " new" : ""}`}" data-i="${i}" data-id="${c.id}" title="${title}"><svg width="${W}" height="${ROW}">${marks}</svg><span class="t"><span class="s">${end}${c.parents.length > 1 ? html`<i>${tr("commits.merge")}</i> ` : ""}${c.subject}</span><span class="m">${hashes ? html`<code>${c.short}</code>` : ""}${pills}<span class="av" style="${`background:${color(c)}`}">${initials(c.author)}</span>${c.author} · ${ago(c.time)}${c.mark ? html` · <span class="ref mark">${c.mark}</span>` : ""}</span></span></div>`;
     });
     for (const c of this.commits) this.seen.add(c.id);
-    const more = this.loading ? Commits.skeleton(2) : this.more ? html`<button type="button" class="more" data-more>${`Older ${this.host.words?.commit === "version" ? "versions" : "commits"}…`}</button>` : "";
+    const more = this.loading ? Commits.skeleton(2) : this.more ? html`<button type="button" class="more" data-more>${tr("commits.older", { word: this.host.words?.commit ?? "commit" })}</button>` : "";
     return html`${top}${lines}${more}`;
   }
 }

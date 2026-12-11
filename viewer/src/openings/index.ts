@@ -19,7 +19,7 @@ import { plane } from "./plane.ts";
 import { glyphs } from "./glyphs.ts";
 import { kaust } from "./kaust.ts";
 import { badapple, preload as preloadBadApple } from "./badapple.ts";
-
+import { tr } from "../i18n/index.ts";
 export interface Look {
   id: string;
   name: string;
@@ -29,15 +29,15 @@ export interface Look {
 
 export const LOOKS: Look[] = [
   { id: "phitex", name: "PhiTeX", make: (s, dark) => opening(s, dark ? "#e4e6ea" : "#1d3e72", dark ? "#2c2e33" : "#ffffff") },
-  { id: "terminal", name: "Terminal", make: (s, _d, doc) => terminal(s, doc) },
+  { id: "terminal", name: tr("openings.terminal"), make: (s, _d, doc) => terminal(s, doc) },
   { id: "win98", name: "Windows 98", make: (s, _d, doc) => win98(s, doc) },
   { id: "mac9", name: "Mac OS 9", make: (s, _d, doc) => mac9(s, doc) },
   { id: "dos", name: "MS-DOS", make: (s) => dos(s) },
-  { id: "typewriter", name: "Typewriter", make: (s, dark, doc) => typewriter(s, dark, doc) },
-  { id: "plane", name: "Paper plane", make: (s, dark) => plane(s, dark) },
-  { id: "ink", name: "Ink drop", make: (s, dark) => ink(s, dark) },
+  { id: "typewriter", name: tr("openings.typewriter"), make: (s, dark, doc) => typewriter(s, dark, doc) },
+  { id: "plane", name: tr("openings.paper_plane"), make: (s, dark) => plane(s, dark) },
+  { id: "ink", name: tr("openings.ink_drop"), make: (s, dark) => ink(s, dark) },
   { id: "tetris", name: "Tetris", make: (s, dark) => tetris(s, dark) },
-  { id: "glyphs", name: "Glyph rain", make: (s, dark) => glyphs(s, dark) },
+  { id: "glyphs", name: tr("openings.glyph_rain"), make: (s, dark) => glyphs(s, dark) },
   { id: "kaust", name: "ACCL | KAUST", make: (s, dark) => kaust(s, dark) },
   { id: "badapple", name: "Bad Apple!!", make: (s, dark) => badapple(s, dark) },
 ];
@@ -122,7 +122,7 @@ export function preview(id: string, tile: HTMLElement, dark: boolean, doc: strin
     a.step?.(steps[0], undefined, "");
     at(900, () => a.hint?.(hint));
     for (let k = 1; k <= 24; k++) at(1100 + k * 90, () => a.step?.(steps[1], Math.round((100 * k) / 24), `${k} of 24 · ${(k * 0.21).toFixed(1)} MB`));
-    at(3500, () => a.step?.(steps[2], undefined, "Page 1"));
+    at(3500, () => a.step?.(steps[2], undefined, tr("openings.page_1")));
     at(5800, () => {
       sheet.classList.add("in");
       let next = false;
