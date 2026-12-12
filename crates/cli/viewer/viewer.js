@@ -9644,18 +9644,20 @@ function bands(lines3, all = false) {
   const runs2 = lines3.filter((l) => (all || Math.abs(l.size - body) <= body * 0.12) && l.text.trim());
   if (!runs2.length) return [];
   const long = runs2.filter((l) => l.w > em * 15);
-  const base = long.length ? long : runs2;
-  const ws = base.map((l) => l.w).sort((a, b) => a - b);
+  const ws = (long.length ? long : runs2).map((l) => l.w).sort((a, b) => a - b);
   const measure = ws[ws.length >> 1];
-  const across = (l) => l.w > measure * 1.4;
-  const spans2 = base.filter((l) => !across(l)).map((l) => [l.x, l.x + l.w]).sort((a, b) => a[0] - b[0]);
+  const full = long.length ? long.filter((l) => Math.abs(l.w - measure) <= measure * 0.15) : runs2;
+  const spans2 = full.map((l) => [l.x, l.x + l.w]).sort((a, b) => a[0] - b[0]);
   const cols = [];
   for (const s of spans2) {
     const last = cols[cols.length - 1];
     if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]);
     else cols.push([...s]);
   }
-  const wide = runs2.filter(across);
+  const over = (l) => cols.filter(([a, b]) => Math.min(b, l.x + l.w) - Math.max(a, l.x) > em).length;
+  const wide = cols.length > 1 ? runs2.filter((l) => over(l) > 1) : [];
+  const set = new Set(wide);
+  const across = (l) => set.has(l);
   if (wide.length) cols.unshift([Math.min(...wide.map((l) => l.x)), Math.max(...wide.map((l) => l.x + l.w))]);
   const colOf = (l) => {
     if (wide.length && across(l)) return 0;

@@ -59,6 +59,19 @@ test("two columns under a line across both (a title, a figure*'s caption): still
   assert.deepEqual(left.map((x) => x.dir), [1, 0, 1, 0]);
 });
 
+test("two columns under a table whose rows are wider than a column, narrower than the page: still two columns", () => {
+  // (rows of 1.3 measures and a centred caption over the gutter, shorter than a column: neither bridges the columns)
+  const rows = [0, 1, 2].map((i) => line("t".repeat(58), 40 + 10 * i, 72, 9.5));
+  const caption = line("c".repeat(30), 75, 220);
+  const b = bands([...rows, caption, ...para(100, 4, 72, 45), ...para(100, 4, 320, 45)]);
+  const left = b.filter((x) => x.x + x.w < 310), right = b.filter((x) => x.x > 310);
+  assert.equal(left.length, 4);
+  assert.equal(right.length, 4);
+  assert.deepEqual(left.map((x) => x.dir), [0, 1, 0, 1]);
+  assert.deepEqual(right.map((x) => x.dir), [0, 1, 0, 1]);
+  assert.equal(b.length, 12);
+});
+
 test("All text: a heading is a line too; a centred equation still is not", () => {
   const lines = [line("Heading", 80, 72, 14), ...para(100, 3), line("x=y+z", 150, 250), ...para(170, 2)];
   assert.equal(bands(lines).length, 5);

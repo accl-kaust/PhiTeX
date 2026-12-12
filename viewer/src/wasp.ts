@@ -116,26 +116,31 @@ export function bands(lines: TextLine[], all = false): Band[] {
   // (all: headings, captions, footnotes too, each line at its own size)
   const runs = lines.filter((l) => (all || Math.abs(l.size - body) <= body * 0.12) && l.text.trim());
   if (!runs.length) return [];
-  // (the columns: the long runs' spans merged where they overlap; a page
-  // with none (slides, a page of maths), every run's. A run much wider
-  // than the columns' measure (the long runs' median) is set across them,
-  // a two-column page's title or figure*'s caption: merged in, it made the
-  // columns one, each band across both and the alternation lost)
+  // (the columns: the spans of the full lines, a column's measure wide
+  // (the long runs' median, give or take 15%), merged where they overlap;
+  // a page with no long runs (slides, a page of maths), every run's. No
+  // other run takes part: a table's row or a figure*'s centred caption,
+  // wider than a column or over the gutter, merged in, bridged the gutter
+  // and made the columns one, each band across both and the alternation
+  // lost)
   const long = runs.filter((l) => l.w > em * 15);
-  const base = long.length ? long : runs;
-  const ws = base.map((l) => l.w).sort((a, b) => a - b);
+  const ws = (long.length ? long : runs).map((l) => l.w).sort((a, b) => a - b);
   const measure = ws[ws.length >> 1];
-  const across = (l: TextLine) => l.w > measure * 1.4;
-  const spans = base.filter((l) => !across(l)).map((l) => [l.x, l.x + l.w] as [number, number]).sort((a, b) => a[0] - b[0]);
+  const full = long.length ? long.filter((l) => Math.abs(l.w - measure) <= measure * 0.15) : runs;
+  const spans = full.map((l) => [l.x, l.x + l.w] as [number, number]).sort((a, b) => a[0] - b[0]);
   const cols: [number, number][] = [];
   for (const s of spans) {
     const last = cols[cols.length - 1];
     if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]);
     else cols.push([...s]);
   }
-  // (the runs across the columns: lines of their own, over the page's
-  // width, first: a title's, an abstract's, a figure*'s caption's)
-  const wide = runs.filter(across);
+  // (the runs over two columns or more: lines of their own, over the
+  // page's width, first: a title's, an abstract's, a figure*'s caption's,
+  // a table's rows)
+  const over = (l: TextLine) => cols.filter(([a, b]) => Math.min(b, l.x + l.w) - Math.max(a, l.x) > em).length;
+  const wide = cols.length > 1 ? runs.filter((l) => over(l) > 1) : [];
+  const set = new Set(wide);
+  const across = (l: TextLine) => set.has(l);
   if (wide.length) cols.unshift([Math.min(...wide.map((l) => l.x)), Math.max(...wide.map((l) => l.x + l.w))]);
   const colOf = (l: TextLine) => {
     if (wide.length && across(l)) return 0;
