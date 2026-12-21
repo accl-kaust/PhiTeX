@@ -1035,7 +1035,8 @@ pub fn agent(
             _ => vec![(main, c.tex.as_str())],
         };
         for (n, t) in files {
-            let p = tex_dir.join(n);
+            // (never outside this folder, whatever the file's name)
+            let p = crate::dirs::under(&tex_dir, n);
             if let Some(dir) = p.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }

@@ -1004,9 +1004,12 @@ pub(crate) fn special_of(v: &Values, whats: &[ValueId], h: u32, xdv: bool) -> Op
     let kind = ys.first().map(|&k| str_of(v, k));
     // (XeTeX's picture: `pic_out`'s special, made with the node)
     if xdv && kind.as_deref() == Some("xpic") {
-        return Some(bytes_of(
-            &ys.get(1).map(|&s| str_of(v, s)).unwrap_or_default(),
-        ));
+        // (the file's name in it as its UTF-8, the name on disk)
+        return Some(
+            ys.get(1)
+                .map(|&s| str_of(v, s).into_bytes())
+                .unwrap_or_default(),
+        );
     }
     if kind.as_deref() == Some("special") {
         let s = ys.get(1).map(|&s| str_of(v, s)).unwrap_or_default();

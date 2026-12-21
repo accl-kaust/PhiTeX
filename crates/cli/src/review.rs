@@ -355,7 +355,7 @@ impl Baseline {
                 let s = repo.snapshot(phitex_git::STAGED).ok()?;
                 phitex_diff::Files::read(&s, name)
             }
-            Baseline::Dir(d) => std::fs::read(d.join(name))
+            Baseline::Dir(d) => std::fs::read(crate::dirs::under(d, name))
                 .ok()
                 .map(|b| String::from_utf8_lossy(&b).into_owned()),
         }
@@ -415,7 +415,8 @@ impl Baseline {
                 Ok(())
             }
             Baseline::Dir(d) => {
-                let p = d.join(name);
+                // (the accepted copy, never the file itself)
+                let p = crate::dirs::under(d, name);
                 match text {
                     Some(t) => {
                         if let Some(root) = d.parent().and_then(Path::parent)
@@ -827,7 +828,7 @@ impl Hub {
             for n in names {
                 let text = st.files.get(&n).and_then(|t| t.text.clone());
                 if let Some(Baseline::Dir(d)) = &st.baseline
-                    && !d.join(&n).exists()
+                    && !crate::dirs::under(d, &n).exists()
                     && let Some(t) = &text
                 {
                     st.files.entry(n.clone()).or_default().base = Some(Some(t.clone()));
@@ -2200,7 +2201,7 @@ impl Hub {
                         (e.replace)(&n, t);
                     }
                 } else {
-                    let aside = st.root.join(".phitex").join("rejected").join(&n);
+                    let aside = crate::dirs::under(&st.root.join(".phitex").join("rejected"), &n);
                     if let Some(d) = aside.parent() {
                         let _ = std::fs::create_dir_all(d);
                     }
@@ -2863,7 +2864,7 @@ impl Hub {
                     if let Ok(Some(said)) = make_dir(&st.root) {
                         eprintln!("phitex: {said}");
                     }
-                    let aside = st.root.join(".phitex").join("rejected").join(&f);
+                    let aside = crate::dirs::under(&st.root.join(".phitex").join("rejected"), &f);
                     if let Some(d) = aside.parent() {
                         let _ = std::fs::create_dir_all(d);
                     }
@@ -3156,7 +3157,7 @@ fn refresh(st: &mut State, name: &str, text: Option<String>) {
     if let Some(Baseline::Dir(d)) = &st.baseline
         && let Some(t) = &text
         && !st.seen_first
-        && !d.join(name).exists()
+        && !crate::dirs::under(d, name).exists()
         && st.files.get(name).is_none_or(|tr| tr.base.is_none())
     {
         st.files.entry(name.to_owned()).or_default().base = Some(Some(t.clone()));
@@ -3185,7 +3186,7 @@ fn refresh(st: &mut State, name: &str, text: Option<String>) {
     // (the baseline as found, written once a change waits: it outlives the watch)
     if waiting
         && let Some(Baseline::Dir(d)) = &st.baseline
-        && !d.join(name).exists()
+        && !crate::dirs::under(d, name).exists()
         && let Some(b) = st
             .files
             .get(name)
@@ -3312,7 +3313,7 @@ fn accept_typed(st: &mut State, name: &str, before: &str, after: &str) {
         // as found is still in memory only, nothing to review yet)
         if !git
             && let Some(bl @ Baseline::Dir(d)) = &st.baseline
-            && d.join(name).exists()
+            && crate::dirs::under(d, name).exists()
         {
             let _ = bl.write(name, Some(&b));
         }

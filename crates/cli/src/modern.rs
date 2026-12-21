@@ -1321,6 +1321,13 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
             .file_name()
             .map_or(file.clone(), |f| f.to_string_lossy().into_owned());
     }
+    // (a phitex.toml's build runs in its folder: the main file by its path
+    // from there, however it was named. The rest of phitex names the
+    // project's files so; an absolute one, joined to a folder of its own
+    // to write a copy, was the user's file, issue #81)
+    if configured {
+        file = crate::dirs::from_root(&root, &file);
+    }
     let files = match (o.files, &cfg.files) {
         (Some(f), _) => f,
         (None, Some(f)) => tex::Files::of(f)?,

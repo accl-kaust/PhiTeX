@@ -1036,6 +1036,7 @@ impl Build {
     /// document's analysis made again not the saved one.
     #[allow(clippy::too_many_lines)]
     pub fn load(opts: Options, prelude: Option<&str>, bytes: &[u8]) -> R<(Build, LoadStats)> {
+        let opts = opts.inward();
         let t0 = std::time::Instant::now();
         let mut st = LoadStats {
             bytes: bytes.len() as u64,

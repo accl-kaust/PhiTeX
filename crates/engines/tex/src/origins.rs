@@ -3821,6 +3821,8 @@ pub struct StreamedOrigins {
     /// The document's name (as origins name it) and the text its build
     /// was given ([`crate::Progress::set_document`]).
     doc: Option<(String, Arc<str>)>,
+    /// Whether the engine is XeTeX (`crate::names`).
+    xe: bool,
     /// The streamed pages' memos (the index of the texts, the pages'
     /// matches), shared by every page streamed by the Build's writers.
     st: Arc<State>,
@@ -3848,12 +3850,14 @@ impl StreamedOrigins {
         id: u64,
         docs: &crate::api::DocFiles,
         doc: Option<(String, Arc<str>)>,
+        xe: bool,
     ) -> Option<StreamedOrigins> {
         Some(StreamedOrigins {
             id,
             glyphs: kept(inst, id)?,
             docs: docs.clone(),
             doc,
+            xe,
             st: streamed_state().clone(),
         })
     }
@@ -3868,7 +3872,7 @@ impl StreamedOrigins {
         let mut files = crate::api::doc_file_texts(&self.docs);
         files.sort_by(|a, b| a.0.cmp(&b.0));
         for (n, t) in files {
-            let n = n.trim_start_matches("./").to_owned();
+            let n = crate::names::to_host(self.xe, n.trim_start_matches("./")).into_owned();
             if !out.iter().any(|(m, _)| *m == n) {
                 out.push((n, t));
             }
