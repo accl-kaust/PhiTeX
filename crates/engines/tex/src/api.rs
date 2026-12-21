@@ -21,6 +21,7 @@ use crate::hints::Defs;
 
 pub(crate) mod persist;
 use crate::incr::Incr;
+use crate::names;
 use crate::ops::{Dvi, Exec, Files, Mark, Put, Shared};
 use crate::run::{Ops, slice_args, slice_args_in_file};
 use crate::val::{field_name, int_of, list_of, str_of};
@@ -31,7 +32,11 @@ pub use persist::{EnvReask, LoadStats, Save};
 /// `\\pdfximage`, `\\pdffilesize`: kpathsea's `tex` format whatever the
 /// name's extension), or the font side's, its name behind [`FONT_KEY`]
 /// ([`font_name`]: in the format the extension names, a TFM, a VF, a
-/// map, an encoding, a font file or a PK font).
+/// map, an encoding, a font file or a PK font). A name and the path are
+/// the client's strings, as the file system names files, whatever the
+/// engine: pdfTeX's names, bytes one a character inside it, are decoded
+/// before the client sees one (`crate::names`), as is every name the
+/// options hold and [`Build`] takes or gives.
 pub type Finder = Arc<dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync>;
 
 /// What a font-side lookup's key starts with ([`Finder`]): pdfTeX finds
@@ -48,7 +53,7 @@ pub(crate) const FILE_DATE: &str = "fdate:";
 /// The modification time (seconds since the epoch) of the file at
 /// `path` on this machine's disk; none where it has none.
 fn file_date(path: &str) -> Option<i64> {
-    std::fs::metadata(path)
+    std::fs::metadata(names::to_host(false, path).as_ref())
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -1445,7 +1450,9 @@ fn located_key(
 ) -> (String, Vec<u8>) {
     match keys {
         Some(k) => k(n).unwrap_or_default(),
-        None => found.map_or_else(Default::default, |(p, _)| (p.clone(), file_stat_key(p))),
+        None => found.map_or_else(Default::default, |(p, _)| {
+            (p.clone(), file_stat_key(&names::to_host(false, p)))
+        }),
     }
 }
 
@@ -1472,7 +1479,7 @@ fn read_holds(
         && !key.is_empty()
         && let Some((p, _)) = &f
         && p == path
-        && file_stat_key(p) == key
+        && file_stat_key(&names::to_host(false, p)) == key
     {
         return true;
     }
@@ -5497,6 +5504,10 @@ struct OutMemo {
     /// The files' texts ([`Build::files`]) by the `streams` value.
     #[allow(clippy::type_complexity)]
     files: Option<(Option<ValueId>, Arc<Vec<(String, String)>>)>,
+    /// Those by the client's names ([`Build::files_shared`]), made of the
+    /// list beside them, where a name is not the same.
+    #[allow(clippy::type_complexity)]
+    files_named: Option<(Arc<Vec<(String, String)>>, Arc<Vec<(String, String)>>)>,
 }
 
 /// The comments by line, and whether the environment lacks them.
@@ -7143,6 +7154,7 @@ impl Build {
     #[must_use]
     #[allow(clippy::too_many_lines)]
     pub fn with(opts: Options, prelude: Option<&str>, document: &str) -> Build {
+        let opts = opts.inward();
         // (its lines as web2c's `input_line` ends them, a CR alone too)
         let crs = crate::expand::cr_lines(document);
         let document = crs.as_deref().unwrap_or(document);
@@ -7827,6 +7839,52 @@ impl Build {
         }
     }
 
+    /// Whether the engine is XeTeX, whose names are the client's
+    /// (`crate::names`).
+    fn xe(&self) -> bool {
+        self.opts.xetex.is_some()
+    }
+
+    /// TeX's name or message `s` as the client's.
+    fn host_name(&self, s: String) -> String {
+        match names::to_host(self.xe(), &s) {
+            std::borrow::Cow::Borrowed(_) => s,
+            std::borrow::Cow::Owned(h) => h,
+        }
+    }
+
+    /// The client's name `name` as TeX's: the name a run asked for, that
+    /// this build gave the client ([`Build::reads`]), else its bytes.
+    fn tex_name(&self, name: &str) -> String {
+        let t = names::to_tex(self.xe(), name);
+        // (a name that is no UTF-8 was given as its characters)
+        let asked = |n: &str| {
+            self.g.queries.iter().any(|q| q.0 == n) || self.g.tool_reads.iter().any(|q| q.0 == n)
+        };
+        if *t != *name && asked(name) && !asked(&t) {
+            return name.to_owned();
+        }
+        t.into_owned()
+    }
+
+    /// Diagnostics as the client reads them: their file's name, and the
+    /// names in what they say.
+    fn diagnostics_out(&self, mut ds: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        if !self.xe() {
+            for d in &mut ds {
+                for s in [&mut d.file, &mut d.message, &mut d.context]
+                    .into_iter()
+                    .chain(&mut d.help)
+                {
+                    if !s.is_ascii() {
+                        *s = names::to_host(false, s).into_owned();
+                    }
+                }
+            }
+        }
+        ds
+    }
+
     /// A file other than the document changed (`None`: as the finder
     /// gives it again): its `file:` field is replaced, and the nodes that
     /// read it run again.
@@ -7842,6 +7900,7 @@ impl Build {
     /// sent, as one.
     #[allow(clippy::too_many_lines)]
     pub fn stage_file(&mut self, name: &str, text: Option<&[u8]>) {
+        let name = &*self.tex_name(name);
         self.stages += 1;
         // (what the provider answered in the last evaluation joins the
         // supplied files first, as `push_staged` joins it: the file is
@@ -8439,7 +8498,7 @@ impl Build {
             inst: v.instance(),
             shown,
             spans,
-            doc_name: self.opts.name.trim_start_matches("./").to_owned(),
+            doc_name: self.host_name(self.opts.name.trim_start_matches("./").to_owned()),
             doc_text: &self.text,
             doc_raw: if self.canon {
                 self.raw.as_deref()
@@ -8601,6 +8660,12 @@ impl Build {
             }
         }
         self.spans_read_inline(&mut out, &readers);
+        // (the files by the client's names, as origins give them)
+        for (n, _) in out.iter_mut().filter_map(|r| r.1.as_mut()) {
+            if !n.is_ascii() {
+                *n = names::to_host(self.xe(), n).into_owned();
+            }
+        }
         out
     }
 
@@ -8692,16 +8757,17 @@ impl Build {
     /// The files the job writes and reads back, with their text.
     #[must_use]
     pub fn read_back_texts(&self) -> Vec<(String, String)> {
-        let mut t = self.files();
+        let mut t = self.files_tex().to_vec();
         t.retain(|(n, _)| self.g.written.iter().any(|w| w == n));
-        t
+        t.into_iter().map(|(n, t)| (self.host_name(n), t)).collect()
     }
 
     /// The finder's answers in the last evaluation: each name asked for,
     /// and whether it was found.
     #[must_use]
     pub fn reads(&self) -> Vec<(String, bool)> {
-        self.g.queries.clone()
+        let q = self.g.queries.iter();
+        q.map(|(n, f)| (self.host_name(n.clone()), *f)).collect()
     }
 
     /// The values the build's store holds (the format's, the runs'): a
@@ -8730,7 +8796,8 @@ impl Build {
     /// database and style, an index style).
     #[must_use]
     pub fn tool_reads(&self) -> Vec<(String, bool)> {
-        self.g.tool_reads.clone()
+        let q = self.g.tool_reads.iter();
+        q.map(|(n, f)| (self.host_name(n.clone()), *f)).collect()
     }
 
     /// Where the tools' searches of [`Build::tool_reads`] found their
@@ -8739,7 +8806,9 @@ impl Build {
     /// a `.bib` or `.bst` found through BIBINPUTS or BSTINPUTS).
     #[must_use]
     pub fn tool_paths(&self) -> Vec<(String, String)> {
-        self.g.tool_paths()
+        let p = self.g.tool_paths().into_iter();
+        p.map(|(n, p)| (self.host_name(n), self.host_name(p)))
+            .collect()
     }
 
     /// The document's files read back still changing after
@@ -9148,7 +9217,7 @@ impl Build {
             .into_iter()
             .map(|e| {
                 (
-                    str_of(v, crate::val::list_of(v, e)[0]),
+                    self.host_name(str_of(v, crate::val::list_of(v, e)[0])),
                     crate::val::int_at(v, e, 1).cast_unsigned(),
                 )
             })
@@ -9202,6 +9271,27 @@ impl Build {
     /// records of a build, copied them all at each keystroke).
     #[must_use]
     pub fn files_shared(&self) -> Arc<Vec<(String, String)>> {
+        let fs = self.files_tex();
+        if self.xe() || fs.iter().all(|(n, _)| n.is_ascii()) {
+            return fs;
+        }
+        let mut m = self.memo.locked();
+        if let Some((from, named)) = &m.files_named
+            && Arc::ptr_eq(from, &fs)
+        {
+            return named.clone();
+        }
+        let named = Arc::new(
+            fs.iter()
+                .map(|(n, t)| (self.host_name(n.clone()), t.clone()))
+                .collect::<Vec<_>>(),
+        );
+        m.files_named = Some((fs, named.clone()));
+        named
+    }
+
+    /// [`Build::files_shared`] by TeX's names.
+    fn files_tex(&self) -> Arc<Vec<(String, String)>> {
         let v = self.g.eng.values();
         let streams = self.g.eng.acc_value(self.unit, v.field("streams"));
         let mut m = self.memo.locked();
@@ -9233,7 +9323,7 @@ impl Build {
                 let b = t
                     .as_ref()
                     .map(|t| t.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect());
-                (n.clone(), b)
+                (self.host_name(n.clone()), b)
             })
             .collect()
     }
@@ -9289,7 +9379,7 @@ impl Build {
     pub fn made_source(&self) -> u64 {
         let v = self.g.eng.values();
         let mut h = 0x6d61_6465;
-        for (input, _) in self.files_shared().iter() {
+        for (input, _) in self.files_tex().iter() {
             for o in crate::tools::made_names(input) {
                 h = phitex_defuse::hash_words(
                     phitex_defuse::hash_bytes(h, o.as_bytes()),
@@ -9304,7 +9394,7 @@ impl Build {
     fn made_values(&self) -> Vec<(String, ValueId)> {
         let v = self.g.eng.values();
         let mut made: Vec<(String, ValueId)> = Vec::new();
-        for (input, _) in self.files_shared().iter() {
+        for (input, _) in self.files_tex().iter() {
             for o in crate::tools::made_names(input) {
                 if made.iter().any(|(n, _)| *n == o) {
                     continue;
@@ -9335,7 +9425,7 @@ impl Build {
             .map(|(n, ds)| {
                 let mut ks = vec![WRITTEN_KEY.to_owned()];
                 ks.extend(ds.into_iter().map(|(f, _)| f));
-                (n, ks)
+                (self.host_name(n), ks)
             })
             .collect()
     }
@@ -9750,7 +9840,7 @@ impl Build {
             &crate::log::TermParts {
                 head,
                 end: &end,
-                log_name,
+                log_name: &names::to_tex(self.xe(), log_name),
                 reads,
                 fonts,
             },
@@ -9843,7 +9933,7 @@ impl Build {
         {
             return d.clone();
         }
-        let d = self.diagnostics_made(false);
+        let d = self.diagnostics_out(self.diagnostics_made(false));
         *self.diags_last.locked() = Some((key, d.clone()));
         d
     }
@@ -9865,7 +9955,7 @@ impl Build {
                 .cloned()
                 .collect();
         }
-        self.diagnostics_made(true)
+        self.diagnostics_out(self.diagnostics_made(true))
     }
 
     /// Which evaluation the build's results are of: the build's number
@@ -10115,15 +10205,16 @@ impl Build {
                             .iter()
                             .any(|w| w.trim_start_matches("./") == bare)
                             && let Some((_, t)) = written
-                                .get_or_insert_with(|| self.files())
+                                .get_or_insert_with(|| self.files_tex().to_vec())
                                 .iter()
                                 .find(|(n, _)| n.trim_start_matches("./") == bare)
                         {
                             return t.as_str().into();
                         }
-                        if let Some(t) =
-                            self.made_text(written.get_or_insert_with(|| self.files()), bare)
-                        {
+                        if let Some(t) = self.made_text(
+                            written.get_or_insert_with(|| self.files_tex().to_vec()),
+                            bare,
+                        ) {
                             return t.into();
                         }
                         // (else the text the build holds, its `file:` value or
@@ -10632,7 +10723,7 @@ impl Build {
                 .map(|m| at(Severity::Error, m)),
         );
         self.fonts_note(&mut out);
-        out
+        self.diagnostics_out(out)
     }
 
     /// The critical chain in full, one line per link, last node first,

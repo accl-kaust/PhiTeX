@@ -244,8 +244,9 @@ fn shell_why(status: i32, stderr: &[u8]) -> String {
     }
 }
 
-/// A name the engine hands that stays inside the scratch directory.
-fn inside(name: &str) -> bool {
+/// A name that stays inside the directory it is joined to (the scratch
+/// directory of a command, the review's workspace).
+pub(crate) fn inside(name: &str) -> bool {
     let p = Path::new(name);
     !name.is_empty()
         && !p.is_absolute()

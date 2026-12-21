@@ -2918,8 +2918,9 @@ impl Session {
         for l in written("aux").lines() {
             if let Some(list) = l.strip_prefix("\\bibdata{").and_then(|r| r.split_once('}')) {
                 for d in list.0.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+                    let d = tex::name(d);
                     let f = if d.ends_with(".bib") {
-                        d.to_owned()
+                        d
                     } else {
                         format!("{d}.bib")
                     };
@@ -2934,7 +2935,7 @@ impl Session {
                 if let Some(f) = part
                     .split_once('>')
                     .and_then(|(_, r)| r.split_once('<'))
-                    .map(|(f, _)| f.trim().to_owned())
+                    .map(|(f, _)| tex::name(f.trim()))
                     && !f.is_empty()
                     && !out.contains(&f)
                 {
@@ -2986,6 +2987,7 @@ impl Session {
     fn toc(&self) -> String {
         let files = self.build.as_ref().map(Build::files_shared);
         let file = |name: &str| -> Option<String> {
+            let name = tex::name(name);
             let bare = name.trim_start_matches("./");
             files
                 .as_ref()?
@@ -3258,14 +3260,15 @@ impl Session {
                 .strip_prefix("\\openout")
                 .and_then(|r| r.split_once(" = `"))
                 .and_then(|(_, r)| r.strip_suffix("'."))
+                .map(tex::name)
             else {
                 continue;
             };
-            if out_name_ok(n)
-                && !out.iter().any(|(m, _)| m == n)
-                && let Some(t) = read(n)
+            if out_name_ok(&n)
+                && !out.iter().any(|(m, _)| *m == n)
+                && let Some(t) = read(&n)
             {
-                out.push((n.to_owned(), t));
+                out.push((n, t));
             }
         }
         let aux = format!("{}.aux", self.job.jobname);

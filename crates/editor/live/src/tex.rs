@@ -251,6 +251,16 @@ pub fn bytes(s: &str) -> Vec<u8> {
     s.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect()
 }
 
+/// A file name in a text held as TeX's characters (a line of an `.aux`,
+/// of a log), as the file system's: its bytes' UTF-8, or the name as it
+/// is where they are none (or it was read as text already).
+pub fn name(s: &str) -> String {
+    if s.is_ascii() || s.chars().any(|c| u32::from(c) > 0xFF) {
+        return s.to_owned();
+    }
+    String::from_utf8(bytes(s)).unwrap_or_else(|_| s.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

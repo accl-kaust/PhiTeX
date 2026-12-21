@@ -230,15 +230,14 @@ fn chars(b: &[u8]) -> String {
     b.iter().map(|&c| char::from(c)).collect()
 }
 
-/// A name or command in TeX's characters as the host's string (its bytes,
-/// UTF-8 where they are).
-fn host_str(s: &str) -> String {
-    String::from_utf8_lossy(&bytes(s)).into_owned()
+/// A command in TeX's characters as the host's string.
+fn host_str(xe: bool, s: &str) -> String {
+    crate::names::to_host(xe, s).into_owned()
 }
 
 /// A host's name in TeX's characters, `./` dropped.
-fn tex_name(s: &str) -> String {
-    chars(s.strip_prefix("./").unwrap_or(s).as_bytes())
+fn tex_name(xe: bool, s: &str) -> String {
+    crate::names::to_tex(xe, s.strip_prefix("./").unwrap_or(s)).into_owned()
 }
 
 /// What `toolout:<name>` holds for a file a command wrote: read inline
@@ -407,19 +406,20 @@ fn call(ops: &crate::run::Ops, cmd: &str, files: &[(String, String)]) -> Option<
     {
         return Some(m);
     }
+    let xe = ops.xe.get().is_some();
     let handed: Vec<(String, Arc<[u8]>)> = files
         .iter()
-        .map(|(n, t)| (host_str(n), Arc::from(bytes(t))))
+        .map(|(n, t)| (host_str(xe, n), Arc::from(bytes(t))))
         .collect();
-    let r = hook.run(&host_str(cmd), &handed);
+    let r = hook.run(&host_str(xe, cmd), &handed);
     let mut wrote: Vec<(String, String)> = r
         .wrote
         .iter()
-        .map(|(n, b)| (tex_name(n), chars(b)))
+        .map(|(n, b)| (tex_name(xe, n), chars(b)))
         .collect();
     wrote.sort();
     wrote.dedup_by(|a, b| a.0 == b.0);
-    let mut removed: Vec<String> = r.removed.iter().map(|n| tex_name(n)).collect();
+    let mut removed: Vec<String> = r.removed.iter().map(|n| tex_name(xe, n)).collect();
     removed.sort();
     removed.dedup();
     let key = |n: &str| files.iter().find(|(m, _)| m == n).map(|(_, t)| text_key(t));
@@ -427,7 +427,7 @@ fn call(ops: &crate::run::Ops, cmd: &str, files: &[(String, String)]) -> Option<
         Some(ns) => (
             false,
             ns.iter()
-                .map(|n| tex_name(n))
+                .map(|n| tex_name(xe, n))
                 .map(|n| {
                     let k = key(&n);
                     (n, k)
@@ -708,7 +708,7 @@ impl Run<'_, '_> {
                 .shell_hook
                 .clone()
         {
-            h.handed(&host_str(cmd));
+            h.handed(&host_str(self.xe, cmd));
         }
         if crate::exec::obs_flag!("PHITEX_AUX_TRACE") {
             eprintln!(

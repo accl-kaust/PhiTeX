@@ -189,7 +189,10 @@ if [ "$shard" = all ]; then
     fi
     mkdir -p "$w0/bin"
     cp -a "$r0/s-build/store/." "$w0/bin/"
-    cp -a "$r0/s-build/store" "$r0/store"
+    # (moved, not copied: job.sbatch takes $r/store out of the results; a
+    # copy left in s-build stayed in them, up to 5 GB a gate, on the shared
+    # home and on every machine that fetched them)
+    mv -T "$r0/s-build/store" "$r0/store"
   fi
   # (the binaries as separate shards' jobs have them: each test binary
   # also at $w/bin/NAME, as a store part copied in alone puts it)
@@ -497,7 +500,8 @@ open(os.path.join(sys.argv[2], "bins.txt"), "w").write("".join(x + "\n" for x in
         cp target-wtests/fastdev/examples/otf-index "$r/store.tmp/wtests/otf-index" || red "build (the tests shard's): no otf-index"
       fi
       ls -laR "$r/store.tmp" > "$r/store.txt"
-      [ $status = green ] && mv "$r/store.tmp" "$r/store"
+      # (a red build's binaries are nobody's: not in the results either)
+      if [ $status = green ]; then mv "$r/store.tmp" "$r/store"; else rm -rf "$r/store.tmp"; fi
     fi
     rm -f "$r/build-tests.json" "$r/build-wtests.json"
     ;;

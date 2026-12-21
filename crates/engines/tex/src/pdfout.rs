@@ -2246,7 +2246,8 @@ fn fresh(v: &Values, date: String, jobname: &str, g2u: Option<ValueId>) -> PdfSt
     let p = PdfParams {
         date,
         banner: BANNER.to_owned(),
-        output_file_name: format!("{jobname}.pdf"),
+        // (the `/ID` is a hash of its bytes)
+        output_file_name: format!("{}.pdf", crate::names::to_host(false, jobname)),
         ..PdfParams::default()
     };
     // the `\pdfglyphtounicode` table a format carries (`dumptounicode`,
@@ -3212,6 +3213,7 @@ impl phitex_defuse::Operation for PdfPage {
                             g,
                             &self.docs,
                             p.document(),
+                            false,
                         )
                     });
                     p.stream_page(k, hash, (cx.node().raw(), id), origins, Some(v), |start, last| {
