@@ -5837,7 +5837,8 @@ fn xetex_from_shelf_finds_installed_fonts() {
     let (port, _) = shelf_server(&files, false);
 
     let root = scratch("shelf-xetex-installed");
-    let fonts = root.join("fonts/sub");
+    // (its names past ASCII, as a user's are)
+    let fonts = root.join("fonts/字体 é");
     std::fs::create_dir_all(&fonts).expect("the computer's font folder");
     let ttf = |n: &str| {
         std::fs::read(format!("{dist}/fonts/truetype/public/{n}")).expect("a TrueType font")
@@ -5847,7 +5848,7 @@ fn xetex_from_shelf_finds_installed_fonts() {
         (&sans, "Scan Song", "扫描宋体"),
         (&serif, "Scan Hei", "扫描黑体"),
     ]);
-    let installed = fonts.join("scan.ttc");
+    let installed = fonts.join("扫描 á.ttc");
     std::fs::write(&installed, &ttc).expect("an installed collection");
     let conf = root.join("fonts.conf");
     std::fs::write(
