@@ -786,7 +786,9 @@ asked the finder for (found or not, where, whether the document's), the
 stat keys taken when each was read, and what XeTeX's fonts and PDF writer
 looked up and read through the host outside the environment
 (`graph::KeyedFonts`, `keyed_dpx`: each lookup's answer, each file's key
-when read).
+when read). And, where a build named a font Shelf has not, the key of the
+fonts installed on the computer (`graph::KeyedSystem`): one installed or
+removed since refuses the load.
 
 **A load** (`Session::load_graph`, the session's first build, before
 anything else is read):
