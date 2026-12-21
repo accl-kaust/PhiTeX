@@ -275,16 +275,39 @@ Nothing found (`fontRef == 0`): the same "not loadable" error as above.
 - **Shelf host (CLI `files = "shelf"`) and the browser and VS Code
   builtin core** (`crates/cli/src/shelf.rs`, `crates/wasm/live/src/live.rs`):
   - The index is the release's (`fonts/misc/partex/fontindex.pxfi`):
-    TeX Live's two trees as the oracle's fontconfig lists them. It has no
-    system fonts and no user fonts.
+    TeX Live's two trees as the oracle's fontconfig lists them.
+  - A name it has not is looked up among the fonts installed on the
+    computer (`XeTeX::system`, a second font manager over a second
+    index). Shelf's come first, so a document that names TeX Live's fonts
+    has the same bytes on every machine; the computer's are not listed at
+    all until such a name comes. A font of Shelf's whose pack could not
+    be had is an error, never the computer's of that name.
   - A `[file]` name tries kpathsea's names above. The project's files
     come first (kpathsea's `.`: the CLI's directory; the core's files
     given by the host). Then Shelf's tree. The core then asks its host
-    for a project file it was not given.
-  - A font error in these hosts carries a note
-    (`phitex_live::xefonts::SHELF_FONTS_NOTE`, the diagnostic's help):
-    which fonts the host has, and that a font of one's own is used by
-    putting its file in the project and loading it by file name.
+    for a project file it was not given. Last, `OSFONTDIR` (unset, the
+    system's directories below); a name (not a file) never looks there,
+    as in `xetex`.
+  - A font error carries a note (`phitex_live::xefonts::fonts_note`, the
+    diagnostic's help): where the host looked, and what to do.
+- **The computer's fonts** (`crates/cli/src/xefonts.rs`, `Installed`):
+  - Windows: `%WINDIR%\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`.
+    macOS: `/System/Library/Fonts`, `/Library/Fonts`, `~/Library/Fonts`.
+    Their `.ttf`, `.otf`, `.ttc` and `.otc` files are read in process, by
+    ranges (`phitex_otf::scan`), in the order of their paths; a
+    collection's faces each.
+  - Elsewhere, fontconfig's list; without `fc-list`, the directories its
+    configuration names, read as above. Files under
+    `/usr/share/texmf-dist/` are left out: a path there is Shelf's.
+  - The same reading stands in over TeX Live where `fc-list` is not there
+    or, on Windows and macOS, lists nothing.
+  - Kept in the cache under the directories' key, as the index above. A
+    build that asked for them stands on that key: a persisted graph is
+    refused, and a watch's Rebuild is a clean build, once it moved.
+  - The builtin core asks its host by names no file has (`installed:`,
+    every font file's small tables, `scan::from_heads`' format;
+    `installed:PATH`, a file of those). VS Code's extension host answers;
+    a web page can't read installed fonts and answers absent.
 
 ## 4. Native words in the typesetter
 

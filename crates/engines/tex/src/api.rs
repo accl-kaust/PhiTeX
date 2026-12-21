@@ -10592,9 +10592,10 @@ impl Build {
         };
         for d in out {
             if d.severity == Severity::Error && font_not_found(&d.message) {
+                let note = note();
                 d.help = Some(match d.help.take() {
                     Some(h) if !h.is_empty() => format!("{note}\n{h}"),
-                    _ => note.to_string(),
+                    _ => note,
                 });
             }
         }

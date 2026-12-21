@@ -125,7 +125,7 @@ pub use phitex_otf::{FontSource, KpseFormat};
 pub use shell::{ShellHook, ShellRan, TEXLIVE_COMMANDS, texlive_commands};
 pub use tcx::translate_file;
 pub use xdvpdf::XdvPdf;
-pub use xetex::{FontFiles, XeTeX};
+pub use xetex::{FontFiles, FontsNote, SystemFonts, XeTeX};
 
 /// Whether this build has the timing and counter lines (`profile`).
 pub const PROFILE: bool = cfg!(feature = "profile");

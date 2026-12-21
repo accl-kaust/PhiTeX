@@ -19,7 +19,7 @@
 //!   [`layout`] (OpenType script, language and feature lists, the `size`
 //!   feature), [`bidi`] (directional runs), [`teckit`] (TECkit's
 //!   runtime), [`names`] and [`index`] (the raw name records of every
-//!   face, serialized).
+//!   face, serialized; [`scan`] reads a font file's by ranges).
 //! - **[`xetex`]**, XeTeX's semantics on top: `XeTeX_ext.c`'s font
 //!   functions in `Fixed` and `float` arithmetic, the feature strings,
 //!   `XeTeXFontMgr`'s name matching over an [`index::FontIndex`],
@@ -56,6 +56,7 @@ mod inflate;
 pub mod layout;
 pub mod math;
 pub mod names;
+pub mod scan;
 pub mod shape;
 pub mod teckit;
 pub mod woff;

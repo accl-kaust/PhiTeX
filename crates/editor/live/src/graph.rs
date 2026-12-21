@@ -63,7 +63,7 @@ pub fn sync() -> bool {
 const MAGIC: &[u8; 8] = b"PXGFILE\x01";
 /// The file's layout's version: any change of it bumps it (the build's
 /// own bytes carry their own, under [`phitex_tex::engine_id`]).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The chunks hashed apart.
 const CHUNK: usize = 1 << 20;
 const HEAD: usize = 8 + 4 + 8 + 4 + 4;
@@ -117,6 +117,9 @@ pub struct Manifest {
     pub wrote: Vec<String>,
     /// What the builds read outside the environment ([`Outside`]).
     pub outside: OutsideLog,
+    /// The installed fonts' key ([`phitex_tex::SystemFonts::key`]) as it
+    /// was when a build looked a name up in them; none: none did.
+    pub system_fonts: Option<String>,
     /// The cold build's wall (ms): an edit's stuck bound is made of it.
     pub cold_ms: u64,
 }
@@ -264,6 +267,41 @@ impl phitex_tex::FontSource for KeyedFonts {
             found.as_deref(),
         );
         found
+    }
+}
+
+/// The installed fonts' key a build looked a name up under, none yet.
+pub type SystemKey = Arc<Mutex<Option<String>>>;
+
+/// The installed fonts as the host gives them, their key kept in `key`
+/// when a build first asks for their index.
+pub struct KeyedSystem {
+    pub inner: Arc<dyn phitex_tex::SystemFonts>,
+    pub key: SystemKey,
+}
+
+impl phitex_tex::SystemFonts for KeyedSystem {
+    fn key(&self) -> String {
+        self.inner.key()
+    }
+
+    fn index(&self) -> Option<Arc<phitex_tex::FontIndex>> {
+        // (the key before the index and after it the same: a font installed
+        // meanwhile, or a directory first seen as the index is made, moves
+        // it; one that keeps moving is kept as it was before, moved at the
+        // next look)
+        let mut k = self.inner.key();
+        let mut ix = self.inner.index();
+        for _ in 0..3 {
+            let now = self.inner.key();
+            if now == k {
+                break;
+            }
+            k = now;
+            ix = self.inner.index();
+        }
+        *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+        ix
     }
 }
 
@@ -483,6 +521,7 @@ pub fn encode_start(
             e.by(k);
         }
     }
+    e.os(manifest.system_fonts.as_deref());
     e.u(manifest.cold_ms);
     // (one buffer, its head's hashes filled in last: the build's bytes
     // copied once, a graph of tens of MB never held three times over, in
@@ -626,6 +665,7 @@ pub fn decode(b: &[u8]) -> Result<Parts<'_>, String> {
         let k = if d.b()? { Some(d.by()?.to_vec()) } else { None };
         outside.reads.insert((kind, p), (found, k));
     }
+    let system_fonts = d.os()?;
     let cold_ms = d.u()?;
     let build = &payload[d.i..];
     Ok(Parts {
@@ -637,6 +677,7 @@ pub fn decode(b: &[u8]) -> Result<Parts<'_>, String> {
             stamps,
             wrote,
             outside,
+            system_fonts,
             cold_ms,
         },
         build,
@@ -786,6 +827,7 @@ mod tests {
             ],
             wrote: vec!["./a.aux".into()],
             outside,
+            system_fonts: Some("00ff".into()),
             cold_ms: 1234,
         };
         // (a build of more than two chunks, its last one short)

@@ -19,6 +19,13 @@
 //! `ph_pack`). Absent is an answer too, kept like a present file: TeX
 //! probes many names that are nowhere.
 //!
+//! - **The fonts installed on the computer**, from a host that can read
+//!   them (VS Code's extension host; a web page answers absent), asked by
+//!   names no file has ([`INSTALLED`]): `installed:` alone, every face's
+//!   small tables (`phitex_otf::scan::from_heads`), asked when a build
+//!   names a font Shelf has not ([`Files::installed`]); `installed:PATH`,
+//!   the font file at that path of the computer's.
+//!
 //! The session (phitex-live) asks in two steps, as kpathsea and a read:
 //! where a name is ([`Files::locate`], which waits as above) and the bytes
 //! at that path ([`Files::read`], from memory: what was located was
@@ -40,6 +47,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use phitex_shelf::{self as shelf, Fetch, Index, PackSource};
+
+/// What the names of the computer's fonts begin with: no project's file
+/// or Shelf path does, so neither is taken for the other.
+pub const INSTALLED: &str = "installed:";
 
 /// A file as the engine takes it: the path it reports, and the bytes.
 pub type Found = (String, Vec<u8>);
@@ -217,9 +228,37 @@ pub struct Files {
     host: OnceLock<&'static dyn Host>,
     /// Who hears of each pack (the open document's progress).
     hook: Mutex<Option<FetchHook>>,
+    /// Held while the computer's fonts are asked for ([`Files::installed`]).
+    installing: Mutex<()>,
 }
 
 impl Files {
+    /// The computer's fonts as the host lists them now ([`INSTALLED`]),
+    /// asked at every call and not kept: one may be installed at any
+    /// time. None: the host has none to give.
+    pub fn installed(&self) -> Option<Arc<Vec<u8>>> {
+        // (one ask at a time: the answer is dropped, which another thread
+        // waiting for it would wait for ever)
+        let _one = self
+            .installing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let got = self.by_name(self.lock(), INSTALLED);
+        let mut s = self.lock();
+        s.by_name.remove(INSTALLED);
+        s.by_given_path.remove(INSTALLED);
+        got.map(|(_, b)| b)
+    }
+
+    /// The computer's font file at `path` (`installed:PATH`, as the index
+    /// names it), asked of the host once.
+    pub fn installed_file(&self, path: &str) -> Option<Arc<Vec<u8>>> {
+        if !path.starts_with(INSTALLED) {
+            return None;
+        }
+        self.by_name(self.lock(), path).map(|(_, b)| b)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -337,9 +376,11 @@ impl Files {
         }
         let mut s = self.lock();
         let plain = path.strip_prefix("./").unwrap_or(path);
-        // (a declared file not asked yet: asked now, a loaded graph's
-        // input checked before any build read it)
-        if !s.by_given_path.contains_key(plain) && s.declared.contains(plain) {
+        // (a declared file not asked yet, or a font of the computer's:
+        // asked now, a loaded graph's input checked before any build read it)
+        if !s.by_given_path.contains_key(plain)
+            && (s.declared.contains(plain) || plain.starts_with(INSTALLED))
+        {
             self.by_name(s, plain);
             s = self.lock();
         }
@@ -1061,6 +1102,34 @@ mod tests {
             }
         }
         fn fetch(&self, _pack: &str) {}
+    }
+
+    /// The computer's fonts are asked of the host at every call, a font's
+    /// file once; its stamp asks for it (a loaded graph's font checked).
+    /// A host with none says so.
+    #[test]
+    fn the_computers_fonts_are_asked_of_the_host() {
+        let (host, f) = Disk::new(&[]);
+        assert!(f.installed().is_none(), "a web page's");
+        host.write(INSTALLED, b"one");
+        assert_eq!(
+            f.installed().as_deref().map(Vec::as_slice),
+            Some(&b"one"[..])
+        );
+        host.write(INSTALLED, b"two");
+        assert_eq!(
+            f.installed().as_deref().map(Vec::as_slice),
+            Some(&b"two"[..])
+        );
+        assert_eq!(host.asked(), [INSTALLED; 3]);
+        let p = format!("{INSTALLED}C:/Windows/Fonts/a.ttc");
+        host.write(&p, b"ttcf");
+        assert!(f.stamp(&p).is_some(), "asked for its stamp");
+        for _ in 0..2 {
+            assert!(f.installed_file(&p).is_some());
+        }
+        assert_eq!(host.asked().len(), 4);
+        assert!(f.installed_file("C:/Windows/Fonts/a.ttc").is_none());
     }
 
     /// A declared file's bytes are asked of the host at its first lookup,

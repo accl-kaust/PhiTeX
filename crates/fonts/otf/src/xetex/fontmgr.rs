@@ -222,6 +222,8 @@ pub struct FontManager {
     /// with other features) shares the face, its tables and its shaping
     /// caches.
     faces: BTreeMap<FaceKey, Arc<Face>>,
+    /// The last lookup found no face of the index ([`FontManager::missed`]).
+    missed: bool,
     /// `\tracingfonts` (for the `-> path` line).
     pub tracing_fonts: i32,
 }
@@ -248,6 +250,7 @@ impl FontManager {
             cached_all: false,
             req_engine: 0,
             faces: BTreeMap::new(),
+            missed: false,
             tracing_fonts: 0,
         }
     }
@@ -272,6 +275,13 @@ impl FontManager {
     #[must_use]
     pub fn entry(&self, font: usize) -> &FaceEntry {
         &self.index.entries[self.fonts[font].entry]
+    }
+
+    /// Whether the last [`FontManager::find_font`] found nothing: no face
+    /// of the index has the name (not: its file could not be read).
+    #[must_use]
+    pub fn missed(&self) -> bool {
+        self.missed
     }
 
     /// `getReqEngine`: the engine the last lookup's variant asked for
@@ -643,6 +653,7 @@ impl FontManager {
                 self.search(name);
             }
         }
+        self.missed = font.is_none();
         let mut font = font?;
         let parent = self.fonts[font].parent;
         self.req_engine = 0;
