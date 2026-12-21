@@ -158,23 +158,40 @@ mod tests {
     #[test]
     fn a_copy_stays_under_its_folder() {
         let d = Path::new("/p/.phitex/compare/tex");
-        let at = |n: &str| {
+        // (compared as paths: Windows's separator is another)
+        let at = |n: &str, copy: &str| {
             let p = under(d, n);
             assert!(
                 p.starts_with(d) && p.components().all(|c| c != Component::ParentDir),
                 "{n}: {}",
                 p.display()
             );
-            p.strip_prefix(d).unwrap().to_string_lossy().into_owned()
+            assert_eq!(p.strip_prefix(d).unwrap(), Path::new(copy), "{n}");
         };
-        assert_eq!(at("main.tex"), "main.tex");
-        assert_eq!(at("./ch/one.tex"), "ch/one.tex");
-        assert_eq!(at("ch/../main.tex"), "main.tex");
-        assert_eq!(at("/p/main.tex"), "_outside/p/main.tex");
-        assert_eq!(at("../common/x.tex"), "_outside/_up/common/x.tex");
-        assert_eq!(at("../../x.tex"), "_outside/_up/_up/x.tex");
-        assert_eq!(at("a/../../x.tex"), "_outside/_up/x.tex");
-        assert_eq!(at("/../x.tex"), "_outside/_up/x.tex");
+        at("main.tex", "main.tex");
+        at("./ch/one.tex", "ch/one.tex");
+        at("ch/../main.tex", "main.tex");
+        at("/p/main.tex", "_outside/p/main.tex");
+        at("../common/x.tex", "_outside/_up/common/x.tex");
+        at("../../x.tex", "_outside/_up/_up/x.tex");
+        at("a/../../x.tex", "_outside/_up/x.tex");
+        at("/../x.tex", "_outside/_up/x.tex");
+        #[cfg(windows)]
+        {
+            at(r"C:\p\main.tex", "_outside/C_/p/main.tex");
+            at(r"ch\..\..\x.tex", "_outside/_up/x.tex");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_by_its_path_from_a_windows_root() {
+        let root = Path::new(r"C:\phitex-no-such\p");
+        let at = |f: &str| from_root(root, f);
+        assert_eq!(at(r"C:\phitex-no-such\p\main.tex"), "main.tex");
+        assert_eq!(at("C:/phitex-no-such/p/sub/main.tex"), "sub/main.tex");
+        let out = r"C:\phitex-no-such\away\main.tex";
+        assert_eq!(at(out), out);
     }
 
     #[cfg(unix)]
