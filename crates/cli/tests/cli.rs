@@ -5602,8 +5602,8 @@ fn xetex_from_shelf() {
 /// `MyFont.otf`), fontspec's `Path=` (`[fonts/Other.otf]`), the path
 /// `./name` as kpathsea gives it; a font the project's
 /// `lmroman10-regular.otf` names is the project's, not Shelf's. A font
-/// found nowhere is said with the host's note: Shelf's fonts, not the
-/// computer's, and how a font of one's own is used.
+/// found nowhere, the computer's fonts included, is said with the host's
+/// note: what to do.
 #[test]
 fn xetex_from_shelf_finds_project_fonts() {
     let _one = one();
@@ -5686,9 +5686,337 @@ fn xetex_from_shelf_finds_project_fonts() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("installed font not found")
-            && err.contains("not the fonts installed on this computer"),
+            && err.contains("nor installed on this computer")
+            && err.contains("fontset=fandol"),
         "{err}"
     );
+}
+
+/// A TrueType collection of `faces` (a single sfnt each), its name table
+/// replaced: an English family and a Chinese one, a Regular of its own
+/// PostScript name. A system's collection (`simsun.ttc` is `SimSun` and
+/// `NSimSun`) made of free fonts.
+fn collection(faces: &[(&[u8], &str, &str)]) -> Vec<u8> {
+    let u16_at = |b: &[u8], o: usize| u16::from_be_bytes([b[o], b[o + 1]]);
+    let u32_at =
+        |b: &[u8], o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let be16 = |n: usize| u16::try_from(n).expect("a small number").to_be_bytes();
+    let be32 = |n: usize| u32::try_from(n).expect("a small number").to_be_bytes();
+    let name_table = |en: &str, zh: &str| {
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<u8>>()
+        };
+        let ps = en.replace(' ', "");
+        let records = [
+            (0x409, 1, utf16(en)),
+            (0x409, 2, utf16("Regular")),
+            (0x409, 4, utf16(en)),
+            (0x409, 6, utf16(&ps)),
+            (0x804, 1, utf16(zh)),
+            (0x804, 4, utf16(zh)),
+        ];
+        let (mut t, mut strings) = (Vec::new(), Vec::new());
+        for v in [0, records.len(), 6 + 12 * records.len()] {
+            t.extend_from_slice(&be16(v));
+        }
+        for (lang, id, s) in records {
+            for v in [3, 1, lang, id, s.len(), strings.len()] {
+                t.extend_from_slice(&be16(v));
+            }
+            strings.extend_from_slice(&s);
+        }
+        t.extend_from_slice(&strings);
+        t
+    };
+    let faces: Vec<Vec<([u8; 4], Vec<u8>)>> = faces
+        .iter()
+        .map(|(b, en, zh)| {
+            (0..usize::from(u16_at(b, 4)))
+                .map(|i| {
+                    let r = 12 + 16 * i;
+                    let (o, l) = (u32_at(b, r + 8), u32_at(b, r + 12));
+                    let t = [b[r], b[r + 1], b[r + 2], b[r + 3]];
+                    let data = if &t == b"name" {
+                        name_table(en, zh)
+                    } else {
+                        b[o..o + l].to_vec()
+                    };
+                    (t, data)
+                })
+                // (a signature of the file it was)
+                .filter(|(t, _)| t != b"DSIG")
+                .collect()
+        })
+        .collect();
+    let mut head = b"ttcf\0\x01\0\0".to_vec();
+    head.extend_from_slice(&be32(faces.len()));
+    let mut dirs = 12 + 4 * faces.len();
+    for f in &faces {
+        head.extend_from_slice(&be32(dirs));
+        dirs += 12 + 16 * f.len();
+    }
+    let mut data = Vec::new();
+    for f in &faces {
+        head.extend_from_slice(&[0, 1, 0, 0]);
+        head.extend_from_slice(&be16(f.len()));
+        head.extend_from_slice(&[0; 6]);
+        for (t, b) in f {
+            head.extend_from_slice(t);
+            head.extend_from_slice(&[0; 4]);
+            head.extend_from_slice(&be32(dirs + data.len()));
+            head.extend_from_slice(&be32(b.len()));
+            data.extend_from_slice(b);
+            data.resize(data.len().next_multiple_of(4), 0);
+        }
+    }
+    head.extend_from_slice(&data);
+    head
+}
+
+/// The build events of `phitex build --json`'s `out`: the first.
+fn build_event(out: &std::process::Output) -> serde_json::Value {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|e| e["event"] == "build")
+        .unwrap_or_else(|| panic!("no build event: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+/// `--shelf`'s XeTeX finds a font installed on the computer by name
+/// (issue #80: `fontset=windows`, `SimSun` and `SimHei`, on Windows without
+/// TeX Live): the second face of a collection too, by its English and its
+/// Chinese name, its PDF `xetex`'s with the same fonts in fontconfig;
+/// with `fc-list`, and without it the font directories read in process,
+/// as on Windows and macOS. Shelf's own come first: a computer's font of
+/// the name of one of Shelf's is never asked for, and a document that
+/// names only Shelf's never lists the computer's. One removed and
+/// installed again is gone and there again, the persisted graph's build
+/// and a running watch's (`r`) included.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one font folder, its steps in order")]
+fn xetex_from_shelf_finds_installed_fonts() {
+    let _one = one();
+    let which = |format: &str, name: &str| {
+        let out = Command::new("kpsewhich")
+            .args(["-progname=dvipdfmx", "-format", format, name])
+            .output()
+            .expect("kpsewhich (TeX Live) on the test machine");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let out = Command::new("kpsewhich")
+        .args(["-var-value", "TEXMFDIST"])
+        .output()
+        .expect("kpsewhich (TeX Live) on the test machine");
+    let dist = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let rel = "fonts/opentype/public/lm/lmroman10-regular.otf";
+    let abs = format!("{dist}/{rel}");
+    let face = std::fs::read(&abs).expect("Latin Modern Roman");
+    let mut e = phitex_otf::index::FaceEntry::read(&abs, std::sync::Arc::from(face.clone()), 0);
+    e.fc_names = Some(phitex_otf::xetex::fontmgr::fc_names(&e));
+    let index = phitex_otf::index::FontIndex { entries: vec![e] }.relative_to(&dist);
+    let mut files = vec![
+        (rel.to_owned(), face),
+        (
+            "fonts/misc/partex/fontindex.pxfi".to_owned(),
+            index.to_bytes(),
+        ),
+    ];
+    // (the PDF writer's: its configuration and the maps it names)
+    for (format, name, to) in [
+        ("other text files", "dvipdfmx.cfg", "dvipdfmx/dvipdfmx.cfg"),
+        ("map", "pdftex.map", "fonts/map/pdftex/updmap/pdftex.map"),
+        ("map", "ckx.map", "fonts/map/dvipdfmx/ckx.map"),
+    ] {
+        files.push((
+            to.to_owned(),
+            std::fs::read(which(format, name)).expect("the PDF writer's file"),
+        ));
+    }
+    let (port, _) = shelf_server(&files, false);
+
+    let root = scratch("shelf-xetex-installed");
+    // (its names past ASCII, as a user's are)
+    let fonts = root.join("fonts/字体 é");
+    std::fs::create_dir_all(&fonts).expect("the computer's font folder");
+    let ttf = |n: &str| {
+        std::fs::read(format!("{dist}/fonts/truetype/public/{n}")).expect("a TrueType font")
+    };
+    let (sans, serif) = (ttf("dejavu/DejaVuSans.ttf"), ttf("dejavu/DejaVuSerif.ttf"));
+    let ttc = collection(&[
+        (&sans, "Scan Song", "扫描宋体"),
+        (&serif, "Scan Hei", "扫描黑体"),
+    ]);
+    let installed = fonts.join("扫描 á.ttc");
+    std::fs::write(&installed, &ttc).expect("an installed collection");
+    let conf = root.join("fonts.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">\n<fontconfig>\n  <dir>{dist}/fonts/opentype/public/lm</dir>\n  <dir>{}</dir>\n  <cachedir>{}</cachedir>\n</fontconfig>\n",
+            root.join("fonts").display(),
+            root.join("fc-cache").display()
+        ),
+    )
+    .expect("fonts.conf");
+    // (a PATH with no fc-list)
+    let bare = root.join("bin");
+    std::fs::create_dir_all(&bare).expect("bin");
+    let timeout = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|d| d.join("timeout"))
+        .find(|p| p.is_file())
+        .expect("timeout");
+    std::os::unix::fs::symlink(timeout, bare.join("timeout")).expect("a link");
+
+    let ini = "\\catcode`\\{=1 \\catcode`\\}=2 ";
+    let shelf_only = format!(
+        "{ini}\\font\\c=\"LMRoman10-Regular\" at 10pt \\shipout\\hbox{{\\c Shelf's own}}\\end\n"
+    );
+    let text = format!(
+        "{ini}\\font\\a=\"Scan Song\" at 10pt \\font\\b=\"扫描黑体\" at 12pt \\font\\c=\"LMRoman10-Regular\" at 10pt \\font\\d=\"Scan Hei/OT\" at 10pt \\shipout\\hbox{{\\a Installed Ag \\b by a Chinese name \\c Shelf's \\d again}}\\end\n"
+    );
+    // (fontconfig's cache has a directory's time in whole seconds: two
+    // changes in one leave its list, `xelatex`'s too, as after the first)
+    let change = |there: bool| {
+        std::thread::sleep(Duration::from_millis(1100));
+        if there {
+            std::fs::write(&installed, &ttc).expect("the font again");
+        } else {
+            std::fs::remove_file(&installed).expect("the font removed");
+        }
+    };
+    let args = ["--shelf", "--ini", "--engine", "xetex", "doc.tex"];
+    let phitex = |dir: &Path, verb: &str, scan: bool| {
+        let mut c = command(Path::new(env!("CARGO_BIN_EXE_phitex")), dir);
+        c.arg(verb)
+            .args(args)
+            .env("PHITEX_CACHE_DIR", dir.join("cache"))
+            .env("PHITEX_SHELF_RELEASE", SHELF_RELEASE)
+            .env("PHITEX_GRAPH", "1")
+            .env(
+                "PHITEX_SHELF_URL",
+                format!("http://127.0.0.1:{port}/tl2026/"),
+            )
+            .env("FONTCONFIG_FILE", &conf);
+        if scan {
+            c.env("PATH", &bare);
+        }
+        c
+    };
+    let listed = |dir: &Path| {
+        std::fs::read_dir(dir.join("cache"))
+            .expect("the cache")
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("xetex-installed")
+            })
+    };
+    let pdf = |dir: &Path| std::fs::read(dir.join("doc.pdf")).expect("the PDF");
+    let oracle = |name: &str, text: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("the oracle's folder");
+        std::fs::write(dir.join("doc.tex"), text).expect("the document");
+        let out = Command::new("xetex")
+            .args(["-ini", "-interaction=nonstopmode", "doc.tex"])
+            .current_dir(&dir)
+            .env("FONTCONFIG_FILE", &conf)
+            .env("SOURCE_DATE_EPOCH", "0")
+            .env("FORCE_SOURCE_DATE", "1")
+            .output()
+            .expect("xetex runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        pdf(&dir)
+    };
+    let (want, want_shelf) = (oracle("x", &text), oracle("xs", &shelf_only));
+    // (one of the name of a font of Shelf's: never taken. Not there for xetex, whose
+    // one list has either first)
+    std::fs::write(
+        fonts.join("other.ttc"),
+        collection(&[(&serif, "LMRoman10-Regular", "假的")]),
+    )
+    .expect("an installed font of Shelf's name");
+    for scan in [false, true] {
+        let what = if scan { "directories read" } else { "fc-list" };
+        let dir = root.join(if scan { "scan" } else { "list" });
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let build = || {
+            let mut c = phitex(&dir, "build", scan);
+            c.arg("--json").output().expect("phitex runs")
+        };
+        let good = |what: &str| {
+            let out = build();
+            let ev = build_event(&out);
+            assert!(
+                out.status.success(),
+                "{what}: {ev}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(pdf(&dir) == want, "{what}: the PDF is xetex's");
+            ev
+        };
+        // (only Shelf's named: the computer's never listed)
+        std::fs::write(dir.join("doc.tex"), &shelf_only).expect("the document");
+        assert!(build().status.success(), "{what}");
+        assert!(pdf(&dir) == want_shelf, "{what}: Shelf's font, not another");
+        assert!(!listed(&dir), "{what}: the computer's fonts listed unasked");
+
+        std::fs::write(dir.join("doc.tex"), &text).expect("the document");
+        good(what);
+        assert!(listed(&dir), "{what}");
+        // (nothing changed: the persisted graph's)
+        let ev = good(what);
+        assert_eq!(ev["rounds"], 0, "{what}: from its graph: {ev}");
+        // (removed: not found, and said)
+        change(false);
+        let out = build();
+        let ev = build_event(&out).to_string();
+        // (its help, on the terminal)
+        let told = phitex(&dir, "build", scan).output().expect("phitex runs");
+        let err = String::from_utf8_lossy(&told.stderr);
+        assert!(
+            ev.contains("installed font not found") && err.contains("nor installed on this"),
+            "{what}: {ev}\n{err}"
+        );
+        change(true);
+        good(what);
+    }
+    // (a running watch: `r` once the font is gone, and there again)
+    let dir = root.join("watch");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::write(dir.join("doc.tex"), &text).expect("the document");
+    let mut child = phitex(&dir, "watch", false)
+        .args(["--json", "--no-view"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("phitex watch runs");
+    let mut stdin = child.stdin.take().expect("its input");
+    let mut lines = BufReader::new(child.stdout.take().expect("its output"))
+        .lines()
+        .map_while(Result::ok);
+    let mut seen = Vec::new();
+    let mut r = |ask: bool| {
+        if ask {
+            stdin.write_all(b"r\n").expect("r");
+            stdin.flush().expect("r");
+        }
+        until(&mut lines, "event", &"build".into(), &mut seen)["ok"].clone()
+    };
+    assert_eq!(r(false), true);
+    change(false);
+    assert_eq!(r(true), false, "the font removed");
+    change(true);
+    assert_eq!(r(true), true, "the font installed again");
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// `phitex watch`'s idle point says the file on disk is exact

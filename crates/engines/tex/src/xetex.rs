@@ -25,6 +25,10 @@ pub struct XeTeX {
     /// The fonts a name (`"Latin Modern Roman/B"`) is looked up in
     /// (fontconfig's list as the oracle sees it, `phitex_otf::index`).
     pub font_index: Option<Arc<phitex_otf::index::FontIndex>>,
+    /// The fonts installed on the computer, where they are not in
+    /// [`XeTeX::font_index`] (Shelf's hosts): asked for a name that index
+    /// has not, and only then.
+    pub system: Option<Arc<dyn SystemFonts>>,
     /// The PDF written from the pages, as `xelatex` makes it (`crate::xdvpdf`);
     /// none: the XDV file (`xelatex -no-pdf`).
     pub pdf: Option<crate::xdvpdf::XdvPdf>,
@@ -33,12 +37,26 @@ pub struct XeTeX {
     /// clones; a host that makes new font files makes a new one
     /// (`..XeTeX::default()`).
     pub native: Arc<crate::native::NativeFonts>,
-    /// What the host says beside an error of a font not found (a host
-    /// whose fonts are its own, Shelf's or the browser's, not the
-    /// system's: which it has, and how a font file of one's own is
-    /// used); none: nothing (the CLI over TeX Live, whose fonts are
-    /// fontconfig's and kpathsea's, as `xelatex`'s).
-    pub fonts_note: Option<Arc<str>>,
+    /// What the host says beside an error of a font not found: the fonts
+    /// it has, and what to do (asked when there is such an error); none:
+    /// nothing.
+    pub fonts_note: Option<FontsNote>,
+}
+
+/// [`XeTeX::fonts_note`].
+pub type FontsNote = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// The fonts installed on the computer ([`XeTeX::system`]).
+pub trait SystemFonts: Send + Sync {
+    /// What says which fonts are installed now: another once one is
+    /// installed or removed. A build that asked for [`SystemFonts::index`]
+    /// stands on the key as it was before (a session's Rebuild and a
+    /// persisted graph's load compare it).
+    fn key(&self) -> String;
+
+    /// Their faces, the paths read through [`XeTeX::fonts`]; none: the
+    /// host has none to give.
+    fn index(&self) -> Option<Arc<phitex_otf::index::FontIndex>>;
 }
 
 /// [`XeTeX::fonts`].

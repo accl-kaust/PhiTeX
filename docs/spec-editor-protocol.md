@@ -590,7 +590,12 @@ pub trait PackSource: Send + Sync {
   fonts/...`, as xelatex's XDV names them), each face read from Shelf's
   packs as it is found. A release without one: an XeTeX job with `files =
   "shelf"` is refused at the start, said so (tl2026.6 has none: the next
-  release is to be made with `FONT_INDEX`).
+  release is to be made with `FONT_INDEX`). A name the index has not is
+  looked up among the computer's fonts: the CLI reads them itself, the
+  wasm core asks its host by `phitex.want` for `installed:` (their
+  tables, asked at each look: never kept) and `installed:PATH` (a file),
+  answered by `ph_provide` at the same name, or as absent
+  (docs/spec-xetex.md §3.1).
 
 ## 6. The `--json` event stream
 

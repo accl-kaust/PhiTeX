@@ -63,6 +63,8 @@ type Loads = FxHashMap<(String, i32), Option<Arc<NativeFont>>>;
 pub struct NativeFonts {
     loads: Mutex<Loads>,
     manager: Mutex<Option<phitex_otf::xetex::fontmgr::FontManager>>,
+    /// The name lookup over the computer's fonts ([`XeTeX::system`]).
+    system: Mutex<Option<phitex_otf::xetex::fontmgr::FontManager>>,
 }
 
 thread_local! {
@@ -101,13 +103,28 @@ fn load(xe: &XeTeX, spec: &str, s: i32) -> Option<NativeFont> {
         Some(f) => f.as_ref(),
         None => &no,
     };
-    let (found, _diags) = {
+    let (mut found, missed) = {
         let mut m = xe.native.manager.locked();
         let m = m.get_or_insert_with(|| {
             phitex_otf::xetex::fontmgr::FontManager::new(xe.font_index.clone().unwrap_or_default())
         });
-        phitex_otf::xetex::find_native_font(m, src, spec, s, 0)
+        let found = phitex_otf::xetex::find_native_font(m, src, spec, s, 0).0;
+        (found, m.missed())
     };
+    // (a name the build's index has not, the computer's fonts: a font of
+    // the index whose file could not be had is an error, never another
+    // font of its name; a `[file]` is not looked up by name)
+    if found.is_none()
+        && missed
+        && !spec.starts_with('[')
+        && let Some(system) = &xe.system
+    {
+        let mut m = xe.native.system.locked();
+        let m = m.get_or_insert_with(|| {
+            phitex_otf::xetex::fontmgr::FontManager::new(system.index().unwrap_or_default())
+        });
+        found = phitex_otf::xetex::find_native_font(m, src, spec, s, 0).0;
+    }
     let mut font = found?;
     let size = if s >= 0 {
         s

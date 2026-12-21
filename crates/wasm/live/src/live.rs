@@ -6,7 +6,9 @@
 //!
 //! XeTeX's fonts ([`Shelf`]'s `xetex`) as the native Shelf host
 //! gives them (crates/cli/src/shelf.rs): the release's font index, the
-//! faces and `[file]` names from Shelf's packs, the project's own first.
+//! faces and `[file]` names from Shelf's packs, the project's own first;
+//! what Shelf has not, the computer's fonts where the host gives them
+//! ([`Installed`]).
 //!
 //! XeTeX's PDF (xelatex's xdvipdfmx, in process) reads its files through
 //! [`Shelf`]'s `dpx_finder` the same way: the project's, else Shelf's.
@@ -21,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use phitex_live::host::{Host, Sink};
 use phitex_live::session::Job;
 
-use crate::files::Files;
+use crate::files::{Files, INSTALLED};
 
 /// The files the build reads: Shelf's packs and the host's files
 /// ([`Files`]), resolved for `engine` (Shelf's engine name); `\write18`'s
@@ -47,6 +49,66 @@ fn font_index(files: &Arc<Files>, engine: &'static str) -> Option<phitex_tex::Fo
         }
     }
     Some(ix)
+}
+
+/// The fonts installed on the computer, as the host gives them
+/// ([`Files::installed`]), their paths under [`INSTALLED`].
+struct Installed {
+    files: Arc<Files>,
+    /// Whether the host gave any when last asked.
+    given: std::sync::atomic::AtomicBool,
+}
+
+impl Installed {
+    fn ask(&self) -> Option<Arc<Vec<u8>>> {
+        // (a web server may answer any name with a page of its own)
+        let b = self
+            .files
+            .installed()
+            .filter(|b| phitex_otf::scan::is_heads(b));
+        self.given
+            .store(b.is_some(), std::sync::atomic::Ordering::Relaxed);
+        b
+    }
+
+    /// The path of the font file `targets` names (kpathsea's names of a
+    /// `[file]`), the first there is, in any of the font directories (a
+    /// native host's `$OSFONTDIR//`).
+    fn file(&self, targets: &[String]) -> Option<String> {
+        use phitex_tex::SystemFonts as _;
+        let ix = self.index()?;
+        targets.iter().find_map(|t| {
+            ix.entries
+                .iter()
+                .find(|e| {
+                    e.path
+                        .strip_suffix(t.as_str())
+                        .is_some_and(|d| d.ends_with('/'))
+                })
+                .map(|e| e.path.to_string())
+        })
+    }
+}
+
+impl phitex_tex::SystemFonts for Installed {
+    fn key(&self) -> String {
+        self.ask().map_or_else(
+            || "none".to_owned(),
+            |b| {
+                phitex_codecs::sha256::sha256(&b)
+                    .iter()
+                    .fold(String::new(), |s, x| s + &format!("{x:02x}"))
+            },
+        )
+    }
+
+    fn index(&self) -> Option<Arc<phitex_tex::FontIndex>> {
+        let mut ix = phitex_otf::scan::from_heads(&self.ask()?)?;
+        for e in &mut ix.entries {
+            e.path = Arc::from(format!("{INSTALLED}{}", e.path));
+        }
+        Some(Arc::new(ix))
+    }
 }
 
 /// Ghostscript's font `name` (a file name, no directory: `NimbusRoman-Regular`)
@@ -267,6 +329,9 @@ impl Host for Shelf {
             phitex_live::dvipdf::DpxFinder::new(
                 Box::new(move |name, format, _prog| {
                     let n = String::from_utf8_lossy(name).into_owned();
+                    if n.starts_with(INSTALLED) {
+                        return f1.installed_file(&n).map(|_| n.into_bytes());
+                    }
                     // (a path the build found, `./` and the project's path; else a
                     // name, the project's file from the job's folder)
                     let found = match n.strip_prefix("./") {
@@ -292,7 +357,7 @@ impl Host for Shelf {
                         None if p.starts_with(phitex_shelf::TL) => f2
                             .shelf_find(&p, None, e)
                             .map(|(_, b)| Arc::from(b.as_slice())),
-                        None => None,
+                        None => f2.installed_file(&p).map(|b| Arc::from(b.as_slice())),
                     }
                 }),
             )
@@ -305,17 +370,23 @@ impl Host for Shelf {
     }
 
     /// XeTeX's fonts: the release's font index ([`font_index`]), the faces
-    /// and `[file]` names from Shelf's packs (the project's own first).
+    /// and `[file]` names from Shelf's packs (the project's own first);
+    /// what Shelf has not, the computer's ([`Installed`]).
     fn xetex(&self) -> Option<phitex_tex::XeTeX> {
         let ix = font_index(&self.files, self.engine)?;
         let (f1, f2, e) = (self.files.clone(), self.files.clone(), self.engine);
+        let installed = Arc::new(Installed {
+            files: self.files.clone(),
+            given: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (i1, i2) = (installed.clone(), installed.clone());
         let mut x = phitex_live::xefonts::xetex_of(
             Box::new(move |path| match f1.read(path) {
                 Some(b) => Some(Arc::from(b.as_slice())),
                 None if path.starts_with(phitex_shelf::TL) => f1
                     .shelf_find(path, None, e)
                     .map(|(_, b)| Arc::from(b.as_slice())),
-                None => None,
+                None => f1.installed_file(path).map(|b| Arc::from(b.as_slice())),
             }),
             // (kpathsea's lookup: each name it tries among the project's
             // given files, its `.`, then in Shelf's tree, then asked of
@@ -333,10 +404,24 @@ impl Host for Shelf {
                     .find_map(|t| f2.shelf_find(t, Some(kind), e))
                     .map(|(p, _)| p)
                     .or_else(|| targets.iter().find_map(|t| f2.project_font(t, true)))
+                    .or_else(|| {
+                        // (a TECkit mapping is no font)
+                        (format != phitex_tex::KpseFormat::MiscFonts)
+                            .then(|| i1.file(&targets))
+                            .flatten()
+                    })
             }),
             Some(ix),
         );
-        x.fonts_note = Some(Arc::from(phitex_live::xefonts::SHELF_FONTS_NOTE));
+        x.system = Some(installed);
+        x.fonts_note = Some(Arc::new(move || {
+            use phitex_live::xefonts::{FontsHere, fonts_note};
+            fonts_note(if i2.given.load(std::sync::atomic::Ordering::Relaxed) {
+                FontsHere::ShelfAndInstalled
+            } else {
+                FontsHere::Shelf
+            })
+        }));
         Some(x)
     }
 }

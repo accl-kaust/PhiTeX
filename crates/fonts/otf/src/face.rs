@@ -186,6 +186,16 @@ pub(crate) fn sfnt_offset(data: &[u8], index: u32) -> Option<usize> {
 
 /// The table directory of the face at `offset`.
 pub(crate) fn table_directory(data: &[u8], offset: usize) -> Option<Vec<(Tag, u32, u32)>> {
+    table_directory_in(data, offset, data.len() as u64)
+}
+
+/// [`table_directory`] at `offset` of `data`, a part of a file of
+/// `file_len` bytes.
+pub(crate) fn table_directory_in(
+    data: &[u8],
+    offset: usize,
+    file_len: u64,
+) -> Option<Vec<(Tag, u32, u32)>> {
     let version = rd_u32(data, offset)?;
     if version != 0x0001_0000 && version != tag(b"OTTO") && version != tag(b"true") {
         return None;
@@ -197,7 +207,7 @@ pub(crate) fn table_directory(data: &[u8], offset: usize) -> Option<Vec<(Tag, u3
         let t = rd_u32(data, r)?;
         let off = rd_u32(data, r + 8)?;
         let len = rd_u32(data, r + 12)?;
-        if (off as usize).checked_add(len as usize)? > data.len() {
+        if u64::from(off) + u64::from(len) > file_len {
             // FreeType drops a table that runs past the file's end.
             continue;
         }
