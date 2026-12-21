@@ -244,6 +244,20 @@ fn shell_why(status: i32, stderr: &[u8]) -> String {
     }
 }
 
+/// A name that stays inside the directory it is joined to (the scratch
+/// directory of a command, the review's workspace).
+pub(crate) fn inside(name: &str) -> bool {
+    let p = Path::new(name);
+    !name.is_empty()
+        && !p.is_absolute()
+        && p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+}
+
 impl ShellHook for ProcessHook {
     fn run(&self, command: &str, files: &[(String, Arc<[u8]>)]) -> ShellRan {
         let track = atime_moves();
@@ -257,10 +271,7 @@ impl ShellHook for ProcessHook {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             return fail(format!("its working directory could not be made: {e}"));
         }
-        let given: Vec<&(String, Arc<[u8]>)> = files
-            .iter()
-            .filter(|(n, _)| crate::dirs::inside(n))
-            .collect();
+        let given: Vec<&(String, Arc<[u8]>)> = files.iter().filter(|(n, _)| inside(n)).collect();
         for (n, b) in &given {
             let p = dir.join(n);
             if let Some(parent) = p.parent() {

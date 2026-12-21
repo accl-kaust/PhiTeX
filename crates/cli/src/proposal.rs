@@ -121,7 +121,7 @@ pub fn reset_workspace(root: &Path, files: &[(String, String)]) -> Result<PathBu
         if d.exists() {
             std::fs::remove_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        for (name, text) in files.iter().filter(|f| crate::dirs::inside(&f.0)) {
+        for (name, text) in files.iter().filter(|f| crate::shell::inside(&f.0)) {
             let p = d.join(name);
             if let Some(parent) = p.parent() {
                 std::fs::create_dir_all(parent)

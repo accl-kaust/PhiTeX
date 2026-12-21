@@ -73,16 +73,6 @@ pub fn phitex(k: Kind) -> Option<PathBuf> {
     )
 }
 
-/// Whether `name` is a file's name in the folder it is from, or below
-/// it: not empty, not absolute, no `..`.
-#[must_use]
-pub fn inside(name: &str) -> bool {
-    !name.is_empty()
-        && Path::new(name)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-}
-
 /// Where the copy of a build's file `name` goes in `dir`, one of
 /// phitex's own folders (`.phitex/compare/tex`, `.phitex/rejected`):
 /// always under `dir`, whatever the name, which may be absolute (joined
@@ -132,7 +122,7 @@ pub fn under(dir: &Path, name: &str) -> PathBuf {
 #[must_use]
 pub fn from_root(root: &Path, file: &str) -> String {
     let p = Path::new(file);
-    if inside(file) {
+    if crate::shell::inside(file) {
         return file.to_owned();
     }
     let Some(name) = p.file_name() else {
