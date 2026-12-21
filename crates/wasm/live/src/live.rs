@@ -61,7 +61,11 @@ struct Installed {
 
 impl Installed {
     fn ask(&self) -> Option<Arc<Vec<u8>>> {
-        let b = self.files.installed();
+        // (a web server may answer any name with a page of its own)
+        let b = self
+            .files
+            .installed()
+            .filter(|b| phitex_otf::scan::is_heads(b));
         self.given
             .store(b.is_some(), std::sync::atomic::Ordering::Relaxed);
         b

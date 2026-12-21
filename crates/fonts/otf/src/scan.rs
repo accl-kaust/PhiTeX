@@ -141,12 +141,18 @@ pub fn unlisted(mut e: FaceEntry) -> FaceEntry {
     e
 }
 
+/// Whether `b` begins as the format above.
+#[must_use]
+pub fn is_heads(b: &[u8]) -> bool {
+    b.starts_with(b"PXFH\0\x01")
+}
+
 /// The index of the faces a host cut out (the format above), in its
 /// order; `None` if `b` is not one.
 #[must_use]
 pub fn from_heads(b: &[u8]) -> Option<FontIndex> {
     let mut at = 6usize;
-    if b.get(0..4)? != b"PXFH" || rd_u16(b, 4)? != 1 {
+    if !is_heads(b) {
         return None;
     }
     let mut take = |n: usize| {
