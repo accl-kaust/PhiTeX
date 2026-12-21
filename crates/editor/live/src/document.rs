@@ -4211,6 +4211,98 @@ mod tests {
         }
     }
 
+    /// Files whose names (or folders) have letters past ASCII, given by
+    /// the host by their names as a browser's or VS Code's host gives
+    /// them (issue #79: `\\input{incluido_á.tex}` was asked of it as
+    /// `incluido_Ã¡.tex`, its bytes one a character): found by `\\input`,
+    /// changed on disk and in the editor, one the job writes read back
+    /// and given to the host under its name, BibTeX's files; a missing
+    /// one and an error in one named as the user knows them. A name in
+    /// another Unicode normalization is another file, as it is to TeX
+    /// Live where the file system keeps the two apart.
+    #[test]
+    fn names_past_ascii_are_the_hosts() {
+        const HEAD: &str = "\\catcode`\\{=1 \\catcode`\\}=2 \\vsize=100pt \\hsize=100pt \\output={\\shipout\\box255} ";
+        let page = |w: u32| format!("\\hbox{{\\vrule width {w}pt height 9pt}}\\penalty-10000 \n");
+        let open = |body: &str, l: &Arc<Layers>| {
+            let text = format!("{HEAD}{body}\\end\n");
+            layered(
+                &crate::tex::chars(text.as_bytes()),
+                Arc::new(Tooled(l.clone())),
+            )
+        };
+        let dvi_of = |d: &Document| d.output().map(|(_, b)| b.to_vec()).expect("the DVI");
+        let body = "\\input incluido_á.tex \\input dír/中文 \
+                    \\immediate\\openout1=écrit.txt \\immediate\\write1{\\string\\hbox{}\\string\\penalty-10000}\\immediate\\closeout1 \
+                    \\input écrit.txt \\openin1=a\u{301} \\ifeof1 \\else \\undefined \\fi ";
+        let l = Layers::with_dist(&[]);
+        let clean = |first: &str, second: &str| {
+            let l = Layers::with_dist(&[]);
+            l.give("incluido_á.tex", first);
+            l.give("dír/中文.tex", second);
+            let mut d = open(body, &l);
+            built_ok(&mut d);
+            dvi_of(&d)
+        };
+        l.give("incluido_á.tex", &page(5));
+        l.give("dír/中文.tex", &page(6));
+        // (composed: not the document's decomposed name)
+        l.give("\u{e1}.tex", &page(7));
+        let mut d = open(body, &l);
+        let b = built_ok(&mut d);
+        assert_eq!(b["pages"], 3, "{b}");
+        assert!(
+            d.session().bib_databases().is_empty(),
+            "no bibliography named"
+        );
+        // (changed on disk, then a Rebuild and the viewer's `changed`)
+        l.give("incluido_á.tex", &page(15));
+        d.request(&json!({"id": 1, "op": "rebuild"}));
+        built_ok(&mut d);
+        assert!(dvi_of(&d) == clean(&page(15), &page(6)), "a Rebuild");
+        l.give("dír/中文.tex", &page(16));
+        let r = d.request(&json!({"id": 2, "op": "changed", "files": ["dír/中文.tex"]}));
+        assert_eq!(r["json"]["queued"], 1, "{r}");
+        built_ok(&mut d);
+        assert!(dvi_of(&d) == clean(&page(15), &page(16)), "changed");
+        // (typed in the editor, its buffer over the host's file)
+        let typed = format!("% é\n{}", page(25));
+        d.request(&json!({"id": 3, "op": "set_file", "file": "incluido_á.tex", "text": typed}));
+        built_ok(&mut d);
+        assert!(dvi_of(&d) == clean(&typed, &page(16)), "typed");
+        // (an error in it: at its line, by its name)
+        let bad = format!("\n\\nicht\n{}", page(25));
+        d.request(&json!({"id": 4, "op": "set_file", "file": "incluido_á.tex", "text": bad}));
+        let ev = format!("{:?}", step(&mut d));
+        assert!(
+            ev.contains("incluido_á.tex") && !ev.contains('Ã'),
+            "the error's file: {ev}"
+        );
+        // (a file that is not there: said by its name)
+        let mut d = open("\\errmessage{no ñandú.tex}\\input ñandú.tex ", &l);
+        let ev = format!("{:?}", step(&mut d));
+        assert!(ev.contains("ñandú.tex") && !ev.contains('Ã'), "{ev}");
+        // (BibTeX's database and style, and the .aux they are named in)
+        let l = Layers::with_dist(&[]);
+        l.give(
+            "stÿle.bst",
+            "ENTRY { title } {} {}\nFUNCTION {book} { \"\\special{T:\" title * \"!}\" * write$ newline$ }\nREAD\nITERATE {call.type$}\n",
+        );
+        l.give("réfs.bib", "@book{x, title = {Tea}}\n");
+        let bibbed = "\\immediate\\openout1=\\jobname.aux \
+             \\immediate\\write1{\\string\\citation{x}}\\immediate\\write1{\\string\\bibstyle{stÿle}}\
+             \\immediate\\write1{\\string\\bibdata{réfs}}\\immediate\\closeout1 \
+             \\setbox0\\hbox{\\openin2=\\jobname.bbl \\ifeof2 \\special{none}\\else\\closein2 \\input\\jobname.bbl \\fi}\\shipout\\box0 ";
+        let mut d = open(bibbed, &l);
+        built_ok(&mut d);
+        assert_eq!(bib_title(&dvi_of(&d)).as_deref(), Some("Tea"));
+        assert_eq!(d.session().bib_databases(), ["réfs.bib"]);
+        l.give("réfs.bib", "@book{x, title = {Milk}}\n");
+        d.request(&json!({"id": 5, "op": "rebuild"}));
+        built_ok(&mut d);
+        assert_eq!(bib_title(&dvi_of(&d)).as_deref(), Some("Milk"));
+    }
+
     /// A distribution's file the project had a copy of (a class shipped
     /// beside the document, `llncs.cls`), the copy withdrawn: the
     /// distribution's read at the next Rebuild, as a fresh session reads

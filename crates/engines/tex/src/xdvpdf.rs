@@ -2005,7 +2005,7 @@ impl phitex_defuse::Operation for XdvPage {
             return Ok(ValueId::UNIT);
         };
         let origins = origins.and_then(|inst| {
-            crate::origins::StreamedOrigins::of(inst, w.id, &self.docs, progress.document())
+            crate::origins::StreamedOrigins::of(inst, w.id, &self.docs, progress.document(), true)
         });
         let id = (node.cast_unsigned(), u32::try_from(i).unwrap_or(u32::MAX));
         progress.page_colors(id, xdv_color_ops(&ops), v);
