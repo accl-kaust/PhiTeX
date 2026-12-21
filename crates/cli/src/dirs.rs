@@ -3,7 +3,7 @@
 //! the same variables where set, else the known folders, `%APPDATA%`
 //! (settings, which roam with the user) and `%LOCALAPPDATA%` (the rest).
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 /// What a directory holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,4 +71,144 @@ pub fn phitex(k: Kind) -> Option<PathBuf> {
         }
         .join("phitex"),
     )
+}
+
+/// Whether `name` is a file's name in the folder it is from, or below
+/// it: not empty, not absolute, no `..`.
+#[must_use]
+pub fn inside(name: &str) -> bool {
+    !name.is_empty()
+        && Path::new(name)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// Where the copy of a build's file `name` goes in `dir`, one of
+/// phitex's own folders (`.phitex/compare/tex`, `.phitex/rejected`):
+/// always under `dir`, whatever the name, which may be absolute (joined
+/// as it is, it would be the user's own file) or climb out with `..`. A
+/// project's file has its own name there; one from outside the project,
+/// its path under `_outside`, its `..` as `_up`, so that two files never
+/// share a copy.
+#[must_use]
+pub fn under(dir: &Path, name: &str) -> PathBuf {
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    let mut outside = false;
+    for c in Path::new(name).components() {
+        match c {
+            Component::Normal(s) => parts.push(s.to_owned()),
+            Component::CurDir => {}
+            Component::RootDir => outside = true,
+            // (Windows's drive or share, `C:`: its letters)
+            Component::Prefix(p) => {
+                outside = true;
+                let p = p.as_os_str().to_string_lossy();
+                parts.push(p.replace(['\\', '/', ':', '?'], "_").into());
+            }
+            Component::ParentDir => {
+                if parts.last().is_some_and(|p| p != "_up") {
+                    parts.pop();
+                } else {
+                    outside = true;
+                    parts.push("_up".into());
+                }
+            }
+        }
+    }
+    let mut out = dir.to_path_buf();
+    if outside {
+        out.push("_outside");
+    }
+    out.extend(parts);
+    out
+}
+
+/// `file` (as the user or an editor named it) by its path from the
+/// project's folder `root`, the current directory, where it is in it:
+/// what the build, the viewer, the notes and the editors name it by. An
+/// absolute path, one through a link to the folder and one with `..` are
+/// all the same file's; the file itself may be a link (its own name is
+/// kept). One that is not in the folder stays as it is.
+#[must_use]
+pub fn from_root(root: &Path, file: &str) -> String {
+    let p = Path::new(file);
+    if inside(file) {
+        return file.to_owned();
+    }
+    let Some(name) = p.file_name() else {
+        return file.to_owned();
+    };
+    let dir = root.join(p.parent().unwrap_or(Path::new("")));
+    // (as written, which keeps a linked folder's name in the project;
+    // else where the folders really are)
+    let rel = dir
+        .strip_prefix(root)
+        .ok()
+        .filter(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let (dir, root) = (dir.canonicalize().ok()?, root.canonicalize().ok()?);
+            dir.strip_prefix(root).ok().map(Path::to_path_buf)
+        });
+    match rel {
+        Some(r) => r
+            .iter()
+            .chain([name])
+            .map(|c| c.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => file.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_stays_under_its_folder() {
+        let d = Path::new("/p/.phitex/compare/tex");
+        let at = |n: &str| {
+            let p = under(d, n);
+            assert!(
+                p.starts_with(d) && p.components().all(|c| c != Component::ParentDir),
+                "{n}: {}",
+                p.display()
+            );
+            p.strip_prefix(d).unwrap().to_string_lossy().into_owned()
+        };
+        assert_eq!(at("main.tex"), "main.tex");
+        assert_eq!(at("./ch/one.tex"), "ch/one.tex");
+        assert_eq!(at("ch/../main.tex"), "main.tex");
+        assert_eq!(at("/p/main.tex"), "_outside/p/main.tex");
+        assert_eq!(at("../common/x.tex"), "_outside/_up/common/x.tex");
+        assert_eq!(at("../../x.tex"), "_outside/_up/_up/x.tex");
+        assert_eq!(at("a/../../x.tex"), "_outside/_up/x.tex");
+        assert_eq!(at("/../x.tex"), "_outside/_up/x.tex");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_by_its_path_from_the_root() {
+        let top = std::env::temp_dir().join(format!("phitex-from-root-{}", std::process::id()));
+        let (root, away) = (top.join("root"), top.join("away"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        std::os::unix::fs::symlink(&root, top.join("link")).unwrap();
+        std::os::unix::fs::symlink(&away, root.join("linked")).unwrap();
+        let abs = |p: PathBuf| from_root(&root, &p.to_string_lossy());
+        assert_eq!(from_root(&root, "sub/main.tex"), "sub/main.tex");
+        assert_eq!(from_root(&root, "sub/../main.tex"), "main.tex");
+        assert_eq!(from_root(&root, "../root/main.tex"), "main.tex");
+        assert_eq!(abs(root.join("main.tex")), "main.tex");
+        assert_eq!(abs(root.join("sub/main.tex")), "sub/main.tex");
+        assert_eq!(abs(top.join("link/sub/main.tex")), "sub/main.tex");
+        // (a folder of the project that is a link: named as the project does)
+        assert_eq!(abs(root.join("linked/main.tex")), "linked/main.tex");
+        // (not in the project: as it was named)
+        let out = away.join("main.tex").to_string_lossy().into_owned();
+        assert_eq!(from_root(&root, &out), out);
+        assert_eq!(from_root(&root, "../away/main.tex"), "../away/main.tex");
+        let _ = std::fs::remove_dir_all(&top);
+    }
 }

@@ -7066,6 +7066,96 @@ fn line_of(text: &str, needle: &str) -> u64 {
     u64::try_from(text[..at].matches('\n').count() + 1).expect("a line")
 }
 
+/// `phitex session compare` writes its marked-up files in
+/// `.phitex/compare/tex` only, whatever the watch was given as its main
+/// file (issue #81: with a `phitex.toml` in the directory and an absolute
+/// path, as editors give one, the marked-up text went onto the user's own
+/// `main.tex`): the absolute path, one through a link to the project, one
+/// with `..` in it, each the project's `main.tex` from there on; and a
+/// main file outside the project's folder, whose copy goes under it too,
+/// with the file it inputs by an absolute name.
+#[test]
+fn session_compare_never_writes_a_source() {
+    let _one = one();
+    let top = scratch("session-compare-safe");
+    let doc = |w: &str, more: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\nhello {w}world\n\n{more}\\end{{document}}\n"
+        )
+    };
+    let files = |d: &Path| {
+        let mut out = Vec::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(x) = stack.pop() {
+            for e in std::fs::read_dir(&x).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    for case in ["absolute", "link", "dots", "outside"] {
+        let dir = top.join(case);
+        let away = top.join(format!("{case}-away"));
+        for d in [&dir, &away, &dir.join("sub")] {
+            std::fs::create_dir_all(d).expect("a folder");
+        }
+        std::fs::write(dir.join("phitex.toml"), "").expect("the settings");
+        let home = if case == "outside" { &away } else { &dir };
+        let part = away.join("part.tex");
+        std::fs::write(&part, "A part away.\n").expect("the part");
+        let input = format!("\\input{{{}}}\n", part.display());
+        let (old, new) = (doc("", &input), doc("brave ", &input));
+        std::fs::write(dir.join("old.tex"), &old).expect("the old version");
+        std::fs::write(home.join("main.tex"), &new).expect("the main file");
+        let given = match case {
+            "link" => {
+                let l = top.join("linked");
+                std::os::unix::fs::symlink(&dir, &l).expect("a link");
+                l.join("main.tex")
+            }
+            "dots" => PathBuf::from("sub/../main.tex"),
+            _ => home.join("main.tex"),
+        };
+        let s = PngSession::start(&dir, given.to_str().expect("UTF-8"), &["-o", "out"]);
+        let st = s.json(&["status"]);
+        let v = s.json(&["compare", dir.join("old.tex").to_str().expect("UTF-8")]);
+        let read = |p: &Path| std::fs::read_to_string(p).expect("there");
+        assert_eq!(read(&home.join("main.tex")), new, "{case}: the main file");
+        assert_eq!(read(&part), "A part away.\n", "{case}: its part");
+        assert_eq!(read(&dir.join("old.tex")), old, "{case}: the old version");
+        if case != "outside" {
+            assert_eq!(st["main"], "main.tex", "{case}: {st}");
+        }
+        let tex = dir.join(".phitex/compare/tex");
+        assert_eq!(
+            PathBuf::from(v["tex"].as_str().expect("its folder"))
+                .canonicalize()
+                .ok(),
+            tex.canonicalize().ok(),
+            "{case}: {v}"
+        );
+        let made = files(&tex);
+        let main = made
+            .iter()
+            .find(|p| p.ends_with("main.tex"))
+            .unwrap_or_else(|| panic!("{case}: no marked-up main file: {made:?}"));
+        if case != "outside" {
+            assert_eq!(*main, tex.join("main.tex"), "{case}");
+        }
+        assert!(read(main).contains("\\DIFadd"), "{case}: {}", read(main));
+        // (the outputs where `-o` says, from the project's folder)
+        assert!(
+            dir.join("out/main.log").is_file() || v["pdf"].is_string(),
+            "{case}: {v}"
+        );
+    }
+}
+
 /// `phitex session compare REV`: the files as they are diffed against a
 /// git revision by a diff session of the agent's own, started from the
 /// watch's build: its build is an edit of the document's, and runs again

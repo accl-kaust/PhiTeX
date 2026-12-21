@@ -112,14 +112,16 @@ pub fn workspace(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// The workspace made again from `files` (name, text now): both folders
-/// emptied and filled with them.
+/// emptied and filled with them. A file from outside the project (an
+/// absolute name, one with `..`) is not in it: its copy would be the file
+/// itself.
 pub fn reset_workspace(root: &Path, files: &[(String, String)]) -> Result<PathBuf, String> {
     let (work, base) = workspace(root);
     for d in [&work, &base] {
         if d.exists() {
             std::fs::remove_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        for (name, text) in files {
+        for (name, text) in files.iter().filter(|f| crate::dirs::inside(&f.0)) {
             let p = d.join(name);
             if let Some(parent) = p.parent() {
                 std::fs::create_dir_all(parent)
