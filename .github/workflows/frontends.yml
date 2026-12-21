@@ -369,6 +369,14 @@ jobs:
         env:
           ELECTRON_RUN_AS_NODE: "1"
         run: '"$VSCODE_HOST" build/vscode/dist/issues.mjs'
+      # (PhiTeX #80: a font installed on the computer, which Shelf has not, found by its names; not
+      # there or removed, the error says what to do; no file but a listed font is given)
+      - name: VS Code's built-in wasm engine and the computer's fonts
+        if: ${{ !cancelled() && matrix.part == 'chrome' }}
+        working-directory: fe
+        env:
+          ELECTRON_RUN_AS_NODE: "1"
+        run: '"$VSCODE_HOST" build/vscode/dist/sysfonts.mjs'
       - name: the demo on issues 61 and 62's project ZIP
         if: ${{ !cancelled() && matrix.part == 'chrome' }}
         working-directory: fe
