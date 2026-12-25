@@ -31,8 +31,11 @@ warm() {  # (PHITEX_GRAPH=sync: the kept runs written before the command returns
     (cd "$w/wd" && PHITEX_GRAPH=sync PHITEX_CACHE_DIR=$w/c-$1-$2 "$w/b/$2/phitex" build --exact-pdf --no-synctex -j 8 "$m" > "$O/warm-$1-$2.txt" 2>&1) || { say "FAILED warm $1 $2"; tail -5 "$O/warm-$1-$2.txt" >> "$S"; }
   done; rm -rf "$w/c-$1-$2/docs"
 }
+# (a build's worker saves its graph after the command has returned: waited
+# for, or it writes into the next build's cache and runs on its cores)
+gone() { while pgrep -x phitex > /dev/null; do sleep 0.05; done; }
 one() {  # DOC J BIN CASE LOG
-  local d=$1 j=$2 b=$3 m; m=$(mof $d); rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; rm -f "$w/wd/${m%.tex}.pdf"; cp -a "$w/c-$d-$b" "$w/cc"
+  local d=$1 j=$2 b=$3 m; gone; m=$(mof $d); rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; rm -f "$w/wd/${m%.tex}.pdf"; cp -a "$w/c-$d-$b" "$w/cc"
   [ $4 = norec ] && find "$w/cc" -type d \( -name '*.pkgrecs' -o -name '*.pkgmemo' \) -prune -exec rm -rf {} +
   (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc ${ENVS:-} bash -c 'TIMEFORMAT="%R %U %S"; time taskset -c '"$cores"' timeout 650 '"$w/b/$b/phitex"' build --exact-pdf --no-synctex -j '"$j $m"' > out.txt 2> err.txt' 2> t.txt; echo $? > e.txt)
   say "$4 $d j$j $(tail -1 "$w/wd/t.txt" | cut -d' ' -f1) exit $(cat "$w/wd/e.txt") md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"

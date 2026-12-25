@@ -9036,8 +9036,8 @@ impl Build {
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE")
             && let Some(l) = &self.g.loads
         {
-            let c = |i: usize| l.memos.counts[i].load(std::sync::atomic::Ordering::Relaxed);
-            eprintln!("pkgmemo: {} loads applied, {} not", c(0), c(1));
+            let (yes, no) = l.memos.counts();
+            eprintln!("pkgmemo: {yes} loads applied, {no} not");
         }
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             let fresh = self.fresh_records(|_, k| !crate::pkgrec::is_node_key(k));
@@ -9111,8 +9111,7 @@ impl Build {
             );
         }
         if let Some(l) = &self.g.loads {
-            let applied = |i: usize| l.memos.counts[i].load(std::sync::atomic::Ordering::Relaxed);
-            (stats.pkg_applied, stats.pkg_not_applied) = (applied(0), applied(1));
+            (stats.pkg_applied, stats.pkg_not_applied) = l.memos.counts();
             stats.pkg_recorded = l.given[0].load(std::sync::atomic::Ordering::Relaxed);
             stats.pkg_optimistic = l.given[1].load(std::sync::atomic::Ordering::Relaxed);
             stats.node_recorded = l.given[2].load(std::sync::atomic::Ordering::Relaxed);

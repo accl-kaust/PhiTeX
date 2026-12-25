@@ -1121,8 +1121,9 @@ pub(crate) struct Memos {
     /// The format's bindings, once the job's environment is made.
     pub base: OnceLock<BaseEnv>,
     fresh: std::sync::Mutex<FxHashSet<u64>>,
-    /// Loads applied, and loads with records none of which held.
-    pub counts: [std::sync::atomic::AtomicU64; 2],
+    /// The loads with records, by node: whether the last run applied one
+    /// (else none held).
+    ended: std::sync::Mutex<phitex_defuse::FxHashMap<u64, bool>>,
     /// (`PHITEX_MEMO_CHECK`) The loads run though a record held, with it.
     checks: std::sync::Mutex<Vec<(u64, Arc<Memo>)>>,
 }
@@ -1145,6 +1146,22 @@ impl Memos {
         let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
         cell.get_or_init(|| source(key).map(|b| read(&b)).unwrap_or_default())
             .clone()
+    }
+
+    /// The loads applied, and those with records none of which held.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        let m = self.ended.locked();
+        let yes = m.values().filter(|&&x| x).count() as u64;
+        (yes, m.len() as u64 - yes)
+    }
+
+    /// Load `n` ended applied from a record, or by its commands though it
+    /// has some.
+    fn end(&self, n: u64, applied: bool) {
+        if applied {
+            self.fresh.locked().remove(&n);
+        }
+        self.ended.locked().insert(n, applied);
     }
 
     /// Load `n` is run by its commands.
@@ -1220,7 +1237,6 @@ pub(crate) fn load(
     l: &crate::pkgrec::LoadHints,
     key: &str,
 ) -> Result<Applied, Stop> {
-    use std::sync::atomic::Ordering::Relaxed;
     let n = cx.node().raw();
     let memos = l.memos(key);
     let Some(base) = l.memos.base.get().filter(|_| !memos.is_empty()) else {
@@ -1230,7 +1246,7 @@ pub(crate) fn load(
     let got = apply(cx, o, &**base, &memos)?;
     match got {
         Applied::Yes => {
-            l.memos.counts[0].fetch_add(1, Relaxed);
+            l.memos.end(cx.node().raw(), true);
         }
         Applied::Check(ref m) => {
             l.memos.checks.locked().push((n, Arc::clone(m)));
@@ -1243,7 +1259,7 @@ pub(crate) fn load(
             }
             // (and for one asked to run again since)
             cx.wait_text_before()?;
-            l.memos.counts[1].fetch_add(1, Relaxed);
+            l.memos.end(cx.node().raw(), false);
             l.memos.runs(n);
             if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
                 eprintln!(
