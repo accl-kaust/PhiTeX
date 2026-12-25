@@ -9,6 +9,6 @@ b() { (cd "$1" && CARGO_TARGET_DIR=$w/t-$2 cargo build -q --profile fastdev -p p
 b . new & b "$w/baset" base & wait
 for v in base new; do for k in plain package; do
   rm -rf "$w/d"; mkdir "$w/d"; sed "$([ $k = package ] && echo '1a\\\\usepackage{verbatim}')" "$1" > "$w/d/wopen.tex"
-  for j in 1 8; do echo "== $v $k j$j" >> "$S"; (cd "$w/d"; PHITEX_GRAPH=0 PHITEX_CACHE_DIR=$w/c-$v PHITEX_DIAG=1 "$w/n-$v/phitex" build --exact-pdf -j $j wopen.tex 2>&1 | grep -a "File ended\|rror" | cut -c1-160 >> "$S"; md5sum < wopen.pdf >> "$S"; rm -f wopen.aux wopen-a.aux); done
+  for j in 1 8; do echo "== $v $k j$j" >> "$S"; (cd "$w/d"; PHITEX_GRAPH=0 PHITEX_CACHE_DIR=$w/c-$v PHITEX_AUX_TRACE=1 "$w/n-$v/phitex" build --exact-pdf -j $j wopen.tex 2>&1 | tee "$r/$v-$k-j$j.txt" | grep -a "^error\|rror" | cut -c1-160 >> "$S"; md5sum < wopen.pdf >> "$S"; rm -f wopen.aux wopen-a.aux); done
 done; done
 exit 0
