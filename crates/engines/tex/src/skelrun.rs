@@ -638,7 +638,7 @@ impl Run<'_, '_> {
 
     fn skel_put_back(&mut self, got: &[Tok]) {
         if !got.is_empty() {
-            let r = self.input.arena.alloc(&got);
+            let r = self.input.arena.alloc(got);
             self.input.push_toks(r, ty::BACKED_UP);
         }
     }
@@ -828,7 +828,7 @@ impl Run<'_, '_> {
 
     /// Where a command begins: the calls whose expansion is read to its
     /// end, looked at.
-    pub(crate) fn skel_ended(&mut self) -> R<()> {
+    pub(crate) fn skel_ended(&mut self) {
         while let Some(w) = self.sk_watch.last() {
             self.input.pop_spent();
             let n = self.input.levels.len();
@@ -840,12 +840,11 @@ impl Run<'_, '_> {
             // (a call that ended a group or a list it did not begin is
             // over too)
             if !over && self.nest.len() >= w.nest {
-                return Ok(());
+                return;
             }
             let w = self.sk_watch.pop().expect("a watch");
             self.skel_verdict(&w, peeked);
         }
-        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]

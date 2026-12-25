@@ -79,7 +79,7 @@ impl Run<'_, '_> {
                 return self.skel_give_up();
             }
             if !self.sk_watch.is_empty() {
-                self.skel_ended()?;
+                self.skel_ended();
             }
             let src = crate::skeleton::prof() && self.skel_source_level();
             self.rd.no_pull = true;

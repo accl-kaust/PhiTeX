@@ -743,16 +743,16 @@ impl crate::run::Run<'_, '_> {
             Some(n) => format!("\\{n}"),
             None => format!("char{}", t.cat().unwrap_or(0)),
         };
-        if name == "\\begin" || name == "\\end" {
-            if let Some(l) = self.input.top_line() {
-                let rest = l.buf.get(l.loc..).unwrap_or_default();
-                name.extend(
-                    rest.iter()
-                        .filter_map(|&c| char::from_u32(c))
-                        .take_while(|&c| c != '}')
-                        .take(24),
-                );
-            }
+        if (name == "\\begin" || name == "\\end")
+            && let Some(l) = self.input.top_line()
+        {
+            let rest = l.buf.get(l.loc..).unwrap_or_default();
+            name.extend(
+                rest.iter()
+                    .filter_map(|&c| char::from_u32(c))
+                    .take_while(|&c| c != '}')
+                    .take(24),
+            );
         }
         let owns = self.nest.iter().any(|l| l.owns && l.group != 0);
         let place = if self.nest.iter().any(|l| l.mode.abs() == 203) {
