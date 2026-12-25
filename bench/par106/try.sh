@@ -17,4 +17,5 @@ for d in "$@"; do
   done
 done
 [ -n "${GREP:-}" ] && grep -hE "$GREP" "$O"/*.err | cut -c1-${CUT:-1800} | head -${N:-120} >> "$S"
+find "$w"/tc-* -path "*.pkgmemo*" -type f -printf "%s %P\n" >> "$S"
 exit 0

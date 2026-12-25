@@ -30,7 +30,8 @@
 //!   symbol (numbered per build), or left a contribution of a kind not
 //!   known here is not kept ([`make`] says why).
 //!
-//! One load has up to [`VARIANTS`] records, the latest first.
+//! One load has up to [`VARIANTS`] records, the latest first, as many as
+//! [`VARIANTS_BYTES`] hold.
 
 use std::sync::{Arc, OnceLock};
 
@@ -48,6 +49,10 @@ use crate::val::{digest, int_of, list_of, str_of};
 /// The records kept of one load: documents that load it after different
 /// loads, each as it was.
 const VARIANTS: usize = 4;
+
+/// The bytes past which an older record of a load is not kept beside its
+/// latest (acmart's class is 12.7 MB, amsmath 0.3).
+const VARIANTS_BYTES: usize = 16 << 20;
 
 const MAGIC: &[u8; 8] = b"phipkm01";
 
@@ -374,7 +379,9 @@ pub(crate) fn joined(fresh: &[u8], kept: Option<&[u8]>) -> Vec<u8> {
     let old = kept.map(parts).unwrap_or_default();
     let head = Memo::read(fresh).map(|m| m.first_reads());
     for p in old {
-        if all.len() == VARIANTS {
+        if all.len() == VARIANTS
+            || all.iter().map(|p| p.len()).sum::<usize>() + p.len() > VARIANTS_BYTES
+        {
             break;
         }
         // (one of the same place and state before it: the fresh one is it
