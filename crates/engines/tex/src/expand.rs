@@ -1286,6 +1286,14 @@ impl Run<'_, '_> {
         if !syms(&a) && !syms(&b) {
             return Ok(false);
         }
+        // (nor where they cannot be, whatever the symbols stand for: expl3
+        // compares its stack of files, the job's name in it, with the
+        // empty one at every file's end)
+        if crate::defer::never_equal(&a.params, &b.params)
+            || crate::defer::never_equal(&a.body, &b.body)
+        {
+            return Ok(false);
+        }
         let d = |r: &mut Self, xs: &[Tok]| -> R<Vec<Tok>> {
             Ok(crate::defer::digits_of(r, xs)?.unwrap_or_else(|| xs.to_vec()))
         };

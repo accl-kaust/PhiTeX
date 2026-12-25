@@ -790,6 +790,23 @@ pub(crate) fn is_job(t: Tok) -> bool {
             .is_some_and(|c| c.name().strip_prefix(SYM_PREFIX) == Some(JOB_TAG))
 }
 
+/// Whether lists `a` and `b` differ whatever their symbols stand for (each
+/// some tokens, or none): their tokens up to the first symbol do, or those
+/// after the last, or one, holding no symbol, has fewer tokens than the
+/// other has beside its symbols.
+pub(crate) fn never_equal(a: &[Tok], b: &[Tok]) -> bool {
+    let differ = |x: &mut dyn Iterator<Item = (&Tok, &Tok)>| {
+        x.take_while(|(x, y)| !is_sym(**x) && !is_sym(**y))
+            .any(|(x, y)| x != y)
+    };
+    let own = |x: &[Tok]| x.iter().filter(|&&t| !is_sym(t)).count();
+    let (na, nb) = (own(a), own(b));
+    differ(&mut a.iter().zip(b))
+        || differ(&mut a.iter().rev().zip(b.iter().rev()))
+        || (nb == b.len() && na > nb)
+        || (na == a.len() && nb > na)
+}
+
 /// Whether `\detokenize` keeps `t` as it is: a file size's symbol, the job
 /// name's.
 #[inline]
@@ -1160,4 +1177,44 @@ pub(crate) fn resolve_marked_eng(eng: &phitex_defuse::Engine, text: &str) -> Str
         Ok::<i32, std::convert::Infallible>(x.wrapping_add(s.j))
     })
     .unwrap_or_else(|e| match e {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SYM_PREFIX, never_equal};
+    use crate::val::Tok;
+
+    /// What cannot be equal is said so, and nothing that some text of the
+    /// symbol's makes equal (none, `a`, `ab`, tried in each place).
+    #[test]
+    fn lists_with_symbols_that_no_text_makes_equal() {
+        let s = Tok::cs(&format!("{SYM_PREFIX}job"));
+        let t = |x: &str| -> Vec<Tok> {
+            x.chars()
+                .map(|c| {
+                    if c == '*' {
+                        s
+                    } else {
+                        Tok::ch(12, u32::from(c))
+                    }
+                })
+                .collect()
+        };
+        let lists = [
+            "", "*", "a", "ab", "b", "*b", "a*", "a*b", "x*y", "x*", "*y", "xy", "**", "a**b",
+            "abab", "*a*",
+        ];
+        let texts = ["", "a", "ab", "ba", "abab"];
+        for a in lists {
+            for b in lists {
+                let same = texts.iter().any(|x| a.replace('*', x) == b.replace('*', x));
+                let never = never_equal(&t(a), &t(b));
+                assert!(!(never && same), "{a} and {b} may be equal");
+            }
+        }
+        assert!(never_equal(&t("x{*}y"), &t("x")));
+        assert!(never_equal(&t("x*"), &t("y")));
+        assert!(never_equal(&t("*x"), &t("*y")));
+        assert!(!never_equal(&t("*"), &t("abc")));
+    }
 }
