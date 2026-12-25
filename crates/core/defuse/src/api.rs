@@ -294,6 +294,25 @@ pub type Projection = Arc<dyn Fn(ValueId, &Values) -> ValueId + Send + Sync>;
 /// cannot say, `Some(None)` for absent.
 pub type EnvProvider = dyn Fn(&Values, Field) -> Option<Option<ValueId>> + Send + Sync;
 
+/// What a node's last committed run in an earlier build made
+/// (docs/spec-seeded-reads.md): its definitions (the last of each field,
+/// with its locality), its brackets, and its output. A node made while
+/// seeds are given ([`crate::Engine::set_seeds`]) is filed with them as
+/// its prediction (`Operation::predicted_defs`'s and `Operation::effect`'s
+/// place), and a run that places it guesses its output from it
+/// ([`crate::Ctx::last_placed_output`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seed {
+    pub defs: Vec<(Field, ValueId, Locality)>,
+    pub brackets: Option<Brackets>,
+    pub output: Option<ValueId>,
+}
+
+/// The seed of the node with key `k` ([`crate::Engine::seed_key`]), made
+/// in the store on demand: `None` when the earlier build had none (or
+/// several differing nodes of that key).
+pub type SeedProvider = dyn Fn(&Values, u64) -> Option<Seed> + Send + Sync;
+
 /// What the engine runs. It is pure in its reads: two runs with the same
 /// reads make the same definitions, contributions, placements and output.
 pub trait Operation: Send + Sync {

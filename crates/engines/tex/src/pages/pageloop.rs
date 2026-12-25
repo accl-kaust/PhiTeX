@@ -1140,8 +1140,17 @@ impl Run<'_, '_> {
         // last while the text's float macros read and extend the lists
         // it handed back: floats2col's guesses held, and the fold on
         // them ran the finishers again with each wave of the text)
-        let trusted =
-            beside && self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole();
+        // (nor does the fold wait where the text is on predicted states: its
+        // runs rest on no routine, and the guess is checked as they are,
+        // docs/spec-settled-checks.md. Until this rest's guess was wrong
+        // once, `Ctx::may_guess`: taken again after each miss, the rests and
+        // their finishers woke each other up to 338 times each in a Grail
+        // build.
+        // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
+        let given = self.cx.may_guess() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
+        let trusted = beside
+            && (given
+                || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
             // (its finisher, the definer of the give-back, whether or not
@@ -1154,6 +1163,9 @@ impl Run<'_, '_> {
                 // counted held or missed)
                 if let Some(o) = page_out_parts(v, x).filter(|o| o.1 == r.page) {
                     self.ops.give_back_guesses[usize::from(o.0 != r.guess)].fetch_add(1, ordering);
+                    if o.0 != r.guess {
+                        self.cx.guess_missed();
+                    }
                 }
                 page_out_parts(v, x)
                     .filter(|o| o.1 == r.page || (beside && o.0 == r.guess))
@@ -1179,7 +1191,10 @@ impl Run<'_, '_> {
         // give-back of the page before, the finisher's give-back ran the
         // page step again whatever it was: census_plain's 112 page steps
         // run again for 66 pages)
-        if gave.is_some() && self.rest_on_guess && self.ops.spec_window.load(ordering) {
+        if gave.is_some()
+            && self.rest_on_guess
+            && (self.ops.spec_window.load(ordering) || self.cx.starts_given())
+        {
             let f = r.key.field(v, PAGE_OUT);
             let x = crate::pages::page_out_value(v, r.key.piece, r.key.nth, r.guess, r.page);
             self.cx.read_at_as(f, At::End(self.cx.unit()), Some(x));

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use phitex_defuse::{Ctx, Engine, Field, Operation, Stop, ValueId};
+use phitex_defuse::{Ctx, Engine, Field, NodeId, Operation, Stop, ValueId};
 
 fn spin(d: Duration) {
     let t = Instant::now();
@@ -286,5 +286,90 @@ fn a_stuck_run_behind_a_node_with_no_commit_to_come_is_reported() {
                 r.err().map(|e| e.to_string())
             );
         }
+    }
+}
+
+/// `[at]`: sets the layer's frontier at node `at` (its raw id).
+struct StandAt;
+
+impl Operation for StandAt {
+    fn name(&self) -> &'static str {
+        "stand-at"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let at = cx.values().as_int(cx.args()[0]).and_then(|x| u64::try_from(x).ok());
+        cx.set_frontier(at.map(NodeId::from_raw));
+        Ok(ValueId::UNIT)
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+}
+
+/// `[x]`: waits for the committed frontier; counts its tries.
+struct Outside(Arc<AtomicU64>);
+
+impl Operation for Outside {
+    fn name(&self) -> &'static str {
+        "outside"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        cx.wait_settled()?;
+        Ok(cx.args()[0])
+    }
+}
+
+/// `[ms]`: sleeps.
+struct Sleeps;
+
+impl Operation for Sleeps {
+    fn name(&self) -> &'static str {
+        "sleeps"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let ms = cx.values().as_int(cx.args()[0]).and_then(|x| u64::try_from(x).ok());
+        std::thread::sleep(std::time::Duration::from_millis(ms.unwrap_or(0)));
+        Ok(cx.args()[0])
+    }
+}
+
+/// A run that waits for the committed frontier is given no pass at it
+/// (`Node::held_settled`): while a long run past the frontier was the only
+/// one at work, it was let go with one, stopped at the same place and was
+/// let go again, tens of thousands of times in 200 ms.
+#[test]
+fn a_run_waiting_for_the_committed_frontier_is_not_let_go_with_a_pass() {
+    for n in [2, 4, 8] {
+        let e = Engine::new();
+        let tries = Arc::new(AtomicU64::new(0));
+        let (stand, outside, sleeps) = (
+            e.register(Arc::new(StandAt)),
+            e.register(Arc::new(Outside(tries.clone()))),
+            e.register(Arc::new(Sleeps)),
+        );
+        let u = e.new_unit();
+        let v = e.values();
+        let f = e.push(u, stand, vec![v.int(-1)]);
+        let a = e.push(u, sleeps, vec![v.int(0)]);
+        let o = e.push(u, outside, vec![v.int(1)]);
+        let l = e.push(u, sleeps, vec![v.int(1)]);
+        e.evaluate(n).unwrap();
+        // (the frontier stands before both, the long run after)
+        e.replace(f, stand, vec![v.int(i64::try_from(a.raw()).expect("an id"))]);
+        e.evaluate(n).unwrap();
+        tries.store(0, Ordering::SeqCst);
+        e.replace(f, stand, vec![v.int(i64::try_from(a.raw()).expect("an id")), v.int(1)]);
+        e.replace(o, outside, vec![v.int(2)]);
+        e.replace(l, sleeps, vec![v.int(200)]);
+        e.evaluate(n).unwrap();
+        assert_eq!(e.output(o).and_then(|x| v.as_int(x)), Some(2), "-j{n}");
+        let k = tries.load(Ordering::SeqCst);
+        assert!(k <= 8, "-j{n}: tried {k} times");
+        assert!(e.check_invariants().is_empty(), "-j{n}");
     }
 }

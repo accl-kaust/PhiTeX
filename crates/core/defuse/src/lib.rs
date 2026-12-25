@@ -88,13 +88,14 @@ mod reads;
 mod sched;
 mod segment;
 pub mod skel;
+mod start;
 mod table;
 mod values;
 
 pub use api::{
     AppendFn, At, Brackets, Cause, EditSource, Effect, EnvProvider, EvalError, FieldAt, Limits, Locality, MayDefine,
-    Monoid, NoEdits, NodeId, NodeInfo, NodeState, OpId, Operation, PathId, ProjId, Projection, Rel, Report, SeqMonoid,
-    Settled, Step, Stop, SumMonoid, Times, UnitId,
+    Monoid, NoEdits, NodeId, NodeInfo, NodeState, OpId, Operation, PathId, ProjId, Projection, Rel, Report, Seed,
+    SeedProvider, SeqMonoid, Settled, Step, Stop, SumMonoid, Times, UnitId,
 };
 pub use ctx::{Ctx, View};
 pub use engine::{Engine, MoveHook};
@@ -129,6 +130,7 @@ pub fn end_threads() {
 pub fn start_threads(n: usize) {
     crew::start(n);
 }
+pub use start::{Start, StartProvider};
 pub use values::{
     Collected, Field, FxHashMap, FxHashSet, FxHasher, HashBytes, SeqNode, Value, ValueId, Values, hash_bytes,
     hash_words,

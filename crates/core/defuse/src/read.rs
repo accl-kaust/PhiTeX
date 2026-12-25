@@ -313,7 +313,8 @@ pub(crate) fn reaching_at(eng: &Engine, f: Field, anchor: NodeId, inclusive: boo
     if scoped(eng) {
         return reaching_at_visible(eng, f, anchor, inclusive);
     }
-    let n = eng.node(anchor);
+    // (one a start names, not placed yet, `crate::start`: as one gone)
+    let n = eng.placed_node(anchor)?;
     loop {
         if n.state() == State::Gone {
             return None;
@@ -929,7 +930,7 @@ pub(crate) fn through(eng: &Engine, r: Reaching, p: PathId) -> Option<ValueId> {
 
 /// A node's label now, under its segment's read lock; None when gone.
 pub(crate) fn pos_of(eng: &Engine, n: NodeId) -> Option<Pos> {
-    let node = eng.node(n);
+    let node = eng.placed_node(n)?;
     loop {
         if node.state() == State::Gone {
             return None;
@@ -1588,7 +1589,7 @@ pub(crate) fn unsettled_definer_before(eng: &Engine, me: &Node) -> Option<NodeId
     })
 }
 
-fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> bool) -> Option<NodeId> {
+fn unsettled_before_where(eng: &Engine, me: &Node, mut counts: impl FnMut(&Node) -> bool) -> Option<NodeId> {
     let to = pos_of(eng, me.id)?;
     let from = unit_start(eng, me);
     let mut cur = eng.seg_for_pos(from).map(|s| s.id).or_else(|| eng.order.first());
@@ -1603,7 +1604,9 @@ fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> boo
                 let n = eng.node(*id);
                 if *id != me.id
                     && n.unit == me.unit
-                    && matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                    // (one on its start has not been checked)
+                    && (matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                        || (n.state() == State::Clean && crate::start::unsettled(n)))
                     && !eng.op(n.op()).final_only()
                     && !n.held_panic.load(Ordering::Acquire)
                     && counts(n)
@@ -1938,6 +1941,17 @@ pub(crate) fn final_read(eng: &Engine, f: Field) -> Reaching {
     }
     if !eng.has_finals.load(Ordering::Acquire) {
         eng.has_finals.store(true, Ordering::Release);
+    }
+    // (what an earlier build's last pass left, `Engine::set_starts`)
+    if eng.front.on.load(Ordering::Acquire)
+        && let Some(&value) = eng.front.finals.read().get(&f)
+    {
+        let given = Reaching {
+            value,
+            by: None,
+            provisional: false,
+        };
+        return eng.ranges.publish_first(f, given);
     }
     let live = last_definition(eng, f);
     eng.ranges
@@ -2405,7 +2419,7 @@ pub(crate) fn reaching_visible(eng: &Engine, f: Field, at: Pos, inclusive: bool)
 
 /// [`reaching_at`] under scopes.
 fn reaching_at_visible(eng: &Engine, f: Field, anchor: NodeId, inclusive: bool) -> Option<Reaching> {
-    let n = eng.node(anchor);
+    let n = eng.placed_node(anchor)?;
     loop {
         if n.state() == State::Gone {
             return None;

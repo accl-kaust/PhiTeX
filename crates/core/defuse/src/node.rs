@@ -209,6 +209,9 @@ pub(crate) struct Node {
     /// fields are not held at the frontier, which stays where the layer
     /// set it.
     pub(crate) frontier_pass: AtomicBool,
+    /// Its last run stopped until the frontier passes it, whatever else
+    /// there is to run (`Ctx::wait_settled`): no pass lets it go.
+    pub(crate) held_settled: AtomicBool,
     /// The fields a commit of a run re-asked while it ran changed but did
     /// not walk (`commit::commit`): the node runs again at once, and its
     /// next commit, of whatever kind, or its removal walks them
@@ -305,6 +308,20 @@ pub(crate) struct Node {
     /// settle (`sched::hold_for`). A node of a chain, or one that never ran,
     /// is listed in `Engine::movers`.
     pub(crate) moves: AtomicBool,
+    /// The state it is given to start from ([`crate::Start`]), and whether
+    /// what it read of it is not checked against the line yet
+    /// ([`crate::start`]); `start_checked`: it is off it, its reads yet to be
+    /// asked of the line (`start::verify`).
+    pub(crate) start: Mx<Option<Arc<crate::start::Start>>>,
+    pub(crate) on_start: AtomicBool,
+    pub(crate) start_checked: AtomicBool,
+    /// Its start was asked for in this evaluation; it waits, dirty and
+    /// queued nowhere, to be claimed (`start::begin`).
+    pub(crate) start_asked: AtomicBool,
+    pub(crate) start_kept: AtomicBool,
+    /// A guess it went on where starts are given was wrong in this
+    /// evaluation (`Ctx::guess_missed`).
+    pub(crate) guess_missed: AtomicBool,
     /// Its text was replaced, or it was asked to run again, by the client
     /// (`Engine::replace`, `Engine::refresh_where`) and it has not
     /// committed since: what it defines now is not known, so a reader its
@@ -406,6 +423,7 @@ impl Node {
             held_window: AtomicBool::new(false),
             window_pass: AtomicBool::new(false),
             frontier_pass: AtomicBool::new(false),
+            held_settled: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
             walking: Mx::new(Vec::new()),
             transient: AtomicBool::new(false),
@@ -430,6 +448,12 @@ impl Node {
             full_ns: AtomicU64::new(0),
             refuted: AtomicBool::new(false),
             moves: AtomicBool::new(false),
+            start: Mx::new(None),
+            on_start: AtomicBool::new(false),
+            start_checked: AtomicBool::new(false),
+            start_asked: AtomicBool::new(false),
+            start_kept: AtomicBool::new(false),
+            guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),

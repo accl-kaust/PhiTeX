@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::{
     AppendFn, Cause, EditSource, EnvProvider, EvalError, Limits, Monoid, NodeId, NodeInfo, NodeState, OpId, Operation,
-    PathId, ProjId, Projection, Rel, Report, SeqMonoid, Settled, Step, UnitId,
+    PathId, ProjId, Projection, Rel, Report, Seed, SeedProvider, SeqMonoid, Settled, Step, UnitId,
 };
 use crate::commit::{self, CommitStats, Predicted, own_write, place_after, settle_predictions, unfile};
 use crate::index::{FieldIndex, RangeIndex};
@@ -230,6 +230,14 @@ pub struct Engine {
     pub(crate) holds_on: std::sync::atomic::AtomicBool,
     pub(crate) rerun_holds: std::sync::atomic::AtomicBool,
     pub(crate) created_movers: std::sync::atomic::AtomicBool,
+    /// The evaluation runs every node anew on what the last one left
+    /// ([`Engine::rerun_all`]): no node's first run rests on its record.
+    pub(crate) anew: AtomicBool,
+    /// The nodes on predicted start states ([`crate::start`]).
+    pub(crate) front: crate::start::Front,
+    /// Its text is not held at the settling layer's frontier
+    /// (`PHITEX_ANEW_HOLD=1`, a measure: it is).
+    pub(crate) anew_free: AtomicBool,
     /// The payload past which the store is next collected, as the last
     /// collection left it (twice what stood after it): an evaluation goes
     /// on from it, or each would collect again what the last one kept.
@@ -295,6 +303,13 @@ pub struct Engine {
     pub(crate) final_gen: AtomicU64,
     /// A test's hook into `relocate` ([`Engine::set_move_hook`]).
     pub(crate) move_hook: std::sync::OnceLock<MoveHook>,
+    /// The seeds of an earlier build (docs/spec-seeded-reads.md), asked
+    /// by key for each node made while given ([`Engine::set_seeds`]);
+    /// `seeds_on` whether any are.
+    pub(crate) seeds: Lock<Option<Arc<SeedProvider>>>,
+    pub(crate) seeds_on: AtomicBool,
+    /// The prefixes of the fields no seed carries (`Engine::set_unseeded`).
+    pub(crate) unseeded: Lock<Vec<String>>,
 }
 
 /// A test's hook into a relocation (`commit::relocate`), called with the
@@ -506,6 +521,9 @@ impl Engine {
             holds_on: std::sync::atomic::AtomicBool::new(false),
             rerun_holds: std::sync::atomic::AtomicBool::new(false),
             created_movers: std::sync::atomic::AtomicBool::new(false),
+            anew: AtomicBool::new(false),
+            front: crate::start::Front::new(),
+            anew_free: AtomicBool::new(false),
             collect_mark: AtomicU64::new(0),
             frontier_by: AtomicU64::new(0),
             frontier_gen: AtomicU64::new(0),
@@ -529,6 +547,9 @@ impl Engine {
             repair: std::sync::atomic::AtomicBool::new(false),
             busy: AtomicU64::new(0),
             final_gen: AtomicU64::new(0),
+            seeds: Lock::new(None),
+            seeds_on: AtomicBool::new(false),
+            unseeded: Lock::new(Vec::new()),
             values,
             ops: Table::new(),
             units: Table::new(),
@@ -1328,6 +1349,197 @@ impl Engine {
         }
     }
 
+    /// Asks every live node to run again from nothing in the next
+    /// evaluation, its last record standing as its prediction: a clean
+    /// build of the same text with every prediction right, definitions,
+    /// contributions, placements, claims and the page layer alike
+    /// (docs/spec-settled-checks.md §1; a measure and the tests' perfect
+    /// predictor). Nothing about a run is kept but what others read of it:
+    /// a first run neither stands on its record nor goes on from its state.
+    pub fn rerun_all(&self) -> usize {
+        let mut k = 0;
+        let fold = std::env::var_os("PHITEX_ANEW_LOOP").is_some();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            if n.state() != State::Clean {
+                continue;
+            }
+            // (the layer's fold is its prediction whole: folded from
+            // nothing beside the text, it takes back the nodes it had
+            // placed and places others, `PHITEX_ANEW_LOOP=1`)
+            if !fold && self.op(n.op()).works_at_frontier() {
+                continue;
+            }
+            k += usize::from(mark_dirty(
+                self,
+                None,
+                n,
+                Wake {
+                    by: None,
+                    cause: Cause::Created { by: None },
+                    at_ns: self.now_ns(),
+                },
+            ));
+        }
+        // (`PHITEX_ANEW_STARTS=1`: each text node on the state it started
+        // from, checked once, `crate::start`)
+        if std::env::var_os("PHITEX_ANEW_STARTS").is_some() {
+            for i in 0..self.nodes.len() {
+                if let Some(n) = self.nodes.get(i).filter(|n| n.state() == State::Dirty) {
+                    *n.start.lock() = self.start_of(n).map(Arc::new);
+                }
+            }
+            self.front.on.store(true, Ordering::Release);
+        }
+        self.anew.store(true, Ordering::Release);
+        self.anew_free.store(
+            !fold && std::env::var_os("PHITEX_ANEW_HOLD").is_none(),
+            Ordering::Release,
+        );
+        k
+    }
+
+    /// The state `n` started from, as its last run read it: each field it
+    /// read where what reaches it is read, with the value there now. None
+    /// for the layer's fold and a node run only at quiet points, whose runs
+    /// are given none.
+    pub(crate) fn start_of(&self, n: &Node) -> Option<crate::start::Start> {
+        let op = self.op(n.op());
+        // (`PHITEX_STARTS_TEXT=1`, a measure: nor for a finisher)
+        if op.works_at_frontier()
+            || op.final_only()
+            || (op.settles_at_quiet() && std::env::var_os("PHITEX_STARTS_TEXT").is_some())
+        {
+            return None;
+        }
+        let r = n.run_record()?;
+        let mut m: FxHashMap<Field, Option<ValueId>> = FxHashMap::default();
+        for rd in r.reads.iter() {
+            let crate::node::ReadKind::Field { f, at } = *rd.kind() else {
+                continue;
+            };
+            let at = match at {
+                crate::node::Anchor::Me => n.id,
+                crate::node::Anchor::Before(p) if n.parent == Some(p) => p,
+                _ => continue,
+            };
+            if m.contains_key(&f) {
+                continue;
+            }
+            if f == self.depth_field {
+                m.insert(f, rd.seen());
+            } else if let Some(x) = read::reaching_at(self, f, at, false) {
+                m.insert(f, x.value);
+            }
+        }
+        Some(crate::start::Start::new(m))
+    }
+
+    /// The start state of each live node its last run read
+    /// ([`Engine::start_of`]), by its key across builds
+    /// ([`Engine::seed_key`]); none for a key two nodes share with
+    /// differing starts.
+    pub fn starts_out(&self) -> Vec<(u64, crate::start::Start)> {
+        let mut by: FxHashMap<u64, Option<crate::start::Start>> = FxHashMap::default();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            let s = match n.state() {
+                State::Clean => self.start_of(n),
+                State::Inert => Some(crate::start::Start::claimed()),
+                _ => None,
+            };
+            let Some(s) = s else { continue };
+            by.entry(self.seed_key(n.op(), &n.args()))
+                .and_modify(|e| {
+                    if e.as_ref() != Some(&s) {
+                        *e = None;
+                    }
+                })
+                .or_insert(Some(s));
+        }
+        by.into_iter().filter_map(|(k, s)| Some((k, s?))).collect()
+    }
+
+    /// Gives the text's nodes the states they start from
+    /// ([`crate::Start`], docs/spec-settled-checks.md): `p` is asked at each
+    /// node's first run of the next evaluation, and dropped at its end.
+    /// `held`: those it may give, whose values a collection keeps meanwhile.
+    pub fn set_starts(&self, p: Box<crate::start::StartProvider>, held: Vec<Arc<crate::start::Start>>) {
+        *self.front.held.write() = held;
+        *self.front.given.write() = Some(Arc::from(p));
+        self.front.on.store(true, Ordering::Release);
+    }
+
+    /// The value each field read back (`At::Final`) begins the next
+    /// evaluation with, in place of none: what an earlier build's last pass
+    /// left ([`Engine::finals_out`]). With [`Engine::set_starts`] alone.
+    pub fn set_finals(&self, fs: impl IntoIterator<Item = (Field, Option<ValueId>)>) {
+        *self.front.finals.write() = fs.into_iter().collect();
+    }
+
+    /// The ids of an earlier build's nodes, `(key, id)` ([`Engine::ids_out`]),
+    /// and how many ids it gave: a node the next evaluation places with that
+    /// key takes that id, where the nodes pushed have theirs from the same
+    /// pushes. With [`Engine::set_starts`], for starts that name nodes.
+    pub fn set_ids(&self, ids: &[(u64, u64)], n: u64) {
+        let mut m = self.front.ids.lock();
+        for &(k, id) in ids {
+            m.entry(k).or_default().push(id);
+        }
+        // (taken from the back: in the order given)
+        m.values_mut().for_each(|v| v.reverse());
+        self.front.ids_n.store(n, Ordering::Release);
+    }
+
+    /// Each placed node's key and id, and how many ids this build gave.
+    pub fn ids_out(&self) -> (Vec<(u64, u64)>, u64) {
+        let mut ids = Vec::new();
+        for i in 0..self.nodes.len() {
+            if let Some(n) = self.nodes.get(i)
+                && n.parent.is_some()
+                && n.state() != State::Gone
+            {
+                ids.push((self.seed_key(n.op(), &n.args()), n.id.raw()));
+            }
+        }
+        (ids, self.nodes.len() as u64)
+    }
+
+    /// An id for a node about to be placed with `op` on `args`: the one an
+    /// earlier build gave it, where one is given ([`Engine::set_ids`]).
+    pub(crate) fn next_id(&self, op: OpId, args: &[ValueId]) -> NodeId {
+        if self.front.ids_n.load(Ordering::Acquire) != 0 {
+            let k = self.seed_key(op, args);
+            let id = self.front.ids.lock().get_mut(&k).and_then(Vec::pop);
+            if let Some(id) = id
+                && usize::try_from(id).is_ok_and(|i| self.nodes.get(i).is_none())
+            {
+                return NodeId::from_raw(id);
+            }
+        }
+        NodeId::from_raw(self.nodes.reserve() as u64)
+    }
+
+    /// The value published last of each field read back.
+    pub fn finals_out(&self) -> Vec<(Field, Option<ValueId>)> {
+        self.ranges
+            .finals_state()
+            .into_iter()
+            .filter_map(|(f, r, _, _)| Some((f, r?.value)))
+            .collect()
+    }
+
+    /// The runs made on a start, those the line confirmed and those it did
+    /// not, since the last look.
+    pub fn starts_checked(&self) -> (u64, u64, u64) {
+        let f = &self.front;
+        (
+            f.used.swap(0, Ordering::Relaxed),
+            f.stood.swap(0, Ordering::Relaxed),
+            f.refuted.swap(0, Ordering::Relaxed),
+        )
+    }
+
     /// The nodes `n`'s last run placed, in order (tests).
     pub fn placed_by(&self, n: NodeId) -> Vec<NodeId> {
         self.node(n).record().map(|r| r.placed.clone()).unwrap_or_default()
@@ -1691,6 +1903,112 @@ impl Engine {
         *self.env.provider.write() = None;
     }
 
+    /// A node's key across builds (docs/spec-seeded-reads.md): its
+    /// operation's name and its arguments' content digests
+    /// ([`Values::digest`], the same in every store).
+    pub fn seed_key(&self, op: OpId, args: &[ValueId]) -> u64 {
+        let name = self.op(op).name();
+        let mut ws: Vec<u64> = Vec::with_capacity(args.len() + 1);
+        ws.push(crate::values::hash_bytes(0x7365_6564, name.as_bytes()));
+        ws.extend(args.iter().map(|&x| self.values.digest(x)));
+        crate::values::hash_words(0x0073_6565_646b_6579, &ws)
+    }
+
+    /// The seeds of an earlier build, asked by key for each node made
+    /// from now on (none: no more). A client gives them before the first
+    /// evaluation of a document it has no graph of, and takes them back
+    /// after it: from then on every node's last run is its own.
+    pub fn set_seeds(&self, p: Option<Box<SeedProvider>>) {
+        let on = p.is_some();
+        *self.seeds.write() = p.map(Arc::from);
+        self.seeds_on.store(on, Ordering::Release);
+    }
+
+    /// The fields whose names begin with one of `prefixes` are carried by
+    /// no seed (docs/spec-seeded-reads.md): what a node defines there is
+    /// not of its reads alone but of where the run went (a text piece's
+    /// cut and its use by the page layer, which the page layer's runs
+    /// settle), so its first run makes another value than its last run's,
+    /// and a seed of it would be wrong for a run that is right.
+    pub fn set_unseeded(&self, prefixes: Vec<String>) {
+        *self.unseeded.write() = prefixes;
+    }
+
+    /// Whether a seed carries field `f`'s definition `x`: not an alias
+    /// (it names a node of this process), not a field read back
+    /// (`At::Final`, the loop's, which starts from the files the last
+    /// build left), not one the client keeps out ([`Engine::set_unseeded`]).
+    pub(crate) fn seed_carries(&self, f: Field, x: ValueId) -> bool {
+        read::alias_of(&self.values, x).is_none()
+            && self.ranges.published(f).is_none()
+            && self
+                .values
+                .with_str(f.0, |s| !self.unseeded.read().iter().any(|p| s.starts_with(p.as_str())))
+                .unwrap_or(true)
+    }
+
+    /// The seed of a node of `op` on `args`, where seeds are given.
+    pub(crate) fn seed_of(&self, op: OpId, args: &[ValueId]) -> Option<Seed> {
+        if !self.seeds_on.load(Ordering::Acquire) {
+            return None;
+        }
+        let p = self.seeds.read().clone()?;
+        p(&self.values, self.seed_key(op, args))
+    }
+
+    /// The seeds this build leaves for a later one (docs/spec-seeded-reads.md):
+    /// per key ([`Engine::seed_key`]), each live node's last committed
+    /// run's output, and a text node's definitions (the last of each
+    /// field, with its locality; no alias, which names a node of this
+    /// process; none of a field read back, `At::Final`, the loop's,
+    /// which starts from the files the last build left) and brackets.
+    /// Not of an operation that settles at quiet points (it has its own
+    /// predictions, and its readers wait for its run). A key two nodes
+    /// share with differing seeds is left out.
+    pub fn seeds_out(&self) -> Vec<(u64, Seed)> {
+        let mut by: FxHashMap<u64, Option<Seed>> = FxHashMap::default();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            if n.state() != State::Clean || self.op(n.op()).settles_at_quiet() {
+                continue;
+            }
+            // (a seed is a record made from the node's text now, of a run
+            // that told the client nothing: one of other text is not the
+            // run of this text, and one taken in place of a run that
+            // told the client would tell it nothing, `RunRecord::made_from`,
+            // `Ctx::told_outside`)
+            let now = (n.op(), n.args());
+            let Some(r) = n.run_record().filter(|r| !r.told && r.made_from(&now)) else {
+                continue;
+            };
+            let text = self.op(n.op()).text();
+            let mut defs: Vec<(Field, ValueId, crate::api::Locality)> = Vec::with_capacity(r.defs.len());
+            for d in r.defs.iter().filter(|_| text) {
+                if !self.seed_carries(d.f, d.value) {
+                    continue;
+                }
+                // (the last of a field's definitions, as the commit files
+                // them: one a field at the node's place)
+                defs.retain(|x| x.0 != d.f);
+                defs.push((d.f, d.value, d.loc));
+            }
+            let seed = Seed {
+                defs,
+                brackets: text.then(|| r.effect.brackets()),
+                output: Some(r.output),
+            };
+            let k = self.seed_key(now.0, &now.1);
+            by.entry(k)
+                .and_modify(|e| {
+                    if e.as_ref() != Some(&seed) {
+                        *e = None;
+                    }
+                })
+                .or_insert(Some(seed));
+        }
+        by.into_iter().filter_map(|(k, s)| Some((k, s?))).collect()
+    }
+
     /// Runs on `threads` workers until nothing is dirty or running.
     pub fn evaluate(&self, threads: usize) -> Result<Report, EvalError> {
         self.evaluate_with(threads, None)
@@ -1752,17 +2070,25 @@ impl Engine {
         if self.repair.swap(false, Ordering::AcqRel) {
             self.repair_line();
         }
+        // (the ids an earlier build's placed nodes had, kept for them)
+        let ids = usize::try_from(self.front.ids_n.load(Ordering::Acquire)).unwrap_or(0);
+        if ids > self.nodes.len() {
+            self.nodes.reserve_n(ids - self.nodes.len());
+        }
         loop {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
             // (PHITEX_CLEAN_HOLDS=1, a measure: the edit's holds on a
             // clean build too)
             let clean_holds = std::env::var_os("PHITEX_CLEAN_HOLDS");
             let ch = |v: &str| clean_holds.as_ref().is_some_and(|x| x == v);
-            self.holds_on.store(epoch > 1 || ch("1") || ch("3"), Ordering::Release);
+            // (a build anew is a clean one: no edit's holds)
+            let anew = self.anew.load(Ordering::Acquire);
+            let edit = epoch > 1 && !anew;
+            self.holds_on.store(edit || ch("1") || ch("3"), Ordering::Release);
             // (=3: the holds, but a node never run is no mover on a
             // clean build, only one whose commit moved a read of its
             // chain, `sched::note_move`)
-            self.created_movers.store(epoch > 1 || ch("1"), Ordering::Release);
+            self.created_movers.store(edit || ch("1"), Ordering::Release);
             // (=2: only a run again waits, for an open source it read
             // that moved a reader, `sched::hold_for`)
             self.rerun_holds
@@ -1842,6 +2168,9 @@ impl Engine {
             }
         }
         let workers = all;
+        self.anew.store(false, Ordering::Release);
+        crate::start::end(self);
+        self.anew_free.store(false, Ordering::Release);
         if stale_audit_on() {
             for line in self.stale_audit() {
                 eprintln!("defuse stale-audit: {line}");
@@ -2145,11 +2474,21 @@ impl Engine {
             | Step::Ranks(x) => keep(x),
             _ => {}
         };
+        for s in self.front.held.read().iter() {
+            s.roots(keep);
+        }
+        for (f, &x) in self.front.finals.read().iter() {
+            keep(f.0);
+            x.into_iter().for_each(&mut *keep);
+        }
         for i in 0..self.nodes.len() {
             let Some(n) = self.nodes.get(i) else { continue };
             n.text.read().iter().for_each(|&x| keep(x));
             if let Some(r) = n.last.lock().as_ref() {
                 r.roots(keep);
+            }
+            if let Some(s) = n.start.lock().as_ref() {
+                s.roots(keep);
             }
             // (and the record the last commit replaced, which a run takes
             // again where every read of it gives what it gave,
