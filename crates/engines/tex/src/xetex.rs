@@ -1031,7 +1031,7 @@ impl Run<'_, '_> {
     /// `\XeTeXinputencoding` or at its opening from
     /// `\XeTeXdefaultencoding`; `auto` where none was).
     pub(crate) fn input_mode(&mut self, name: ValueId) -> R<i64> {
-        if let Some(&(_, m)) = self.xenc.iter().find(|e| e.0 == name) {
+        if let Some(&(_, m)) = self.rd.xenc.iter().find(|e| e.0 == name) {
             return Ok(m);
         }
         let v = self.v;
@@ -1039,7 +1039,7 @@ impl Run<'_, '_> {
         let m = self
             .read_f(f)?
             .map_or(mode::AUTO, |x| crate::val::int_of(v, x));
-        self.xenc.push((name, m));
+        self.rd.xenc.push((name, m));
         Ok(m)
     }
 
@@ -1063,8 +1063,8 @@ impl Run<'_, '_> {
             v.int(m),
             true,
         );
-        self.xenc.retain(|e| e.0 != name);
-        self.xenc.push((name, m));
+        self.rd.xenc.retain(|e| e.0 != name);
+        self.rd.xenc.push((name, m));
     }
 
     /// XeTeX's `input_line` for the line on top, just reached: its bytes
@@ -1395,8 +1395,8 @@ impl Run<'_, '_> {
         if class == CLASS_IGNORED {
             return Ok(false);
         }
-        self.ic_space = class;
-        if self.ic_prev == CLASS_BOUNDARY {
+        self.rd.ic_space = class;
+        if self.rd.ic_prev == CLASS_BOUNDARY {
             // (a character put back here is past its boundary already)
             let backed = self.input.top().is_some_and(|l| {
                 l.kind == crate::input::kind::TOKS && l.ty == crate::input::ty::BACKED_UP_CHAR
@@ -1405,12 +1405,12 @@ impl Run<'_, '_> {
                 self.ic_insert(ch, letter, &t)?;
                 return Ok(true);
             }
-        } else if let Some(t) = self.ic_toks(self.ic_prev, class)? {
+        } else if let Some(t) = self.ic_toks(self.rd.ic_prev, class)? {
             self.ic_insert(ch, letter, &t)?;
-            self.ic_prev = CLASS_BOUNDARY;
+            self.rd.ic_prev = CLASS_BOUNDARY;
             return Ok(true);
         }
-        self.ic_prev = class;
+        self.rd.ic_prev = class;
         Ok(false)
     }
 
@@ -1419,14 +1419,14 @@ impl Run<'_, '_> {
     /// character's class and the boundary go ahead of `cur` (put back);
     /// true where they did.
     pub(crate) fn ic_post(&mut self) -> R<bool> {
-        if self.ic_prev == CLASS_BOUNDARY
-            || self.ic_space == CLASS_IGNORED
+        if self.rd.ic_prev == CLASS_BOUNDARY
+            || self.rd.ic_space == CLASS_IGNORED
             || self.param("XeTeXinterchartokenstate")? <= 0
         {
             return Ok(false);
         }
-        self.ic_prev = CLASS_BOUNDARY;
-        let Some(t) = self.ic_toks(self.ic_space, CLASS_BOUNDARY)? else {
+        self.rd.ic_prev = CLASS_BOUNDARY;
+        let Some(t) = self.ic_toks(self.rd.ic_space, CLASS_BOUNDARY)? else {
             return Ok(false);
         };
         self.back_cur();

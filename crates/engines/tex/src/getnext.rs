@@ -37,7 +37,7 @@ impl Run<'_, '_> {
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub(crate) fn ck(&mut self) -> R<()> {
-        match self.halt.take() {
+        match self.rd.halt.take() {
             None => Ok(()),
             Some(h) => Err(h),
         }
@@ -79,14 +79,14 @@ impl Run<'_, '_> {
             self.set_cur_flag(tok);
             if self.cur.cmd >= cmd::OUTER_CALL
                 && self.cur.cmd <= cmd::LONG_OUTER_CALL
-                && (self.scanner.is_some() || self.in_skip)
+                && (self.rd.scanner.is_some() || self.in_skip)
             {
                 if let Err(h) = self.outer_validity() {
                     self.raise(h);
                 }
                 return true;
             }
-            if self.aopen != 0
+            if self.rd.aopen != 0
                 && ALIGN_CMDS.checked_shr(u32::from(self.cur.cmd)).unwrap_or(0) & 1 != 0
             {
                 match self.align_token() {
@@ -234,12 +234,12 @@ impl Run<'_, '_> {
             self.set_cur(t)?;
             if self.cur.cmd >= cmd::OUTER_CALL
                 && self.cur.cmd <= cmd::LONG_OUTER_CALL
-                && (self.scanner.is_some() || self.in_skip)
+                && (self.rd.scanner.is_some() || self.in_skip)
             {
                 self.outer_validity()?;
                 return Ok(true);
             }
-            if self.aopen != 0
+            if self.rd.aopen != 0
                 && matches!(
                     self.cur.cmd,
                     cmd::LEFT_BRACE | cmd::RIGHT_BRACE | cmd::TAB_MARK | cmd::CAR_RET
@@ -257,7 +257,7 @@ impl Run<'_, '_> {
     /// raised, never returned.
     #[inline]
     pub(crate) fn next_or_end(&mut self) {
-        if self.get_next() || self.halt.is_some() {
+        if self.get_next() || self.rd.halt.is_some() {
             if crate::exec::obs_flag!("PHITEX_CMD_TRACE") {
                 self.tok_trace("next");
             }
@@ -268,7 +268,7 @@ impl Run<'_, '_> {
 
     #[inline(never)]
     fn at_end_of_input(&mut self) {
-        if self.eof {
+        if self.rd.eof {
             if self.interp.is_some() {
                 // §362: the file ends; §336 checks what it ended in
                 if self.interp_eof {
@@ -365,13 +365,13 @@ impl Run<'_, '_> {
             chr: i32::from(b' '),
         };
         if !self.in_skip
-            && let Some((status, w)) = self.scanner
+            && let Some((status, w)) = self.rd.scanner
         {
             // §338-§339
             let (what, ins) = match status {
                 crate::run::SCAN_DEFINING => ("definition", Tok::ch(2, u32::from(b'}'))),
                 crate::run::SCAN_MATCHING => {
-                    self.outer_call = true;
+                    self.rd.outer_call = true;
                     ("use", crate::expand::par_tok())
                 }
                 _ => ("text", Tok::ch(2, u32::from(b'}'))),
@@ -442,7 +442,7 @@ impl Run<'_, '_> {
         }
         let mut marks = Vec::new();
         let tail = self.error_tail(&[], &mut marks)?;
-        self.runaway_due = Some(crate::run::RunawayDue {
+        self.rd.runaway_due = Some(crate::run::RunawayDue {
             msg,
             what: match status {
                 crate::run::SCAN_DEFINING => "definition",
@@ -459,7 +459,7 @@ impl Run<'_, '_> {
     /// has it (`toks`; `None`: lost to a halt), logged: the runaway list,
     /// the message, the context and §338's help.
     pub(crate) fn take_runaway(&mut self, toks: Option<&[Tok]>) -> R<()> {
-        let Some(d) = self.runaway_due.take() else {
+        let Some(d) = self.rd.runaway_due.take() else {
             return Ok(());
         };
         if let Some(t) = toks {
@@ -498,13 +498,13 @@ impl Run<'_, '_> {
             self.incomplete_if(true)?;
             return Ok(true);
         }
-        let Some((status, w)) = self.scanner else {
+        let Some((status, w)) = self.rd.scanner else {
             return Ok(false);
         };
         let (what, ins) = match status {
             crate::run::SCAN_DEFINING => ("definition", Tok::ch(2, u32::from(b'}'))),
             crate::run::SCAN_MATCHING => {
-                self.outer_call = true;
+                self.rd.outer_call = true;
                 ("use", crate::expand::par_tok())
             }
             _ => ("text", Tok::ch(2, u32::from(b'}'))),
@@ -531,7 +531,7 @@ impl Run<'_, '_> {
     /// every such cell's run ran again where an edit left it the other
     /// way); `\outer` is not checked here (§336 at `normal`).
     pub(crate) fn get_name_token(&mut self) -> R<()> {
-        if self.aopen <= 0 {
+        if self.rd.aopen <= 0 {
             self.bare = true;
             self.get_token();
             self.bare = false;
@@ -560,7 +560,7 @@ impl Run<'_, '_> {
         if self.outer_known == crate::run::OUTER_UNREAD && !self.outer_read() {
             return self.cur.tok;
         }
-        if self.aopen == 0 && self.outer_known == crate::run::OUTER_NONE {
+        if self.rd.aopen == 0 && self.outer_known == crate::run::OUTER_NONE {
             let next = match self.input.next_plain_of_top() {
                 Some(t) => Some(t),
                 None if self.input.pop_spent_top() => self.input.next_plain_of_top(),
@@ -627,7 +627,7 @@ impl Run<'_, '_> {
             self.d_ok = true;
             self.next_or_end();
             self.d_ok = false;
-            if self.cur.cmd <= cmd::MAX_COMMAND || self.halt.is_some() {
+            if self.cur.cmd <= cmd::MAX_COMMAND || self.rd.halt.is_some() {
                 return;
             }
             // (a picture's `\begin` where the caller places pictures:
@@ -642,7 +642,7 @@ impl Run<'_, '_> {
                 let nr = std::mem::replace(&mut self.num_reads, false);
                 self.macro_call();
                 self.num_reads = nr;
-                if self.halt.is_some() {
+                if self.rd.halt.is_some() {
                     return;
                 }
                 continue;
@@ -664,7 +664,7 @@ impl Run<'_, '_> {
             let nr = std::mem::replace(&mut self.num_reads, false);
             self.expand();
             self.num_reads = nr;
-            if self.halt.is_some() {
+            if self.rd.halt.is_some() {
                 return;
             }
         }
@@ -679,7 +679,7 @@ impl Run<'_, '_> {
             self.d_ok = true;
             self.next_or_end();
             self.d_ok = false;
-            if self.cur.cmd <= cmd::MAX_COMMAND || self.halt.is_some() {
+            if self.cur.cmd <= cmd::MAX_COMMAND || self.rd.halt.is_some() {
                 return Ok(());
             }
             if (cmd::CALL..cmd::END_TEMPLATE).contains(&self.cur.cmd) {
@@ -690,7 +690,7 @@ impl Run<'_, '_> {
                 let nr = std::mem::replace(&mut self.num_reads, false);
                 self.macro_call();
                 self.num_reads = nr;
-                if self.halt.is_some() {
+                if self.rd.halt.is_some() {
                     return Ok(());
                 }
                 continue;
@@ -704,7 +704,7 @@ impl Run<'_, '_> {
             let nr = std::mem::replace(&mut self.num_reads, false);
             self.expand();
             self.num_reads = nr;
-            if self.halt.is_some() {
+            if self.rd.halt.is_some() {
                 return Ok(());
             }
         }
@@ -740,15 +740,15 @@ impl Run<'_, '_> {
             self.cur.tok,
             self.cur.cmd,
             self.cur.chr,
-            self.halt.is_some()
+            self.rd.halt.is_some()
         );
     }
 
     /// `x_token` (§381): a halt is raised, never returned.
     pub(crate) fn x_token(&mut self) {
-        while self.cur.cmd > cmd::MAX_COMMAND && self.halt.is_none() {
+        while self.cur.cmd > cmd::MAX_COMMAND && self.rd.halt.is_none() {
             self.expand();
-            if self.halt.is_some() {
+            if self.rd.halt.is_some() {
                 return;
             }
             self.d_ok = true;
@@ -889,7 +889,7 @@ impl Run<'_, '_> {
             return;
         }
         // (as `back_input`: the lists read to their end popped first)
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         for &t in &toks {
@@ -903,7 +903,7 @@ impl Run<'_, '_> {
     pub(crate) fn back_input(&mut self, t: Tok) {
         // §325: the lists read to their end popped first (a u template's
         // end sets `align_state` to 0, before the brace below counts)
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         // (§325's `push_input`, whether or not the list on top steps
@@ -919,8 +919,8 @@ impl Run<'_, '_> {
     /// in `align_state` is undone now.
     #[inline]
     pub(crate) fn uncount_brace(&mut self, t: Tok) {
-        if self.aopen != 0
-            && let Some(s) = self.astate
+        if self.rd.aopen != 0
+            && let Some(s) = self.rd.astate
             && !t.is_cs_or_active()
         {
             match t.cat() {
@@ -959,7 +959,7 @@ impl Run<'_, '_> {
                 self.cmds,
                 self.pulled,
                 self.open_span(),
-                self.eof,
+                self.rd.eof,
                 self.input.levels.len(),
                 self.nest
                     .iter()
@@ -975,7 +975,7 @@ impl Run<'_, '_> {
         // (an output routine's run reads its routine only: TeX would read
         // on into the text after the page's break, which is the pieces'
         // to read, not the finisher's)
-        if self.eof || self.no_pull || self.fin.is_some() {
+        if self.rd.eof || self.rd.no_pull || self.fin.is_some() {
             return Ok(false);
         }
         match self.cx.following(self.pulled) {
@@ -1072,7 +1072,7 @@ impl Run<'_, '_> {
                 }
                 if self.top {
                     self.muts += 1;
-                    self.eof = true;
+                    self.rd.eof = true;
                     self.doc_ended = true;
                     Ok(false)
                 } else {
@@ -1133,18 +1133,18 @@ impl Run<'_, '_> {
         if (self.open_span()
             && !self.can_leave_scope()
             && !(crate::boxscope::on() && self.can_leave_lists()))
-            || self.aopen != 0
+            || self.rd.aopen != 0
         {
             return refuse(&|| {
                 format!(
                     "open: {} nest levels, {} conditionals, {} alignments",
                     self.nest.len(),
                     self.conds.len(),
-                    self.aopen
+                    self.rd.aopen
                 )
             });
         }
-        if self.claim_rest {
+        if self.rd.claim_rest {
             return refuse(&|| "the rest claimed".to_owned());
         }
         let Some(at) = self.pull_at[self.pulled - 1] else {
@@ -1362,10 +1362,7 @@ impl Run<'_, '_> {
     ) -> R<bool> {
         let counted = self.lines_entered;
         let doc_lines = self.doc_lines.clone();
-        let saved = std::mem::replace(&mut self.input, crate::input::Input::new());
-        let (eof, no_pull) = (self.eof, self.no_pull);
-        self.eof = true;
-        self.no_pull = true;
+        let aside = self.read_apart();
         self.input.push_line(line);
         let got = self.next_tok();
         // (the same token, the line where it was left, and the same
@@ -1377,9 +1374,7 @@ impl Run<'_, '_> {
                 .is_some_and(|x| x.loc == loc && x.state == state && x.endch == endch);
         self.lines_entered = counted;
         self.doc_lines = doc_lines;
-        self.input = saved;
-        self.eof = eof;
-        self.no_pull = no_pull;
+        self.read_on(aside);
         got.map(|_| same)
     }
 
@@ -2308,11 +2303,11 @@ impl Run<'_, '_> {
         m.active = true;
         m.sig = sig;
         m.effect = Some(self.effect);
-        m.astate = self.astate;
-        m.aopen = self.aopen;
-        m.radix = self.radix;
-        m.cur_order = Some(self.cur_order);
-        m.no_pull = self.no_pull;
+        m.astate = self.rd.astate;
+        m.aopen = self.rd.aopen;
+        m.radix = self.rd.radix;
+        m.cur_order = Some(self.rd.cur_order);
+        m.no_pull = self.rd.no_pull;
         self.mark = m;
     }
 }

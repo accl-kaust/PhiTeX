@@ -608,7 +608,7 @@ fn last_node_type(r: &mut Run<'_, '_>) -> R<i32> {
     }
     let md = r.mode()?;
     // (a character run's lookahead: its last character the tail, §1038)
-    if r.chars_live.is_some_and(|(l, _)| l == md.lid) {
+    if r.rd.chars_live.is_some_and(|(l, _)| l == md.lid) {
         return Ok(0);
     }
     // (the main list's contributions moved to the page: `last_node_type`,

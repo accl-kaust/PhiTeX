@@ -379,8 +379,8 @@ impl Run<'_, '_> {
     /// the body is one this does ([`crate::countloop`]). The call itself
     /// then goes on as ever and makes the next pass. `cur` as it was.
     pub(crate) fn counted_loop(&mut self, name: Tok, body: &[Tok]) -> R<()> {
-        if self.aopen != 0
-            || self.scanner.is_some()
+        if self.rd.aopen != 0
+            || self.rd.scanner.is_some()
             || self.in_skip
             || self.interp.is_some()
             || self.bare

@@ -262,7 +262,7 @@ impl Run<'_, '_> {
         let nest = std::mem::take(&mut self.nest);
         self.abandon_levels(&nest);
         for l in nest {
-            if self.claim_rest && l.owns {
+            if self.rd.claim_rest && l.owns {
                 for x in crate::nest::into_values(self.v, l.list) {
                     self.append(0, x);
                 }
@@ -836,7 +836,7 @@ impl Run<'_, '_> {
     pub(crate) fn space_factor(&mut self, md: &Mode) -> R<i32> {
         let base = self.space_factor_listed(md)?;
         // (inside a character run's lookahead: its effect so far, §1034)
-        Ok(match self.chars_live {
+        Ok(match self.rd.chars_live {
             Some((lid, e)) if lid == md.lid => sf_apply(base, e),
             _ => base,
         })
@@ -2057,7 +2057,7 @@ impl Run<'_, '_> {
                 // spacing, not at the box's close, `Run::group_cut`. Cut
                 // there, every `\hbox` line a macro set on the page was a
                 // run of its own)
-                self.group_closed = false;
+                self.rd.group_closed = false;
                 self.append_to_vlist(md, b)?;
                 if md.m > 0 && candidate {
                     self.finish_candidate()?;
@@ -2596,7 +2596,7 @@ impl Run<'_, '_> {
                     _ => "\\right",
                 };
                 self.log("error", &format!("Extra }}, or forgotten {what}"))?;
-                if let Some(s) = self.astate {
+                if let Some(s) = self.rd.astate {
                     self.set_astate(s + 1);
                 }
                 Ok(())
@@ -2744,9 +2744,9 @@ impl Run<'_, '_> {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn char_run(&mut self, md: &Mode, cancel: bool) -> R<()> {
         let t0 = crate::prof::start();
-        self.chars_eff = SF_UNREAD;
+        self.rd.chars_eff = SF_UNREAD;
         let r = self.char_run_(md, cancel);
-        self.chars_live = None;
+        self.rd.chars_live = None;
         crate::prof::add(crate::prof::CHAR, t0);
         r
     }
@@ -2823,7 +2823,7 @@ impl Run<'_, '_> {
                         // between it and this character's go first,
                         // `goto big_switch`)
                         let ins = ic && {
-                            self.ic_prev = crate::xetex::CLASS_BOUNDARY;
+                            self.rd.ic_prev = crate::xetex::CLASS_BOUNDARY;
                             let i =
                                 self.ic_check(ch.cast_unsigned(), self.cur.cmd == cmd::LETTER)?;
                             if i {
@@ -2853,7 +2853,7 @@ impl Run<'_, '_> {
                         sf = SF_UNREAD;
                     }
                     self.flush_chars(md.lid, &mut out, std::mem::take(&mut raws));
-                    self.chars_eff = SF_UNREAD;
+                    self.rd.chars_eff = SF_UNREAD;
                     self.get_x_token();
                     self.ck()?;
                     if matches!(
@@ -2895,7 +2895,7 @@ impl Run<'_, '_> {
                     sf = SF_UNREAD;
                 }
                 self.flush_chars(md.lid, &mut out, std::mem::take(&mut raws));
-                self.chars_eff = SF_UNREAD;
+                self.rd.chars_eff = SF_UNREAD;
                 // (a picture's `\begin` comes back unexpanded and ends the
                 // run of characters: the command loop places it as a
                 // child, or expands it as this would have, `crate::pic`)
@@ -2974,7 +2974,7 @@ impl Run<'_, '_> {
         } else {
             if *sf != SF_UNREAD {
                 raws.push((out.len(), sf_value(self.v, *sf)));
-                self.chars_eff = sf_compose(self.chars_eff, *sf);
+                self.rd.chars_eff = sf_compose(self.rd.chars_eff, *sf);
                 *sf = SF_UNREAD;
             }
             let p = if let Some(p) = space.waiting {
@@ -3537,7 +3537,7 @@ impl Run<'_, '_> {
     /// kern pdfTeX puts between `''` and `.`. True when there is input
     /// now.
     fn read_on_in_word(&mut self) -> R<bool> {
-        while !self.eof && self.pull()? {
+        while !self.rd.eof && self.pull()? {
             if self.has_input() {
                 return Ok(true);
             }
@@ -3782,8 +3782,8 @@ impl Run<'_, '_> {
                     } else if self.next_ck_x()? {
                         // (§1038: the characters so far are on the list, the
                         // last one its tail, the space factor after it:
-                        // what an expansion here reads, [`Run::chars_live`])
-                        self.chars_live = Some((md.lid, sf_compose(self.chars_eff, *sf)));
+                        // what an expansion here reads, [`Reading::chars_live`])
+                        self.rd.chars_live = Some((md.lid, sf_compose(self.rd.chars_eff, *sf)));
                         if !matches!(
                             self.cur.cmd,
                             cmd::LETTER | cmd::OTHER_CHAR | cmd::CHAR_GIVEN
@@ -3797,7 +3797,7 @@ impl Run<'_, '_> {
                                 Ok(None)
                             }
                         });
-                        self.chars_live = None;
+                        self.rd.chars_live = None;
                         // (§1038: a `\char` scanned is the character
                         // `cur_val`, whatever token ended its number: the
                         // scan leaves that token in `cur`, a space it took
@@ -4204,7 +4204,7 @@ impl Run<'_, '_> {
         let md = self.mode()?;
         // (`mode = 0` in a `\write`, §1370: no tail; a character run's
         // lookahead: its last character, §1038)
-        let last = if self.mode_zero || self.chars_live.is_some_and(|(l, _)| l == md.lid) {
+        let last = if self.mode_zero || self.rd.chars_live.is_some_and(|(l, _)| l == md.lid) {
             None
         } else {
             self.list_last_kind(md.lid)?.0
@@ -4261,7 +4261,7 @@ impl Run<'_, '_> {
         self.append(0, m);
         // nothing after `\end` is read
         self.muts += 1;
-        self.claim_rest = true;
+        self.rd.claim_rest = true;
         self.input = crate::input::Input::new();
         // §1054: `build_page`
         self.finish_candidate()

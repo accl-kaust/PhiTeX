@@ -239,18 +239,18 @@ impl Run<'_, '_> {
         if !self.xe || f == 0 {
             return Ok(None);
         }
-        if let Some((_, x)) = self.xfonts.iter().find(|e| e.0 == f) {
+        if let Some((_, x)) = self.rd.xfonts.iter().find(|e| e.0 == f) {
             return Ok(x.clone());
         }
         let info = self.font_get(f, crate::fields::FontCell::Info)?;
         let x = self.ops.xe.get().and_then(|xe| of_info(xe, self.v, info));
-        self.xfonts.push((f, x.clone()));
+        self.rd.xfonts.push((f, x.clone()));
         Ok(x)
     }
 
     /// The script of the last word shaped in font `f` (`fontdir:<f>`).
     fn last_script(&mut self, f: i64) -> R<Option<u32>> {
-        if let Some((_, s)) = self.xdirs.iter().find(|e| e.0 == f) {
+        if let Some((_, s)) = self.rd.xdirs.iter().find(|e| e.0 == f) {
             return Ok(*s);
         }
         let x = self.get(&format!("fontdir:{f}"))?;
@@ -258,7 +258,7 @@ impl Run<'_, '_> {
             .map(|x| int_of(self.v, x))
             .filter(|&n| n != 0)
             .and_then(|n| u32::try_from(n).ok());
-        self.xdirs.push((f, s));
+        self.rd.xdirs.push((f, s));
         Ok(s)
     }
 
@@ -286,7 +286,7 @@ impl Run<'_, '_> {
                 v.int(i64::from(after.unwrap_or(0))),
                 true,
             );
-            if let Some(e) = self.xdirs.iter_mut().find(|e| e.0 == f) {
+            if let Some(e) = self.rd.xdirs.iter_mut().find(|e| e.0 == f) {
                 e.1 = after;
             }
         }
@@ -442,8 +442,8 @@ impl Run<'_, '_> {
         let sc = i64::from(self.ipar(crate::fields::Par::defaultskewchar)?);
         self.font_set(f, crate::fields::FontCell::Hc, v.int(hc), true);
         self.font_set(f, crate::fields::FontCell::Sc, v.int(sc), true);
-        self.xfonts.retain(|e| e.0 != f);
-        self.xfonts.push((f, Some(nf)));
+        self.rd.xfonts.retain(|e| e.0 != f);
+        self.rd.xfonts.push((f, Some(nf)));
         Ok(Some(f))
     }
 }
@@ -540,7 +540,7 @@ impl Run<'_, '_> {
         use crate::build::SF_UNREAD;
         use crate::val::cmd;
         let v = self.v;
-        self.chars_eff = SF_UNREAD;
+        self.rd.chars_eff = SF_UNREAD;
         let mut sf = SF_UNREAD;
         let mut out: Vec<crate::nest::Item> = Vec::new();
         let mut raws: Vec<(usize, ValueId)> = Vec::new();
@@ -555,7 +555,7 @@ impl Run<'_, '_> {
                     };
                     if sf != SF_UNREAD {
                         raws.push((out.len(), crate::build::sf_value(v, sf)));
-                        self.chars_eff = crate::build::sf_compose(self.chars_eff, sf);
+                        self.rd.chars_eff = crate::build::sf_compose(self.rd.chars_eff, sf);
                         sf = SF_UNREAD;
                     }
                     // (xetex.web: `if mode>0 then if language<>clang then
@@ -602,7 +602,7 @@ impl Run<'_, '_> {
                     sf = SF_UNREAD;
                 }
                 self.flush_chars(md.lid, &mut out, std::mem::take(&mut raws));
-                self.chars_eff = SF_UNREAD;
+                self.rd.chars_eff = SF_UNREAD;
                 self.get_x_token();
                 self.ck()?;
             }
@@ -624,7 +624,7 @@ impl Run<'_, '_> {
             raws.push((out.len(), crate::build::sf_value(v, sf)));
         }
         self.flush_chars(md.lid, &mut out, raws);
-        self.chars_live = None;
+        self.rd.chars_live = None;
         Ok(())
     }
 
@@ -635,7 +635,7 @@ impl Run<'_, '_> {
         if *sf != SF_UNREAD {
             let v = self.v;
             let raws = vec![(0, crate::build::sf_value(v, *sf))];
-            self.chars_eff = crate::build::sf_compose(self.chars_eff, *sf);
+            self.rd.chars_eff = crate::build::sf_compose(self.rd.chars_eff, *sf);
             *sf = SF_UNREAD;
             self.flush_chars(md.lid, &mut Vec::new(), raws);
         }
@@ -664,7 +664,7 @@ impl Run<'_, '_> {
         // (`\XeTeXinterchartoks`: the class before the first character
         // is the boundary; tokens found between two classes end the
         // characters here, `goto collected` then `big_switch`)
-        self.ic_prev = crate::xetex::CLASS_BOUNDARY;
+        self.rd.ic_prev = crate::xetex::CLASS_BOUNDARY;
         let ic = self.param("XeTeXinterchartokenstate")? > 0;
         let reswitch = loop {
             self.adjust_sf(md, ch, sf)?;

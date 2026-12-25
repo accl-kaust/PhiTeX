@@ -94,21 +94,21 @@ impl Run<'_, '_> {
     // ---------------------------------------------------- align_state
 
     fn align_open(&self) -> bool {
-        self.aopen > 0
+        self.rd.aopen > 0
     }
 
     pub(crate) fn astate(&mut self) -> i64 {
-        if let Some(s) = self.astate {
+        if let Some(s) = self.rd.astate {
             return s;
         }
         // (run-local: a node begins outside every alignment, §324)
         let s = 1_000_000;
-        self.astate = Some(s);
+        self.rd.astate = Some(s);
         s
     }
 
     pub(crate) fn set_astate(&mut self, s: i64) {
-        self.astate = Some(s);
+        self.rd.astate = Some(s);
     }
 
     /// The end of a u template (§324): `align_state` becomes 0.
@@ -223,7 +223,7 @@ impl Run<'_, '_> {
         // §776: an alignment in a display must come first in it
         if display {
             let open = self.level_of(md.lid).is_some_and(|l| !l.list.is_empty())
-                || self.incs.iter().any(|(l, _)| *l == md.lid);
+                || self.rd.incs.iter().any(|(l, _)| *l == md.lid);
             if open {
                 self.log("error", "Improper \\halign inside $$'s")?;
                 // §719 flush_math
@@ -231,7 +231,7 @@ impl Run<'_, '_> {
                     l.list.clear();
                 }
                 self.muts += 1;
-                self.incs.retain(|(l, _)| *l != md.lid);
+                self.rd.incs.retain(|(l, _)| *l != md.lid);
             }
         }
         let saved = if self.align_open() {
@@ -239,7 +239,7 @@ impl Run<'_, '_> {
         } else {
             1_000_000
         };
-        self.aopen += 1;
+        self.rd.aopen += 1;
         self.set_astate(-1_000_000);
         let spec = if self.scan_keyword("to")? {
             (0, self.scan_normal_dimen()?)
@@ -682,7 +682,7 @@ impl Run<'_, '_> {
             (self.prev_depth(md)?, 0)
         };
         let outer = self.close_group(md)?;
-        self.aopen = (self.aopen - 1).max(0);
+        self.rd.aopen = (self.rd.aopen - 1).max(0);
         self.set_astate(saved);
         // §800: in a display the rows are shifted by `\\displayindent`
         let display = x(4) != 0;

@@ -195,7 +195,7 @@ impl Run<'_, '_> {
 
     /// `scan_int` (§440).
     pub(crate) fn scan_int(&mut self) -> R<i32> {
-        self.radix = 0;
+        self.rd.radix = 0;
         let negative = self.skip_signs()?;
         self.scan_int_from(negative)
     }
@@ -206,7 +206,7 @@ impl Run<'_, '_> {
     /// `scan_something_internal`; the signs' expansion before it reads
     /// as any scan does). [`Run::defer_hit`] says whether it was.
     pub(crate) fn scan_int_deferring(&mut self) -> R<i32> {
-        self.radix = 0;
+        self.rd.radix = 0;
         let negative = self.skip_signs()?;
         self.defer_ok = !negative && self.defer_allowed();
         let r = self.scan_int_from(negative);
@@ -219,7 +219,7 @@ impl Run<'_, '_> {
     /// as that macro (its meaning not read), directly or as all of an
     /// `\numexpr`; any other number as it is.
     pub(crate) fn scan_int_num(&mut self) -> R<Num> {
-        self.radix = 0;
+        self.rd.radix = 0;
         self.num_reads = true;
         let defer = self.defer_allowed();
         let was = if defer {
@@ -260,7 +260,7 @@ impl Run<'_, '_> {
             // (the macro's digits read, the scan reads on, §444: a digit
             // after them goes on with the number, an optional space ends
             // it)
-            self.radix = 10;
+            self.rd.radix = 10;
             self.get_x_token();
             self.ck()?;
             let (cat, c) = (self.cur.tok.cat(), self.cur.tok.chr());
@@ -342,7 +342,7 @@ impl Run<'_, '_> {
             let t = self.cur.tok;
             // (a brace taken as a constant does not count in
             // `align_state`: get_next counted it)
-            if self.aopen != 0 && !t.is_cs_or_active() {
+            if self.rd.aopen != 0 && !t.is_cs_or_active() {
                 if self.cur.cmd == cmd::RIGHT_BRACE {
                     let a = self.astate();
                     self.set_astate(a + 1);
@@ -390,15 +390,15 @@ impl Run<'_, '_> {
             val = self.scan_something_internal(0, false)?.int();
         } else {
             // §444
-            self.radix = 10;
+            self.rd.radix = 10;
             let mut m = 214_748_364;
             if self.is_other(b'\'') {
-                self.radix = 8;
+                self.rd.radix = 8;
                 m = 0o2000000000;
                 self.get_x_token();
                 self.ck()?;
             } else if self.is_other(b'"') {
-                self.radix = 16;
+                self.rd.radix = 16;
                 m = 0o1000000000;
                 self.get_x_token();
                 self.ck()?;
@@ -411,10 +411,10 @@ impl Run<'_, '_> {
                 let d: i32 = if !cs
                     && cat == Some(12)
                     && (48..=57).contains(&c)
-                    && i32::try_from(c - 48).unwrap_or(99) < self.radix
+                    && i32::try_from(c - 48).unwrap_or(99) < self.rd.radix
                 {
                     i32::try_from(c - 48).unwrap_or(0)
-                } else if self.radix == 16
+                } else if self.rd.radix == 16
                     && !cs
                     && (cat == Some(11) || cat == Some(12))
                     && (65..=70).contains(&c)
@@ -424,14 +424,14 @@ impl Run<'_, '_> {
                     break;
                 };
                 vacuous = false;
-                if val >= m && (val > m || d > 7 || self.radix != 10) {
+                if val >= m && (val > m || d > 7 || self.rd.radix != 10) {
                     if ok_so_far {
                         // "Number too big"
                         ok_so_far = false;
                     }
                     val = INFINITY;
                 } else {
-                    val = val * self.radix + d;
+                    val = val * self.rd.radix + d;
                 }
                 self.get_x_token();
                 self.ck()?;
@@ -455,7 +455,7 @@ impl Run<'_, '_> {
     pub(crate) fn scan_dimen(&mut self, mu: bool, inf: bool, shortcut: Option<i32>) -> R<i32> {
         let mut f: i32 = 0;
         let mut arith_error = false;
-        self.cur_order = Order::Normal;
+        self.rd.cur_order = Order::Normal;
         let mut negative = false;
         let mut val: i32;
         if let Some(v) = shortcut {
@@ -487,7 +487,7 @@ impl Run<'_, '_> {
                     self.cur.tok = Tok::ch(12, u32::from(b'.'));
                 }
                 if self.is_other(b'.') {
-                    self.radix = 10;
+                    self.rd.radix = 10;
                     val = 0;
                 } else {
                     val = self.scan_int()?;
@@ -495,7 +495,7 @@ impl Run<'_, '_> {
                 if self.is_other(b',') {
                     self.cur.tok = Tok::ch(12, u32::from(b'.'));
                 }
-                if self.radix == 10 && self.is_other(b'.') {
+                if self.rd.radix == 10 && self.is_other(b'.') {
                     // §452
                     let mut digits: Vec<u8> = Vec::new();
                     self.get_token();
@@ -528,9 +528,9 @@ impl Run<'_, '_> {
         // §453
         if inf && self.scan_keyword("fil")? {
             // §454
-            self.cur_order = Order::Fil;
+            self.rd.cur_order = Order::Fil;
             while self.scan_keyword("l")? {
-                self.cur_order = match self.cur_order {
+                self.rd.cur_order = match self.rd.cur_order {
                     Order::Fil => Order::Fill,
                     _ => Order::Filll,
                 };
@@ -713,11 +713,11 @@ impl Run<'_, '_> {
         };
         if self.scan_keyword("plus")? {
             g.stretch = self.scan_dimen(mu, true, None)?;
-            g.stretch_order = self.cur_order;
+            g.stretch_order = self.rd.cur_order;
         }
         if self.scan_keyword("minus")? {
             g.shrink = self.scan_dimen(mu, true, None)?;
-            g.shrink_order = self.cur_order;
+            g.shrink_order = self.rd.cur_order;
         }
         // (`new_spec`, §461: its own)
         self.glue_own = true;
@@ -1058,12 +1058,12 @@ impl Run<'_, '_> {
         } else {
             crate::run::SCAN_ABSORBING
         };
-        let was = self.scanner.replace((status, self.cur.tok));
+        let was = self.rd.scanner.replace((status, self.cur.tok));
         let r = self.scan_toks_in(macro_def, xpand);
-        self.scanner = was;
+        self.rd.scanner = was;
         // (§338's error met in the scan: logged now, its runaway list the
         // parameter text and the body as scanned, §306's `def_ref`)
-        if self.runaway_due.is_some() {
+        if self.rd.runaway_due.is_some() {
             match &r {
                 Ok((params, body)) => {
                     let mut all = params.clone();
@@ -1166,7 +1166,7 @@ impl Run<'_, '_> {
                 // whose tab marks look at the meaning, nor while a line
                 // is interpreted or a load recorded, which read meanings
                 // in full)
-                let class = self.aopen == 0 && self.interp.is_none() && !self.rec_load;
+                let class = self.rd.aopen == 0 && self.interp.is_none() && !self.rec_load;
                 loop {
                     self.class_reads = class;
                     let got = self.get_next_or_end();

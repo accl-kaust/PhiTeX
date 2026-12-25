@@ -201,7 +201,7 @@ impl Run<'_, '_> {
                 self.cur.tok = Tok::ch(12, u32::from(b'.'));
             }
             if self.is_other(b'.') {
-                self.radix = 10;
+                self.rd.radix = 10;
                 val = 0;
             } else {
                 val = self.scan_int()?;
@@ -209,7 +209,7 @@ impl Run<'_, '_> {
             if self.is_other(b',') {
                 self.cur.tok = Tok::ch(12, u32::from(b'.'));
             }
-            if self.radix == 10 && self.is_other(b'.') {
+            if self.rd.radix == 10 && self.is_other(b'.') {
                 let mut digits: Vec<u8> = Vec::new();
                 self.get_token();
                 self.ck()?;

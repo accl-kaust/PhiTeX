@@ -103,9 +103,10 @@ fn pass(r: &mut Run<'_, '_>, body: &mut impl FnMut(&mut Run<'_, '_>) -> R<()>) -
     // cut the run at once: the piece's items lacked it, every read held,
     // and the next page began with `\savingvdiscards` as it had been,
     // corpus_repros::page_discards at -j4 about 1 in 3)
-    if matches!(res, Ok(()) | Err(Halt::Cut)) && matches!(r.halt, Some(Halt::Stop(_) | Halt::Hole))
+    if matches!(res, Ok(()) | Err(Halt::Cut))
+        && matches!(r.rd.halt, Some(Halt::Stop(_) | Halt::Hole))
     {
-        res = Err(r.halt.take().expect("the halt raised"));
+        res = Err(r.rd.halt.take().expect("the halt raised"));
     }
     if matches!(res, Ok(()) | Err(Halt::Cut)) {
         r.order_after_fires();
@@ -406,7 +407,7 @@ pub(crate) fn run_node(
             // (the page it holds is not shipped)
             r.input = crate::input::Input::new();
             r.muts += 1;
-            r.claim_rest = true;
+            r.rd.claim_rest = true;
             r.fatal_hit = true;
             // (for the output: pdfTeX writes no PDF file after one)
             // (`pdf`: pdfTeX says no PDF file was produced, §1335, pdfTeX

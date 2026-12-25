@@ -341,16 +341,19 @@ impl Run<'_, '_> {
                 self.effect != phitex_defuse::Effect::None,
                 "the scope closed",
             ),
-            (self.claim_rest || self.fatal_hit || self.eof, "the end"),
+            (
+                self.rd.claim_rest || self.fatal_hit || self.rd.eof,
+                "the end",
+            ),
             (self.fin.is_some() || self.fin_box.is_some(), "a finisher"),
             (!self.sealed.is_empty(), "sealed lines"),
             (
-                !self.lig_buf.is_empty() || self.chars_live.is_some(),
+                !self.lig_buf.is_empty() || self.rd.chars_live.is_some(),
                 "a word in progress",
             ),
             (self.interp.is_some(), "interpreting a line"),
-            (self.scanner.is_some(), "a scan"),
-            (!self.incs.is_empty(), "an incompleat noad"),
+            (self.rd.scanner.is_some(), "a scan"),
+            (!self.rd.incs.is_empty(), "an incompleat noad"),
             (!self.seeded.is_empty(), "seeded read-backs"),
             (self.defer_hit.is_some(), "a deferred read"),
             (
@@ -363,7 +366,7 @@ impl Run<'_, '_> {
             (self.mode_zero, "mode zero"),
             (self.lt.sink.is_some(), "a lines sink"),
             (self.pic_child.is_some(), "a picture's child"),
-            (self.aopen != 0, "an alignment"),
+            (self.rd.aopen != 0, "an alignment"),
             (!self.closed.is_empty(), "streams closed"),
             (
                 self.nest.iter().any(|l| !matches!(l.mode.abs(), 1 | 102)),

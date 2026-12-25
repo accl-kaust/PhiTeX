@@ -706,6 +706,113 @@ pub(crate) struct RbChild {
     pub answered: Vec<Loc>,
 }
 
+/// Where the reading of a run's input stands: what TeX keeps in globals
+/// from one token or command to the next and what is only true of the
+/// text being read. A text read apart from the run's own (a written line
+/// interpreted, `\read`'s line, a line's first token looked at again)
+/// has all of it of its own ([`Run::read_apart`]), so nothing it leaves
+/// there is met by what the run reads next: a field added here needs no
+/// line where such a text begins or ends. What it defines is the state
+/// table's ([`Run::st`]), whose rollback the reader sees to.
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct Reading {
+    /// Whether the input is exhausted for good (the file ended).
+    pub(crate) eof: bool,
+    /// While looking for the command's first token: a node's command
+    /// begins in its own text (the next sibling's begins in its own).
+    pub(crate) no_pull: bool,
+    /// Whether `\end` takes every following sibling.
+    pub(crate) claim_rest: bool,
+    /// A halt raised on the token path ([`Run::raise`]), returned by the
+    /// next `get_next` of the command in progress.
+    pub(crate) halt: Option<Halt>,
+    /// `scanner_status` and `warning_index` (§305): what a token list
+    /// being scanned is (`SCAN_DEFINING`, `SCAN_MATCHING`,
+    /// `SCAN_ABSORBING`) and whose; `None` is `normal`. Kept only for
+    /// §338 at the end of an interpreted file.
+    pub(crate) scanner: Option<(u8, Tok)>,
+    /// §339's `long_state:=outer_call`: the `\par` §338 inserted ends
+    /// the argument being matched without an error (§392).
+    pub(crate) outer_call: bool,
+    /// §338's error met while a list was scanned, logged once the scan
+    /// has the list for its runaway lines ([`Run::take_runaway`]).
+    pub(crate) runaway_due: Option<RunawayDue>,
+    /// `align_state` as this run has it (§309), once read.
+    pub(crate) astate: Option<i64>,
+    /// The alignments open in this run (`align_state`'s companion,
+    /// §324): run-local, an alignment never crosses a node.
+    pub(crate) aopen: i64,
+    /// The incompleat noads of this run's math lists (§1181:
+    /// `incompleat_noad`, a field of the list's nest entry; run-local,
+    /// as a math list never crosses a node), by list id.
+    pub(crate) incs: Vec<(i64, ValueId)>,
+    /// `radix` (§438) and `cur_order` (§447).
+    pub(crate) radix: i32,
+    pub(crate) cur_order: phitex_typeset::glue::Order,
+    /// While a character run's lookahead expands (§1038): its list and
+    /// its effect on the space factor so far, its nodes not on the list
+    /// yet; the tail is its last character ([`Run::space_factor`],
+    /// [`Run::last_item`]).
+    pub(crate) chars_live: Option<(i64, i32)>,
+    /// A character run's effect on the space factor from the transitions
+    /// it holds for the list ([`crate::build::sf_compose`]).
+    pub(crate) chars_eff: i32,
+    /// The command in progress closed a brace group or a box of the
+    /// run's own opened in a macro's expansion still being read
+    /// ([`Run::pop_level`]): at its end the run may be cut there
+    /// ([`Run::group_cut`]).
+    pub(crate) group_closed: bool,
+    /// XeTeX's `prev_class` and `space_class`: the class of the last
+    /// character of the run of characters just made (`char_class_boundary`
+    /// where none is), for `\XeTeXinterchartoks` (`crate::xetex`).
+    pub(crate) ic_prev: i32,
+    pub(crate) ic_space: i32,
+    /// XeTeX's input modes of the files this run read lines of, by the
+    /// file's name, as first read or as this run set them
+    /// (`crate::xetex`, `\XeTeXinputencoding`).
+    pub(crate) xenc: Vec<(ValueId, i64)>,
+    /// The native fonts this run met, by font (`crate::native`).
+    pub(crate) xfonts: Vec<(i64, Option<std::sync::Arc<crate::native::NativeFont>>)>,
+    /// The native fonts' last scripts as this run has them
+    /// (`crate::native`, `fontdir:<f>`).
+    pub(crate) xdirs: Vec<(i64, Option<u32>)>,
+}
+
+impl Reading {
+    pub(crate) fn new() -> Reading {
+        Reading {
+            eof: false,
+            no_pull: false,
+            claim_rest: false,
+            halt: None,
+            scanner: None,
+            outer_call: false,
+            runaway_due: None,
+            astate: None,
+            aopen: 0,
+            incs: Vec::new(),
+            radix: 0,
+            cur_order: phitex_typeset::glue::Order::Normal,
+            chars_live: None,
+            chars_eff: crate::build::SF_UNREAD,
+            group_closed: false,
+            ic_prev: crate::xetex::CLASS_BOUNDARY,
+            ic_space: 0,
+            xenc: Vec::new(),
+            xfonts: Vec::new(),
+            xdirs: Vec::new(),
+        }
+    }
+}
+
+/// The run's own input and the reading of it, set aside while a text is
+/// read apart ([`Run::read_apart`]).
+#[must_use]
+pub(crate) struct Aside {
+    input: crate::input::Input,
+    rd: Reading,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Run<'c, 'a> {
     /// Encodings through the worker's cache at this run's values epoch
@@ -716,6 +823,9 @@ pub(crate) struct Run<'c, 'a> {
     pub ops: &'c Ops,
     /// The input stack ([`crate::input`]).
     pub input: crate::input::Input,
+    /// Where the reading of it stands: with the input, what a text read
+    /// apart has of its own ([`Run::read_apart`]).
+    pub rd: Reading,
     /// Control sequence names scanned, by a hash of their characters
     /// ([`Run::cs_of_buf`]).
     pub cs_cache: Box<[(u64, Tok)]>,
@@ -832,8 +942,6 @@ pub(crate) struct Run<'c, 'a> {
     /// Whether the node is the document's text (no parent): the end of
     /// its following siblings is the end of the file.
     pub top: bool,
-    /// Whether `\end` takes every following sibling.
-    pub claim_rest: bool,
     /// The run hit a fatal error (`Halt::Fatal`): its claim takes every
     /// node after it in the unit (`Ctx::claim_rest`), not its text
     /// siblings alone.
@@ -971,9 +1079,6 @@ pub(crate) struct Run<'c, 'a> {
     /// Whether the node is a package load at the unit's top level, whose
     /// run is recorded (`crate::pkgrec`) and publishes its net effect.
     pub rec_load: bool,
-    /// While looking for the command's first token: a node's command
-    /// begins in its own text (the next sibling's begins in its own).
-    pub no_pull: bool,
     /// The run's state table ([`crate::state`]): every field it read
     /// or defined, native.
     pub st: crate::state::State,
@@ -1071,32 +1176,18 @@ pub(crate) struct Run<'c, 'a> {
     /// run, how many of this run's contributions to it and the last of
     /// them, the state and the items.
     pub left_memo: Option<crate::boxscope::LeftMemo>,
-    /// `align_state` as this run has it (§309), once read.
-    pub astate: Option<i64>,
-    /// The alignments open in this run (`align_state`'s companion,
-    /// §324): run-local, an alignment never crosses a node.
-    pub aopen: i64,
     /// Fetching a name to define (`get_r_token`, §1215): its meaning is
     /// not looked up (§357 needs it only for an alignment's watch).
     pub bare: bool,
-    /// The incompleat noads of this run's math lists (§1181:
-    /// `incompleat_noad`, a field of the list's nest entry; run-local,
-    /// as a math list never crosses a node), by list id.
-    pub incs: Vec<(i64, ValueId)>,
     /// Lines entered by this run (for `\inputlineno`).
     pub lines_entered: i64,
-    /// Whether the input is exhausted for good (the file ended).
-    pub eof: bool,
-    /// The job's text read to its end ([`Run::eof`] set there, not for a
+    /// The job's text read to its end ([`Reading::eof`] set there, not for a
     /// line read apart), and whether §362's check of that end has run
     /// ([`Run::file_ended`], once: "File ended while scanning use of
     /// \textbf", then what it inserted read; at the end again, §360's
     /// fatal error).
     pub doc_ended: bool,
     pub doc_end_checked: bool,
-    /// `radix` (§438) and `cur_order` (§447).
-    pub radix: i32,
-    pub cur_order: phitex_typeset::glue::Order,
     /// The objects this run made at read time in relaxed PDF mode (their
     /// owner keys: the node and the occurrence).
     pub pdf_occ: usize,
@@ -1147,9 +1238,6 @@ pub(crate) struct Run<'c, 'a> {
     pub interp_eof: bool,
     /// The errors §338 gave as the interpreted file ended.
     pub interp_errs: Vec<String>,
-    /// §338's error met while a list was scanned, logged once the scan
-    /// has the list for its runaway lines ([`Run::take_runaway`]).
-    pub runaway_due: Option<RunawayDue>,
     /// Whether the last line interpreted ([`Run::interpret_line`]) only
     /// defined: it contributed nothing, typeset nothing, called no
     /// node, left no group or conditional open. A file every line of
@@ -1200,14 +1288,6 @@ pub(crate) struct Run<'c, 'a> {
     pub pending_pre: Vec<(Loc, ValueId)>,
     /// The locations of [`Run::pending_pre`], to look one up there.
     pub pending_locs: phitex_defuse::FxHashSet<Loc>,
-    /// `scanner_status` and `warning_index` (§305): what a token list
-    /// being scanned is (`SCAN_DEFINING`, `SCAN_MATCHING`,
-    /// `SCAN_ABSORBING`) and whose; `None` is `normal`. Kept only for
-    /// §338 at the end of an interpreted file.
-    pub scanner: Option<(u8, Tok)>,
-    /// §339's `long_state:=outer_call`: the `\par` §338 inserted ends
-    /// the argument being matched without an error (§392).
-    pub outer_call: bool,
     /// The state's stamp as the line's interpretation began: a field the
     /// line defined since is not reverted (`\@writefile` sets
     /// `\@temptokena` and writes `\the\@temptokena`).
@@ -1263,9 +1343,6 @@ pub(crate) struct Run<'c, 'a> {
     pub(crate) rest_on_guess: bool,
     /// The piece of the page a page loop's rest began after.
     pub(crate) rest_begun_at: Option<phitex_defuse::NodeId>,
-    /// A halt raised on the token path ([`Run::raise`]), returned by the
-    /// next `get_next` of the command in progress.
-    pub(crate) halt: Option<Halt>,
     /// The pages (`crate::pages`): finish candidates passed so far, the
     /// candidate the run stops at (its second pass after a cut), what it
     /// had done at its last candidate, the insertion classes put on the
@@ -1329,11 +1406,6 @@ pub(crate) struct Run<'c, 'a> {
     /// The cut is at no candidate: at the run's text's end
     /// ([`Run::text_cut`]) or at a group's close ([`Run::group_cut`]).
     pub(crate) text_cut: bool,
-    /// The command in progress closed a brace group or a box of the
-    /// run's own opened in a macro's expansion still being read
-    /// ([`Run::pop_level`]): at its end the run may be cut there
-    /// ([`Run::group_cut`]).
-    pub(crate) group_closed: bool,
     /// The candidate a second pass ends at ([`Halt::Recut`]).
     pub stop_at: Option<u32>,
     /// The run's reads made before its last look at the page so far
@@ -1344,14 +1416,6 @@ pub(crate) struct Run<'c, 'a> {
     /// objects): those the second pass's record keeps
     /// (`Ctx::begin_again`).
     pub(crate) recut_reads: usize,
-    /// While a character run's lookahead expands (§1038): its list and
-    /// its effect on the space factor so far, its nodes not on the list
-    /// yet; the tail is its last character ([`Run::space_factor`],
-    /// [`Run::last_item`]).
-    pub chars_live: Option<(i64, i32)>,
-    /// A character run's effect on the space factor from the transitions
-    /// it holds for the list ([`crate::build::sf_compose`]).
-    pub chars_eff: i32,
     /// A `\write18`'s tool node this run ends at ([`Run::tool_command`]):
     /// placed before its resume.
     pub tool_cut: Option<ValueId>,
@@ -1382,20 +1446,6 @@ pub(crate) struct Run<'c, 'a> {
     pub(crate) lig_buf: Vec<crate::build::LigItem>,
     /// The engine is XeTeX ([`Ops::xe`]): `crate::xetex`.
     pub(crate) xe: bool,
-    /// XeTeX's input modes of the files this run read lines of, by the
-    /// file's name, as first read or as this run set them
-    /// (`crate::xetex`, `\XeTeXinputencoding`).
-    pub(crate) xenc: Vec<(ValueId, i64)>,
-    /// The native fonts this run met, by font (`crate::native`).
-    pub(crate) xfonts: Vec<(i64, Option<std::sync::Arc<crate::native::NativeFont>>)>,
-    /// The native fonts' last scripts as this run has them
-    /// (`crate::native`, `fontdir:<f>`).
-    pub(crate) xdirs: Vec<(i64, Option<u32>)>,
-    /// XeTeX's `prev_class` and `space_class`: the class of the last
-    /// character of the run of characters just made (`char_class_boundary`
-    /// where none is), for `\XeTeXinterchartoks` (`crate::xetex`).
-    pub(crate) ic_prev: i32,
-    pub(crate) ic_space: i32,
 }
 
 impl<'c, 'a> Run<'c, 'a> {
@@ -1409,16 +1459,12 @@ impl<'c, 'a> Run<'c, 'a> {
         let xe = ops.xe.get().is_some();
         Run {
             xe,
-            xenc: Vec::new(),
-            xfonts: Vec::new(),
-            xdirs: Vec::new(),
-            ic_prev: crate::xetex::CLASS_BOUNDARY,
-            ic_space: 0,
             _scope: crate::val::EpochScope::enter(v, cx.values_epoch()),
             cx,
             v,
             ops,
             input: crate::input::Input::new(),
+            rd: Reading::new(),
             cs_cache: vec![(0, Tok::c(0)); CS_CACHE].into_boxed_slice(),
             doc_lines: Vec::new(),
             dline_reads: Vec::new(),
@@ -1456,7 +1502,6 @@ impl<'c, 'a> Run<'c, 'a> {
             pic_void: false,
             depth_add: 0,
             top: false,
-            claim_rest: false,
             fatal_hit: false,
             hint_void: false,
             nest: Vec::new(),
@@ -1492,7 +1537,6 @@ impl<'c, 'a> Run<'c, 'a> {
             defer_regs: None,
             reg_first_def: phitex_defuse::FxHashMap::default(),
             rec_load: false,
-            no_pull: false,
             st: crate::state::State::new(),
             cat_cache: [u8::MAX; 256],
             cat_gen: u64::MAX,
@@ -1527,16 +1571,10 @@ impl<'c, 'a> Run<'c, 'a> {
             par_memo: None,
             vpar_memo: None,
             left_memo: None,
-            astate: None,
-            aopen: 0,
             bare: false,
-            incs: Vec::new(),
             lines_entered: 0,
-            eof: false,
             doc_ended: false,
             doc_end_checked: false,
-            radix: 0,
-            cur_order: phitex_typeset::glue::Order::Normal,
             pdf_occ: 0,
             rt_made: 0,
             rt_cells: 0,
@@ -1552,7 +1590,6 @@ impl<'c, 'a> Run<'c, 'a> {
             interp_nested: phitex_defuse::FxHashMap::default(),
             interp_eof: false,
             interp_errs: Vec::new(),
-            runaway_due: None,
             interp_plain: false,
             text_written: Vec::new(),
             seeded: Vec::new(),
@@ -1566,8 +1603,6 @@ impl<'c, 'a> Run<'c, 'a> {
             tool_failures: Vec::new(),
             pending_pre: Vec::new(),
             pending_locs: phitex_defuse::FxHashSet::default(),
-            scanner: None,
-            outer_call: false,
             interp_base: 0,
             closed: Vec::new(),
             read_back_done: false,
@@ -1585,7 +1620,6 @@ impl<'c, 'a> Run<'c, 'a> {
             mprof: crate::exec::prof_flag!("PHITEX_MACRO_PROF").then(crate::FxHashMap::default),
             rest_on_guess: false,
             rest_begun_at: None,
-            halt: None,
             cand: 0,
             cand_marks: Vec::new(),
             page_regs_held: Vec::new(),
@@ -1604,12 +1638,9 @@ impl<'c, 'a> Run<'c, 'a> {
             loop_keys: crate::pages::LoopKeys::default(),
             cut: None,
             text_cut: false,
-            group_closed: false,
             stop_at: None,
             page_read_mark: 0,
             recut_reads: 0,
-            chars_live: None,
-            chars_eff: i32::MIN,
             tool_cut: None,
             size_read: false,
             fin_box: None,
@@ -4959,6 +4990,29 @@ impl<'c, 'a> Run<'c, 'a> {
         made
     }
 
+    /// A text apart from the run's own is read from here: on an input of
+    /// its own, which ends where the text does, its reading as at a
+    /// file's first line ([`Reading`]; §482's `align_state:=1000000`:
+    /// outside every alignment). [`Run::read_on`] ends it.
+    pub(crate) fn read_apart(&mut self) -> Aside {
+        let own = Reading {
+            eof: true,
+            no_pull: true,
+            ..Reading::new()
+        };
+        Aside {
+            input: std::mem::replace(&mut self.input, crate::input::Input::new()),
+            rd: std::mem::replace(&mut self.rd, own),
+        }
+    }
+
+    /// The run's own input again, its reading where
+    /// [`Run::read_apart`] left it.
+    pub(crate) fn read_on(&mut self, aside: Aside) {
+        self.input = aside.input;
+        self.rd = aside.rd;
+    }
+
     /// A line written to a file whose read-back only defines, read as
     /// its read-back reads it (under `\makeatletter`), on scratch: the
     /// definitions it makes, `[[field, value, global], ...]`. Nothing
@@ -4972,7 +5026,6 @@ impl<'c, 'a> Run<'c, 'a> {
     )]
     pub(crate) fn interpret_line(&mut self, line: &str) -> R<Option<ValueId>> {
         let v = self.v;
-        let input = std::mem::replace(&mut self.input, crate::input::Input::new());
         // (the table kept as it changes and put back after, not copied
         // whole for each line: a copy where it keeps changes already)
         self.flush_bulk_codes();
@@ -4991,14 +5044,9 @@ impl<'c, 'a> Run<'c, 'a> {
         let codes = self.if_codes.clone();
         let openers = self.cond_openers.clone();
         let cur = self.cur;
-        let (eof, no_pull, claim) = (self.eof, self.no_pull, self.claim_rest);
-        let (ic_prev, ic_space) = (self.ic_prev, self.ic_space);
-        let halt = self.halt.take();
         let effect = self.effect;
-        self.eof = true;
-        self.no_pull = true;
-        self.ic_prev = crate::xetex::CLASS_BOUNDARY;
-        self.ic_space = 0;
+        let errors = self.error_count;
+        let aside = self.read_apart();
         // (interpreting from here: the run's own bookkeeping, as
         // [`Run::note_pre`], is not the line's)
         self.interp = Some(phitex_defuse::FxHashSet::default());
@@ -5040,7 +5088,6 @@ impl<'c, 'a> Run<'c, 'a> {
         let mut broke = false;
         self.interp_short = false;
         self.interp_nested.clear();
-        let scanner = self.scanner.take();
         while self.has_input() {
             if let Err(h) = self.command() {
                 res = Err(h);
@@ -5068,11 +5115,12 @@ impl<'c, 'a> Run<'c, 'a> {
                 break;
             }
         }
-        // Drain any halt raised on the token path during scratch interpretation
-        // so it cannot leak into the outer run.
-        let leaked_halt = self.halt.take();
+        // (a halt raised after the last command's own check, by a look
+        // ahead: a read that must wait stops the run as ever; the text's
+        // end, met past the command that already made the line one read
+        // back as text, says nothing more)
         if res.is_ok()
-            && let Some(h) = leaked_halt
+            && let Some(h) = self.rd.halt.take()
             && (!broke || matches!(h, Halt::Stop(_) | Halt::Hole))
         {
             res = Err(h);
@@ -5083,8 +5131,6 @@ impl<'c, 'a> Run<'c, 'a> {
         if short {
             res = Ok(());
         }
-        self.scanner = scanner;
-        self.outer_call = false;
         let nested = std::mem::take(&mut self.interp_nested);
         let made = self.made_since(base, &nested, gids);
         // (only definitions: nothing contributed, typeset or called, the
@@ -5121,7 +5167,7 @@ impl<'c, 'a> Run<'c, 'a> {
         reads.sort_unstable();
         reads.dedup();
         self.interp_reads = v.list(reads.iter().map(|n| v.str(n)).collect());
-        self.input = input;
+        self.read_on(aside);
         match st {
             // (the outer line's kept changes go on: what this line
             // changed it noted, and the copy puts back)
@@ -5145,11 +5191,7 @@ impl<'c, 'a> Run<'c, 'a> {
         self.if_codes = codes;
         self.cond_openers = openers;
         self.cur = cur;
-        self.eof = eof;
-        self.no_pull = no_pull;
-        self.claim_rest = claim;
-        (self.ic_prev, self.ic_space) = (ic_prev, ic_space);
-        self.halt = halt;
+        self.error_count = errors;
         self.effect = effect;
         self.kind_memo = None;
         res?;
@@ -5517,7 +5559,7 @@ impl<'c, 'a> Run<'c, 'a> {
     pub(crate) fn log_event(&mut self, kind: &str, text: &str) -> R<()> {
         // (an error left due by a scan that did not take it: logged before
         // this one, without its list)
-        if self.runaway_due.is_some() {
+        if self.rd.runaway_due.is_some() {
             self.take_runaway(None)?;
         }
         if kind == "error" {
@@ -5938,7 +5980,7 @@ impl<'c, 'a> Run<'c, 'a> {
 
     pub(crate) fn set_cur(&mut self, tok: Tok) -> R<()> {
         self.set_cur_flag(tok);
-        match self.halt.take() {
+        match self.rd.halt.take() {
             Some(h) => Err(h),
             None => Ok(()),
         }
@@ -5949,8 +5991,8 @@ impl<'c, 'a> Run<'c, 'a> {
     /// current token is the sentinel meanwhile (`cmd::HALT`).
     #[cold]
     pub(crate) fn raise(&mut self, h: Halt) {
-        if self.halt.is_none() {
-            self.halt = Some(h);
+        if self.rd.halt.is_none() {
+            self.rd.halt = Some(h);
         }
         self.cur = Cur {
             tok: crate::expand::halt_tok(),
@@ -6998,7 +7040,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// a scope closed inside a level of the run's own leaves the rest to
     /// run outside it from a continuation.
     fn end_at_close(&mut self) -> R<()> {
-        if self.closed_scope() && !self.claim_rest && !self.nest.is_empty() {
+        if self.closed_scope() && !self.rd.claim_rest && !self.nest.is_empty() {
             let (c, _) = self.cont_encode_as(true)?;
             if crate::exec::obs_flag!("PHITEX_CLOSE_TRACE") {
                 eprintln!(
@@ -7079,16 +7121,16 @@ impl<'c, 'a> Run<'c, 'a> {
                     self.input.compact();
                 }
                 self.begin_command();
-                self.group_closed = false;
+                self.rd.group_closed = false;
                 self.command()?;
                 self.mark.active = false;
-                if self.claim_rest || self.closed_scope() {
+                if self.rd.claim_rest || self.closed_scope() {
                     self.csname_force()?;
                     return self.end_at_close();
                 }
                 // (a group of its own closed: the run may end here, its
                 // rest a continuation, `crate::cut`)
-                if self.group_closed && self.group_cut()? {
+                if self.rd.group_closed && self.group_cut()? {
                     return Ok(());
                 }
             }
@@ -7135,7 +7177,7 @@ impl<'c, 'a> Run<'c, 'a> {
             // (lists of its own open, at rest: left to the following
             // nodes, `crate::boxscope`)
             if crate::boxscope::on()
-                && !self.eof
+                && !self.rd.eof
                 && !self.nest.is_empty()
                 && crate::exec::prof_flag!("PHITEX_BOXSCOPE_TRACE")
                 && let Some(why) = self.leave_refusal()
@@ -7150,7 +7192,7 @@ impl<'c, 'a> Run<'c, 'a> {
                     self.has_input()
                 );
             }
-            if crate::boxscope::on() && !self.eof && self.can_leave_lists() {
+            if crate::boxscope::on() && !self.rd.eof && self.can_leave_lists() {
                 if crate::exec::prof_flag!("PHITEX_BOXSCOPE_TRACE") {
                     eprintln!(
                         "boxscope: node {} leaves {:?} text {}",
@@ -7172,10 +7214,10 @@ impl<'c, 'a> Run<'c, 'a> {
             }
             // (or ends here, its rest a continuation of its own, where the
             // state is nameable and the cut pays, `crate::cut`)
-            if self.open_span() && !self.eof && self.text_cut() {
+            if self.open_span() && !self.rd.eof && self.text_cut() {
                 return Ok(());
             }
-            if self.open_span() && !self.eof && self.pull()? {
+            if self.open_span() && !self.rd.eof && self.pull()? {
                 continue;
             }
             if !self.doc && !self.nest.is_empty() {
@@ -7215,7 +7257,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 && self.leftover().is_empty()
                 && self.cx.ends_before(self.pulled, self.ops.exec)
             {
-                self.eof = true;
+                self.rd.eof = true;
                 return Err(Halt::Fatal);
             }
             return Ok(());
@@ -7400,7 +7442,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 eprintln!(
                     "pub: node {node} pulled {} claim_rest {} text {}",
                     self.pulled,
-                    self.claim_rest,
+                    self.rd.claim_rest,
                     first.chars().take(400).collect::<String>()
                 );
                 for (f, x, l) in &published {
@@ -7442,7 +7484,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 self.cx.node().raw(),
                 op,
                 self.pulled,
-                self.claim_rest,
+                self.rd.claim_rest,
                 self.effect,
                 first.chars().take(120).collect::<String>()
             );
@@ -7465,7 +7507,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 "pkgrec: load run {} finishes: pulled {} (blanks only {blanks}), rest claimed {}, effect {:?}, {} definitions",
                 self.cx.node().raw(),
                 self.pulled,
-                self.claim_rest,
+                self.rd.claim_rest,
                 self.effect,
                 published.len()
             );
@@ -7477,7 +7519,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 && self.ops.node_rec.load(std::sync::atomic::Ordering::Relaxed)
                 && !crate::pkgrec::is_load(self.v, self.cx.args())
                 && crate::pkgrec::is_recorded(&self.ops.hints, self.v, self.cx.args()));
-        if rec && op == self.ops.exec && !self.claim_rest && self.pulled_only_blanks() {
+        if rec && op == self.ops.exec && !self.rd.claim_rest && self.pulled_only_blanks() {
             self.record_load(&published);
         }
         let published_trace = if crate::exec::obs_flag!("PHITEX_MARK_TRACE") {
@@ -7638,7 +7680,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 "  end {}: claim {n} (pulled {}, rest {}), cut {:?}",
                 self.cx.node().raw(),
                 self.pulled,
-                self.claim_rest,
+                self.rd.claim_rest,
                 self.cut
             );
         }
@@ -7673,7 +7715,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0 = Some(self.cx.node());
-        } else if self.claim_rest && self.cut.is_none() && self.close_cont.is_none() {
+        } else if self.rd.claim_rest && self.cut.is_none() && self.close_cont.is_none() {
             // (`\end` run to the job's end here, §1054: no text after it
             // is read, wherever it stands. Not only the text siblings
             // up to the first that is not text ([`Run::claim_count`]): a
@@ -7720,7 +7762,9 @@ impl<'c, 'a> Run<'c, 'a> {
         }
         // (a run cut at a candidate, or one that ended the job, ran not
         // to its text's end: its brackets say nothing of its shape's)
-        if (op == self.ops.exec || op == self.ops.resume) && self.cut.is_none() && !self.claim_rest
+        if (op == self.ops.exec || op == self.ops.resume)
+            && self.cut.is_none()
+            && !self.rd.claim_rest
         {
             let shape = crate::ops::scope_shape_of(
                 self.v,
@@ -7891,7 +7935,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// there holds no sibling it does not take.
     pub(crate) fn claim_count(&mut self) -> usize {
         let mut n = self.pulled;
-        if self.claim_rest {
+        if self.rd.claim_rest {
             // (nothing after this one is read, §93 and §1054: every text
             // sibling after it, a piece, a rest or a box put, is dead
             // input; the end mark, the page builder's kick, the writers and
@@ -8301,7 +8345,7 @@ pub(crate) struct Seeded {
     pub text: ValueId,
 }
 
-/// `scanner_status` (§305) values kept in [`Run::scanner`].
+/// `scanner_status` (§305) values kept in [`Reading::scanner`].
 /// An error [`Run::runaway_error`] left due: its message, what was
 /// scanned, its context (made when it was met) and the lines' marks.
 pub(crate) struct RunawayDue {

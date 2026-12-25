@@ -252,7 +252,7 @@ impl Run<'_, '_> {
         if l.group != 0 {
             // (a brace group or a box opened and closed in one macro's
             // expansion, its list still read: a cut, `crate::cut`)
-            self.group_closed = cuts_at_close_now(l.group, l.opener, &self.input);
+            self.rd.group_closed = cuts_at_close_now(l.group, l.opener, &self.input);
             // (a restore after a read-back point changes what the point
             // had, as a definition does: kept for the lines written
             // later, [`Run::note_pre`])

@@ -7567,6 +7567,169 @@ Job: \expandafter\detokenize\expandafter{\jobname}
     }
 }
 
+/// A line the job writes is read once apart, for what it defines, and
+/// leaves nothing of that reading in the document's own: written with a
+/// brace the line does not close, in a `tabular`'s and an `\halign`'s
+/// cell (its count stayed in `align_state`: "Missing \cr inserted" to the
+/// hundredth error), and under xeCJK (issue #83: the class of its last
+/// character and the text's end met by a look ahead stayed, and the rest
+/// of the macro that wrote it was dropped with no error); and a line
+/// `\read` in a cell, with a `&` and a brace of its own. gbt7714 3
+/// writes its style's settings so, then `\bibdata`: here a database
+/// written and cited. What follows each write is
+/// run (`\wlog`), and the PDF, the `.aux` and the files written are TeX
+/// Live's byte for byte.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one document each, in order")]
+fn a_written_line_leaves_the_reading_as_it_was() {
+    const CELLS: &str = r"\documentclass{article}
+\newwrite\w
+\newread\r
+\begin{document}
+\edef\lb{\string{}\edef\rb{\string}}
+\immediate\openout\w=cells.txt
+\begin{tabular}{ll}
+A\immediate\write\w{\lb}\wlog{M-1}&B\wlog{M-2}\\
+C\immediate\write\w{x\rb y}\wlog{M-3}&D\wlog{M-4}\\
+\end{tabular}
+
+\setbox0\vbox{\halign{#&#\cr
+A\immediate\write\w{a\lb}\wlog{M-5}&B\cr
+C\immediate\write\w{\rb}\wlog{M-6}&D\cr}}
+\box0
+\immediate\write\w{p&q\lb&\rb}
+\immediate\closeout\w
+\immediate\openout\w=line.txt
+\immediate\write\w{p&q\lb&}
+\immediate\write\w{&\rb r}
+\immediate\closeout\w
+\openin\r=line.txt
+\begin{tabular}{ll}
+A\read\r to\x\wlog{M-7\meaning\x}&B\\
+C&D\wlog{M-8}\\
+\end{tabular}
+\closein\r
+\end{document}
+";
+    const CJK: &str = r"\documentclass{article}
+\usepackage{xeCJK}
+\setCJKmainfont{lmroman10-regular.otf}
+\ExplSyntaxOn
+\iow_new:N \l_my_iow
+\cs_new:Npn \mycmd {
+  \iow_open:Nn \l_my_iow { test.txt }
+  \wlog{M-1}
+  \iow_now:Ne \l_my_iow { a\c_left_brace_str }
+  \wlog{M-2}
+  \iow_now:Ne \l_my_iow { \c_right_brace_str }
+  \wlog{M-3}
+  \iow_close:N \l_my_iow
+  \wlog{M-4}
+}
+\ExplSyntaxOff
+\begin{document}
+First paragraph.
+
+\mycmd\wlog{M-5}
+\wlog{M-6}
+\end{document}
+";
+    const BIB: &str = r"\documentclass{article}
+\usepackage{xeCJK}
+\setCJKmainfont{lmroman10-regular.otf}
+\ExplSyntaxOn
+\iow_new:N \l_my_iow
+\cs_new:Npn \mybib #1 {
+  \iow_open:Nn \l_my_iow { made.bib }
+  \iow_now:Ne \l_my_iow { @book \c_left_brace_str k, }
+  \iow_now:Ne \l_my_iow { author = {A.~Uthor},~title = {Title}, }
+  \iow_now:Ne \l_my_iow { publisher = {Press},~year = 2001 }
+  \iow_now:Ne \l_my_iow { \c_right_brace_str }
+  \iow_close:N \l_my_iow
+  \bibliography {#1}
+}
+\ExplSyntaxOff
+\bibliographystyle{plain}
+\begin{document}
+First paragraph\cite{k}.
+
+\mybib{made}\wlog{M-1}
+\end{document}
+";
+    let _one = one();
+    let top = scratch("written-line-apart");
+    for (name, engine, doc, marks, files) in [
+        (
+            "cells",
+            "pdflatex",
+            CELLS,
+            8,
+            &["cells.txt", "line.txt"][..],
+        ),
+        ("cells", "xelatex", CELLS, 8, &["cells.txt", "line.txt"][..]),
+        ("cjk", "xelatex", CJK, 6, &["test.txt"][..]),
+        ("bib", "xelatex", BIB, 1, &["made.bib"][..]),
+    ] {
+        // (each in a folder of one name: the PDF's /ID hashes it)
+        let at = |who: &str| top.join(format!("{name}-{engine}")).join(who).join("doc");
+        let main = format!("{name}.tex");
+        let (theirs, ours) = (at("tl"), at("px"));
+        for d in [&theirs, &ours] {
+            std::fs::create_dir_all(d).expect("a folder");
+            std::fs::write(d.join(&main), doc).expect("the document");
+        }
+        let tex = |args: &[&str]| {
+            let out = command(Path::new(args[0]), &theirs)
+                .args(&args[1..])
+                .stdin(Stdio::null())
+                .output()
+                .expect("TeX Live on the test machine");
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        let run = [engine, "-interaction=nonstopmode", &main];
+        tex(&run);
+        if name == "bib" {
+            tex(&["bibtex", name]);
+        }
+        tex(&run);
+        tex(&run);
+        let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &ours)
+            .args(["build", "--engine", engine, &main])
+            .output()
+            .expect("phitex runs");
+        assert!(
+            out.status.success(),
+            "{name}, {engine}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let marked = |d: &Path| {
+            let log = std::fs::read(d.join(format!("{name}.log"))).expect("the log");
+            String::from_utf8_lossy(&log)
+                .lines()
+                .filter(|l| l.starts_with("M-"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&theirs).len(), marks, "{name}, {engine}: TeX Live's");
+        assert_eq!(marked(&ours), marked(&theirs), "{name}, {engine}");
+        for n in [&format!("{name}.pdf"), &format!("{name}.aux")]
+            .into_iter()
+            .map(String::as_str)
+            .chain(files.iter().copied())
+        {
+            let read = |d: &Path| std::fs::read(d.join(n)).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(
+                read(&ours) == read(&theirs),
+                "{name}, {engine}: {n} is not TeX Live's"
+            );
+        }
+    }
+}
+
 /// `phitex session compare` writes its marked-up files in
 /// `.phitex/compare/tex` only, whatever the watch was given as its main
 /// file (issue #81: with a `phitex.toml` in the directory and an absolute

@@ -246,7 +246,7 @@ impl Run<'_, '_> {
         self.back_cur();
         // (`ins_error`, §327: the `$` put back as inserted text, shown so
         // in the error's context)
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         self.push_inserted(Tok::ch(3, u32::from(b'$')));
@@ -981,7 +981,7 @@ impl Run<'_, '_> {
     fn math_fraction(&mut self, md: &Mode) -> R<()> {
         let v = self.v;
         let c = self.cur.chr;
-        let have = self.incs.iter().any(|x| x.0 == md.lid);
+        let have = self.rd.incs.iter().any(|x| x.0 == md.lid);
         let (mut l, mut r) = (0, 0);
         if c >= 3 {
             l = self.scan_delimiter(false)?;
@@ -1001,7 +1001,7 @@ impl Run<'_, '_> {
         // (a change a rewind of the input does not undo, as any of the
         // run's own state, [`Run::mutations`])
         self.muts += 1;
-        self.incs.push((md.lid, inc));
+        self.rd.incs.push((md.lid, inc));
         Ok(())
     }
 
@@ -1012,10 +1012,11 @@ impl Run<'_, '_> {
         let (items, _) = self.list_items(lid)?;
         // (the incompleat noad is consumed, §1185)
         let inc = self
+            .rd
             .incs
             .iter()
             .position(|x| x.0 == lid)
-            .map(|i| self.incs.swap_remove(i).1);
+            .map(|i| self.rd.incs.swap_remove(i).1);
         if inc.is_some() {
             self.muts += 1;
         }
