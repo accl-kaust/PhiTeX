@@ -2887,14 +2887,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // (one expected to be claimed does not run: `start::begin`. Left
     // `Running` until it is listed; taken meanwhile, it ends inert)
     if crate::start::begin(eng, pool.shared.n, node) {
-        let mine = node.cas_state(State::Running, State::Dirty);
-        if mine {
-            pool.shared.done_one();
-            crate::start::advance(eng, Some(w));
-        } else {
-            node.start_kept.store(false, Ordering::SeqCst);
-            end_run(eng, pool, w, node, State::Dirty);
-        }
+        keep_for_front(eng, pool, w, node);
         return Ok(());
     }
     // (a quiet point let it go: nothing it waited for will come first)
@@ -3247,12 +3240,13 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     }
     match r {
         // (a run that panicked, or was stuck, on its start: it runs again
-        // on the line)
+        // on the line, once every node before it has committed. Sooner, it
+        // read a line without their definitions, and panicked in earnest)
         Err(_) | Ok(Err(_)) if (r.is_err() || cx.stuck.is_some()) && node.on_start.swap(false, Ordering::SeqCst) => {
             drop(cx);
             eng.front.refuted.fetch_add(1, Ordering::Relaxed);
             Worker::add(&w.stale_panics, 1);
-            end_run(eng, pool, w, node, State::Dirty);
+            keep_for_front(eng, pool, w, node);
             Ok(())
         }
         // (a run that read what has moved since, or one re-asked or taken
@@ -3427,6 +3421,25 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             Ok(())
         }
     }
+}
+
+/// Ends the run of `node` with nothing made and keeps it, dirty and
+/// uncounted, until the front of the starts reaches it (`start::keep`). One
+/// re-asked meanwhile is kept all the same, one taken ends inert.
+fn keep_for_front(eng: &Engine, pool: &Pool, w: &Worker, node: &Arc<Node>) {
+    crate::start::keep(eng, node);
+    loop {
+        let (from, to) = match node.state() {
+            s @ (State::Running | State::RunningDirty) => (s, State::Dirty),
+            State::RunningInert => (State::RunningInert, State::Inert),
+            State::Clean | State::Dirty | State::Inert | State::Gone => break,
+        };
+        if node.cas_state(from, to) {
+            break;
+        }
+    }
+    pool.shared.done_one();
+    crate::start::advance(eng, Some(w));
 }
 
 /// A node whose run a failure stopped (a limit, a panic), `Dirty` again on

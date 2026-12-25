@@ -181,8 +181,6 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     }
     if node.start.lock().as_ref().is_some_and(|s| s.claimed) {
         *node.start.lock() = None;
-        node.start_kept.store(true, Ordering::SeqCst);
-        eng.front.kept.lock().push(node.id);
         return true;
     }
     eng.front.used.fetch_add(1, Ordering::Relaxed);
@@ -191,7 +189,14 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     false
 }
 
-/// Lets go a node kept to be claimed, unclaimed. (One still `Running`, its
+/// Lists `node`, whose run ends with nothing made, to be let go by the front
+/// (`walk`) or a quiet point.
+pub(crate) fn keep(eng: &Engine, node: &Node) {
+    node.start_kept.store(true, Ordering::SeqCst);
+    eng.front.kept.lock().push(node.id);
+}
+
+/// Lets go a node kept ([`keep`]). (One still `Running`, its
 /// worker about to put it back, is left: that worker moves the front after.)
 fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     if n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty && n.start_kept.swap(false, Ordering::SeqCst) {
@@ -355,7 +360,9 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             let n = eng.node(id);
             last = Some(n);
             let op = eng.op(n.op());
-            if op.works_at_frontier() || op.final_only() {
+            // (nor for one whose run panicked on what the line holds: it
+            // waits for the quiet point's decision, `Node::held_panic`)
+            if op.works_at_frontier() || op.final_only() || n.held_panic.load(Ordering::Acquire) {
                 continue;
             }
             let state = n.state();
