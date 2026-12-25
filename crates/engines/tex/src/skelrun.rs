@@ -220,6 +220,7 @@ impl Run<'_, '_> {
     /// The run went past its budget ([`BUDGET`]).
     #[cold]
     pub(crate) fn skel_give_up(&mut self) -> R<()> {
+        self.sk_since = self.cmds + self.exps;
         let at = self.where_now();
         eprintln!(
             "skeleton: node {} given up at {at}: {}",
@@ -316,7 +317,7 @@ impl Run<'_, '_> {
                 self.skel_text()?;
                 Ok(true)
             }
-            cmd::MATH_SHIFT => self.skel_formula(),
+            cmd::MATH_SHIFT if self.rd.aopen == 0 => self.skel_formula(),
             _ => Ok(false),
         }
     }

@@ -852,6 +852,8 @@ pub(crate) struct Run<'c, 'a> {
     /// Where the skeleton's run is to end with a continuation
     /// ([`crate::skelrun::Place`]).
     pub sk_cut: Option<crate::skelrun::Place>,
+    /// The work done where the budget ([`crate::skelrun::BUDGET`]) began.
+    pub sk_since: u64,
     /// The body's texts, for the one run over all of it
     /// ([`crate::skelall`]).
     pub feed: Option<Box<crate::skelall::Feed>>,
@@ -1483,6 +1485,7 @@ impl<'c, 'a> Run<'c, 'a> {
             sk: crate::skeleton::on(),
             sk_watch: Vec::new(),
             sk_cut: crate::skelrun::target(),
+            sk_since: 0,
             feed: None,
             exps: 0,
             tok_work: 0,

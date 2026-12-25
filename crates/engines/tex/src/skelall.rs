@@ -148,6 +148,7 @@ impl Run<'_, '_> {
         };
         let (node, args, at) = (s.node, s.args.clone(), s.at);
         f.next += 1;
+        self.sk_since = self.cmds + self.exps;
         if let Some(at) = at {
             // (the pieces before it not met: passed)
             f.due = f.due.max(at);
@@ -210,6 +211,7 @@ impl Run<'_, '_> {
 
     /// Piece `at` begins here.
     fn skel_boundary(&mut self, at: usize) {
+        self.sk_since = self.cmds + self.exps;
         self.skel_fold();
         let Some(mut f) = self.feed.take() else {
             return;

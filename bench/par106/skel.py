@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reads PHITEX_SKEL's file (crates/engines/tex/src/skeleton.rs `report`)."""
 import sys, statistics as st, collections as C
-TOP = int(sys.argv[2]) if len(sys.argv) > 2 else 25
+TOP = int(sys.argv[2]) if len(sys.argv) > 2 else 16
 pre = 0; N = {0: {}, 1: {}}; W = {0: C.defaultdict(list), 1: C.defaultdict(list)}
 T = {0: [], 1: []}; K = {}; Cn = {0: [], 1: []}
 for l in open(sys.argv[1], errors='replace'):
@@ -27,16 +27,16 @@ for at in (0, 1):
     print(f"{name}: {sum(t)/1e6:.1f} ms = {100*sum(t)/tot:.1f}% of faithful, {100*sum(t)/rec:.1f}% of the build's kept; not ended {len(bad)}")
     print(f"  all reads right: {len(a)}/{n} pieces, {sh(a):.1f}% of time; those text defines right: {len(b)}/{n}, {sh(b):.1f}% of time")
     cl = {'page': lambda w: w[1] not in TEXT, 'pd': lambda w: w[0] in ('vlist:pd', 'pg:0'), 'font': lambda w: w[0].split(':')[0] in ('fd', 'fdn', 'hc', 'sc', 'fontinfo', 'fcodes'), 'cont': lambda w: w[0].startswith('cont:')}
-    for ex_ in (['page'], ['pd'], ['font'], ['cont'], ['page', 'pd'], ['page', 'pd', 'font'], ['page', 'pd', 'font', 'cont']):
+    for ex_ in (['page'], ['pd'], ['page', 'pd'], ['page', 'pd', 'font'], ['page', 'pd', 'font', 'cont']):
         g = [i for i in range(n) if all(any(cl[k](w) for k in ex_) for w in W[at][i])]
         print(f"    right but for {'+'.join(ex_)}: {len(g)} pieces, {sh(g):.1f}% of time")
     c = C.Counter(); tm = C.Counter(); ex = {}
     for i in range(n):
         for k in {(w[0], w[1]) for w in W[at][i]}: c[k] += 1; tm[k] += base[i]
         for w in W[at][i]: ex.setdefault((w[0], w[1]), (N[at][i][0], w[2], w[3], w[4]))
-    for k, x in sorted(c.items(), key=lambda x: -tm[x[0]])[:TOP if at else 5]:
+    for k, x in sorted(c.items(), key=lambda x: -tm[x[0]])[:TOP if at else 0]:
         e = ex[k]; print(f"    {x:5d} pieces {100*tm[k]/tot:5.1f}%  {k[0]} by {k[1]}  e.g. node {e[0]} by {e[1]}: [{e[2][:60]}] got [{e[3][:60]}]")
-    for i in bad[:8]: print("    not ended:", i, N[at][i][:9])
+    for i in bad[:3]: print("    not ended:", i, N[at][i][:9])
     if at in K: print("  kinds [commands load chars break math end] ns:", K[at])
     if at == 1:
         slow = sorted(range(n), key=lambda i: -t[i])[:15]

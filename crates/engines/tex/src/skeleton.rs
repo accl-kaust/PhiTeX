@@ -126,12 +126,14 @@ fn pieces(eng: &Engine, ops: &Ops) -> (Vec<NodeId>, usize) {
             }
             out.push(n);
             if body == 0
+                && out.len() > 1
                 && i.op == "exec"
                 && i.args
                     .first()
                     .is_some_and(|&a| v.render(a).contains("\\begin{document}"))
             {
-                body = out.len();
+                // (that piece's own run is the body's beginning)
+                body = out.len() - 1;
             }
         }
     }
