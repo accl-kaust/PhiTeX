@@ -3257,10 +3257,13 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
     }
     match r {
-        // (a run that panicked, or was stuck, on its start: it runs again
+        // (a run that panicked, was stuck, or met a node named by its start
+        // that is not on the line, `Ctx::there`: it runs again
         // on the line, once every node before it has committed. Sooner, it
         // read a line without their definitions, and panicked in earnest)
-        Err(_) | Ok(Err(_)) if (r.is_err() || cx.stuck.is_some()) && node.on_start.swap(false, Ordering::SeqCst) => {
+        // (one lost is, checked meanwhile or not: nothing it made can stand)
+        _ if cx.lost.get() || ((r.is_err() || cx.stuck.is_some()) && node.on_start.load(Ordering::SeqCst)) => {
+            node.on_start.store(false, Ordering::SeqCst);
             drop(cx);
             eng.front.refuted.fetch_add(1, Ordering::Relaxed);
             Worker::add(&w.stale_panics, 1);

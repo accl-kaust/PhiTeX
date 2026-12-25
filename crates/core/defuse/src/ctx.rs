@@ -43,6 +43,9 @@ pub struct Ctx<'a> {
     /// definition last looked up ([`Ctx::reach`]) is the start's.
     pub(crate) start: Option<Arc<crate::start::Start>>,
     from_start: bool,
+    /// My start named a node not on the line yet ([`Ctx::there`]): what I
+    /// make is dropped, and I run again on the line.
+    pub(crate) lost: std::cell::Cell<bool>,
     /// The change count the read in hand loaded ([`ReadRec::epoch`]).
     pub(crate) ep: u64,
     /// The last sibling `following` found, to go on from.
@@ -184,6 +187,7 @@ impl<'a> Ctx<'a> {
             last,
             start: crate::start::of(me),
             from_start: false,
+            lost: std::cell::Cell::new(false),
             stuck: None,
             wait_on: None,
             wait_why: "",
@@ -439,6 +443,18 @@ impl<'a> Ctx<'a> {
 
     pub fn args(&self) -> &[ValueId] {
         &self.args
+    }
+
+    /// Whether node `n` is on the line, or was: a start may name one its
+    /// placer has not placed yet. Then the run ends with nothing made, is
+    /// taken off its start and runs once the text before it has
+    /// (`sched::keep_for_front`).
+    fn there(&self, n: Option<NodeId>) -> bool {
+        let ok = n.is_none_or(|n| self.eng.placed_node(n).is_some());
+        if !ok {
+            self.lost.set(true);
+        }
+        ok
     }
 
     /// Whether this evaluation's nodes are given the states they start from
@@ -813,6 +829,11 @@ impl<'a> Ctx<'a> {
     /// [`Ctx::read_at`] with an alias definition as it is.
     fn read_at_raw(&mut self, f: Field, at: At) -> Result<FieldAt, Stop> {
         self.check()?;
+        if let At::Before(n) | At::AfterOwn(n) = at
+            && !self.there(Some(n))
+        {
+            return Err(stop());
+        }
         self.before_read(f);
         let (anchor, r) = match at {
             At::Before(n) => (Anchor::Before(n), reaching_at(self.eng, f, n, false)),
@@ -863,6 +884,9 @@ impl<'a> Ctx<'a> {
             At::Final => Anchor::Final,
             At::End(u) => Anchor::End(u),
         };
+        if let At::Before(n) | At::AfterOwn(n) = at {
+            self.there(Some(n));
+        }
         // (the change count the read loaded, kept: a definition made
         // since it has the commit check it, and one that has not leaves
         // it to the definer's re-ask, which compares with `seen`. Checked
@@ -1307,6 +1331,9 @@ impl<'a> Ctx<'a> {
         incl: bool,
     ) -> Result<Option<ValueId>, Stop> {
         self.check()?;
+        if !(self.there(from) && self.there(to)) {
+            return Err(stop());
+        }
         self.before_read(f);
         // (the bounds' labels and the fold between them on one layout)
         read::on_one_layout(self.eng, || {
@@ -1392,6 +1419,9 @@ impl<'a> Ctx<'a> {
     /// `after` is gone.
     pub fn next_contribution(&mut self, f: Field, after: Option<NodeId>) -> Result<Option<(NodeId, ValueId)>, Stop> {
         self.check()?;
+        if !self.there(after) {
+            return Err(stop());
+        }
         self.before_read(f);
         // (the bound's label and the search from it on one layout)
         let Some(n) = read::on_one_layout(self.eng, || {
@@ -1564,6 +1594,7 @@ impl<'a> Ctx<'a> {
 
     /// Places a node after `at` and its placements.
     pub fn follow_after(&mut self, at: NodeId, op: OpId, args: Vec<ValueId>) -> usize {
+        self.there(Some(at));
         self.product.placements.push(Placement::FollowAfter(at, op, args));
         self.product.placements.len() - 1
     }
@@ -2616,7 +2647,7 @@ impl<'a> Ctx<'a> {
     /// behind its cursor (then it goes back to the checkpoint before it)
     /// or ahead (then it goes on). Not a read.
     pub fn before(&self, a: NodeId, b: NodeId) -> bool {
-        self.eng.node(a).pos_hint() < self.eng.node(b).pos_hint()
+        self.there(Some(a)) && self.there(Some(b)) && self.eng.node(a).pos_hint() < self.eng.node(b).pos_hint()
     }
 
     /// Whether node `n`, where it stands, closes a scope after its reads
