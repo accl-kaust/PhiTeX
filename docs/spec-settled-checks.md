@@ -37,7 +37,16 @@ computes: the state at each cut.
 
 ## 3. The design
 
-A node may have a **start** (`Start`): field to value, as it reaches the node.
+A node may have a **start** (`Start`): field to value, as it reaches the node;
+and what reaches another node that it reads at (`Start::with_at`), the value and
+the node that defined it. It never says the scope depth, which rests on what
+other runs close.
+
+Values in a start must be the same in every build. A value that held a value
+id, a number each store gives in its runs' order, made right starts wrong: a cut
+file's lines are owned by their text's digest (`run::frames_owner`), and so are
+`pages:used`, `pages:left` and a sealed line's head. Symbols go by number still,
+and a file of starts carries their table.
 
 | state | its reads of the start's fields | a change of one of them |
 |---|---|---|
@@ -59,22 +68,35 @@ answered (`start::verify`), no others, and where all hold nothing else
 happens: no run, no commit, and the node was `Clean` all along. (Marked to run
 again instead, it was a hole to the page loop, which parked at each one:
 para4000 648 -> 1027 ms at -j8.) A read that moved makes it an ordinary rerun.
-A node taken off its start while it runs is told, and its commit checks all
-its reads.
+
+**A run at work is not thrown away** (`start::ask_at_work`). Where the cursor
+comes to one, the run compares what it has read with the line at its next tick,
+leaves its start and goes on, a run of the line from there. Past the page
+layer's frontier the cursor does not come, and the layer may wait for a run that
+goes round on a wrong start: where only runs on starts have been at work for
+20 ms, the first of them on the line is asked. One that is right goes on on its
+start; one still alone after 1 s is handed to the line. Only that a run ends
+rests on these times, no result.
 
 **Runs that make nothing.** A run on a start that panics, is stuck or meets a
 node its start names that is not on the line yet (`Ctx::there`) is dropped and
 kept until the cursor reaches it; so is a node said to be claimed. Neither is
 an outstanding node meanwhile; a quiet point lets go what is left.
 
-**What settled means here.** The cursor passes a node when everything before it
-has *committed*, not when everything before it has been *confirmed*. That is
-weaker than the brief's rule and is so on purpose: with right starts the two
-are the same, with a wrong one the nodes after it are asked again by its
-commit, as today, and the corrections run side by side where a strict rule
-would do them one after another. A run that must be made only once and on
-settled values (`\write18`, `Ctx::wait_settled`) counts a node on its start as
-unsettled.
+**Confirmed at once, refuted only by the final text.** The cursor passes a node
+when everything before it has *committed*, so the checks run side by side and one
+that holds confirms its start there and then. One that does not hold refutes the
+start only where every node before it taken off its start is settled
+(`start::settled_before`). Else the node is put back on its start and asked again
+once they are (`put_back`, `ask_again`), the first on the line first; a quiet
+point, where nothing is on its way, asks for good. Before this rule a right start
+was refuted by what a wrong run above had left for a moment, and its rerun
+refuted the next. A node the cursor stands at likewise keeps its start until the
+text before it is settled. A run that must be made only once and on settled values
+(`\write18`, `Ctx::wait_settled`) counts a node on its start as unsettled.
+
+A quiet point moves the cursor on; it checks the nodes past it only where it has
+nothing left to let go, or nothing has committed since the last one.
 
 **Why every committed result still rests on reads that hold.** The engine's
 invariant is: a clean node that no wake is due for has only reads that hold.
