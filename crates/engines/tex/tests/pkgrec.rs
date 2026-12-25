@@ -825,7 +825,7 @@ fn a_kept_load_serves_another_document() {
     );
     // (the loader looks at the line after it, as `\@ifnextchar` does)
     let def = "\\def\\usepackage#1{\\def\\name{#1}\\futurelet\\next\\up}\\def\\up{\\ifx\\next[\\message{date}\\fi\\input \\name.sty }\n";
-    let doc = |rest: &str| format!("{def}\\usepackage{{pn}}\n\\hskip {rest}\\nn\\ \\was\n\\bye\n");
+    let doc = |rest: &str| format!("{def}\\usepackage{{pn}}%\n\\hskip {rest}\\nn\\ \\was\n\\bye\n");
     let kept = Kept::default();
     let go = |job: &str, text: &str| {
         let k = kept.clone();

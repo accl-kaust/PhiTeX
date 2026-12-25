@@ -1710,6 +1710,15 @@ impl Run<'_, '_> {
 
     /// `\jobname`'s characters (§472).
     pub(crate) fn job_name(&mut self) -> R<String> {
+        // (observe: what in a load looks at the name, so that its kept run
+        // serves no document of another)
+        if self.rec_load && crate::exec::obs_flag!("PHITEX_MEMO_WHY") {
+            eprintln!(
+                "memo-why: load {} looks at the job's name in {}",
+                self.cx.node().raw(),
+                self.trace_macros()
+            );
+        }
         let j = self.get_loc(crate::fields::cell::JOBNAME)?;
         let j = j.map_or_else(|| "texput".to_owned(), |x| str_of(self.v, x));
         Ok(print_file_name(&j))
