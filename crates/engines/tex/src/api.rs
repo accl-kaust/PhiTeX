@@ -4566,8 +4566,10 @@ impl Graph {
                     && crate::exec::env_flag!("PHITEX_STARTS_REPORT")
                 {
                     let (used, stood, refuted) = self.eng.starts_checked();
-                    let (timely, late, ms, from) = self.eng.guided();
-                    eprintln!("guided: {timely} in time, {late} late, {ms:.1} ms from {from:.1}");
+                    let ([timely, again, late], ms, from) = self.eng.guided();
+                    eprintln!(
+                        "guided: {timely} in time, {again} again, {late} late, {ms:.1} ms from {from:.1}"
+                    );
                     eprintln!(
                         "starts: used {used}, confirmed {stood}, refuted {refuted}; {} nodes, {} runs, {:.1} ms",
                         r.nodes_run,

@@ -920,6 +920,11 @@ pub(crate) fn through_at(eng: &Engine, r: Reaching, p: PathId, anchor: NodeId, i
     cur
 }
 
+/// Whether path `p` goes by a name made from another field.
+pub(crate) fn is_derived(eng: &Engine, p: PathId) -> bool {
+    p == SITE || derived_spec(eng, p).is_some()
+}
+
 /// `Reaching` through a path, `SITE` giving the defining node.
 pub(crate) fn through(eng: &Engine, r: Reaching, p: PathId) -> Option<ValueId> {
     if p == SITE {

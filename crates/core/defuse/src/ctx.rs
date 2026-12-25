@@ -2550,11 +2550,13 @@ impl<'a> Ctx<'a> {
         // (still on its start: what that answers is checked once it is off)
         let (start, me, eng) = (self.start.clone(), self.me, self.eng);
         let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(eng, me, rd));
-        if let Some(i) = r
-            .reads
-            .iter()
-            .position(|rd| !answers(&rd) && !r.read_holds(self.eng, self.me, &rd, moved, &mut memo))
-        {
+        if let Some(i) = r.reads.iter().position(|rd| {
+            if answers(&rd) {
+                !start.as_ref().is_some_and(|s| s.agrees(eng, &rd))
+            } else {
+                !r.read_holds(eng, me, &rd, moved, &mut memo)
+            }
+        }) {
             // (`PHITEX_STANDS_TRACE`, profile: the first read of the last
             // run that moved, with what it saw and what it would see now)
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
@@ -2618,10 +2620,12 @@ impl<'a> Ctx<'a> {
             .collect();
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);
-        if !p.reads.iter().all(|rd| {
-            self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd))
-                || p.read_holds(eng, self.me, &rd, moved, &mut memo)
-        }) {
+        if !p.reads.iter().all(
+            |rd| match self.start.as_ref().filter(|s| s.answers(eng, self.me, &rd)) {
+                Some(s) => s.agrees(eng, &rd),
+                None => p.read_holds(eng, self.me, &rd, moved, &mut memo),
+            },
+        ) {
             return None;
         }
         self.product.reads = p

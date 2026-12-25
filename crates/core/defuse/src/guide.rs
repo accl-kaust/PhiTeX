@@ -107,6 +107,8 @@ pub(crate) struct Guide {
     /// Pieces given out in time (their node had not committed) and late.
     pub(crate) timely: AtomicU64,
     pub(crate) late: AtomicU64,
+    /// Those run again on what it says.
+    pub(crate) again: AtomicU64,
     /// When it began and ended, the evaluation's clock.
     pub(crate) began: AtomicU64,
     pub(crate) ended: AtomicU64,
@@ -121,6 +123,7 @@ impl Guide {
             trail: Lock::new(None),
             timely: AtomicU64::new(0),
             late: AtomicU64::new(0),
+            again: AtomicU64::new(0),
             began: AtomicU64::new(0),
             ended: AtomicU64::new(0),
         }
@@ -226,23 +229,42 @@ impl GuideCx<'_> {
     }
 }
 
+/// Whether the front stands past `n`.
+fn passed(eng: &Engine, n: &crate::node::Node) -> bool {
+    crate::start::front_node(eng).is_some_and(|f| f.pos_hint() > n.pos_hint())
+}
+
 /// A start for node `n` is there: one that asked for it and was put off is
 /// queued again.
 fn offer(eng: &Engine, w: &Worker, n: NodeId) {
     let Some(n) = eng.placed_node(n) else { return };
     let g = &eng.guide;
-    if n.record().is_some()
-        || matches!(
-            n.state(),
-            State::Clean | State::Inert | State::RunningInert | State::Gone
-        )
+    // (one taken by a claim, or passed by the front: it stands on what is
+    // there)
+    if matches!(n.state(), State::Inert | State::RunningInert | State::Gone)
+        || passed(eng, n)
+        || n.on_start.load(Ordering::SeqCst)
     {
         g.late.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    g.timely.fetch_add(1, Ordering::Relaxed);
-    if n.start_missed.swap(false, Ordering::AcqRel) && n.state() == State::Dirty {
+    if n.record().is_none() && n.state() != State::Running {
+        g.timely.fetch_add(1, Ordering::Relaxed);
+        if n.start_missed.swap(false, Ordering::AcqRel) && n.state() == State::Dirty {
+            crate::sched::requeue(eng, Some(w), n);
+        }
+        return;
+    }
+    // (one that ran before the text before it had: run again on this, once,
+    // where what it read is not what this says, `Ctx::last_run_stands`,
+    // not at each commit before it)
+    g.again.fetch_add(1, Ordering::Relaxed);
+    n.start_again.store(true, Ordering::SeqCst);
+    n.start_asked.store(false, Ordering::SeqCst);
+    if n.state() == State::Dirty {
         crate::sched::requeue(eng, Some(w), n);
+    } else {
+        crate::sched::mark_stale_now(eng, Some(w), n, crate::start::wake(eng, eng.depth_field));
     }
 }
 
@@ -316,7 +338,7 @@ impl Engine {
             may,
         }));
         *g.run.write() = Some(Arc::from(run));
-        for c in [&g.timely, &g.late, &g.began, &g.ended] {
+        for c in [&g.timely, &g.late, &g.again, &g.began, &g.ended] {
             c.store(0, Ordering::Relaxed);
         }
         g.base.store(base.raw() + 1, Ordering::Relaxed);
@@ -324,17 +346,17 @@ impl Engine {
         self.front.on.store(true, Ordering::Release);
     }
 
-    /// The pieces the last guide came to in time and late, and its run in
+    /// The pieces the last guide came to in time, those run again on what it
+    /// said and those it was too late for, and its run in
     /// ms, from when.
     #[must_use]
-    pub fn guided(&self) -> (u64, u64, f64, f64) {
+    pub fn guided(&self) -> ([u64; 3], f64, f64) {
         let g = &self.guide;
         let t = |c: &AtomicU64| c.load(Ordering::Relaxed);
         #[allow(clippy::cast_precision_loss)]
         let ms = |n: u64| n as f64 / 1e6;
         (
-            t(&g.timely),
-            t(&g.late),
+            [t(&g.timely), t(&g.again), t(&g.late)],
             ms(t(&g.ended).saturating_sub(t(&g.began))),
             ms(t(&g.began)),
         )

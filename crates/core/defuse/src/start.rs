@@ -99,6 +99,26 @@ impl Start {
         }
     }
 
+    /// Whether a read made before the node was given this start saw what it
+    /// says (one given at its first run: no read is older).
+    pub(crate) fn agrees(&self, eng: &Engine, rd: &ReadRec) -> bool {
+        let (Some(_), Some(f)) = (&self.trail, rd.kind().field()) else {
+            return true;
+        };
+        let p = rd.path();
+        if crate::read::is_derived(eng, p) {
+            return false;
+        }
+        let value = crate::read::through_aliases(eng, self.look(eng, f).flatten());
+        let r = crate::read::Reaching {
+            value,
+            by: None,
+            provisional: false,
+        };
+        let x = crate::read::through(eng, r, p);
+        x == rd.seen() || x == crate::read::through_aliases(eng, rd.seen())
+    }
+
     /// Whether it may answer a read of `f`.
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
         match &self.trail {
@@ -223,7 +243,7 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
         return false;
     }
     if node.start.lock().is_none() {
-        let guided = (node.record().is_none())
+        let guided = (node.start_again.swap(false, Ordering::SeqCst) || node.record().is_none())
             .then(|| crate::guide::start_for(eng, node.id))
             .flatten();
         let given = eng.front.given.read().clone();
@@ -240,7 +260,8 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     }
     if node.start.lock().as_ref().is_some_and(|s| s.claimed) {
         *node.start.lock() = None;
-        return true;
+        // (one that ran already is left as it is)
+        return node.record().is_none();
     }
     node.on_start.store(true, Ordering::SeqCst);
     // (the front came to it since: it stands at a node not run yet and looks
@@ -325,7 +346,13 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     crate::sched::mark_stale_now(eng, w, n, wake(eng, eng.depth_field));
 }
 
-fn wake(eng: &Engine, field: Field) -> Wake {
+/// The node the front stands at.
+pub(crate) fn front_node(eng: &Engine) -> Option<&Arc<Node>> {
+    let i = eng.front.at.load(Ordering::Acquire).checked_sub(1)?;
+    eng.placed_node(NodeId::from_raw(i))
+}
+
+pub(crate) fn wake(eng: &Engine, field: Field) -> Wake {
     Wake {
         by: None,
         cause: Cause::Changed { field, site: None },
@@ -553,6 +580,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_asked.store(false, Ordering::Release);
             n.start_kept.store(false, Ordering::Release);
             n.start_missed.store(false, Ordering::Release);
+            n.start_again.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }

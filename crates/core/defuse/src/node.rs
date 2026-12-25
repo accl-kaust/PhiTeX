@@ -319,6 +319,8 @@ pub(crate) struct Node {
     /// queued nowhere, to be claimed (`start::begin`).
     pub(crate) start_asked: AtomicBool,
     pub(crate) start_kept: AtomicBool,
+    /// The guide has a start for it, which ran before (`guide::offer`).
+    pub(crate) start_again: AtomicBool,
     /// It asked for a start the guide had yet to give (`guide::offer`).
     pub(crate) start_missed: AtomicBool,
     /// A guess it went on where starts are given was wrong in this
@@ -456,6 +458,7 @@ impl Node {
             start_asked: AtomicBool::new(false),
             start_kept: AtomicBool::new(false),
             start_missed: AtomicBool::new(false),
+            start_again: AtomicBool::new(false),
             guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
