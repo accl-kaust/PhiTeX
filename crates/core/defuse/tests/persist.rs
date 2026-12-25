@@ -665,7 +665,11 @@ fn an_edit_after_an_import_gives_the_same_products_at_8_threads() {
                 }
             }
             e.evaluate(8).unwrap();
-            assert!(e.check_invariants().is_empty());
+            assert!(
+                e.check_invariants().is_empty(),
+                "step {step}: {:?}",
+                e.check_invariants()
+            );
             got.push(products(e, &[u, u2]));
             runs(o);
         }
