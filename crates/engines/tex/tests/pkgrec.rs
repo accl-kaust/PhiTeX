@@ -683,7 +683,7 @@ fn a_kept_load_is_applied_only_where_it_stands() {
         )
         .unwrap();
         let kept = Kept::default();
-        let mut go = |what: &str, text: &str, applied: u64| {
+        let go = |what: &str, text: &str, applied: u64| {
             let b = build_kept(&d, text, &kept, threads, spec);
             same(
                 &format!("{at}: {what}"),
