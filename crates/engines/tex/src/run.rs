@@ -7950,17 +7950,19 @@ impl<'c, 'a> Run<'c, 'a> {
         n
     }
 
-    /// Whether every sibling the run took is blank text (a line's end
-    /// left as a node of its own): the run is still its load's alone.
+    /// Whether every sibling the run took is blank text or comment lines
+    /// (a line's end left as a node of its own, a template's comment after
+    /// its class): the run is still its load's alone.
     fn pulled_only_blanks(&mut self) -> bool {
         (0..self.pulled).all(|i| match self.cx.following(i) {
             Some((op, args)) if op == self.ops.exec => args.first().is_some_and(|&fr| {
                 list_of(self.v, fr).into_iter().all(|f| {
                     let xs = list_of(self.v, f);
                     xs.first().map(|&t| str_of(self.v, t)).as_deref() == Some("s")
-                        && xs
-                            .get(1)
-                            .is_some_and(|&t| str_of(self.v, t).trim().is_empty())
+                        && xs.get(1).is_some_and(|&t| {
+                            let t = str_of(self.v, t);
+                            t.trim().is_empty() || t.trim_start().starts_with('%')
+                        })
                 })
             }),
             _ => false,

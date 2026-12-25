@@ -668,3 +668,104 @@ impl LinkState {
         }
     }
 }
+
+/// A read-time command as a load's record keeps it (`crate::pkgmemo`): its
+/// serial and key words, the writer's parameters, its step and what its
+/// fonts were made of. Only steps that hold no value and name no font.
+pub(crate) struct CmdRec {
+    pub serial: u64,
+    pub words: Vec<u64>,
+    pub wparams: super::WParams,
+    pub step: (u8, bool, bool, Vec<u8>, Vec<u8>),
+    pub read_in: bool,
+    pub image: bool,
+    /// Its fonts' answers, each a value or none.
+    pub ans: Vec<Option<ValueId>>,
+    pub digest: u64,
+}
+
+/// Command `serial` for a load's record; `None` where it is of another
+/// kind.
+pub(crate) fn cmd_rec(cmds: &CmdMemo, serial: u64) -> Option<CmdRec> {
+    let m = cmds.locked();
+    let c = m.get(&serial)?;
+    let step = match &c.step {
+        Step::ColorStackInit { page, direct, init } => {
+            (0, *page, *direct, init.clone(), Vec::new())
+        }
+        Step::Map { file, text } => (1, *file, false, text.clone(), Vec::new()),
+        Step::GlyphToUnicode { glyph, uni } => (2, false, false, glyph.clone(), uni.clone()),
+        _ => return None,
+    };
+    let rec = c.fonts.rec.as_deref()?;
+    if !rec.ids.is_empty() || rec.space {
+        return None;
+    }
+    let ans = rec
+        .ans
+        .iter()
+        .map(|a| match a {
+            Ans::X(x) => Some(*x),
+            Ans::Exp(_) | Ans::Pk(..) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(CmdRec {
+        serial,
+        words: c.words.to_vec(),
+        wparams: c.wparams,
+        step,
+        read_in: rec.read_in,
+        image: rec.image,
+        ans,
+        digest: c.fonts.digest(),
+    })
+}
+
+/// The command of a load's record, made again; `None` where its fonts do
+/// not come out as they were.
+pub(crate) fn cmd_again(v: &Values, r: &CmdRec) -> Option<Cmd> {
+    let (k, a, b, x, y) = &r.step;
+    let step = match k {
+        0 => Step::ColorStackInit {
+            page: *a,
+            direct: *b,
+            init: x.clone(),
+        },
+        1 => Step::Map {
+            file: *a,
+            text: x.clone(),
+        },
+        2 => Step::GlyphToUnicode {
+            glyph: x.clone(),
+            uni: y.clone(),
+        },
+        _ => return None,
+    };
+    let fonts = fonts_again(
+        v,
+        FontsRec {
+            ids: Vec::new(),
+            space: false,
+            read_in: r.read_in,
+            image: r.image,
+            ans: r.ans.iter().map(|&x| Ans::X(x)).collect(),
+        },
+    )?;
+    (fonts.digest() == r.digest).then(|| Cmd {
+        step,
+        fonts,
+        wparams: r.wparams,
+        words: r.words.clone().into(),
+        node: r.words.first().copied().unwrap_or(0),
+    })
+}
+
+/// The commands of a load's record put among the build's, under their
+/// serials (a serial names what the command is: one there already is the
+/// same command).
+pub(crate) fn cmds_put(cmds: &CmdMemo, cs: Vec<(u64, Cmd)>) {
+    let mut m = cmds.locked();
+    for (s, c) in cs {
+        m.entry(s).or_insert_with(|| std::sync::Arc::new(c));
+    }
+}

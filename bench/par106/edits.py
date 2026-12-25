@@ -169,8 +169,11 @@ def main():
     name = os.path.splitext(main_)[0]
     base = os.path.dirname(src.rstrip("/"))
     res = {}
+    # (EDITS_SHARED=1: one cache for every -j, each session loading the
+    # graph the one before saved)
+    own = (lambda j: "") if os.environ.get("EDITS_SHARED") else (lambda j: f"-{j}")
     for j in js:
-        w = Watch(rel, src, main_, f"{base}/we-{name}", j, cores, flags, {"PHITEX_CACHE_DIR": f"{base}/ec-{name}"}, f"{out}/{name}-j{j}.err")
+        w = Watch(rel, src, main_, f"{base}/we-{name}", j, cores, flags, {"PHITEX_CACHE_DIR": f"{base}/ec-{name}{own(j)}"}, f"{out}/{name}-j{j}.err")
         time.sleep(1.5)
         first = md5(w.pdf)
         print(f"{name} -j{j}: first build {w.cold * 1e3:.0f} ms md5 {first}", flush=True)
@@ -190,9 +193,9 @@ def main():
             res[(kind, j)] = dict(ms=statistics.median(ts) * 1e3, lo=min(ts) * 1e3, hi=max(ts) * 1e3, n=len(ts), md5=sorted(map(str, ms)), back=back == {first}, first=first)
             print(f"  {kind:10s} j{j:<2d} {res[(kind, j)]}", flush=True)
         w.close()
-    for j in js:
+    for j in [] if os.environ.get("EDITS_NOPROF") else js:
         w = Watch(prof, src, main_, f"{base}/wp-{name}", j, cores, flags,
-                  {"PHITEX_CACHE_DIR": f"{base}/pc-{name}", "PHITEX_ROUND_ACCT": "1", "PHITEX_TEX_TIME": "1", "PHITEX_CHAIN_ALL": "1"}, f"{out}/{name}-prof-j{j}.err")
+                  {"PHITEX_CACHE_DIR": f"{base}/pc-{name}{own(j)}", "PHITEX_ROUND_ACCT": "1", "PHITEX_TEX_TIME": "1", "PHITEX_CHAIN_ALL": "1"}, f"{out}/{name}-prof-j{j}.err")
         time.sleep(1.5)
         for kind, fn in KINDS:
             n0 = os.path.getsize(w.err)
@@ -222,4 +225,5 @@ def main():
     json.dump({f"{k}/{j}": v for (k, j), v in res.items()}, open(f"{out}/{name}.json", "w"), indent=1)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -2014,7 +2014,7 @@ pub(crate) fn initex(v: &Values, xetex: bool) -> Vec<(String, ValueId)> {
 }
 
 /// The tag of [`CatMonoid`]'s pairs.
-const CAT: &str = "\u{1}cat";
+pub(crate) const CAT: &str = "\u{1}cat";
 
 /// A fold whose combination is a pair (`[CAT, a, b]`), not a sequence's
 /// join: an accumulator the link alone reads whole, which an edit folds

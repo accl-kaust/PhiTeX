@@ -576,6 +576,32 @@ impl Operation for Exec {
         );
         let o = ops(&self.0);
         let log = o.pkg_log.clone();
+        // (a load whose run is kept and whose reads all give what they
+        // gave: what it left, left again, `crate::pkgmemo`)
+        if load
+            && let Some(l) = o
+                .pkg_loads
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+            && let Some(key) = crate::pkgrec::args_key(reg(&self.0), cx.values(), &args)
+        {
+            match crate::pkgmemo::load(cx, o, &l, &key)? {
+                crate::pkgmemo::Applied::Yes => {
+                    log.locked()
+                        .push((node, t0, std::time::Instant::now(), spec));
+                    return Ok(ValueId::UNIT);
+                }
+                crate::pkgmemo::Applied::Waits => {
+                    let v = cx.values();
+                    let id = v.int(i64::from_ne_bytes(node.to_ne_bytes()));
+                    let e = v.list(vec![v.str("hole"), id, ValueId::UNIT]);
+                    cx.contribute(v.field("needs"), v.seq_unit(e));
+                    return Ok(ValueId::UNIT);
+                }
+                crate::pkgmemo::Applied::No(_) | crate::pkgmemo::Applied::Check(_) => {}
+            }
+        }
         let res = run_node(cx, o, |r| {
             {
                 // (a load at the unit's top level only: there a global

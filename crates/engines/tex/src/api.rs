@@ -7288,6 +7288,9 @@ impl Build {
             optimistic,
             predict,
         )));
+        if let (Some(l), Some(b)) = (&g.loads, &g.env_base) {
+            let _ = l.memos.base.set(Arc::clone(b));
+        }
         // (the loads' predictions, asked by the engine per load node)
         g.ops
             .pkg_loads
@@ -8866,11 +8869,39 @@ impl Build {
     /// gave them).
     #[must_use]
     pub fn changed_pkgrecs(&self) -> Vec<(String, Vec<u8>)> {
-        self.g
-            .loads
-            .as_ref()
-            .map(|l| l.changed(|k| !crate::pkgrec::is_node_key(k)))
-            .unwrap_or_default()
+        let Some(l) = &self.g.loads else {
+            return Vec::new();
+        };
+        let mut out = l.changed(|k| !crate::pkgrec::is_node_key(k));
+        out.extend(self.fresh_memos(l));
+        out
+    }
+
+    /// The runs of the loads that ran their commands since this was last
+    /// asked, as they are kept ([`crate::pkgmemo`]).
+    fn fresh_memos(&self, l: &crate::pkgrec::LoadHints) -> Vec<(String, Vec<u8>)> {
+        let fresh = l.memos.take_fresh();
+        let Some(base) = l.memos.base.get().filter(|_| !fresh.is_empty()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (_, n, src) in &self.nodes {
+            if fresh.binary_search(&n.raw()).is_err() {
+                continue;
+            }
+            let Some(key) = crate::pkgrec::load_key(src.text(&self.text)) else {
+                continue;
+            };
+            match crate::pkgmemo::make(&self.g.eng, &self.g.ops, &**base, *n) {
+                Ok(b) => out.push((crate::pkgmemo::memo_key(&key), l.memo_joined(&key, &b))),
+                Err(e) => {
+                    if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
+                        eprintln!("pkgmemo: load {} {key}: not kept: {e}", n.raw());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The document nodes' records ([`Options::noderec`]): those of the
@@ -8954,6 +8985,20 @@ impl Build {
                     .is_some_and(|i| i.state == phitex_defuse::NodeState::Inert)
             })
             .count() as u64;
+        if crate::exec::obs_flag!("PHITEX_MEMO_CHECK")
+            && let Some(l) = &self.g.loads
+            && let Some(base) = l.memos.base.get()
+        {
+            for x in l.memos.check(&self.g.eng, &self.g.ops, &**base) {
+                eprintln!("{x}");
+            }
+        }
+        if crate::exec::obs_flag!("PHITEX_PKG_TRACE")
+            && let Some(l) = &self.g.loads
+        {
+            let c = |i: usize| l.memos.counts[i].load(std::sync::atomic::Ordering::Relaxed);
+            eprintln!("pkgmemo: {} loads applied, {} not", c(0), c(1));
+        }
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             let fresh = self.fresh_records(|_, k| !crate::pkgrec::is_node_key(k));
             for (_, n, src) in &self.nodes {

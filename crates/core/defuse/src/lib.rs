@@ -78,6 +78,7 @@ mod engine;
 mod guard;
 mod index;
 mod lock;
+mod memo;
 mod node;
 pub mod obs;
 mod order;
@@ -98,6 +99,7 @@ pub use api::{
 pub use ctx::{Ctx, View};
 pub use engine::{Engine, MoveHook};
 pub use lock::held as locks_held;
+pub use memo::{StepCode, Trace, TraceRead};
 pub use persist::{Export, ImportError, ImportStats, Imported, ReadCheck};
 pub use persist_probe::PersistProbe;
 pub use read::{alias_of, alias_parts, alias_target_plus, alias_value, alias_value_plus};

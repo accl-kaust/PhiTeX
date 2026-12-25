@@ -1462,6 +1462,9 @@ impl Build {
             let (fmt, made) = (Arc::clone(&cached.env), Arc::clone(&made));
             let base: super::EnvBase = Arc::new(move |v, f| fmt.get_field(v, f, &made));
             g.env_base = Some(Arc::clone(&base));
+            if let Some(l) = &g.loads {
+                let _ = l.memos.base.set(Arc::clone(&base));
+            }
             g.eng
                 .set_env_provider(Box::new(move |v, f| base(v, f).map(Some)));
         }

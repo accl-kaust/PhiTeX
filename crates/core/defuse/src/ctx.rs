@@ -942,6 +942,26 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// A read of a kept run ([`crate::TraceRead::Field`]) made again: `f`
+    /// through `p` as it reaches me, recorded as [`Ctx::read_path`]
+    /// records it (it waits where [`Ctx::read`] waits). What reaches me
+    /// whole, whether it is the environment's, and the answer through
+    /// `p`; an alias definition is answered as itself, unfollowed.
+    pub fn read_again(&mut self, f: Field, p: PathId) -> Result<(Option<ValueId>, bool, Option<ValueId>), Stop> {
+        self.check()?;
+        self.before_read(f);
+        let (at, anchor) = self.here();
+        let r = reaching_at(self.eng, f, at, false).ok_or_else(stop)?;
+        self.note_source(r.by);
+        self.wait_for_settling(&r)?;
+        self.wait_for_routine(f, &r, at)?;
+        self.hold_at_frontier(f, at)?;
+        let (whole, env) = (r.value, r.by.is_none());
+        let x = through(self.eng, r, p);
+        self.record(ReadKind::Field { f, at: anchor }, p, x);
+        Ok((whole, env, x))
+    }
+
     /// `read` through a path: the run depends only on the path's answer
     /// (an alias definition: on all of it, followed).
     pub fn read_path(&mut self, f: Field, p: PathId) -> Result<Option<ValueId>, Stop> {
@@ -2619,6 +2639,11 @@ impl<'a> Ctx<'a> {
     /// A path interned for `read_path` and friends.
     pub fn path(&self, steps: &[Step]) -> PathId {
         self.eng.path(steps)
+    }
+
+    /// [`Engine::path_of`].
+    pub fn path_of(&self, code: &[crate::StepCode]) -> Option<PathId> {
+        self.eng.path_of(code)
     }
 
     /// The run's periodic check (a client calls it every so much work,

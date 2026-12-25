@@ -1,0 +1,1079 @@
+//! A package load applied from its record without running it.
+//!
+//! A run is a function of its operation, its arguments and its reads
+//! (`phitex_defuse`'s own premise: a clean node is not run again). So a
+//! load's run kept whole, every read with its answer and all it left,
+//! stands for the run in any later build where every one of those reads
+//! gives the same answer: the load costs its reads and what it defines,
+//! not its commands. The reads are made through the run's own
+//! [`Ctx`] and filed as any run's, so a definition that moves one later
+//! asks the load again as it would have asked its run.
+//!
+//! What a record needs to stand for a run, and how it has it:
+//!
+//! - **The reads** ([`TraceRead`]): a field reaching the load, the
+//!   environment's (files by their text, the job's name and date), a
+//!   loop-back's (whether the job writes a file it looked for), the
+//!   contributions before it, the siblings it looked at. An answer the
+//!   format gives is kept as that (the records are the format's own, the
+//!   host's key); any other by its content's digest.
+//! - **The place**: what a load leaves names its node, and those of the
+//!   siblings it took, in many places (a page candidate's key, a line's
+//!   owner, a command's serial). None is translated: a record stands only
+//!   where the load and the siblings have the nodes they had. (A load
+//!   whose state is what it was has the same loads before it, so nearly
+//!   always the same place.)
+//! - **What the run tells the client's tables** outside the engine
+//!   ([`Ops`]): the read-time PDF commands ([`CmdRec`]) and the counters'
+//!   names, which the record holds. A run that did anything else there,
+//!   opened a file to write, placed a node, met a deferred counter's
+//!   symbol (numbered per build), or left a contribution of a kind not
+//!   known here is not kept ([`make`] says why).
+//!
+//! One load has up to [`VARIANTS`] records, the latest first.
+
+use std::sync::{Arc, OnceLock};
+
+use phitex_defuse::{
+    At, Ctx, Effect, Engine, Field, FieldAt, FxHashSet, Locality, NodeId, PathId, Rel, StepCode,
+    Stop, TraceRead, ValueId, Values,
+};
+
+use crate::exec::LockWait as _;
+use crate::fmtenv::{FormatEnv, Made, Writer};
+use crate::pdfout::CmdRec;
+use crate::run::Ops;
+use crate::val::{digest, int_of, list_of, str_of};
+
+/// The records kept of one load: documents that load it after different
+/// loads, each as it was.
+const VARIANTS: usize = 4;
+
+const MAGIC: &[u8; 8] = b"phipkm01";
+
+/// The key a load's records are kept under, beside its [`crate::pkgrec`]
+/// one.
+pub(crate) fn memo_key(load: &str) -> String {
+    format!("m:{load}")
+}
+
+/// The contributions a load's record may hold: each is the engine's alone,
+/// or its client table's part is in the record.
+fn known_contribution(name: &str) -> bool {
+    matches!(
+        name,
+        "lines" | "defs" | "fread" | "log" | "items" | "pitems" | "pdf:items" | "vprof"
+    ) || name == crate::pdfout::XPAGES
+        || name.starts_with("frames:")
+        || name.starts_with("hints:")
+}
+
+/// The answer a read of the run gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Seen {
+    /// The format's (its binding, or its having none), the definitions on
+    /// the line none.
+    Format,
+    None,
+    Is(u64),
+}
+
+/// A read, its field and path by their places in the record's tables.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Read {
+    kind: u8,
+    f: u32,
+    path: u32,
+    seen: Seen,
+}
+
+const FIELD: u8 = 0;
+const ENV: u8 = 1;
+const BEFORE: u8 = 2;
+const FINAL: u8 = 3;
+const END: u8 = 4;
+
+/// A sibling looked at: its place, whether only that no text is there was
+/// asked, and which it was ([`sibling_key`]; none there).
+struct Sibling {
+    i: usize,
+    ends: bool,
+    key: Option<u64>,
+}
+
+enum Def {
+    Is(u32),
+    Add(i64),
+    Append(u32),
+}
+
+/// One run of a load.
+pub(crate) struct Memo {
+    table: FormatEnv,
+    made: Made,
+    node: u64,
+    claim: usize,
+    effect: Effect,
+    siblings: Vec<Sibling>,
+    paths: Vec<Vec<(u8, u64, Option<u32>)>>,
+    reads: Vec<Read>,
+    defs: Vec<(u32, bool, Def)>,
+    contribs: Vec<(u32, u32)>,
+    counters: Vec<(u32, u32)>,
+    cmds: Vec<(CmdRec, Vec<Option<u32>>)>,
+}
+
+/// A sibling by its node and the text it runs (its frames and whether it
+/// is the document's), not its hint, which a record gives.
+fn sibling_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
+    let d = |i: usize| args.get(i).map_or(0, |&x| digest(v, x));
+    phitex_defuse::hash_words(0x7369_626c, &[n, d(0), d(1)])
+}
+
+// ---------------------------------------------------------------------
+// Making one
+
+/// The record of load `n`'s last run, as bytes; `Err`: why it has none.
+pub(crate) fn make(
+    eng: &Engine,
+    o: &Ops,
+    base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+    n: NodeId,
+) -> Result<Vec<u8>, String> {
+    let v = eng.values();
+    let t = eng.run_trace(n).ok_or("no run")?;
+    let name = |f: Field| crate::val::field_name(v, f);
+    if t.outside || !t.placed.is_empty() || t.claim_all || t.output != ValueId::UNIT {
+        return Err(format!(
+            "its run placed {} nodes, claimed the rest {}, outside {}",
+            t.placed.len(),
+            t.claim_all,
+            t.outside
+        ));
+    }
+    if t.effect == Effect::Pending {
+        return Err("no effect".to_owned());
+    }
+    let mut w = Writer::default();
+    let alias = |x: ValueId| phitex_defuse::alias_of(v, x).is_some();
+    // the reads
+    let mut paths: Vec<Vec<(u8, u64, Option<u32>)>> = vec![Vec::new()];
+    let mut path_ix = phitex_defuse::FxHashMap::<PathId, u32>::default();
+    path_ix.insert(PathId::WHOLE, 0);
+    let mut siblings = Vec::new();
+    let mut reads = Vec::with_capacity(t.reads.len());
+    let mut had = FxHashSet::<Read>::default();
+    for rd in &t.reads {
+        let (kind, f, path, seen, own) = match *rd {
+            TraceRead::Field { f, path, seen, by } => (FIELD, f, path, seen, by.is_none()),
+            TraceRead::Env { f, path, seen } => (ENV, f, path, seen, false),
+            TraceRead::Before { f, seen } => (BEFORE, f, PathId::WHOLE, seen, false),
+            TraceRead::Final { f, path, seen } => (FINAL, f, path, seen, false),
+            TraceRead::End { f, seen } => (END, f, PathId::WHOLE, seen, false),
+            TraceRead::Following { i, ends, seen } => {
+                let key = match seen {
+                    None => None,
+                    Some(_) if ends => Some(0),
+                    Some(x) => {
+                        let xs = list_of(v, x);
+                        let id = xs.get(1).map_or(0, |&y| int_of(v, y)).cast_unsigned();
+                        let args = xs.get(2).map(|&y| list_of(v, y)).unwrap_or_default();
+                        let op = eng.node_info(NodeId::from_raw(id)).map(|i| i.op);
+                        if op != Some("exec") {
+                            return Err(format!("a sibling that is {op:?}"));
+                        }
+                        Some(sibling_key(v, id, &args))
+                    }
+                };
+                siblings.push(Sibling { i, ends, key });
+                continue;
+            }
+            TraceRead::Placed(f, k) => {
+                return Err(format!("a read {k} {}", f.map(name).unwrap_or_default()));
+            }
+        };
+        if seen.is_some_and(alias) {
+            return Err(format!("an alias read of {}", name(f)));
+        }
+        let format = own && eng.value_reaching(n, f) == base(v, f);
+        let p = if let Some(&p) = path_ix.get(&path) {
+            p
+        } else {
+            let code = eng
+                .path_code(path)
+                .ok_or_else(|| format!("a read of {} through a place", name(f)))?;
+            // (a derived read is filed on its base and on the field it
+            // named: made again from its base)
+            let steps = code
+                .into_iter()
+                .map(|(k, i, x)| (k, i, x.map(|x| w.node(v, x))))
+                .collect();
+            paths.push(steps);
+            let p = u32::try_from(paths.len() - 1).map_err(|e| e.to_string())?;
+            path_ix.insert(path, p);
+            p
+        };
+        let derived = eng
+            .path_code(path)
+            .and_then(|c| c.first().copied())
+            .and_then(|(k, _, x)| x.filter(|_| k == DERIVED));
+        if let Some(spec) = derived
+            && list_of(v, spec).first() != Some(&f.0)
+        {
+            continue;
+        }
+        let r = Read {
+            kind,
+            f: w.node(v, f.0),
+            path: p,
+            seen: match seen {
+                _ if format && derived.is_none() => Seen::Format,
+                None => Seen::None,
+                Some(x) => Seen::Is(digest(v, x)),
+            },
+        };
+        if had.insert(r) {
+            reads.push(r);
+        }
+    }
+    // (what differs between documents first: a record that is not this
+    // place's is left after a few reads)
+    reads.sort_by_key(|r| match (r.kind, r.seen) {
+        (FIELD, Seen::Is(_) | Seen::None) => 0u8,
+        (FIELD, Seen::Format) => 1,
+        _ => 2,
+    });
+    // what it left
+    let mut defs = Vec::with_capacity(t.defs.len());
+    let mut counters = Vec::new();
+    for &(f, loc, x, rel) in &t.defs {
+        let k = w.node(v, f.0);
+        let global = loc == Locality::Global;
+        defs.push((
+            k,
+            global,
+            match rel {
+                None if alias(x) => return Err(format!("{} an alias", name(f))),
+                None => Def::Is(w.node(v, x)),
+                Some(Rel::Add(c)) => Def::Add(c),
+                Some(Rel::Append(y)) => Def::Append(w.node(v, y)),
+            },
+        ));
+        if let [a, b] = *list_of(v, x)
+            && str_of(v, a) == "countdef"
+            && let Some(cs) = name(f).strip_prefix("cs:")
+        {
+            let r = v.str(&format!("count:{}", int_of(v, b)));
+            counters.push((w.node(v, v.str(cs)), w.node(v, r)));
+        }
+    }
+    let mut contribs = Vec::with_capacity(t.contribs.len());
+    let mut serials = Vec::new();
+    for &(f, x) in &t.contribs {
+        let k = name(f);
+        if k == "pkgrecs" {
+            continue;
+        }
+        if !known_contribution(&k) {
+            return Err(format!("a contribution to {k}"));
+        }
+        if k == crate::pdfout::XPAGES {
+            cmd_serials(v, x, &mut serials)?;
+        }
+        contribs.push((w.node(v, f.0), w.node(v, x)));
+    }
+    let mut cmds = Vec::with_capacity(serials.len());
+    for s in serials {
+        let c = crate::pdfout::cmd_rec(&o.pdf_cmds, s)
+            .ok_or("a PDF command that holds a value or a font")?;
+        let ans = c.ans.iter().map(|x| x.map(|x| w.node(v, x))).collect();
+        cmds.push((c, ans));
+    }
+    let table = w.done();
+    if table.holds_str(crate::defer::SYM_PREFIX) || table.holds_str(crate::defer::WSYM) {
+        return Err("a deferred counter's symbol".to_owned());
+    }
+    let made = table.made();
+    let m = Memo {
+        table,
+        made,
+        node: n.raw(),
+        claim: t.claim,
+        effect: t.effect,
+        siblings,
+        paths,
+        reads,
+        defs,
+        contribs,
+        counters,
+        cmds,
+    };
+    Ok(m.write())
+}
+
+/// [`Engine::path_code`]'s number of a derived read's step.
+const DERIVED: u8 = 10;
+
+/// The serials of the read-time commands contribution `x` to
+/// [`crate::pdfout::XPAGES`] holds; `Err` for a record of another kind.
+fn cmd_serials(v: &Values, x: ValueId, out: &mut Vec<u64>) -> Result<(), String> {
+    let mut todo = vec![x];
+    while let Some(x) = todo.pop() {
+        let xs = list_of(v, x);
+        let head = xs.first().map(|&h| str_of(v, h)).unwrap_or_default();
+        match head.as_str() {
+            "cmd" => out.push(xs.get(2).map_or(0, |&s| int_of(v, s)).cast_unsigned()),
+            "cand" => {}
+            crate::val::CAT => todo.extend(&xs[1..]),
+            _ => return Err(format!("a PDF record of kind {head:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// `fresh`, with the other records of `kept` (the same load's bytes), as
+/// the bytes to keep: the latest first, one a place and state.
+pub(crate) fn joined(fresh: &[u8], kept: Option<&[u8]>) -> Vec<u8> {
+    let mut all = vec![fresh];
+    let old = kept.map(parts).unwrap_or_default();
+    let head = Memo::read(fresh).map(|m| m.first_reads());
+    for p in old {
+        if all.len() == VARIANTS {
+            break;
+        }
+        // (one of the same place and state before it: the fresh one is it
+        // now)
+        if Memo::read(p).map(|m| m.first_reads()) != head {
+            all.push(p);
+        }
+    }
+    let mut o = MAGIC.to_vec();
+    for p in all {
+        o.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        o.extend_from_slice(p);
+    }
+    o
+}
+
+fn parts(b: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let Some(mut b) = b.strip_prefix(MAGIC.as_slice()) else {
+        return out;
+    };
+    while let Some((n, rest)) = b.split_first_chunk::<8>() {
+        let Some(p) = usize::try_from(u64::from_le_bytes(*n))
+            .ok()
+            .and_then(|n| rest.get(..n))
+        else {
+            break;
+        };
+        out.push(p);
+        b = &rest[p.len()..];
+    }
+    out
+}
+
+/// The records of one load from the bytes [`joined`] gave.
+pub(crate) fn read(b: &[u8]) -> Vec<Arc<Memo>> {
+    parts(b)
+        .into_iter()
+        .filter_map(|p| Memo::read(p).map(Arc::new))
+        .collect()
+}
+
+// ---------------------------------------------------------------------
+// Applying one
+
+/// What became of a load that has records.
+pub(crate) enum Applied {
+    /// It is what a record says, all of it left.
+    Yes,
+    /// No record holds here; the first read that did not, of the last one
+    /// tried (for the trace).
+    No(Option<Field>),
+    /// None holds yet, some text before the load still to run.
+    Waits,
+    /// (`PHITEX_MEMO_CHECK`) One holds, and the load is to run all the
+    /// same, for the two to be compared.
+    Check(Arc<Memo>),
+}
+
+/// The load of `cx` applied from one of `memos`: its reads made again,
+/// and where each gives what it gave, what it left left again. Where none
+/// holds, nothing is left and no read stands.
+pub(crate) fn apply(
+    cx: &mut Ctx<'_>,
+    o: &Ops,
+    base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+    memos: &[Arc<Memo>],
+) -> Result<Applied, Stop> {
+    let mut last = None;
+    for m in memos {
+        if m.node != cx.node().raw() {
+            continue;
+        }
+        match m.holds(cx, o, base)? {
+            Ok(()) if crate::exec::obs_flag!("PHITEX_MEMO_CHECK") => {
+                cx.begin_again(0);
+                return Ok(Applied::Check(Arc::clone(m)));
+            }
+            Ok(()) => {
+                if m.leave(cx, o) {
+                    return Ok(Applied::Yes);
+                }
+            }
+            Err(f) => last = f,
+        }
+        cx.begin_again(0);
+    }
+    Ok(Applied::No(last))
+}
+
+impl Memo {
+    fn field(&self, v: &Values, k: u32) -> Field {
+        Field(self.table.value(v, k, &self.made))
+    }
+
+    /// The values made of it so far, for a collection.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        self.made.roots(keep);
+    }
+
+    /// Its place and the answers that are neither the format's nor the
+    /// environment's: what tells one record of a load from another.
+    fn first_reads(&self) -> (u64, Vec<(Option<String>, u32, u64)>) {
+        let xs = self
+            .reads
+            .iter()
+            .take_while(|r| r.kind == FIELD && r.seen != Seen::Format)
+            .map(|r| {
+                let d = if let Seen::Is(d) = r.seen { d } else { 0 };
+                (self.table.name(r.f).map(str::to_owned), r.path, d)
+            })
+            .collect();
+        (self.node, xs)
+    }
+
+    /// Whether every read gives what it gave, each made as the load's;
+    /// `Err`: the field of the first that does not.
+    fn holds(
+        &self,
+        cx: &mut Ctx<'_>,
+        o: &Ops,
+        base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+    ) -> Result<Result<(), Option<Field>>, Stop> {
+        let v = cx.values();
+        for s in &self.siblings {
+            let ok = if s.ends {
+                cx.ends_before(s.i, o.exec)
+            } else {
+                match cx.following(s.i) {
+                    None => s.key.is_none(),
+                    Some((op, args)) => {
+                        op == o.exec
+                            && cx
+                                .followed(s.i)
+                                .is_some_and(|n| s.key == Some(sibling_key(v, n.raw(), &args)))
+                    }
+                }
+            };
+            if !ok {
+                return Ok(Err(None));
+            }
+        }
+        let code = |p: &[(u8, u64, Option<u32>)]| -> Vec<StepCode> {
+            p.iter()
+                .map(|&(k, i, x)| (k, i, x.map(|x| self.table.value(v, x, &self.made))))
+                .collect()
+        };
+        let mut ids = Vec::with_capacity(self.paths.len());
+        for p in &self.paths {
+            let Some(id) = cx.path_of(&code(p)) else {
+                return Ok(Err(None));
+            };
+            ids.push(id);
+        }
+        for r in &self.reads {
+            let f = self.field(v, r.f);
+            let (steps, p) = (&self.paths[r.path as usize], ids[r.path as usize]);
+            let x = match r.kind {
+                FIELD if steps.first().is_some_and(|s| s.0 == DERIVED) => {
+                    let spec = steps[0].2.map(|x| self.table.value(v, x, &self.made));
+                    let xs = spec.map(|s| list_of(v, s)).unwrap_or_default();
+                    let [_, pre, j, suf] = xs[..] else {
+                        return Ok(Err(Some(f)));
+                    };
+                    let Some(then) = cx.path_of(&code(&steps[1..])) else {
+                        return Ok(Err(Some(f)));
+                    };
+                    cx.read_derived(f, &str_of(v, pre), int_of(v, j), &str_of(v, suf), then)?
+                        .0
+                }
+                FIELD => {
+                    let (whole, env, x) = cx.read_again(f, p)?;
+                    if r.seen == Seen::Format {
+                        if !env || whole != base(v, f) {
+                            return Ok(Err(Some(f)));
+                        }
+                        continue;
+                    }
+                    x
+                }
+                ENV => cx.env_path(f, p)?,
+                BEFORE => Some(cx.fold(f, None, None)?),
+                FINAL => cx.read_final_path(f, p)?,
+                _ => match cx.read_at(f, At::End(cx.unit()))? {
+                    FieldAt::Def(x, _) => Some(x),
+                    FieldAt::Gone | FieldAt::Unset => None,
+                },
+            };
+            let now = x.map_or(Seen::None, |x| Seen::Is(digest(v, x)));
+            if now != r.seen {
+                return Ok(Err(Some(f)));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// What the run left, left again; `false` (nothing left) where a PDF
+    /// command does not come out as it was.
+    fn leave(&self, cx: &mut Ctx<'_>, o: &Ops) -> bool {
+        let v = cx.values();
+        let mut cmds = Vec::with_capacity(self.cmds.len());
+        for (c, ans) in &self.cmds {
+            let c = CmdRec {
+                serial: c.serial,
+                words: c.words.clone(),
+                wparams: c.wparams,
+                step: c.step.clone(),
+                read_in: c.read_in,
+                image: c.image,
+                ans: ans
+                    .iter()
+                    .map(|x| x.map(|x| self.table.value(v, x, &self.made)))
+                    .collect(),
+                digest: c.digest,
+            };
+            let Some(cmd) = crate::pdfout::cmd_again(v, &c) else {
+                return false;
+            };
+            cmds.push((c.serial, cmd));
+        }
+        crate::pdfout::cmds_put(&o.pdf_cmds, cmds);
+        if !self.counters.is_empty() {
+            let mut cs = o
+                .counters
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for &(n, f) in &self.counters {
+                if let Some(n) = self.table.name(n) {
+                    cs.insert(crate::val::CsId::intern(n).name(), self.field(v, f));
+                }
+            }
+        }
+        for (f, global, d) in &self.defs {
+            let f = self.field(v, *f);
+            let loc = if *global {
+                Locality::Global
+            } else {
+                Locality::Local
+            };
+            match d {
+                Def::Is(x) => cx.define_with(f, self.table.value(v, *x, &self.made), loc),
+                Def::Add(c) => cx.define_rel_with(f, *c, loc),
+                Def::Append(x) => {
+                    cx.define_append_with(f, self.table.value(v, *x, &self.made), loc);
+                }
+            }
+        }
+        for &(f, x) in &self.contribs {
+            cx.contribute(self.field(v, f), self.table.value(v, x, &self.made));
+        }
+        cx.claim(self.claim);
+        cx.set_effect(self.effect);
+        true
+    }
+
+    /// The first thing `now`, a record of the load's run in this store,
+    /// left that this one does not say, or does otherwise.
+    fn differs(&self, now: &Memo, v: &Values) -> Option<String> {
+        let val = |m: &Memo, k: u32| m.table.value(v, k, &m.made);
+        let show = |x: ValueId| v.render(x).chars().take(160).collect::<String>();
+        if (self.claim, self.effect) != (now.claim, now.effect) {
+            return Some(format!(
+                "claim {} effect {:?}, now {} {:?}",
+                self.claim, self.effect, now.claim, now.effect
+            ));
+        }
+        let defs = |m: &Memo| -> Vec<(ValueId, bool, u8, i64, ValueId)> {
+            m.defs
+                .iter()
+                .map(|(f, g, d)| {
+                    let (k, n, x) = match d {
+                        Def::Is(x) => (0, 0, val(m, *x)),
+                        Def::Add(c) => (1, *c, ValueId::UNIT),
+                        Def::Append(x) => (2, 0, val(m, *x)),
+                    };
+                    (val(m, *f), *g, k, n, x)
+                })
+                .collect()
+        };
+        let pairs = |m: &Memo, xs: &[(u32, u32)]| -> Vec<(ValueId, ValueId)> {
+            xs.iter().map(|&(f, x)| (val(m, f), val(m, x))).collect()
+        };
+        let (a, b) = (defs(self), defs(now));
+        if let Some((x, y)) = a.iter().zip(&b).find(|(x, y)| x != y) {
+            return Some(format!(
+                "definition of {} {}, now of {} {}",
+                show(x.0),
+                show(x.4),
+                show(y.0),
+                show(y.4)
+            ));
+        }
+        if a.len() != b.len() {
+            return Some(format!("{} definitions, now {}", a.len(), b.len()));
+        }
+        // (how the hint bounded the run is the build's, counted for its
+        // statistics)
+        let kept = |xs: Vec<(ValueId, ValueId)>| -> Vec<(ValueId, ValueId)> {
+            xs.into_iter()
+                .filter(|x| !str_of(v, x.0).starts_with("hints:"))
+                .collect()
+        };
+        let (a, b) = (
+            kept(pairs(self, &self.contribs)),
+            kept(pairs(now, &now.contribs)),
+        );
+        if let Some((x, y)) = a.iter().zip(&b).find(|(x, y)| x != y) {
+            return Some(format!(
+                "contribution {} {}, now {} {}",
+                show(x.0),
+                show(x.1),
+                show(y.0),
+                show(y.1)
+            ));
+        }
+        if a.len() != b.len() {
+            return Some(format!("{} contributions, now {}", a.len(), b.len()));
+        }
+        if pairs(self, &self.counters) != pairs(now, &now.counters) {
+            return Some("the counters".to_owned());
+        }
+        let cmds = |m: &Memo| -> Vec<_> { m.cmds.iter().map(|c| c.0.step.clone()).collect() };
+        (cmds(self) != cmds(now)).then(|| "the PDF commands".to_owned())
+    }
+
+    // -----------------------------------------------------------------
+    // Bytes: the values' table, then the rest as LEB128.
+
+    fn write(&self) -> Vec<u8> {
+        let mut o = Vec::new();
+        self.table.write(&mut o);
+        let mut e = Out(&mut o);
+        e.u(self.node);
+        e.n(self.claim);
+        let (k, b) = match self.effect {
+            Effect::None | Effect::Pending => (0, phitex_defuse::Brackets::default()),
+            Effect::Open => (1, phitex_defuse::Brackets::default()),
+            Effect::Close => (2, phitex_defuse::Brackets::default()),
+            Effect::Scope(b) => (3, b),
+        };
+        for x in [k, b.closes, b.opens, u8::from(b.before)] {
+            e.u(u64::from(x));
+        }
+        e.n(self.siblings.len());
+        for s in &self.siblings {
+            e.n(s.i);
+            e.u(u64::from(s.ends));
+            e.opt(s.key);
+        }
+        e.n(self.paths.len());
+        for p in &self.paths {
+            e.n(p.len());
+            for &(k, i, x) in p {
+                e.u(u64::from(k));
+                e.u(i);
+                e.opt(x.map(u64::from));
+            }
+        }
+        e.n(self.reads.len());
+        for r in &self.reads {
+            e.u(u64::from(r.kind));
+            e.u(u64::from(r.f));
+            e.u(u64::from(r.path));
+            match r.seen {
+                Seen::Format => e.u(0),
+                Seen::None => e.u(1),
+                Seen::Is(d) => {
+                    e.u(2);
+                    e.0.extend_from_slice(&d.to_le_bytes());
+                }
+            }
+        }
+        e.n(self.defs.len());
+        for (f, g, d) in &self.defs {
+            e.u(u64::from(*f));
+            e.u(u64::from(*g));
+            let (k, x) = match d {
+                Def::Is(x) => (0, u64::from(*x)),
+                Def::Add(c) => (1, c.cast_unsigned()),
+                Def::Append(x) => (2, u64::from(*x)),
+            };
+            e.u(k);
+            e.u(x);
+        }
+        for xs in [&self.contribs, &self.counters] {
+            e.n(xs.len());
+            for &(f, x) in xs {
+                e.u(u64::from(f));
+                e.u(u64::from(x));
+            }
+        }
+        e.n(self.cmds.len());
+        for (c, ans) in &self.cmds {
+            e.u(c.serial);
+            e.n(c.words.len());
+            for &x in &c.words {
+                e.u(x);
+            }
+            for x in c.wparams {
+                e.u(u64::from(x.cast_unsigned()));
+            }
+            let (k, a, b, x, y) = &c.step;
+            for n in [
+                *k,
+                u8::from(*a),
+                u8::from(*b),
+                u8::from(c.read_in),
+                u8::from(c.image),
+            ] {
+                e.u(u64::from(n));
+            }
+            for x in [x, y] {
+                e.n(x.len());
+                e.0.extend_from_slice(x);
+            }
+            e.n(ans.len());
+            for x in ans {
+                e.opt(x.map(u64::from));
+            }
+            e.u(c.digest);
+        }
+        o
+    }
+
+    fn read(b: &[u8]) -> Option<Memo> {
+        let (table, rest) = FormatEnv::read(b)?;
+        let mut d = In(rest);
+        let node = d.u()?;
+        let claim = d.n()?;
+        let k = d.u()?;
+        let b = phitex_defuse::Brackets {
+            closes: u8::try_from(d.u()?).ok()?,
+            opens: u8::try_from(d.u()?).ok()?,
+            before: d.u()? != 0,
+        };
+        let effect = match k {
+            0 => Effect::None,
+            1 => Effect::Open,
+            2 => Effect::Close,
+            3 => Effect::Scope(b),
+            _ => return None,
+        };
+        let siblings = d.many(|d| {
+            Some(Sibling {
+                i: d.n()?,
+                ends: d.u()? != 0,
+                key: d.opt()?,
+            })
+        })?;
+        let paths = d.many(|d| {
+            d.many(|d| {
+                let (k, i) = (u8::try_from(d.u()?).ok()?, d.u()?);
+                Some((k, i, d.onode(&table)?))
+            })
+        })?;
+        let reads = d.many(|d| {
+            let (kind, f, path) = (u8::try_from(d.u()?).ok()?, d.node(&table)?, d.u()?);
+            let seen = match d.u()? {
+                0 => Seen::Format,
+                1 => Seen::None,
+                _ => Seen::Is(d.word()?),
+            };
+            let path = u32::try_from(path).ok()?;
+            ((path as usize) < paths.len()).then_some(Read {
+                kind,
+                f,
+                path,
+                seen,
+            })
+        })?;
+        let defs = d.many(|d| {
+            let (f, g, k) = (d.node(&table)?, d.u()? != 0, d.u()?);
+            let x = match k {
+                0 => Def::Is(d.node(&table)?),
+                1 => Def::Add(d.u()?.cast_signed()),
+                _ => Def::Append(d.node(&table)?),
+            };
+            Some((f, g, x))
+        })?;
+        let contribs = d.many(|d| Some((d.node(&table)?, d.node(&table)?)))?;
+        let counters = d.many(|d| Some((d.node(&table)?, d.node(&table)?)))?;
+        let cmds = d.many(|d| {
+            let serial = d.u()?;
+            let words = d.many(In::u)?;
+            let mut wparams = [0i32; 6];
+            for x in &mut wparams {
+                *x = u32::try_from(d.u()?).ok()?.cast_signed();
+            }
+            let k = u8::try_from(d.u()?).ok()?;
+            let mut fl = [false; 4];
+            for x in &mut fl {
+                *x = d.u()? != 0;
+            }
+            let x = d.bytes()?.to_vec();
+            let y = d.bytes()?.to_vec();
+            let ans = d.many(|d| d.onode(&table))?;
+            Some((
+                CmdRec {
+                    serial,
+                    words,
+                    wparams,
+                    step: (k, fl[0], fl[1], x, y),
+                    read_in: fl[2],
+                    image: fl[3],
+                    ans: Vec::new(),
+                    digest: d.u()?,
+                },
+                ans,
+            ))
+        })?;
+        let made = table.made();
+        d.0.is_empty().then_some(Memo {
+            table,
+            made,
+            node,
+            claim,
+            effect,
+            siblings,
+            paths,
+            reads,
+            defs,
+            contribs,
+            counters,
+            cmds,
+        })
+    }
+}
+
+struct Out<'a>(&'a mut Vec<u8>);
+
+impl Out<'_> {
+    fn u(&mut self, mut x: u64) {
+        while x >= 0x80 {
+            self.0.push(u8::try_from(x & 0x7f).unwrap_or(0) | 0x80);
+            x >>= 7;
+        }
+        self.0.push(u8::try_from(x).unwrap_or(0));
+    }
+    fn n(&mut self, x: usize) {
+        self.u(x as u64);
+    }
+    fn opt(&mut self, x: Option<u64>) {
+        self.u(u64::from(x.is_some()));
+        if let Some(x) = x {
+            self.u(x);
+        }
+    }
+}
+
+struct In<'a>(&'a [u8]);
+
+impl<'a> In<'a> {
+    fn u(&mut self) -> Option<u64> {
+        let (mut x, mut k) = (0u64, 0u32);
+        loop {
+            let (&b, rest) = self.0.split_first()?;
+            self.0 = rest;
+            x |= u64::from(b & 0x7f).checked_shl(k)?;
+            if b < 0x80 {
+                return Some(x);
+            }
+            k += 7;
+        }
+    }
+    fn n(&mut self) -> Option<usize> {
+        usize::try_from(self.u()?).ok()
+    }
+    fn word(&mut self) -> Option<u64> {
+        let (a, rest) = self.0.split_first_chunk::<8>()?;
+        self.0 = rest;
+        Some(u64::from_le_bytes(*a))
+    }
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let n = self.n()?;
+        let (a, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(a)
+    }
+    fn opt(&mut self) -> Option<Option<u64>> {
+        Some(if self.u()? == 0 {
+            None
+        } else {
+            Some(self.u()?)
+        })
+    }
+    fn node(&mut self, t: &FormatEnv) -> Option<u32> {
+        let k = u32::try_from(self.u()?).ok()?;
+        t.has(k).then_some(k)
+    }
+    fn onode(&mut self, t: &FormatEnv) -> Option<Option<u32>> {
+        Some(if self.u()? == 0 {
+            None
+        } else {
+            Some(self.node(t)?)
+        })
+    }
+    fn many<T>(&mut self, mut f: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let n = self.n()?;
+        let mut out = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            out.push(f(self)?);
+        }
+        Some(out)
+    }
+}
+
+/// The records a build has of its loads, each asked of the host's store
+/// once, and the loads that ran their commands since the records were last
+/// stored.
+#[derive(Default)]
+pub(crate) struct Memos {
+    by_key: std::sync::Mutex<phitex_defuse::FxHashMap<String, Kept>>,
+    /// The format's bindings, once the job's environment is made.
+    pub base: OnceLock<BaseEnv>,
+    fresh: std::sync::Mutex<FxHashSet<u64>>,
+    /// Loads applied, and loads with records none of which held.
+    pub counts: [std::sync::atomic::AtomicU64; 2],
+    /// (`PHITEX_MEMO_CHECK`) The loads run though a record held, with it.
+    checks: std::sync::Mutex<Vec<(u64, Arc<Memo>)>>,
+}
+
+/// The format's bindings by field.
+pub(crate) type BaseEnv = Arc<dyn Fn(&Values, Field) -> Option<ValueId> + Send + Sync>;
+
+type Kept = Arc<OnceLock<Vec<Arc<Memo>>>>;
+
+impl Memos {
+    /// The records of load `key`, asked of `source` the first time.
+    pub(crate) fn of(
+        &self,
+        key: &str,
+        source: Option<&crate::api::PkgrecSource>,
+    ) -> Vec<Arc<Memo>> {
+        let Some(source) = source else {
+            return Vec::new();
+        };
+        let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
+        cell.get_or_init(|| source(&memo_key(key)).map(|b| read(&b)).unwrap_or_default())
+            .clone()
+    }
+
+    /// Load `n` is run by its commands.
+    pub(crate) fn runs(&self, n: u64) {
+        self.fresh.locked().insert(n);
+    }
+
+    /// The loads run by their commands since this was last asked, in
+    /// order.
+    pub(crate) fn take_fresh(&self) -> Vec<u64> {
+        let mut xs: Vec<u64> = std::mem::take(&mut *self.fresh.locked())
+            .into_iter()
+            .collect();
+        xs.sort_unstable();
+        xs
+    }
+
+    /// The values the records made, for a collection.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        for ms in self.by_key.locked().values().filter_map(|c| c.get()) {
+            ms.iter().for_each(|m| m.roots(keep));
+        }
+    }
+
+    /// (`PHITEX_MEMO_CHECK`) What each load run though a record held left
+    /// that the record does not say, a line a load.
+    pub(crate) fn check(
+        &self,
+        eng: &Engine,
+        o: &Ops,
+        base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+    ) -> Vec<String> {
+        let v = eng.values();
+        let xs = std::mem::take(&mut *self.checks.locked());
+        xs.into_iter()
+            .map(|(n, m)| {
+                let now = make(eng, o, base, NodeId::from_raw(n))
+                    .and_then(|b| Memo::read(&b).ok_or_else(|| "unreadable".to_owned()));
+                let r = now.map(|now| m.differs(&now, v));
+                match r {
+                    Ok(None) => format!("memo-check: load {n} same"),
+                    Ok(Some(d)) => format!("memo-check: load {n} DIFFERS: {d}"),
+                    Err(e) => format!("memo-check: load {n} DIFFERS: no record of its run: {e}"),
+                }
+            })
+            .collect()
+    }
+}
+
+/// The load of `cx` applied from a record of it, if one holds
+/// ([`Applied::Yes`]: the run is over). One that has records none of which
+/// holds waits for the text before it to have run once, where some has
+/// not: read before that, a record is judged on what is still to come, and
+/// a load run for nothing costs what the record saves
+/// ([`Applied::Waits`]).
+pub(crate) fn load(
+    cx: &mut Ctx<'_>,
+    o: &Ops,
+    l: &crate::pkgrec::LoadHints,
+    key: &str,
+) -> Result<Applied, Stop> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = cx.node().raw();
+    let memos = l.memos(key);
+    let Some(base) = l.memos.base.get().filter(|_| !memos.is_empty()) else {
+        l.memos.runs(n);
+        return Ok(Applied::No(None));
+    };
+    let got = apply(cx, o, &**base, &memos)?;
+    match got {
+        Applied::Yes => {
+            l.memos.counts[0].fetch_add(1, Relaxed);
+        }
+        Applied::Check(ref m) => {
+            l.memos.checks.locked().push((n, Arc::clone(m)));
+            l.memos.runs(n);
+        }
+        Applied::No(f) => {
+            if cx.hole_before()?.is_some() {
+                cx.keep_last_at_hole();
+                return Ok(Applied::Waits);
+            }
+            l.memos.counts[1].fetch_add(1, Relaxed);
+            l.memos.runs(n);
+            if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
+                eprintln!(
+                    "pkgmemo: load {n} {key}: none of {} records holds: {}",
+                    memos.len(),
+                    f.map_or_else(
+                        || "another place or sibling".to_owned(),
+                        |f| crate::val::field_name(cx.values(), f)
+                    )
+                );
+            }
+        }
+        Applied::Waits => {}
+    }
+    Ok(got)
+}

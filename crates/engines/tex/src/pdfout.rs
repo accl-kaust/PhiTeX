@@ -317,7 +317,7 @@ impl CmdOut {
 
 mod save;
 pub(crate) mod step;
-pub(crate) use save::{load_link, save_link};
+pub(crate) use save::{CmdRec, cmd_again, cmd_rec, cmds_put, load_link, save_link};
 use step::Step;
 
 /// A read-time command as the build keeps it for the link ([`command`]):

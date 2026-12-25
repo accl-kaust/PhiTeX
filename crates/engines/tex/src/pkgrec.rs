@@ -390,6 +390,9 @@ pub(crate) struct LoadHints {
     pub predicted: Mutex<FxHashMap<String, RecValues>>,
     /// Loads given a record, given the optimistic hint, document nodes
     /// given a record (counts).
+    /// The loads' runs kept whole, applied where they hold
+    /// ([`crate::pkgmemo`]).
+    pub memos: crate::pkgmemo::Memos,
     pub given: [std::sync::atomic::AtomicU64; 3],
 }
 
@@ -411,6 +414,7 @@ impl LoadHints {
             optimistic,
             predict,
             predicted: Mutex::new(FxHashMap::default()),
+            memos: crate::pkgmemo::Memos::default(),
             given: Default::default(),
         }
     }
@@ -440,6 +444,20 @@ impl LoadHints {
         self.recs.locked().insert(key.to_owned(), r.clone());
         drop(asked);
         Some(r)
+    }
+
+    /// The runs kept of load `key` ([`crate::pkgmemo`]).
+    pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Memo>> {
+        self.memos.of(key, self.source.as_ref())
+    }
+
+    /// `fresh`, a run of load `key`, as the bytes to keep with those kept.
+    pub(crate) fn memo_joined(&self, key: &str, fresh: &[u8]) -> Vec<u8> {
+        let old = self
+            .source
+            .as_ref()
+            .and_then(|s| s(&crate::pkgmemo::memo_key(key)));
+        crate::pkgmemo::joined(fresh, old.as_deref())
     }
 
     /// The record under `key` when it matches the files as they are now.
@@ -522,6 +540,11 @@ impl LoadHints {
     pub(crate) fn hint_for(&self, v: &Values, text: &str) -> Option<String> {
         let k = node_key(text);
         let node = is_node_key(&k);
+        if !node {
+            // (its runs kept, read here, where the nodes' arguments are
+            // made on the pool, not on the chain of the loads)
+            let _ = self.memos(&k);
+        }
         let rec = self.rec(&k);
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             match &rec {

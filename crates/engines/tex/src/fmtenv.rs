@@ -135,6 +135,27 @@ impl FormatEnv {
         self.binds.iter().filter_map(|&(_, n, _)| self.str_at(n))
     }
 
+    /// Whether a string among the nodes holds `s`.
+    pub(crate) fn holds_str(&self, s: &str) -> bool {
+        let b = s.as_bytes();
+        (0..self.offs.len()).any(|k| {
+            u32::try_from(k)
+                .ok()
+                .and_then(|k| self.str_at(k))
+                .is_some_and(|x| x.len() >= b.len() && x.contains(s))
+        })
+    }
+
+    /// Node `k`'s text, when it is a string.
+    pub(crate) fn name(&self, k: u32) -> Option<&str> {
+        self.str_at(k)
+    }
+
+    /// Whether node `k` is in the table.
+    pub(crate) fn has(&self, k: u32) -> bool {
+        (k as usize) < self.offs.len()
+    }
+
     /// Node `k` as a string, when it is one.
     fn str_at(&self, k: u32) -> Option<&str> {
         let o = *self.offs.get(k as usize)? as usize;
@@ -262,15 +283,22 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
 }
 
-/// [`FormatEnv::of`]'s table being written: each value's node once.
-struct Writer {
+/// [`FormatEnv::of`]'s table being written: each value's node once
+/// (a load's record's too, `crate::pkgmemo`, with no bindings).
+#[derive(Default)]
+pub(crate) struct Writer {
     out: FormatEnv,
     memo: FxHashMap<ValueId, u32>,
 }
 
 impl Writer {
+    /// The table written.
+    pub(crate) fn done(self) -> FormatEnv {
+        self.out
+    }
+
     /// The node of `x` (its parts' first).
-    fn node(&mut self, v: &Values, x: ValueId) -> u32 {
+    pub(crate) fn node(&mut self, v: &Values, x: ValueId) -> u32 {
         if let Some(&k) = self.memo.get(&x) {
             return k;
         }
