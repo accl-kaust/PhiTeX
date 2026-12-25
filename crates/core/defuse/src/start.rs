@@ -548,6 +548,16 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
         }
     }
     if w.shared.outstanding.load(Ordering::SeqCst) == 0 {
+        // (nothing to run, and so every check made)
+        #[cfg(debug_assertions)]
+        for i in 0..eng.nodes.len() {
+            assert!(
+                !eng.nodes
+                    .get(i)
+                    .is_some_and(|n| n.state() == State::Clean && unsettled(n)),
+                "a quiet point with node {i} taken off its start and not asked"
+            );
+        }
         for id in std::mem::take(&mut *eng.front.kept.lock()) {
             if let Some(n) = eng.placed_node(id) {
                 let_go(eng, Some(w), n);
