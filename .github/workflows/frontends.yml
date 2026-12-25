@@ -221,6 +221,9 @@ jobs:
         run: |
           node tools/dev/mock-run.mjs test/scenarios/ci.json
           node tools/dev/mock-run.mjs test/scenarios/ci-figure.json
+          # (#86: an edit that changes nothing, a closing brace typed over itself: the pages follow
+          # what is typed after it)
+          node tools/dev/mock-run.mjs test/scenarios/closer.json
           # (the runner is a 16 GB machine, Chrome sandboxed: each renderer 8 GiB of
           # data, a core 4 GiB; a reload's core, and a second tab's, which says why)
           node tools/dev/mock-run.mjs test/scenarios/ci-reload.json
