@@ -659,16 +659,20 @@ impl LoadHints {
         }
     }
 
-    /// The records [`Self::merge`] changed whose key `keep` keeps, each
-    /// by its key as the bytes of it alone ([`serialise`]).
+    /// The records [`Self::merge`] changed since this was last asked whose
+    /// key `keep` keeps, each by its key as the bytes of it alone
+    /// ([`serialise`]). (Taken: given again at every asking, an edit in
+    /// which one small load ran wrote out and hashed the class's record
+    /// too, 40 ms of a 65 ms edit.)
     pub(crate) fn changed(&self, keep: impl Fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
-        let mut keys: Vec<String> = self
-            .changed
-            .locked()
-            .iter()
-            .filter(|k| keep(k))
-            .cloned()
-            .collect();
+        let mut keys: Vec<String> = Vec::new();
+        self.changed.locked().retain(|k| {
+            let take = keep(k);
+            if take {
+                keys.push(k.clone());
+            }
+            !take
+        });
         keys.sort();
         let r = self.recs.locked();
         keys.into_iter()

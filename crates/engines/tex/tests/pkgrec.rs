@@ -627,6 +627,14 @@ fn records_kept_one_per_load_are_asked_per_load() {
     assert_eq!(changed.len(), 1);
     assert_eq!(changed[0].0, "\\usepackage{pb}");
     assert!(writes(&changed[0].1, "\\usepackage{pb}", "cs:bc"));
+    // (handed over once: an edit after which one load ran gives that load's
+    // record, not those given before)
+    let mut edited = first;
+    assert!(edited.changed_pkgrecs().is_empty(), "given already");
+    std::fs::write(d.join("pc.sty"), "\\def\\cc{C}\n").unwrap();
+    edited.edit(&doc.replace("\\usepackage{pb}\n", "\\usepackage{pb}\n\\usepackage{pc}\n"));
+    let keys: Vec<String> = edited.changed_pkgrecs().into_iter().map(|x| x.0).collect();
+    assert_eq!(keys, ["\\usepackage{pc}"]);
 }
 
 /// The loads' runs a host keeps ([`Options::pkgmemo_source`]), by key.
