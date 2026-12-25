@@ -569,6 +569,7 @@ impl Operation for Exec {
     fn same_effect(&self, old: &[ValueId], new: &[ValueId], v: &Values) -> bool {
         scope_shape_of(v, old, false) == scope_shape_of(v, new, false)
     }
+    #[allow(clippy::too_many_lines)]
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let args = cx.args().to_vec();
         // (a package load: its run recorded, publishing its net effect,

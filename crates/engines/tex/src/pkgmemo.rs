@@ -147,6 +147,7 @@ fn sibling_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
 // Making one
 
 /// The record of load `n`'s last run, as bytes; `Err`: why it has none.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn make(
     eng: &Engine,
     o: &Ops,
@@ -780,6 +781,7 @@ impl Memo {
     // -----------------------------------------------------------------
     // Bytes: the values' table, then the rest as LEB128.
 
+    #[allow(clippy::too_many_lines)]
     fn write(&self) -> Vec<u8> {
         let mut o = Vec::new();
         self.table.write(&mut o);
@@ -896,6 +898,7 @@ impl Memo {
         o
     }
 
+    #[allow(clippy::too_many_lines)]
     fn read(b: &[u8]) -> Option<Memo> {
         let (table, rest) = FormatEnv::read(b)?;
         let mut d = In(rest);
@@ -1084,6 +1087,7 @@ impl<'a> In<'a> {
         self.0 = rest;
         Some(a)
     }
+    #[allow(clippy::option_option)]
     fn opt(&mut self) -> Option<Option<u64>> {
         Some(if self.u()? == 0 {
             None
@@ -1095,6 +1099,7 @@ impl<'a> In<'a> {
         let k = u32::try_from(self.u()?).ok()?;
         t.has(k).then_some(k)
     }
+    #[allow(clippy::option_option)]
     fn onode(&mut self, t: &FormatEnv) -> Option<Option<u32>> {
         Some(if self.u()? == 0 {
             None
@@ -1182,7 +1187,9 @@ impl Memos {
     /// The values the records made, for a collection.
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         for ms in self.by_key.locked().values().filter_map(|c| c.get()) {
-            ms.iter().for_each(|m| m.roots(keep));
+            for m in ms.iter() {
+                m.roots(keep);
+            }
         }
     }
 
