@@ -65,7 +65,7 @@ pub(crate) struct Shared {
     /// from its far end, whole.
     block_busy: Vec<AtomicBool>,
     /// Queue entries plus running nodes; zero ends the evaluation.
-    outstanding: AtomicUsize,
+    pub(crate) outstanding: AtomicUsize,
     idle: AtomicUsize,
     /// Counts the wakes: a worker that looked for work outside the park's
     /// lock rests only if none came since it looked.
@@ -2925,6 +2925,19 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         park_frontier(eng, pool, w, node);
         return Ok(());
     }
+    // (one expected to be claimed does not run: `start::begin`. Left
+    // `Running` until it is listed; taken meanwhile, it ends inert)
+    if crate::start::begin(eng, pool.shared.n, node) {
+        let mine = node.cas_state(State::Running, State::Dirty);
+        if mine {
+            pool.shared.done_one();
+            crate::start::advance(eng, Some(w));
+        } else {
+            node.start_kept.store(false, Ordering::SeqCst);
+            end_run(eng, pool, w, node, State::Dirty);
+        }
+        return Ok(());
+    }
     node.run_began
         .store(eng.quiets.load(Ordering::SeqCst), Ordering::SeqCst);
     let chained = node.woke.lock().as_ref().is_some_and(|k| match k.cause {
@@ -2969,7 +2982,6 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     };
     let version = eng.version.load(Ordering::Acquire);
     node.held_panic.store(false, Ordering::Release);
-    crate::start::begin(eng, pool.shared.n, node, first);
     let mut cx = Ctx::new(eng, Some(w), node);
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     let retries0 = crate::read::retries();

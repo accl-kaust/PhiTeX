@@ -36,6 +36,9 @@ use crate::values::{Field, FxHashMap, ValueId};
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     fields: FxHashMap<Field, Option<ValueId>>,
+    /// The node is expected to be claimed by one before it: it does not
+    /// run until the front reaches it unclaimed.
+    claimed: bool,
 }
 
 impl Start {
@@ -43,7 +46,22 @@ impl Start {
     pub fn new(fields: impl IntoIterator<Item = (Field, Option<ValueId>)>) -> Start {
         Start {
             fields: fields.into_iter().collect(),
+            claimed: false,
         }
+    }
+
+    /// Of a node a node before it is expected to claim.
+    #[must_use]
+    pub fn claimed() -> Start {
+        Start {
+            fields: FxHashMap::default(),
+            claimed: true,
+        }
+    }
+
+    #[must_use]
+    pub fn is_claimed(&self) -> bool {
+        self.claimed
     }
 
     #[must_use]
@@ -104,6 +122,10 @@ pub(crate) struct Front {
     pub(crate) refuted: AtomicU64,
     /// Who gives a node its start at its first run, if anyone.
     pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
+    /// What the loop-back reads (`At::Final`) begin from, by field.
+    pub(crate) finals: crate::lock::Lock<FxHashMap<Field, Option<ValueId>>>,
+    /// The nodes that wait to be claimed, let go as the front reaches one.
+    kept: crate::lock::Mx<Vec<NodeId>>,
     /// The starts it may give, a collection's roots.
     pub(crate) held: crate::lock::Lock<Vec<Arc<Start>>>,
 }
@@ -125,33 +147,49 @@ impl Front {
             refuted: AtomicU64::new(0),
             given: crate::lock::Lock::new(None),
             held: crate::lock::Lock::new(Vec::new()),
+            finals: crate::lock::Lock::new(FxHashMap::default()),
+            kept: crate::lock::Mx::new(Vec::new()),
         }
     }
 }
 
-/// The start `node`'s run beginning now reads from, where it has one and is
-/// not checked yet: taken at its first run of an evaluation, unless it
-/// stands at the front, where the line itself says.
-pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>, first: bool) {
-    if !eng.front.on.load(Ordering::Acquire) || !first {
-        return;
+/// `node`'s start asked for, at its first run of an evaluation; true where
+/// it is to be claimed and so does not run now: it is kept, dirty and
+/// uncounted, until the front reaches it (`walk`) or the line is quiet.
+pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
+    if threads < 2 || !eng.front.on.load(Ordering::Acquire) || node.start_asked.swap(true, Ordering::AcqRel) {
+        return false;
     }
-    if threads < 2
-        || (eng.front.at.load(Ordering::Acquire) == node.id.raw() + 1
-            && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::Acquire)))
-    {
-        return;
+    let at_front = eng.front.at.load(Ordering::Acquire) == node.id.raw() + 1
+        && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::Acquire));
+    if at_front {
+        return false;
     }
     if node.start.lock().is_none() {
         let given = eng.front.given.read().clone();
         let Some(s) = given.and_then(|g| g(eng, node.id, node.op(), &node.args())) else {
-            return;
+            return false;
         };
         *node.start.lock() = Some(s);
+    }
+    if node.start.lock().as_ref().is_some_and(|s| s.claimed) {
+        *node.start.lock() = None;
+        node.start_kept.store(true, Ordering::SeqCst);
+        eng.front.kept.lock().push(node.id);
+        return true;
     }
     eng.front.used.fetch_add(1, Ordering::Relaxed);
     eng.front.began.lock().push(node.id);
     node.on_start.store(true, Ordering::SeqCst);
+    false
+}
+
+/// Lets go a node kept to be claimed, unclaimed. (One still `Running`, its
+/// worker about to put it back, is left: that worker moves the front after.)
+fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
+    if n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty && n.start_kept.swap(false, Ordering::SeqCst) {
+        crate::sched::requeue(eng, w, n);
+    }
 }
 
 /// The start `node` is on, if any.
@@ -244,6 +282,7 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             let past = crate::sched::past_frontier(eng, n, eng.frontier.load(Ordering::Acquire));
             if !past {
                 check(eng, w, n);
+                let_go(eng, w, n);
             }
             if past || state != State::Clean {
                 fr.at.store(id.raw() + 1, Ordering::Release);
@@ -297,6 +336,13 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
             check(eng, Some(w), n);
         }
     }
+    if w.shared.outstanding.load(Ordering::SeqCst) == 0 {
+        for id in std::mem::take(&mut *eng.front.kept.lock()) {
+            if let Some(n) = eng.placed_node(id) {
+                let_go(eng, Some(w), n);
+            }
+        }
+    }
 }
 
 /// The evaluation's end: no start outlives it.
@@ -308,6 +354,8 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.began.lock().clear();
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
+    eng.front.finals.write().clear();
+    eng.front.kept.lock().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {
             *n.start.lock() = None;
@@ -318,6 +366,8 @@ pub(crate) fn end(eng: &Engine) {
             );
             n.on_start.store(false, Ordering::Release);
             n.start_checked.store(false, Ordering::Release);
+            n.start_asked.store(false, Ordering::Release);
+            n.start_kept.store(false, Ordering::Release);
         }
     }
 }

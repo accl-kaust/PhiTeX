@@ -173,6 +173,9 @@ impl Rd<'_> {
     }
 }
 
+/// The loop-back values given with the starts.
+pub(crate) type Finals = Vec<(Field, Option<ValueId>)>;
+
 /// The seeds' bytes indexed: where each name, value and key's entry
 /// begins. Made once a build, in one pass over the bytes, nothing
 /// decoded; a seed's values are made in the store when its node is.
@@ -273,19 +276,28 @@ impl Index {
 
     /// Every start, its values made in `v`, each value once (the starts
     /// share most of what they hold).
-    pub(crate) fn starts(&self, v: &Values) -> FxHashMap<u64, Arc<Start>> {
+    pub(crate) fn starts(&self, v: &Values) -> (FxHashMap<u64, Arc<Start>>, Finals) {
         let mut memo: FxHashMap<u32, ValueId> = FxHashMap::default();
-        self.keys
-            .keys()
-            .filter_map(|&k| {
-                let s = self.seed_with(v, k, &mut memo)?;
-                let fs = s
-                    .defs
-                    .into_iter()
-                    .map(|(f, x, l)| (f, (l == Locality::Local).then_some(x)));
-                Some((k, Arc::new(Start::new(fs))))
-            })
-            .collect()
+        let mut all: FxHashMap<u64, Arc<Start>> = FxHashMap::default();
+        let mut finals = Vec::new();
+        for &k in self.keys.keys() {
+            let Some(s) = self.seed_with(v, k, &mut memo) else {
+                continue;
+            };
+            let claimed = s.output.is_some();
+            let fs = s
+                .defs
+                .into_iter()
+                .map(|(f, x, l)| (f, (l == Locality::Local).then_some(x)));
+            if k == FINALS {
+                finals = fs.collect();
+            } else if claimed {
+                all.insert(k, Arc::new(Start::claimed()));
+            } else {
+                all.insert(k, Arc::new(Start::new(fs)));
+            }
+        }
+        (all, finals)
     }
 
     /// Value `i` of the table made in `v`.
@@ -355,31 +367,43 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
     }
 }
 
+/// The key the values read back are under, among the starts'.
+const FINALS: u64 = 0x6669_6e61_6c73;
+
 /// Each node's start state as bytes (docs/spec-settled-checks.md §1, a
 /// measure): the seeds' encoding, the start's fields as definitions, a
-/// field with no value one of locality 1.
-pub(crate) fn encode_starts(v: &Values, starts: &[(u64, Start)]) -> Vec<u8> {
-    let xs: Vec<(u64, Seed)> = starts
+/// field with no value one of locality 1, a node to be claimed one with an
+/// output; and what the loop-back reads end on.
+pub(crate) fn encode_starts(
+    v: &Values,
+    starts: &[(u64, Start)],
+    finals: &[(Field, Option<ValueId>)],
+) -> Vec<u8> {
+    let defs = |fs: &mut dyn Iterator<Item = (Field, Option<ValueId>)>| {
+        fs.filter(|&(f, x)| start_carries(v, f, x))
+            .map(|(f, x)| match x {
+                Some(x) => (f, x, Locality::Local),
+                None => (f, ValueId::UNIT, Locality::Global),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut xs: Vec<(u64, Seed)> = starts
         .iter()
         .map(|(k, s)| {
-            let defs = s
-                .iter()
-                .filter(|&(f, x)| start_carries(v, f, x))
-                .map(|(f, x)| match x {
-                    Some(x) => (f, x, Locality::Local),
-                    None => (f, ValueId::UNIT, Locality::Global),
-                })
-                .collect();
-            (
-                *k,
-                Seed {
-                    defs,
-                    brackets: None,
-                    output: None,
-                },
-            )
+            let seed = Seed {
+                defs: defs(&mut s.iter()),
+                brackets: None,
+                output: s.is_claimed().then_some(ValueId::UNIT),
+            };
+            (*k, seed)
         })
         .collect();
+    let fin = Seed {
+        defs: defs(&mut finals.iter().copied()),
+        brackets: None,
+        output: None,
+    };
+    xs.push((FINALS, fin));
     encode(v, &xs)
 }
 

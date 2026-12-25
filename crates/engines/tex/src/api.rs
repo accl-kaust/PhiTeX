@@ -4576,7 +4576,11 @@ impl Graph {
                 if r.is_ok()
                     && let Some(p) = crate::exec::env_str!("PHITEX_STARTS_OUT")
                 {
-                    let b = crate::seeds::encode_starts(self.eng.values(), &self.eng.starts_out());
+                    let b = crate::seeds::encode_starts(
+                        self.eng.values(),
+                        &self.eng.starts_out(),
+                        &self.eng.finals_out(),
+                    );
                     if let Err(e) = std::fs::write(p, b) {
                         eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
                     }
@@ -7391,7 +7395,10 @@ impl Build {
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(crate::seeds::index)
         {
-            let all = ix.starts(g.eng.values());
+            let (all, finals) = ix.starts(g.eng.values());
+            if !crate::exec::env_flag!("PHITEX_STARTS_NOFINALS") {
+                g.eng.set_finals(finals);
+            }
             let held = all.values().cloned().collect();
             g.eng.set_starts(
                 Box::new(move |e, _, op, args| all.get(&e.seed_key(op, args)).cloned()),

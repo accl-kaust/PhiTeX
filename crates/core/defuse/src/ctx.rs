@@ -1940,6 +1940,11 @@ impl<'a> Ctx<'a> {
     /// definitions some of its nodes have made and others have not.
     pub fn hole_before(&mut self) -> Result<Option<NodeId>, Stop> {
         self.check()?;
+        // (a run on its start has the state of the text before it, run or
+        // not: `crate::start`)
+        if self.start.is_some() {
+            return Ok(None);
+        }
         let h = read::on_one_layout(self.eng, || read::hole_before(self.eng, self.me));
         if h.is_some() {
             self.record(ReadKind::Hole, PathId::WHOLE, read::hole_value(self.eng, h));

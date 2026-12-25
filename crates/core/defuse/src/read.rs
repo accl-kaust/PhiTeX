@@ -1950,6 +1950,17 @@ pub(crate) fn final_read(eng: &Engine, f: Field) -> Reaching {
     if !eng.has_finals.load(Ordering::Acquire) {
         eng.has_finals.store(true, Ordering::Release);
     }
+    // (what an earlier build's last pass left, `Engine::set_starts`)
+    if eng.front.on.load(Ordering::Acquire)
+        && let Some(&value) = eng.front.finals.read().get(&f)
+    {
+        let given = Reaching {
+            value,
+            by: None,
+            provisional: false,
+        };
+        return eng.ranges.publish_first(f, given);
+    }
     let live = last_definition(eng, f);
     eng.ranges
         .publish_first(f, if live.provisional { live } else { env_reaching(eng, f) })

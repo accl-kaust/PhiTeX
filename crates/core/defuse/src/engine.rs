@@ -1438,10 +1438,13 @@ impl Engine {
     pub fn starts_out(&self) -> Vec<(u64, crate::start::Start)> {
         let mut by: FxHashMap<u64, Option<crate::start::Start>> = FxHashMap::default();
         for i in 0..self.nodes.len() {
-            let Some(n) = self.nodes.get(i).filter(|n| n.state() == State::Clean) else {
-                continue;
+            let Some(n) = self.nodes.get(i) else { continue };
+            let s = match n.state() {
+                State::Clean => self.start_of(n),
+                State::Inert => Some(crate::start::Start::claimed()),
+                _ => None,
             };
-            let Some(s) = self.start_of(n) else { continue };
+            let Some(s) = s else { continue };
             by.entry(self.seed_key(n.op(), &n.args()))
                 .and_modify(|e| {
                     if e.as_ref() != Some(&s) {
@@ -1461,6 +1464,22 @@ impl Engine {
         *self.front.held.write() = held;
         *self.front.given.write() = Some(Arc::from(p));
         self.front.on.store(true, Ordering::Release);
+    }
+
+    /// The value each field read back (`At::Final`) begins the next
+    /// evaluation with, in place of none: what an earlier build's last pass
+    /// left ([`Engine::finals_out`]). With [`Engine::set_starts`] alone.
+    pub fn set_finals(&self, fs: impl IntoIterator<Item = (Field, Option<ValueId>)>) {
+        *self.front.finals.write() = fs.into_iter().collect();
+    }
+
+    /// The value published last of each field read back.
+    pub fn finals_out(&self) -> Vec<(Field, Option<ValueId>)> {
+        self.ranges
+            .finals_state()
+            .into_iter()
+            .filter_map(|(f, r, _, _)| Some((f, r?.value)))
+            .collect()
     }
 
     /// The runs made on a start, those the line confirmed and those it did
@@ -2406,6 +2425,10 @@ impl Engine {
         };
         for s in self.front.held.read().iter() {
             s.roots(keep);
+        }
+        for (f, &x) in self.front.finals.read().iter() {
+            keep(f.0);
+            x.into_iter().for_each(&mut *keep);
         }
         for i in 0..self.nodes.len() {
             let Some(n) = self.nodes.get(i) else { continue };
