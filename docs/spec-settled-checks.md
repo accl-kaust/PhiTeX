@@ -104,8 +104,9 @@ is stuck is run again on the line. After the last check the engine is
 today's, with its own argument for ending.
 
 **The page loop.** Where starts are given it folds on its guess of a routine's
-give-back while its guesses mostly hold, as inside the window
-(docs/spec-window.md): the text rests on no routine then.
+give-back and does not wait for it: the text rests on no routine then. The
+guess is read as the give-back it says, so the finisher's commit asks the loop
+again only where it gives back something else.
 
 **Mergeless.** No lock beyond a node's and a list's; no thread of its own; no
 commit order. What advances in text order is the cursor.

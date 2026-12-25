@@ -1911,7 +1911,7 @@ impl Engine {
         let mut ws: Vec<u64> = Vec::with_capacity(args.len() + 1);
         ws.push(crate::values::hash_bytes(0x7365_6564, name.as_bytes()));
         ws.extend(args.iter().map(|&x| self.values.digest(x)));
-        crate::values::hash_words(0x7365_6564_6b65_79, &ws)
+        crate::values::hash_words(0x0073_6565_646b_6579, &ws)
     }
 
     /// The seeds of an earlier build, asked by key for each node made

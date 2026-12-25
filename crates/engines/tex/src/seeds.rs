@@ -297,8 +297,10 @@ impl Index {
                     ids = xs
                         .get(1..)
                         .unwrap_or_default()
-                        .chunks_exact(2)
-                        .map(|c| (u(&c[0]), u(&c[1])))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|[k, id]| (u(k), u(id)))
                         .collect();
                 }
                 continue;
@@ -393,7 +395,7 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
 /// The key the values read back are under, among the starts'.
 const FINALS: u64 = 0x6669_6e61_6c73;
 /// And the ids of the placed nodes, one field of that name.
-const IDS: u64 = 0x6964_73;
+const IDS: u64 = 0x0069_6473;
 
 /// Each node's start state as bytes (docs/spec-settled-checks.md §1, a
 /// measure): the seeds' encoding, the start's fields as definitions, a
