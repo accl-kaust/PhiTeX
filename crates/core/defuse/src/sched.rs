@@ -3511,7 +3511,9 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
 pub(crate) fn settled_node(eng: &Engine, n: NodeId) -> bool {
     eng.placed_node(n).is_none_or(|x| match x.state() {
         State::Gone | State::Inert => true,
-        State::Clean => x.run_record().is_some_and(|r| !r.provisional),
+        // (one still on its start is asked again once, `start::check`: its
+        // commit then lets go who waits for it)
+        State::Clean => !x.on_start.load(Ordering::SeqCst) && x.run_record().is_some_and(|r| !r.provisional),
         // (a run that panicked on inputs that hold, held for the
         // evaluation's decision: no commit of it comes in this pool. Waited
         // for, its readers waited again each time the quiet point let them
