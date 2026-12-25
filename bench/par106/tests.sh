@@ -11,7 +11,7 @@ t=$(grep '/tests-' "$r/bins.txt"); u=$(grep -v '/tests-' "$r/bins.txt")
 one() {
   local m=$1 b=$t f="$1::" i; [ "$m" = UNIT ] && b=$u f=
   for i in $(seq "${LOOPS:-1}"); do
-    timeout "${LIMIT:-600}" "$b" $f --test-threads=${TT:-4} > "$r/$m.$i.txt" 2>&1 || { echo "FAIL $m loop $i exit $?"; grep -E "panicked|FAILED|error" -A3 "$r/$m.$i.txt" | head -24; }
+    timeout "${LIMIT:-600}" "$b" $f ${NOCAP:+--nocapture} --test-threads=${TT:-4} > "$r/$m.$i.txt" 2>&1 || { echo "FAIL $m loop $i exit $?"; grep -E "panicked|FAILED|error" -A3 "$r/$m.$i.txt" | head -24; }
   done
   echo "done $m: $(grep -h 'test result' "$r/$m".*.txt | sed 's/finished.*//' | sort | uniq -c | sort -rn | head -2 | tr '\n' ' ')"
 }

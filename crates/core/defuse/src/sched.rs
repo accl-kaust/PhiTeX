@@ -2025,7 +2025,7 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     if n.committing.load(Ordering::Acquire) {
         return mark_dirty_now(eng, w, n, wake);
     }
-    if n.state() == State::Clean && n.cas_state(State::Clean, State::Dirty) {
+    if n.state() == State::Clean && cas_woken(n, State::Clean, State::Dirty, &wake) {
         log_wake(eng, w, n, &wake);
         enqueue(eng, w, n, wake);
         return true;
@@ -2246,6 +2246,25 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
     }
 }
 
+/// `n`'s state from `from` to `to`, asked by `wake`: the two as one to a run
+/// that begins (`Ctx::new` takes the cause under the same lock). The cause
+/// stored after the state, a run at work whose commit ended between the two
+/// was queued and taken again on its last cause, its creation, and ran whole
+/// where its reads held (`Ctx::last_run_stands`): one run more, about one in
+/// 20 000 (`start::a_right_start_never_runs_its_reader_again`).
+fn cas_woken(n: &Node, from: State, to: State, wake: &Wake) -> bool {
+    let mut woke = n.woke.lock();
+    let ok = n.cas_state(from, to);
+    if ok {
+        *woke = Some(Wake {
+            by: wake.by,
+            cause: wake.cause.clone(),
+            at_ns: wake.at_ns,
+        });
+    }
+    ok
+}
+
 /// `mark_dirty` with no wake held.
 pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
     note_move(eng, wake.by, n, &wake.cause);
@@ -2253,17 +2272,16 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     loop {
         match n.state() {
             State::Clean => {
-                if n.cas_state(State::Clean, State::Dirty) {
+                if cas_woken(n, State::Clean, State::Dirty, &wake) {
                     log_wake(eng, w, n, &wake);
                     enqueue(eng, w, n, wake);
                     return true;
                 }
             }
             State::Running => {
-                if n.cas_state(State::Running, State::RunningDirty) {
+                if cas_woken(n, State::Running, State::RunningDirty, &wake) {
                     im_wake(eng, n, &wake, "rdirty");
                     log_wake(eng, w, n, &wake);
-                    *n.woke.lock() = Some(wake);
                     return true;
                 }
             }
