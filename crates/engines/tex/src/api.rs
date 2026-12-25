@@ -8913,8 +8913,8 @@ impl Build {
         }
     }
 
-    /// The package loads' records this build changed or made, each as
-    /// the bytes [`Options::pkgrec_source`] gives back for its key: what
+    /// The package loads' records this build changed or made since this was
+    /// last asked, each as the bytes [`Options::pkgrec_source`] gives back for its key: what
     /// a host keeping the records one by one stores (the rest are as it
     /// gave them).
     #[must_use]
