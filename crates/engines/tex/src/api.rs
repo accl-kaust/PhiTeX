@@ -4387,7 +4387,12 @@ impl Graph {
             // read back in round one where the job first reads each)
             env.push((
                 v.field(crate::run::SEEDS),
-                v.list(self.seeds.iter().map(|(n, _)| v.str(n)).collect()),
+                v.list(
+                    self.seeds
+                        .iter()
+                        .map(|(n, _)| v.list(vec![v.str(n)]))
+                        .collect(),
+                ),
             ));
             for (n, t) in &self.seeds {
                 let t = v.str(t);

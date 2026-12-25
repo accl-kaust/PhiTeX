@@ -4935,10 +4935,12 @@ impl<'c, 'a> Run<'c, 'a> {
             return Ok(None);
         }
         let v = self.v;
-        let Some(names) = self.cx.read(v.field(SEEDS))? else {
-            return Ok(None);
-        };
-        if !list_of(v, names).iter().any(|&n| str_of(v, n) == key) {
+        // (whether it is among them, no more: every file opened asks, and
+        // a class read in one document is read in another that writes
+        // other files)
+        let has = self.cx.path(&[phitex_defuse::Step::Has(v.str(key))]);
+        let listed = self.cx.read_path(v.field(SEEDS), has)?;
+        if listed.and_then(|x| v.as_bool(x)) != Some(true) {
             return Ok(None);
         }
         if self
@@ -8329,7 +8331,8 @@ pub(crate) fn slice_args(v: &Values, text: &str, starts_line: bool) -> Vec<Value
 }
 
 /// The env field listing the files the job writes whose text the
-/// client gave as the build began ([`crate::Options::written_init`]);
+/// client gave as the build began ([`crate::Options::written_init`]),
+/// each a list of its name alone (`Step::Has`);
 /// `wseeds:<name>` is each one's text.
 pub(crate) const SEEDS: &str = "wseeds";
 

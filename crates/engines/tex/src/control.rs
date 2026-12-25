@@ -903,6 +903,7 @@ impl Run<'_, '_> {
                 self.get_loc(crate::fields::cell::AFTERTOKEN)?;
                 self.get_token();
                 self.ck()?;
+                self.unjob_cur()?;
                 let t = self.cur.tok.encode(self.v);
                 self.set_cell(crate::fields::cell::AFTERTOKEN, t, true);
             }
@@ -910,6 +911,7 @@ impl Run<'_, '_> {
                 // §1271
                 self.get_token();
                 self.ck()?;
+                self.unjob_cur()?;
                 let t = self.cur.tok;
                 // the innermost group's level keeps the tokens: one of
                 // this run's, else the engine scope the node runs in (its
@@ -952,6 +954,11 @@ impl Run<'_, '_> {
                 let (_, body) = self.scan_toks(false, false);
                 self.ck()?;
                 let table = usize::from(b != crate::val::LC_CODE_BASE);
+                let body = if body.iter().any(|&t| crate::defer::is_job(t)) {
+                    crate::defer::digits_of(self, &body)?.unwrap_or(body)
+                } else {
+                    body
+                };
                 let mut out = Vec::with_capacity(body.len());
                 for t in body {
                     match t.as_cs() {
@@ -1531,13 +1538,16 @@ impl Run<'_, '_> {
         } else {
             self.get_token();
             self.ck()?;
+            self.unjob_cur()?;
             let q = self.cur.tok;
             self.get_token();
             self.ck()?;
+            self.unjob_cur()?;
             let t = self.cur.tok;
             self.back_input(t);
             self.back_input(q);
         }
+        self.unjob_cur()?;
         // (a control sequence's decoded meaning: its entry copied)
         if self.interp.is_none()
             && !(self.cur.cmd == cmd::RELAX && self.cur.chr == crate::val::NO_EXPAND_FLAG)

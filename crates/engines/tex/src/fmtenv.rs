@@ -135,14 +135,13 @@ impl FormatEnv {
         self.binds.iter().filter_map(|&(_, n, _)| self.str_at(n))
     }
 
-    /// Whether a string among the nodes holds `s`.
-    pub(crate) fn holds_str(&self, s: &str) -> bool {
-        let b = s.as_bytes();
+    /// Whether `f` is true of a string among the nodes.
+    pub(crate) fn any_str(&self, f: impl Fn(&str) -> bool) -> bool {
         (0..self.offs.len()).any(|k| {
             u32::try_from(k)
                 .ok()
                 .and_then(|k| self.str_at(k))
-                .is_some_and(|x| x.len() >= b.len() && x.contains(s))
+                .is_some_and(&f)
         })
     }
 

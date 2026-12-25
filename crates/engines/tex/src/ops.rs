@@ -1379,10 +1379,9 @@ pub(crate) fn fold_node(cx: &mut Ctx<'_>, o: &Ops, name: &str) -> Result<ValueId
 /// build began (`crate::run::SEEDS`).
 fn seed_text(cx: &mut Ctx<'_>, name: &str) -> Result<Option<ValueId>, Stop> {
     let v = cx.values();
-    let listed = cx
-        .read(v.field(crate::run::SEEDS))?
-        .is_some_and(|ns| list_of(v, ns).iter().any(|&n| str_of(v, n) == name));
-    if !listed {
+    let has = cx.path(&[phitex_defuse::Step::Has(v.str(name))]);
+    let listed = cx.read_path(v.field(crate::run::SEEDS), has)?;
+    if listed.and_then(|x| v.as_bool(x)) != Some(true) {
         return Ok(None);
     }
     cx.read(v.field(&format!("{}:{name}", crate::run::SEEDS)))

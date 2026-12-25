@@ -387,7 +387,10 @@ pub(crate) fn make(
         });
     }
     let table = w.done();
-    if table.holds_str(crate::defer::SYM_PREFIX) || table.holds_str(crate::defer::WSYM) {
+    if table.any_str(|s| {
+        (s.contains(crate::defer::SYM_PREFIX) && crate::defer::is_numbered(s))
+            || s.contains(crate::defer::WSYM)
+    }) {
         return Err("a deferred counter's symbol".to_owned());
     }
     let made = table.made();
