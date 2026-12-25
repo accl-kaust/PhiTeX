@@ -4581,6 +4581,7 @@ impl Graph {
                         &self.eng.starts_out(),
                         &self.eng.finals_out(),
                         &self.eng.ids_out(),
+                        &self.ops.syms.snapshot(),
                     );
                     if let Err(e) = std::fs::write(p, b) {
                         eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
@@ -7411,6 +7412,10 @@ impl Build {
             }
             if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
                 g.eng.set_ids(&given.ids.0, given.ids.1);
+                // (they name nodes by those ids)
+                if g.ops.syms.counts() == (0, 0) {
+                    g.ops.syms.restore(given.syms);
+                }
             }
             let held = all.values().cloned().collect();
             g.eng.set_starts(

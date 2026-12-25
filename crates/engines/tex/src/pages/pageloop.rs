@@ -46,10 +46,12 @@ use super::*;
 use crate::vprof::{PItem, ScanState};
 
 /// What a piece read across the candidates of its own it went on past,
-/// where a page can fire: `pages:used:<piece>`, a list of two. First, the
-/// stretches by [`fire_used_bucket`] of the field, each flat (field, first k,
-/// last k): a piece can read tens of thousands of fields and a finisher asks
-/// after a few. Second, the candidates it went on past. The finisher of a
+/// where a page can fire: `pages:used:<piece>`, a list of two. First, by
+/// [`fire_used_bucket`] of the field, `[field, [first k, last k, ...]]`, its
+/// stretches: a piece can read tens of thousands of fields and a finisher
+/// asks after a few, each through a path of its own ([`fire_used_path`]), so
+/// that it runs again where the answer for one of those moves and not where
+/// the piece read anything else. Second, the candidates it went on past. The finisher of a
 /// page firing at such a candidate reads it and, where the routine changed
 /// a field globally and the piece read it across that candidate, defines
 /// [`FIRE_CONFLICT`] (`Run::define_fire_conflict`).
@@ -65,6 +67,16 @@ pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 pub(crate) fn fire_used_bucket(v: &Values, f: ValueId) -> usize {
     let h = v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
     usize::try_from(h).unwrap_or(0)
+}
+
+/// The path of field `f`'s stretches in [`FIRE_USED`].
+pub(crate) fn fire_used_path(cx: &Ctx<'_>, f: ValueId) -> phitex_defuse::PathId {
+    let b = u32::try_from(fire_used_bucket(cx.values(), f)).unwrap_or(0);
+    cx.path(&[
+        phitex_defuse::Step::Index(0),
+        phitex_defuse::Step::Index(b),
+        phitex_defuse::Step::Key(f),
+    ])
 }
 
 /// [`FIRE_USED`]' field of `piece`.

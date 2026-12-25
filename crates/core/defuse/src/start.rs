@@ -28,7 +28,7 @@ use crate::engine::Engine;
 use crate::node::{Anchor, Node, ReadKind, ReadRec, State, Wake};
 use crate::order::SegId;
 use crate::sched::Worker;
-use crate::values::{Field, FxHashMap, ValueId};
+use crate::values::{Field, FxHashMap, FxHashSet, ValueId};
 
 /// The state a node starts from: the value of each field it is given
 /// (none: the field has none there), as it reaches the node. A field left
@@ -36,6 +36,11 @@ use crate::values::{Field, FxHashMap, ValueId};
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     fields: FxHashMap<Field, Option<ValueId>>,
+    /// What reaches other nodes than its own place, where it reads there
+    /// (`At::Before`, `At::AfterOwn`, the last flag).
+    at: FxHashMap<(Field, NodeId, bool), Option<ValueId>>,
+    /// The fields of `at`.
+    at_fields: FxHashSet<Field>,
     /// The node is expected to be claimed by one before it: it does not
     /// run until the front reaches it unclaimed.
     claimed: bool,
@@ -46,16 +51,27 @@ impl Start {
     pub fn new(fields: impl IntoIterator<Item = (Field, Option<ValueId>)>) -> Start {
         Start {
             fields: fields.into_iter().collect(),
-            claimed: false,
+            ..Start::default()
         }
+    }
+
+    /// With what reaches node `n`, before it or (the flag) after its own
+    /// definitions, of each field given: what the node reads there.
+    #[must_use]
+    pub fn with_at(mut self, xs: impl IntoIterator<Item = (Field, NodeId, bool, Option<ValueId>)>) -> Start {
+        for (f, n, own, x) in xs {
+            self.at.insert((f, n, own), x);
+            self.at_fields.insert(f);
+        }
+        self
     }
 
     /// Of a node a node before it is expected to claim.
     #[must_use]
     pub fn claimed() -> Start {
         Start {
-            fields: FxHashMap::default(),
             claimed: true,
+            ..Start::default()
         }
     }
 
@@ -83,22 +99,60 @@ impl Start {
         self.fields.iter().map(|(&f, &x)| (f, x))
     }
 
+    /// What it says of other nodes' places ([`Start::with_at`]).
+    pub fn iter_at(&self) -> impl Iterator<Item = (Field, NodeId, bool, Option<ValueId>)> + '_ {
+        self.at.iter().map(|(&(f, n, own), &x)| (f, n, own, x))
+    }
+
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
-        for (f, x) in self.iter() {
+        let at = self.iter_at().map(|(f, _, _, x)| (f, x));
+        for (f, x) in self.iter().chain(at) {
             keep(f.0);
             x.into_iter().for_each(&mut *keep);
         }
     }
 
+    /// What the node reads of `f` where it stands, where the start says.
+    pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
+        self.has(eng, f).then(|| self.get(f)).flatten()
+    }
+
+    /// Whether it answers a read of `f` where the node stands. Never the
+    /// scope depth: what a run closes is filed at its commit, before its
+    /// start is checked, and the walks of a change of brackets take the
+    /// brackets on the line to fit one another; a node that closed, on a
+    /// wrong start, a scope the line had not open left readers after it that
+    /// no change asked again (a wrong PDF, found on the skeleton's starts).
+    pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
+        f != eng.depth_field && self.fields.contains_key(&f)
+    }
+
+    /// What it says of `f` at another node ([`Start::with_at`]).
+    pub(crate) fn look_at(&self, f: Field, n: NodeId, own: bool) -> Option<Option<ValueId>> {
+        if self.at.is_empty() {
+            return None;
+        }
+        self.at.get(&(f, n, own)).copied()
+    }
+
+    /// Whether it may answer some read of `f`: such a read is asked of the
+    /// line once, when the node is taken off it.
+    pub(crate) fn touches(&self, eng: &Engine, f: Field) -> bool {
+        self.has(eng, f) || self.at_fields.contains(&f)
+    }
+
     /// Whether read `rd` of a node on this start is one the start answers:
     /// of a field it has, where the node's reads of what reaches it are
-    /// made.
-    pub(crate) fn answers(&self, me: &Node, rd: &ReadRec) -> bool {
-        match *rd.kind() {
-            ReadKind::Field { f, at } => {
-                (at == Anchor::Me || me.parent.is_some_and(|p| at == Anchor::Before(p))) && self.fields.contains_key(&f)
-            }
-            _ => false,
+    /// made, or of one it has at the node the read names.
+    pub(crate) fn answers(&self, eng: &Engine, me: &Node, rd: &ReadRec) -> bool {
+        let ReadKind::Field { f, at } = *rd.kind() else {
+            return false;
+        };
+        match at {
+            Anchor::Me => self.has(eng, f),
+            Anchor::Before(n) => (me.parent == Some(n) && self.has(eng, f)) || self.look_at(f, n, false).is_some(),
+            Anchor::AfterOwn(n) => self.look_at(f, n, true).is_some(),
+            Anchor::End(_) | Anchor::Final => false,
         }
     }
 }
@@ -117,6 +171,7 @@ pub(crate) struct Front {
     /// The nodes that began on a start, let go at the latest at a quiet
     /// point ([`check_all`]).
     began: crate::lock::Mx<Vec<NodeId>>,
+    pub(crate) failed: crate::lock::Mx<Vec<Failed>>,
     pub(crate) used: AtomicU64,
     pub(crate) stood: AtomicU64,
     pub(crate) refuted: AtomicU64,
@@ -147,6 +202,7 @@ impl Front {
             moving: AtomicBool::new(false),
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
+            failed: crate::lock::Mx::new(Vec::new()),
             used: AtomicU64::new(0),
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
@@ -227,11 +283,11 @@ pub(crate) fn of(node: &Node) -> Option<Arc<Start>> {
 
 /// Whether `wake` asks `n` for a field its start answers: not asked now, it
 /// is checked once (`check`).
-pub(crate) fn defers(n: &Node, wake: &Wake) -> bool {
+pub(crate) fn defers(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     let (Cause::Changed { field, .. } | Cause::Rebind { field, .. }) = wake.cause else {
         return false;
     };
-    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.fields.contains_key(&field))
+    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.touches(eng, field))
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
@@ -314,7 +370,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
     let mut memo = crate::node::HoldMemo::default();
     let moved = r.scope_moved(eng);
     let bad = r.reads.iter().find(|rd| {
-        rd.kind().field().is_some_and(|f| s.fields.contains_key(&f))
+        rd.kind().field().is_some_and(|f| s.touches(eng, f))
             && (!r.read_holds(eng, n, rd, moved, &mut memo) || !crate::commit::witnessed(eng, n, &r, rd))
     });
     if let Some(rd) = bad {
@@ -333,12 +389,84 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
                 show(rd.seen()),
                 show(now)
             );
+            eng.front.failed.lock().push(Failed {
+                node: n.id,
+                rd: rd.clone(),
+                at: eng.now_ns(),
+                now,
+                products: products(&r),
+            });
         }
         let f = rd.kind().field().unwrap_or(eng.depth_field);
         crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
         return false;
     }
     true
+}
+
+/// (profile, `PHITEX_STANDS_TRACE`) A read a start answered that its check
+/// found otherwise.
+pub(crate) struct Failed {
+    node: NodeId,
+    rd: ReadRec,
+    at: u64,
+    now: Option<ValueId>,
+    products: Products,
+}
+
+/// What a run made: its output, definitions and contributions.
+type Products = (ValueId, Vec<(Field, ValueId)>, Vec<(Field, ValueId)>);
+
+fn products(r: &crate::node::RunRecord) -> Products {
+    let mut defs: Vec<_> = r.defs.iter().map(|d| (d.f, d.value)).collect();
+    defs.sort_unstable_by_key(|d| d.0.0);
+    (r.output, defs, r.contribs.iter().map(|c| (c.0, c.1)).collect())
+}
+
+/// (profile) Each start refuted, as the evaluation ends: whether the line
+/// came to what it had said after all, and whether the node's last run made
+/// anything other than the one on its start.
+fn report_failed(eng: &Engine) {
+    let v = eng.values();
+    for x in std::mem::take(&mut *eng.front.failed.lock()) {
+        let Some(n) = eng.placed_node(x.node) else { continue };
+        let end = crate::read::answer(eng, n, x.rd.kind(), x.rd.path());
+        let what = match n.run_record() {
+            _ if n.state() != State::Clean => "gone".to_owned(),
+            Some(r) => {
+                let p = products(&r);
+                let mut ds: Vec<String> = Vec::new();
+                for (f, y) in &p.1 {
+                    if !x.products.1.contains(&(*f, *y)) {
+                        ds.push(v.render(f.0));
+                    }
+                }
+                let n = ds.len();
+                ds.truncate(3);
+                format!(
+                    "output {} contribs {} defs {n} {}",
+                    if p.0 == x.products.0 { "same" } else { "moved" },
+                    if p.2 == x.products.2 { "same" } else { "moved" },
+                    ds.join(" ")
+                )
+            }
+            None => "no run".to_owned(),
+        };
+        elog!(
+            "start-end: node {} ({}) {} at {}: the start {}; {what}",
+            x.node.raw(),
+            eng.op(n.op()).name(),
+            x.rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+            x.at,
+            if end == x.rd.seen() {
+                "was right"
+            } else if end == x.now {
+                "was wrong"
+            } else {
+                "and the check were wrong"
+            }
+        );
+    }
 }
 
 /// Moves the front past every node committed from where it stands, each
@@ -476,6 +604,14 @@ pub(crate) fn end(eng: &Engine) {
     if !eng.front.on.swap(false, Ordering::AcqRel) {
         return;
     }
+    report_failed(eng);
+    // (`PHITEX_END_CHECK=1`, a check: every read of every clean node asked
+    // again, `Engine::unheld`)
+    if std::env::var_os("PHITEX_END_CHECK").is_some() {
+        for l in eng.unheld() {
+            eprintln!("end-check: {l}");
+        }
+    }
     eng.front.at.store(0, Ordering::Release);
     eng.front.began.lock().clear();
     *eng.front.given.write() = None;
@@ -498,5 +634,40 @@ pub(crate) fn end(eng: &Engine) {
             n.start_kept.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
+    }
+}
+
+impl Engine {
+    /// The reads of clean nodes that do not hold, a line each: none after an
+    /// evaluation.
+    #[must_use]
+    pub fn unheld(&self) -> Vec<String> {
+        let v = self.values();
+        let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(120).collect());
+        let mut out = Vec::new();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            let Some(r) = n.run_record().filter(|_| n.state() == State::Clean) else {
+                continue;
+            };
+            let mut memo = crate::read::FoldMemo::new();
+            for rd in r.reads.iter() {
+                if crate::read::holds(self, n, &rd, &mut memo) {
+                    continue;
+                }
+                out.push(format!(
+                    "node {} ({}) start {} runs {}: {} {:?} seen {} now {}",
+                    n.id.raw(),
+                    self.op(n.op()).name(),
+                    n.start.lock().is_some(),
+                    n.runs.load(Ordering::Relaxed),
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    *rd.kind(),
+                    show(rd.seen()),
+                    show(crate::read::answer(self, n, rd.kind(), rd.path())),
+                ));
+            }
+        }
+        out
     }
 }

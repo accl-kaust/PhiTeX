@@ -12,7 +12,9 @@
 
 use std::sync::Arc;
 
-use phitex_defuse::{Brackets, Field, FxHashMap, Locality, Seed, Start, Value, ValueId, Values};
+use phitex_defuse::{
+    Brackets, Field, FxHashMap, Locality, NodeId, Seed, Start, Value, ValueId, Values,
+};
 
 const MAGIC: &[u8; 8] = b"PXSEED02";
 const NONE: u32 = u32::MAX;
@@ -178,6 +180,7 @@ pub(crate) struct Given {
     pub(crate) starts: FxHashMap<u64, Arc<Start>>,
     pub(crate) finals: Vec<(Field, Option<ValueId>)>,
     pub(crate) ids: (Vec<(u64, u64)>, u64),
+    pub(crate) syms: Vec<Symbol>,
 }
 
 /// The seeds' bytes indexed: where each name, value and key's entry
@@ -285,6 +288,7 @@ impl Index {
         let mut all: FxHashMap<u64, Arc<Start>> = FxHashMap::default();
         let mut finals = Vec::new();
         let (mut ids, mut n) = (Vec::new(), 0);
+        let mut syms = Vec::new();
         for &k in self.keys.keys() {
             let Some(s) = self.seed_with(v, k, &mut memo) else {
                 continue;
@@ -305,6 +309,10 @@ impl Index {
                 }
                 continue;
             }
+            if k == SYMS {
+                syms = s.defs.first().map_or_else(Vec::new, |d| syms_of(v, d.1));
+                continue;
+            }
             let claimed = s.output.is_some();
             let fs = s
                 .defs
@@ -315,13 +323,21 @@ impl Index {
             } else if claimed {
                 all.insert(k, Arc::new(Start::claimed()));
             } else {
-                all.insert(k, Arc::new(Start::new(fs)));
+                let (mut own, mut at) = (Vec::new(), Vec::new());
+                for (f, x) in fs {
+                    match of_at_field(v, f) {
+                        Some((f, n, after)) => at.push((f, n, after, x)),
+                        None => own.push((f, x)),
+                    }
+                }
+                all.insert(k, Arc::new(Start::new(own).with_at(at)));
             }
         }
         Given {
             starts: all,
             finals,
             ids: (ids, n),
+            syms,
         }
     }
 
@@ -396,6 +412,37 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
 const FINALS: u64 = 0x6669_6e61_6c73;
 /// And the ids of the placed nodes, one field of that name.
 const IDS: u64 = 0x0069_6473;
+/// And the symbols by their numbers (`crate::defer::SymTable`), one field of
+/// that name: a macro holds a symbol by its number, which a build gives in
+/// the order its runs meet them.
+const SYMS: u64 = 0x7379_6d73;
+
+/// A symbol as [`crate::defer::SymTable::snapshot`] has it.
+pub(crate) type Symbol = (i32, u64, i32, Option<(Box<str>, Box<str>)>);
+
+/// Before the name of a field a start gives at another node: the node's id,
+/// `<` before it or `>` after its own definitions, and the field's name.
+const AT: char = '\u{1}';
+
+fn at_field(v: &Values, f: Field, n: NodeId, own: bool) -> Field {
+    let side = if own { '>' } else { '<' };
+    v.field(&format!(
+        "{AT}{}{side}{}",
+        n.raw(),
+        crate::val::field_name(v, f)
+    ))
+}
+
+fn of_at_field(v: &Values, f: Field) -> Option<(Field, NodeId, bool)> {
+    v.with_str(f.0, |s| {
+        let s = s.strip_prefix(AT)?;
+        let i = s.find(['<', '>'])?;
+        let n = NodeId::from_raw(s[..i].parse().ok()?);
+        Some((s[i + 1..].to_owned(), n, s.as_bytes()[i] == b'>'))
+    })
+    .flatten()
+    .map(|(name, n, own)| (v.field(&name), n, own))
+}
 
 /// Each node's start state as bytes (docs/spec-settled-checks.md §1, a
 /// measure): the seeds' encoding, the start's fields as definitions, a
@@ -406,6 +453,7 @@ pub(crate) fn encode_starts(
     starts: &[(u64, Start)],
     finals: &[(Field, Option<ValueId>)],
     (ids, n): &(Vec<(u64, u64)>, u64),
+    syms: &[Symbol],
 ) -> Vec<u8> {
     let defs = |fs: &mut dyn Iterator<Item = (Field, Option<ValueId>)>| {
         fs.filter(|&(f, x)| start_carries(v, f, x))
@@ -419,7 +467,12 @@ pub(crate) fn encode_starts(
         .iter()
         .map(|(k, s)| {
             let seed = Seed {
-                defs: defs(&mut s.iter()),
+                defs: defs(
+                    &mut s.iter().chain(
+                        s.iter_at()
+                            .map(|(f, n, own, x)| (at_field(v, f, n, own), x)),
+                    ),
+                ),
                 brackets: None,
                 output: s.is_claimed().then_some(ValueId::UNIT),
             };
@@ -441,7 +494,35 @@ pub(crate) fn encode_starts(
         output: None,
     };
     xs.push((IDS, ids_));
+    let syms = syms.iter().map(|(reg, node, j, name)| {
+        let mut e = vec![v.int(i64::from(*reg)), int(*node), v.int(i64::from(*j))];
+        e.extend(name.iter().flat_map(|(a, b)| [v.str(a), v.str(b)]));
+        v.list(e)
+    });
+    let syms = Seed {
+        defs: vec![(v.field("syms"), v.list(syms.collect()), Locality::Local)],
+        brackets: None,
+        output: None,
+    };
+    xs.push((SYMS, syms));
     encode(v, &xs)
+}
+
+/// The symbols [`encode_starts`] wrote.
+fn syms_of(v: &Values, x: ValueId) -> Vec<Symbol> {
+    let small = |x: ValueId| v.as_int(x).and_then(|i| i32::try_from(i).ok());
+    crate::val::list_of(v, x)
+        .into_iter()
+        .filter_map(|e| {
+            let e = crate::val::list_of(v, e);
+            let name = match e.get(3..5) {
+                Some(&[a, b]) => Some((v.as_str(a)?.into(), v.as_str(b)?.into())),
+                _ => None,
+            };
+            let node = v.as_int(*e.get(1)?)?.cast_unsigned();
+            Some((small(*e.first()?)?, node, small(*e.get(2)?)?, name))
+        })
+        .collect()
 }
 
 /// Whether a start of another build carries `f`: with that build's ids

@@ -340,7 +340,7 @@ impl<'a> Ctx<'a> {
     /// The definition of `f` reaching where my reads are made (`at`,
     /// [`Ctx::here`]): my start's, where it has the field, else the line's.
     fn reach(&mut self, f: Field, at: NodeId) -> Result<Reaching, Stop> {
-        if let Some(x) = self.start.as_ref().and_then(|s| s.get(f)) {
+        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, f)) {
             // (no change count: the line has yet to say what reaches me)
             self.ep = u64::MAX;
             self.from_start = true;
@@ -480,7 +480,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether my start answers a read of `f`.
     fn starts_with(&self, f: Field) -> bool {
-        self.start.as_ref().is_some_and(|s| s.get(f).is_some())
+        self.start.as_ref().is_some_and(|s| s.has(self.eng, f))
     }
 
     /// `Err(Stop)` once a commit has refuted a read of this run.
@@ -848,6 +848,22 @@ impl<'a> Ctx<'a> {
         {
             return Err(stop());
         }
+        // (what my start says reaches there: asked of the line once, as what
+        // it says reaches me)
+        if let Some(s) = self.start.as_ref()
+            && let Some((anchor, x)) = match at {
+                At::Before(n) => s
+                    .look_at(f, n, false)
+                    .or_else(|| (self.me.parent == Some(n)).then(|| s.look(self.eng, f)).flatten())
+                    .map(|x| (Anchor::Before(n), x)),
+                At::AfterOwn(n) => s.look_at(f, n, true).map(|x| (Anchor::AfterOwn(n), x)),
+                At::Final | At::End(_) => None,
+            }
+        {
+            self.ep = u64::MAX;
+            self.record(ReadKind::Field { f, at: anchor }, PathId::WHOLE, x);
+            return Ok(x.map_or(FieldAt::Unset, |x| FieldAt::Def(x, None)));
+        }
         self.before_read(f);
         let (anchor, r) = match at {
             At::Before(n) => (Anchor::Before(n), reaching_at(self.eng, f, n, false)),
@@ -978,7 +994,7 @@ impl<'a> Ctx<'a> {
         let r = match self
             .start
             .as_ref()
-            .and_then(|s| s.get(f))
+            .and_then(|s| s.look(self.eng, f))
             .filter(|_| at == self.here().0)
         {
             Some(value) => Reaching {
@@ -2308,13 +2324,7 @@ impl<'a> Ctx<'a> {
     pub fn depth(&mut self) -> Result<u32, Stop> {
         self.check()?;
         let f = self.eng.depth_field;
-        if let Some(x) = self.start.as_ref().and_then(|s| s.get(f)).flatten()
-            && let Some(d) = self.values().as_int(x).and_then(|d| u32::try_from(d).ok())
-        {
-            self.ep = u64::MAX;
-            self.record(ReadKind::Field { f, at: Anchor::Me }, PathId::WHOLE, Some(x));
-            return Ok(d);
-        }
+        // (never my start's, `Start::has`)
         self.before_read(f);
         let d = read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?;
         let x = self.eng.values().int(i64::from(d));
@@ -2505,8 +2515,8 @@ impl<'a> Ctx<'a> {
         let mut memo = crate::node::HoldMemo::default();
         let moved = r.scope_moved(self.eng);
         // (still on its start: what that answers is checked once it is off)
-        let (start, me) = (self.start.clone(), self.me);
-        let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(me, rd));
+        let (start, me, eng) = (self.start.clone(), self.me, self.eng);
+        let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(eng, me, rd));
         if let Some(i) = r
             .reads
             .iter()
@@ -2566,7 +2576,7 @@ impl<'a> Ctx<'a> {
             // (none for what its start answers: the line has yet to be asked,
             // `start::verify`)
             .map(|rd| {
-                let start = self.start.as_ref().is_some_and(|s| s.answers(self.me, &rd));
+                let start = self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd));
                 rd.kind()
                     .field()
                     .filter(|_| !start)
@@ -2576,7 +2586,7 @@ impl<'a> Ctx<'a> {
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);
         if !p.reads.iter().all(|rd| {
-            self.start.as_ref().is_some_and(|s| s.answers(self.me, &rd))
+            self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd))
                 || p.read_holds(eng, self.me, &rd, moved, &mut memo)
         }) {
             return None;
@@ -2840,7 +2850,7 @@ impl<'a> Ctx<'a> {
             if matches!(rd.kind(), ReadKind::Following { .. }) {
                 return false;
             }
-            if start.as_ref().is_some_and(|s| s.answers(self.me, rd)) {
+            if start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, rd)) {
                 return false;
             }
             if let ReadKind::Placed { i, guess } = rd.kind() {

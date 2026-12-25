@@ -1968,7 +1968,7 @@ pub(crate) fn requeue(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
 /// commit has checked (`Node::committing`), it is marked as `mark_dirty`
 /// marks it.
 pub(crate) fn mark_stale(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
-    if crate::start::defers(n, &wake) {
+    if crate::start::defers(eng, n, &wake) {
         return false;
     }
     if asked_before(eng, n, &wake) {
@@ -2116,7 +2116,7 @@ fn asked_before(eng: &Engine, n: &Node, wake: &Wake) -> bool {
 /// reads return `Stop` from now, its commit goes through, and it is queued
 /// after. Returns whether it was newly marked.
 pub(crate) fn mark_dirty(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
-    if crate::start::defers(n, &wake) {
+    if crate::start::defers(eng, n, &wake) {
         return false;
     }
     if asked_before(eng, n, &wake) {

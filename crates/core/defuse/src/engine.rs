@@ -1414,6 +1414,7 @@ impl Engine {
         }
         let r = n.run_record()?;
         let mut m: FxHashMap<Field, Option<ValueId>> = FxHashMap::default();
+        let mut there = Vec::new();
         for rd in r.reads.iter() {
             let crate::node::ReadKind::Field { f, at } = *rd.kind() else {
                 continue;
@@ -1421,18 +1422,23 @@ impl Engine {
             let at = match at {
                 crate::node::Anchor::Me => n.id,
                 crate::node::Anchor::Before(p) if n.parent == Some(p) => p,
+                crate::node::Anchor::Before(p) | crate::node::Anchor::AfterOwn(p) => {
+                    let own = matches!(at, crate::node::Anchor::AfterOwn(_));
+                    if let Some(x) = read::reaching_at(self, f, p, own) {
+                        there.push((f, p, own, x.value));
+                    }
+                    continue;
+                }
                 _ => continue,
             };
-            if m.contains_key(&f) {
+            if f == self.depth_field || m.contains_key(&f) {
                 continue;
             }
-            if f == self.depth_field {
-                m.insert(f, rd.seen());
-            } else if let Some(x) = read::reaching_at(self, f, at, false) {
+            if let Some(x) = read::reaching_at(self, f, at, false) {
                 m.insert(f, x.value);
             }
         }
-        Some(crate::start::Start::new(m))
+        Some(crate::start::Start::new(m).with_at(there))
     }
 
     /// The start state of each live node its last run read

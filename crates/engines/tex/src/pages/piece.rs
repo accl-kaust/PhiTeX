@@ -547,11 +547,11 @@ impl Run<'_, '_> {
         }
         let int = |k: u32| v.int(i64::from(k));
         let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
-        for (f, a, b) in ranges {
-            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f)];
-            ys.push(f);
-            ys.push(int(a));
-            ys.push(int(b));
+        // (sorted by field: each field's stretches one after another)
+        for of in ranges.chunk_by(|x, y| x.0 == y.0) {
+            let f = of[0].0;
+            let ks = of.iter().flat_map(|&(_, a, b)| [int(a), int(b)]).collect();
+            buckets[super::fire_used_bucket(v, f)].push(v.list(vec![f, v.list(ks)]));
         }
         let buckets = buckets.into_iter().map(|ys| v.list(ys)).collect();
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());
