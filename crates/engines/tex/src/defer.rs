@@ -316,7 +316,7 @@ pub(crate) fn digits_of(r: &mut Run<'_, '_>, toks: &[Tok]) -> crate::run::R<Opti
     let mut out = Vec::with_capacity(toks.len() + 4);
     for &t in toks {
         match digits_str(r, t)? {
-            Some(d) => out.extend(d.chars().map(|c| Tok::ch(12, u32::from(c)))),
+            Some(d) => out.extend(crate::expand::str_toks(&d)),
             None => out.push(t),
         }
     }
@@ -738,6 +738,9 @@ pub(crate) fn digits_str(r: &mut Run<'_, '_>, t: Tok) -> crate::run::R<Option<St
     if let Some((part, key)) = size_of(t) {
         return size_digits(r, part, &key).map(Some);
     }
+    if is_job(t) {
+        return r.job_name().map(Some);
+    }
     let Some(s) = sym_of(r.ops, t) else {
         return Ok(None);
     };
@@ -757,6 +760,66 @@ pub(crate) fn expand_any(r: &mut Run<'_, '_>, t: Tok) -> crate::run::R<()> {
         r.push_toks(crate::expand::str_toks(&d));
     }
     Ok(())
+}
+
+// ------------------------------------------------------ the job's name
+
+/// The tag of the job name's symbol, past [`SYM_PREFIX`].
+const JOB_TAG: &str = "job";
+
+/// `\jobname` in a package load ([`Run::rec_load`]): one token standing for
+/// its characters, the same in every build. LaTeX's kernel puts the job's
+/// name on its stack of files as a class is opened and takes it back at the
+/// class's end (`\g_file_curr_name_str`), and nothing between looks at it:
+/// with the characters there, no class's kept run (`crate::pkgmemo`) served
+/// a document of another name, by this read alone. Where TeX looks at the
+/// characters they are put in its place and the name is read
+/// ([`digits_str`], [`Run::unjob_cur`]); a token list holding it, copied or
+/// `\detokenize`d (characters of `\jobname`'s own codes, §470: the same
+/// again), holds it on. None where the name is read as before.
+pub(crate) fn job_symbol(r: &Run<'_, '_>) -> Option<Tok> {
+    (r.rec_load && r.interp.is_none() && !crate::exec::obs_flag!("PHITEX_NO_DEFER"))
+        .then(|| Tok::cs(&format!("{SYM_PREFIX}{JOB_TAG}")))
+}
+
+/// Whether `t` is the job name's symbol.
+#[inline]
+pub(crate) fn is_job(t: Tok) -> bool {
+    t.is_internal_cs()
+        && t.as_cs()
+            .is_some_and(|c| c.name().strip_prefix(SYM_PREFIX) == Some(JOB_TAG))
+}
+
+/// Whether lists `a` and `b` differ whatever their symbols stand for (each
+/// some tokens, or none): their tokens up to the first symbol do, or those
+/// after the last, or one, holding no symbol, has fewer tokens than the
+/// other has beside its symbols.
+pub(crate) fn never_equal(a: &[Tok], b: &[Tok]) -> bool {
+    let differ = |x: &mut dyn Iterator<Item = (&Tok, &Tok)>| {
+        x.take_while(|(x, y)| !is_sym(**x) && !is_sym(**y))
+            .any(|(x, y)| x != y)
+    };
+    let own = |x: &[Tok]| x.iter().filter(|&&t| !is_sym(t)).count();
+    let (na, nb) = (own(a), own(b));
+    differ(&mut a.iter().zip(b))
+        || differ(&mut a.iter().rev().zip(b.iter().rev()))
+        || (nb == b.len() && na > nb)
+        || (na == a.len() && nb > na)
+}
+
+/// Whether `\detokenize` keeps `t` as it is: a file size's symbol, the job
+/// name's.
+#[inline]
+pub(crate) fn is_text(t: Tok) -> bool {
+    is_size(t) || is_job(t)
+}
+
+/// Whether string `s`, one a value holds, names a symbol by its number in
+/// this build ([`SymTable`]) (a size's and the job name's name themselves).
+pub(crate) fn is_numbered(s: &str) -> bool {
+    s.split(SYM_PREFIX)
+        .skip(1)
+        .any(|x| !x.starts_with(SIZE_TAG) && x != JOB_TAG)
 }
 
 // ------------------------------------------------------- derived names
@@ -1114,4 +1177,44 @@ pub(crate) fn resolve_marked_eng(eng: &phitex_defuse::Engine, text: &str) -> Str
         Ok::<i32, std::convert::Infallible>(x.wrapping_add(s.j))
     })
     .unwrap_or_else(|e| match e {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SYM_PREFIX, never_equal};
+    use crate::val::Tok;
+
+    /// What cannot be equal is said so, and nothing that some text of the
+    /// symbol's makes equal (none, `a`, `ab`, tried in each place).
+    #[test]
+    fn lists_with_symbols_that_no_text_makes_equal() {
+        let s = Tok::cs(&format!("{SYM_PREFIX}job"));
+        let t = |x: &str| -> Vec<Tok> {
+            x.chars()
+                .map(|c| {
+                    if c == '*' {
+                        s
+                    } else {
+                        Tok::ch(12, u32::from(c))
+                    }
+                })
+                .collect()
+        };
+        let lists = [
+            "", "*", "a", "ab", "b", "*b", "a*", "a*b", "x*y", "x*", "*y", "xy", "**", "a**b",
+            "abab", "*a*",
+        ];
+        let texts = ["", "a", "ab", "ba", "abab"];
+        for a in lists {
+            for b in lists {
+                let same = texts.iter().any(|x| a.replace('*', x) == b.replace('*', x));
+                let never = never_equal(&t(a), &t(b));
+                assert!(!(never && same), "{a} and {b} may be equal");
+            }
+        }
+        assert!(never_equal(&t("x{*}y"), &t("x")));
+        assert!(never_equal(&t("x*"), &t("y")));
+        assert!(never_equal(&t("*x"), &t("*y")));
+        assert!(!never_equal(&t("*"), &t("abc")));
+    }
 }

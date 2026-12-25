@@ -2,7 +2,8 @@
 # pre.sh: clean builds with the base and the new binary, interleaved, on the
 # node's local disk: the new with no load records (norec), with them (new),
 # the base with its own (base). Each document also with an empty body
-# (NAME0: its preamble alone). REPS, JS, DOCS.
+# (NAME-pre: its preamble alone; para4000,
+# plain TeX, has none). REPS, JS, DOCS.
 #
 # The binaries: BASE_REV's and this tree's, built here.
 set -u
@@ -16,14 +17,14 @@ b . new & b . newpo $F & b "$w/baset" base & b "$w/baset" basepo $F & wait
 [ -x "$w/b/new/phitex" ] && [ -x "$w/b/base/phitex" ] || exit 1
 . bench/par106/common.sh
 empty() {  # the document with its body gone: its preamble alone
-  local d=$1 m; m=$(main_of $1); cp -a "$D/$d" "$D/${d}0"
-  python3 - "$D/${d}0/$m" <<'PY'
+  local d=$1 m; m=$(main_of $1); cp -a "$D/$d" "$D/$d-pre"
+  python3 - "$D/$d-pre/$m" <<'PY'
 import sys
 p=sys.argv[1]; s=open(p,encoding='latin-1').read(); i=s.index('\n\\begin{document}')
 open(p,'w',encoding='latin-1').write(s[:i]+'\n\\begin{document}\nx\n\\end{document}\n')
 PY
 }
-mof() { main_of ${1%0}; }
+mof() { main_of ${1%-pre}; }
 warm() {  # (PHITEX_GRAPH=sync: the kept runs written before the command returns)
   # DOC BIN: a cache with the format and the loads' records
   local m; m=$(mof $1); rm -rf "$w/wd" "$w/c-$1-$2"
@@ -41,11 +42,11 @@ one() {  # DOC J BIN CASE LOG
   say "$4 $d j$j $(tail -1 "$w/wd/t.txt" | cut -d' ' -f1) exit $(cat "$w/wd/e.txt") md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"
   [ "${5:--}" = - ] || cp "$w/wd/err.txt" "$O/$5"
 }
-ALL=""; for d in $DOCS; do doc $d; empty $d; ALL="$ALL $d ${d}0"; done
+ALL=""; for d in $DOCS; do doc $d; ALL="$ALL $d"; [ $d = para4000 ] && continue; empty $d; ALL="$ALL $d-pre"; done
 for d in $ALL; do for b in base new; do warm $d $b; done; done
 find "$w/c-acm-new" -name "*" -type f -path '*.pkgmemo*' -printf "%s %f\n" 2>/dev/null | sort -rn | head -4 >> "$S"
 for i in $(seq $REPS); do for d in $ALL; do for j in $JS; do one $d $j base base; one $d $j base bnorec; one $d $j new norec; one $d $j new new; done; done; done
-for d in $ALL; do for b in basepo newpo; do warm $d $b; for j in 1 8; do ENVS="PHITEX_PKG_STATS=1 PHITEX_PKG_TRACE=1 PHITEX_TEX_TIME=1" one $d $j $b $b $d-$b-j$j.err; grep -ha "^PKG\|^pkgmemo" "$O/$d-$b-j$j.err" | cut -c1-260 >> "$S"; done; done; done
+for d in $ALL; do for b in basepo newpo; do warm $d $b; for j in $JS; do ENVS="PHITEX_GRAPH=0 PHITEX_ROUND_ACCT=1 PHITEX_PKG_STATS=1 PHITEX_PKG_TRACE=1 PHITEX_TEX_TIME=1" one $d $j $b $b $d-$b-j$j.err; grep -ha "^pkgmemo: [0-9]* loads\|^acct: [0-9]* runs" "$O/$d-$b-j$j.err" | cut -c1-260 >> "$S"; done; done; done
 echo >> "$S"; echo "medians, s (min-max); md5s" >> "$S"
 awk '($1=="base"||$1=="bnorec"||$1=="norec"||$1=="new")&&$6==0{k=$2" "$3; a[k" "$1]=a[k" "$1]" "$4; ks[k]=1; m[k" "$8]=1} END{for(k in ks){l=k; for(c in z)delete z[c]; split("bnorec norec base new",cs," "); for(i=1;i<=4;i++){n=split(a[k" "cs[i]],v," "); asort(v); l=l"  "cs[i]" "v[int((n+1)/2)]" ("v[1]"-"v[n]")"} s=""; for(x in m){split(x,q," "); if(q[1]" "q[2]==k)s=s" "q[3]} print l"  md5"s}}' "$S" | sort >> "$S"
 exit 0

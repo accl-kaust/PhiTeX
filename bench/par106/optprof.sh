@@ -4,7 +4,7 @@
 # $r/log/DOC-V-jJ.log holds what each printed.
 set -u
 S=$r/summary.txt; KIND=${KIND:-option} JS=${JS:-1} REPS=${REPS:-4}
-git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-f972e3420} || exit 1
+git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-d54b1d608} || exit 1
 mkdir -p "$w/b/base" "$w/b/new" "$r/log"
 b() { (cd "$1" && CARGO_TARGET_DIR=$w/t-$2 cargo build -q --release -p phitex-cli --features phitex-tex/profile > "$r/build-$2.txt" 2>&1 && cp "$w/t-$2/release/phitex" "$w/b/$2/phitex") || { echo "build $2 failed" >> "$S"; tail -20 "$r/build-$2.txt" >> "$S"; }; }
 b . new & b "$w/baset" base & wait

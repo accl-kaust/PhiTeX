@@ -4387,7 +4387,12 @@ impl Graph {
             // read back in round one where the job first reads each)
             env.push((
                 v.field(crate::run::SEEDS),
-                v.list(self.seeds.iter().map(|(n, _)| v.str(n)).collect()),
+                v.list(
+                    self.seeds
+                        .iter()
+                        .map(|(n, _)| v.list(vec![v.str(n)]))
+                        .collect(),
+                ),
             ));
             for (n, t) in &self.seeds {
                 let t = v.str(t);
@@ -5005,7 +5010,17 @@ impl Graph {
             }
         }
         // (one append of every node, in order)
-        let ids = self.eng.push_many(unit, self.ops.exec, args, self.threads);
+        let names = if incr.is_some() {
+            crate::pkgmemo::names(nodes.iter().map(|(_, n)| match *n {
+                DocNode::Doc(s, e) => text.get(s..e.min(text.len())).unwrap_or(""),
+                DocNode::Ini(_) => "",
+            }))
+        } else {
+            Vec::new()
+        };
+        let ids = self
+            .eng
+            .push_named(unit, self.ops.exec, args, &names, self.threads);
         crate::hints::prepared_done(&self.ops.hints);
         crate::timeline::lap("push: the engine's push");
         let out: Vec<(u64, NodeId, Src)> = nodes

@@ -903,7 +903,11 @@ impl Engine {
 
     /// A node at the end of `unit`, dirty.
     pub fn push(&self, unit: UnitId, op: OpId, args: Vec<ValueId>) -> NodeId {
-        let id = NodeId::from_raw(self.nodes.reserve() as u64);
+        self.push_as(unit, op, args, NodeId::from_raw(self.nodes.reserve() as u64))
+    }
+
+    /// `push`, the node's id reserved before.
+    fn push_as(&self, unit: UnitId, op: OpId, args: Vec<ValueId>, id: NodeId) -> NodeId {
         let (node, pred) = commit::built(self, unit, None, op, args, id);
         let node = self.push_node(node, pred);
         self.stats.nodes_made.fetch_add(1, Ordering::Relaxed);
@@ -968,7 +972,28 @@ impl Engine {
     /// half a segment's room each, on `threads` threads; the order's list
     /// takes those segments in one insert.
     pub fn push_many(&self, unit: UnitId, op: OpId, args: Vec<Vec<ValueId>>, threads: usize) -> Vec<NodeId> {
+        self.push_named(unit, op, args, &[], threads)
+    }
+
+    /// `push_many`, the nodes' ids the next ones in the order `names` gives:
+    /// node `k`'s is the `names[k]`-th (a permutation; empty: in order). An
+    /// id is a node's name, never its place: a client that names a node by
+    /// what it is, not by how many come before it, finds in one graph what
+    /// it kept of another under the same name.
+    ///
+    /// # Panics
+    /// If `names` is neither empty nor one for each node.
+    pub fn push_named(
+        &self,
+        unit: UnitId,
+        op: OpId,
+        args: Vec<Vec<ValueId>>,
+        names: &[usize],
+        threads: usize,
+    ) -> Vec<NodeId> {
         let n = args.len();
+        assert!(names.is_empty() || names.len() == n, "a name for each node");
+        let name = |k: usize| names.get(k).copied().unwrap_or(k);
         let u = self.unit(unit);
         // the unit's last segment gives up its labels after its last node
         let (old, p0) = loop {
@@ -981,7 +1006,14 @@ impl Engine {
             break (seg.clone(), Pos(last.0 + GAP));
         };
         if n < PUSH_RUN || p0.0.saturating_add((n as u64 + 1) * GAP) >= u.end.0 {
-            return args.into_iter().map(|a| self.push(unit, op, a)).collect();
+            if names.is_empty() {
+                return args.into_iter().map(|a| self.push(unit, op, a)).collect();
+            }
+            let first_id = self.nodes.reserve_n(n);
+            return (0..n)
+                .zip(args)
+                .map(|(k, a)| self.push_as(unit, op, a, NodeId::from_raw((first_id + name(k)) as u64)))
+                .collect();
         }
         let label = |k: usize| Pos(p0.0 + k as u64 * GAP);
         let runs = n.div_ceil(PUSH_RUN);
@@ -1003,7 +1035,7 @@ impl Engine {
             {
                 let mut inner = seg.inner.write();
                 for (k, x) in (a..b).zip(xs) {
-                    let id = NodeId::from_raw((first_id + k) as u64);
+                    let id = NodeId::from_raw((first_id + name(k)) as u64);
                     let (node, pred) = commit::built(self, unit, None, op, x, id);
                     let p = label(k);
                     node.seg.store(seg.id.0, Ordering::Release);
@@ -1013,7 +1045,7 @@ impl Engine {
                         cause: Cause::Created { by: None },
                         at_ns: self.now_ns(),
                     });
-                    self.nodes.set(first_id + k, node.clone());
+                    self.nodes.set(first_id + name(k), node.clone());
                     inner.nodes.insert(p, id);
                     self.structure_changed();
                     inner.holes += 1;
@@ -1036,7 +1068,7 @@ impl Engine {
         old.inner.write().hi = p0;
         u.last.store(label(n - 1).0, Ordering::Release);
         self.stats.nodes_made.fetch_add(n as u64, Ordering::Relaxed);
-        let ids: Vec<NodeId> = (0..n).map(|k| NodeId::from_raw((first_id + k) as u64)).collect();
+        let ids: Vec<NodeId> = (0..n).map(|k| NodeId::from_raw((first_id + name(k)) as u64)).collect();
         self.pending.lock().nodes.extend_from_slice(&ids);
         let mut st = CommitStats::default();
         for id in &ids {

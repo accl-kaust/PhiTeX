@@ -764,3 +764,132 @@ fn a_load_that_writes_is_not_kept() {
         );
     }
 }
+
+/// `\jobname` in a load is one token until its characters are looked at
+/// (`crate::defer::job_symbol`): the same text as where it is read as its
+/// characters (the same file read by a macro that is no loader), whatever
+/// looks at it, in the load and after it.
+#[test]
+fn the_jobs_name_in_a_load_is_its_characters() {
+    let d = dir(
+        "jobname",
+        &[(
+            "pj.sty",
+            r"\edef\ja{\jobname}\edef\jb{<\jobname.\jobname>}\edef\jc{{x}{\jobname}{y}}
+\def\three#1#2#3{\def\jd{#2}\def\je{#1#3}}\expandafter\three\jc
+\def\first#1#2\end{[#1|#2]}\edef\jf{\expandafter\first\jobname\end}
+\edef\jg{\expandafter\first\ja\end}
+\lowercase\expandafter{\expandafter\def\expandafter\jh\expandafter{\ja}}
+\uppercase\expandafter{\expandafter\def\expandafter\ji\expandafter{\ja}}
+\edef\jj{\expandafter\string\jobname}\edef\jk{\expandafter\noexpand\jobname}
+\expandafter\let\expandafter\jl\ja
+\def\peek{\ifx\next o\def\jm{o}\else\def\jm{not o}\fi}\expandafter\futurelet\expandafter\next\expandafter\peek\ja
+\edef\jn{\expandafter\meaning\jobname}
+\expandafter\def\csname n\jobname\endcsname{named}
+\edef\jo{\expandafter\if\jobname yes\else no\fi}
+\edef\jp{\ifcat\jobname yes\else no\fi}
+\def\plainjob{My}\edef\jq{\ifx\ja\plainjob same\else other\fi}
+\toks0=\expandafter{\ja}\edef\jr{\the\toks0}
+\def\til#1o#2\end{(#1)(#2)}\edef\js{\expandafter\til\ja oo\end}
+\expandafter\afterassignment\ja\count30=5
+",
+        )],
+    );
+    let doc = |load: &str| {
+        format!(
+            "\\def\\usepackage#1{{\\input #1.sty }}\\def\\readit#1{{\\input #1.sty }}\n\\{load}{{pj}}\n\n\\catcode`\\^=12 \\catcode`\\_=12 \
+             \\def\\show#1{{\\par\\tt\\string#1: #1.}}\\show\\ja\\show\\jb\\show\\jd\\show\\je\\show\\jf\\show\\jg\\show\\jh\\show\\ji\\show\\jj\\show\\jk\
+             \\show\\jl\\show\\jm\\show\\jn\\show\\jo\\show\\jp\\show\\jq\\show\\jr\\show\\js\n\n\
+             \\lowercase\\expandafter{{\\expandafter\\def\\expandafter\\ka\\expandafter{{\\ja}}}}\\show\\ka\n\n\
+             \\expandafter\\til\\jd oo\\end \\csname n\\ja\\endcsname\\ \\meaning\\jc\n\n\\bye\n"
+        )
+    };
+    for job in ["doc", "Notes_o2", "my job"] {
+        for spec in [Speculation::Off, Speculation::All] {
+            let o = || Options {
+                jobname: job.to_owned(),
+                ..opts(&d, spec, Vec::new())
+            };
+            let a = common::build(o(), Some(&common::plain()), &doc("usepackage"));
+            let b = common::build(o(), Some(&common::plain()), &doc("readit"));
+            assert_eq!(a.stats.pkg_loads, 1);
+            assert_eq!(b.stats.pkg_loads, 0);
+            assert!(b.output().0.len() > 500);
+            same(&format!("{job}, {spec:?}"), &a.output().0, &b.output().0);
+        }
+    }
+}
+
+/// A load's kept run serves a document of another name and text after it,
+/// where nothing looked at the name.
+#[test]
+fn a_kept_load_serves_another_document() {
+    let d = dir(
+        "another",
+        &[(
+            "pn.sty",
+            "\\let\\was\\jobname \\edef\\stack{{a}{\\was}{b}}\\def\\pop#1#2#3{\\def\\was{#2}}\\expandafter\\pop\\stack \\def\\nn{N}\n",
+        )],
+    );
+    let doc =
+        |rest: &str| format!("{DEF}\\usepackage{{pn}}\n\\hskip {rest}\\nn\\ \\was\n\n\\bye\n");
+    let kept = Kept::default();
+    let go = |job: &str, text: &str| {
+        let k = kept.clone();
+        let o = Options {
+            jobname: job.to_owned(),
+            pkgmemo_source: Some(std::sync::Arc::new(move |key: &str| {
+                k.lock().unwrap().get(key).cloned()
+            })),
+            ..opts(&d, Speculation::Predicted, Vec::new())
+        };
+        let b = common::build(o, Some(&common::plain()), text);
+        let fresh = b.fresh_pkgmemos();
+        kept.lock().unwrap().extend(fresh);
+        let o = Options {
+            jobname: job.to_owned(),
+            threads: Some(1),
+            ..opts(&d, Speculation::Off, Vec::new())
+        };
+        let want = common::build(o, Some(&common::plain()), text).output().0;
+        same(job, &b.output().0, &want);
+        b.stats.pkg_applied
+    };
+    assert_eq!(go("first", &doc("1pt first ")), 0);
+    assert_eq!(go("second", &doc("2pt another text ")), 1);
+    // (more text above it: its number among the loads is the same, the byte
+    // it starts at is not)
+    let above = doc("2pt x ").replace(
+        "\\usepackage{pn}",
+        "\\def\\za{1}\n\\def\\zb{22}\n\n\\usepackage{pn}",
+    );
+    assert_eq!(go("third", &above), 1);
+}
+
+/// A load that gives an error on its own line in the document names the
+/// place: its kept run serves no document where the line is elsewhere.
+#[test]
+fn a_kept_load_that_names_its_place_stays_there() {
+    let d = dir("place", &[("pe.sty", "\\def\\ee{E}\n")]);
+    // (the error after the file has ended, on the document's line)
+    let def = "\\def\\usepackage#1{\\input #1.sty \\relax\\nosuchcommand}\n";
+    let doc = |above: &str| {
+        format!("{def}{above}\\usepackage{{pe}}\n\nWords \\ee, enough of them.\n\n\\bye\n")
+    };
+    let kept = Kept::default();
+    let mut places = Vec::new();
+    for above in ["\\def\\a{1}\n", "\\def\\a{1}\n\\def\\bcd{2}\n\n"] {
+        let b = build_kept(&d, &doc(above), &kept, 1, Speculation::Off);
+        let fresh = common::build(
+            opts(&d, Speculation::Off, Vec::new()),
+            Some(&common::plain()),
+            &doc(above),
+        );
+        same("place", &b.output().0, &fresh.output().0);
+        let told = |b: &Build| format!("{:?}", b.diagnostics());
+        assert!(told(&fresh).contains("Undefined control sequence"));
+        assert_eq!(told(&b), told(&fresh));
+        places.push(told(&b));
+    }
+    assert_ne!(places[0], places[1]);
+}

@@ -54,7 +54,7 @@ const VARIANTS: usize = 4;
 /// latest (acmart's class is 12.7 MB, amsmath 0.3).
 const VARIANTS_BYTES: usize = 16 << 20;
 
-const MAGIC: &[u8; 8] = b"phipkm01";
+const MAGIC: &[u8; 8] = b"phipkm03";
 
 /// The contributions a load's record may hold: each is the engine's alone,
 /// or its client table's part is in the record.
@@ -115,8 +115,13 @@ pub(crate) struct Memo {
     /// ([`crate::pkgrec::load_key`]) drops blanks and comments, and the
     /// host names what it keeps by a hash of the key.
     text: u64,
+    /// The run used where in its file its text is ([`text_digest`]).
+    placed: bool,
     claim: usize,
     effect: Effect,
+    /// The rest it was cut before ([`make`]): its flags and its cut's
+    /// number.
+    rest: Option<(i64, i64)>,
     siblings: Vec<Sibling>,
     paths: Vec<Vec<(u8, u64, Option<u32>)>>,
     reads: Vec<Read>,
@@ -136,11 +141,176 @@ struct Command {
     nodes: Vec<Option<u32>>,
 }
 
+/// The digest of a node's text `fs`, a list of frames. A line's frame says
+/// at which byte of its file it starts, an argument like its text: with it,
+/// a definition added above a load, or a longer title, made its record one
+/// of another text. It is in the digest where the record's run used it
+/// (`placed`: [`crate::pkgrec::entry_placed`], [`frames_left`]); else only
+/// whether it is the file's first byte, where a line XeTeX reads may have a
+/// byte order mark.
+fn text_digest(v: &Values, fs: ValueId, placed: bool) -> u64 {
+    if placed {
+        return digest(v, fs);
+    }
+    let words: Vec<u64> = list_of(v, fs)
+        .into_iter()
+        .map(|f| {
+            let xs = list_of(v, f);
+            if is_line(v, &xs) {
+                phitex_defuse::hash_words(0x6c69_6e65, &line_words(v, &xs))
+            } else {
+                digest(v, f)
+            }
+        })
+        .collect();
+    phitex_defuse::hash_words(0x7465_7874, &words)
+}
+
+/// Whether frame `xs` is a line's (`["s", text, state, end character,
+/// flags, file, byte, ...]`).
+fn is_line(v: &Values, xs: &[ValueId]) -> bool {
+    xs.first()
+        .is_some_and(|&k| v.with_str(k, |k| k == "s") == Some(true))
+}
+
+/// A line's frame's parts, its place in its file only as whether it is the
+/// first byte.
+fn line_words(v: &Values, xs: &[ValueId]) -> Vec<u64> {
+    xs.iter()
+        .enumerate()
+        .map(|(i, &x)| match i {
+            6 => u64::from(int_of(v, x) == 0),
+            _ => digest(v, x),
+        })
+        .collect()
+}
+
+/// Whether continuation `cont` leaves the rest a line of the document's, its
+/// place in the file with it.
+fn frames_left(v: &Values, cont: ValueId) -> bool {
+    let frames = list_of(v, cont).first().map(|&f| list_of(v, f));
+    frames.unwrap_or_default().into_iter().any(|f| {
+        let xs = list_of(v, f);
+        is_line(v, &xs)
+            && xs
+                .get(5)
+                .is_some_and(|&n| v.with_str(n, |n| n == crate::api::DOC_NAME) == Some(true))
+    })
+}
+
 /// A sibling by its node and the text it runs (its frames and whether it
 /// is the document's), not its hint, which a record gives.
-fn sibling_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
-    let d = |i: usize| args.get(i).map_or(0, |&x| digest(v, x));
-    phitex_defuse::hash_words(0x7369_626c, &[n, d(0), d(1)])
+fn sibling_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
+    let text = args.first().map_or(0, |&x| text_digest(v, x, placed));
+    let kind = args.get(1).map_or(0, |&x| digest(v, x));
+    phitex_defuse::hash_words(0x7369_626c, &[n, text, kind])
+}
+
+/// The ids given a load and the slices after it, one block a load.
+const BLOCK: usize = 4;
+
+/// The order in which a document's slices, their texts given, are named
+/// ([`phitex_defuse::Engine::push_named`]): the `k`-th package load of the
+/// preamble the first of the `k`-th block of [`BLOCK`] ids, the slices after
+/// it up to the next load the rest of its block, every other slice what is
+/// left. A load's id is part of what its run leaves (the field its rest goes
+/// on from, a file's line): named by its place among all the slices, a
+/// comment line above `\documentclass` made every record of the document
+/// one of other loads. Empty: in order, there is no load.
+pub(crate) fn names<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    let n = texts.len();
+    let mut names = vec![NONE; n];
+    let mut used = vec![false; n];
+    let mut load = 0;
+    let mut next = NONE;
+    for (i, t) in texts.enumerate() {
+        if t.trim_start().starts_with("\\begin{document}") {
+            break;
+        }
+        if crate::pkgrec::load_key(t).is_some() {
+            next = load * BLOCK;
+            load += 1;
+        }
+        if next < n {
+            names[i] = next;
+            used[next] = true;
+            next += 1;
+            if next.is_multiple_of(BLOCK) {
+                next = NONE;
+            }
+        }
+    }
+    if load == 0 {
+        return Vec::new();
+    }
+    let mut left = (0..n).filter(|&k| !used[k]);
+    for x in &mut names {
+        if *x == NONE {
+            *x = left.next().unwrap_or(0);
+        }
+    }
+    names
+}
+
+/// A sibling the run did not take, only looked at: its node and what was
+/// read of its text, its first token. A control word on the text's first
+/// line, by its name and the character that ends it, one that can only
+/// end it whatever the codes a load gave the others; else its whole text
+/// ([`sibling_key`]); a blank line is one too. (`\\documentclass` looks for a date after its
+/// class's name, `\\usepackage` too, and gives the line back,
+/// `Run::give_back_peeked`: the token is read, put back and found the
+/// same, the line at the same place after it, or the line is taken.)
+fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
+    let whole = || sibling_key(v, n, args, placed);
+    let Some(first) = args
+        .first()
+        .and_then(|&a| list_of(v, a).first().map(|&f| list_of(v, f)))
+    else {
+        return whole();
+    };
+    let (Some(&kind), Some(&text)) = (first.first(), first.get(1)) else {
+        return whole();
+    };
+    if str_of(v, kind) != "s" {
+        return whole();
+    }
+    let text = str_of(v, text);
+    let after = |f: &[ValueId]| -> Vec<u64> {
+        let ws = if placed {
+            f.iter().map(|&x| digest(v, x)).collect()
+        } else {
+            line_words(v, f)
+        };
+        ws[2..].to_vec()
+    };
+    // (a blank line: `\par`, whatever the lines after it)
+    if text.trim_matches([' ', '\t']).is_empty() {
+        let mut words = vec![n, 0];
+        words.extend(after(&first));
+        words.push(args.get(1).map_or(0, |&x| digest(v, x)));
+        return phitex_defuse::hash_words(0x626c_6e6b, &words);
+    }
+    let Some(name) = text.strip_prefix('\\') else {
+        return whole();
+    };
+    let k = name.bytes().take_while(u8::is_ascii_alphabetic).count();
+    if k == 0 {
+        return whole();
+    }
+    let end = match name.as_bytes().get(k) {
+        None => 0,
+        Some(&c @ (b'{' | b'[' | b' ' | b'\\' | b'%')) => u64::from(c) + 1,
+        Some(_) => return whole(),
+    };
+    let mut words = vec![
+        n,
+        phitex_defuse::hash_bytes(0x6c6f_6f6b, &name.as_bytes()[..k]),
+        end,
+    ];
+    words.extend(after(&first));
+    words.push(args.get(1).map_or(0, |&x| digest(v, x)));
+    phitex_defuse::hash_words(0x6c6f_6f6b, &words)
 }
 
 // ---------------------------------------------------------------------
@@ -157,17 +327,51 @@ pub(crate) fn make(
     let v = eng.values();
     let t = eng.run_trace(n).ok_or("no run")?;
     let name = |f: Field| crate::val::field_name(v, f);
-    if t.outside || !t.placed.is_empty() || t.claim_all || t.output != ValueId::UNIT {
+    // (a run cut where a page fires in it, a class's `\\onecolumn`: the
+    // rest of the load is a node after it, `[flags, piece, k]`, and all it
+    // goes on from a definition of the run's, `crate::pages::cont_field`)
+    let rest = match &t.placed[..] {
+        [p] if p.op == "resume" && p.follow => match p.args[..] {
+            [flags, pid, k] if int_of(v, pid).cast_unsigned() == n.raw() => {
+                Some((int_of(v, flags), int_of(v, k)))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if t.outside
+        || (rest.is_none() && !t.placed.is_empty())
+        || t.claim_all
+        || t.output != ValueId::UNIT
+    {
         return Err(format!(
             "its run placed {:?}, claimed the rest {}, outside {}",
-            t.placed, t.claim_all, t.outside
+            t.placed.iter().map(|p| p.op).collect::<Vec<_>>(),
+            t.claim_all,
+            t.outside
         ));
     }
     if t.effect == Effect::Pending {
         return Err("no effect".to_owned());
     }
     let args = eng.node_info(n).map(|i| i.args).ok_or("no node")?;
-    let text = sibling_key(v, n.raw(), &args);
+    // (whether the run used where in the file its text is: its record's
+    // entry says so; no entry, it may have)
+    let placed = t
+        .contribs
+        .iter()
+        .filter(|&&(f, _)| name(f) == "pkgrecs")
+        .flat_map(|&(_, x)| v.seq_to_vec(x))
+        .find(|&e| crate::pkgrec::entry_head(v, e).is_some_and(|(id, _)| id == n.raw()))
+        .is_none_or(|e| crate::pkgrec::entry_placed(v, e))
+        || rest.is_some_and(|(_, k)| {
+            let pid = v.int(n.raw().cast_signed());
+            let f = crate::pages::cont_field(v, pid, u32::try_from(k).unwrap_or(0));
+            t.defs.iter().any(|&(g, _, x, _)| {
+                g == f && list_of(v, x).first().is_none_or(|&c| frames_left(v, c))
+            })
+        });
+    let text = sibling_key(v, n.raw(), &args, placed);
     let mut w = Writer::default();
     let alias = |x: ValueId| phitex_defuse::alias_of(v, x).is_some();
     // the reads
@@ -196,7 +400,11 @@ pub(crate) fn make(
                         if op != Some("exec") {
                             return Err(format!("a sibling that is {op:?}"));
                         }
-                        Some(sibling_key(v, id, &args))
+                        Some(if i < t.claim {
+                            sibling_key(v, id, &args, placed)
+                        } else {
+                            looked_key(v, id, &args, placed)
+                        })
                     }
                 };
                 siblings.push(Sibling { i, ends, key });
@@ -317,7 +525,10 @@ pub(crate) fn make(
         });
     }
     let table = w.done();
-    if table.holds_str(crate::defer::SYM_PREFIX) || table.holds_str(crate::defer::WSYM) {
+    if table.any_str(|s| {
+        (s.contains(crate::defer::SYM_PREFIX) && crate::defer::is_numbered(s))
+            || s.contains(crate::defer::WSYM)
+    }) {
         return Err("a deferred counter's symbol".to_owned());
     }
     let made = table.made();
@@ -326,8 +537,10 @@ pub(crate) fn make(
         made,
         node: n.raw(),
         text,
+        placed,
         claim: t.claim,
         effect: t.effect,
+        rest,
         siblings,
         paths,
         reads,
@@ -483,9 +696,26 @@ pub(crate) fn apply(
     memos: &[Arc<Memo>],
 ) -> Result<Applied, Stop> {
     let mut last = None;
-    let text = sibling_key(cx.values(), cx.node().raw(), cx.args());
+    let texts = [false, true].map(|p| sibling_key(cx.values(), cx.node().raw(), cx.args(), p));
+    let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
     for m in memos {
+        let text = texts[usize::from(m.placed)];
         if m.node != cx.node().raw() || m.text != text {
+            // (observe: what else would refuse it here)
+            if why {
+                eprintln!(
+                    "memo-why: load {} a record of node {}, its text {}",
+                    cx.node().raw(),
+                    m.node,
+                    if m.text == text {
+                        "the same"
+                    } else {
+                        "another"
+                    }
+                );
+                let _ = m.holds(cx, o, base)?;
+                cx.begin_again(0);
+            }
             continue;
         }
         let t0 = std::time::Instant::now();
@@ -566,6 +796,9 @@ impl Memo {
         base: &dyn Fn(&Values, Field) -> Option<ValueId>,
     ) -> Result<Result<(), Option<Field>>, Stop> {
         let v = cx.values();
+        // (observe: every read that refuses the record, not the first alone)
+        let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
+        let mut refused: Option<Option<Field>> = None;
         for s in &self.siblings {
             let ok = if s.ends {
                 cx.ends_before(s.i, o.exec)
@@ -573,14 +806,30 @@ impl Memo {
                 match cx.following(s.i) {
                     None => s.key.is_none(),
                     Some((op, args)) => {
+                        let key = if s.i < self.claim {
+                            sibling_key
+                        } else {
+                            looked_key
+                        };
                         op == o.exec
                             && cx
                                 .followed(s.i)
-                                .is_some_and(|n| s.key == Some(sibling_key(v, n.raw(), &args)))
+                                .is_some_and(|n| s.key == Some(key(v, n.raw(), &args, self.placed)))
                     }
                 }
             };
             if !ok {
+                if why {
+                    eprintln!(
+                        "memo-why: load {} sibling {} (taken {}, the end {})",
+                        cx.node().raw(),
+                        s.i,
+                        s.i < self.claim,
+                        s.ends
+                    );
+                    refused = Some(None);
+                    continue;
+                }
                 return Ok(Err(None));
             }
         }
@@ -616,6 +865,11 @@ impl Memo {
                     let (whole, env, x) = cx.read_again(f, p)?;
                     if r.seen == Seen::Format {
                         if !env || whole != base(v, f) {
+                            if why {
+                                why_not(cx, f, "the format's", whole);
+                                refused.get_or_insert(Some(f));
+                                continue;
+                            }
                             return Ok(Err(Some(f)));
                         }
                         continue;
@@ -632,10 +886,16 @@ impl Memo {
             };
             let now = x.map_or(Seen::None, |x| Seen::Is(digest(v, x)));
             if now != r.seen {
+                if why {
+                    let kind = ["", "environment", "contributions before", "last", "end"];
+                    why_not(cx, f, kind.get(r.kind as usize).unwrap_or(&""), x);
+                    refused.get_or_insert(Some(f));
+                    continue;
+                }
                 return Ok(Err(Some(f)));
             }
         }
-        Ok(Ok(()))
+        Ok(refused.map_or(Ok(()), Err))
     }
 
     /// What the run left, left again; `false` (nothing left) where a PDF
@@ -694,6 +954,27 @@ impl Memo {
         for &(f, x) in &self.contribs {
             cx.contribute(self.field(v, f), self.table.value(v, x, &self.made));
         }
+        if let Some((flags, k)) = self.rest {
+            let pid = v.int(cx.node().raw().cast_signed());
+            let i = cx.follow(o.resume, vec![v.int(flags), pid, v.int(k)]);
+            // (its brackets until it runs, as the run foretold them,
+            // `Run::fold_here`)
+            let f = crate::pages::cont_field(v, pid, u32::try_from(k).unwrap_or(0));
+            let cont = self
+                .defs
+                .iter()
+                .find(|(g, ..)| self.field(v, *g) == f)
+                .and_then(|(_, _, d)| match d {
+                    Def::Is(x) => list_of(v, self.table.value(v, *x, &self.made))
+                        .first()
+                        .copied(),
+                    _ => None,
+                });
+            if let Some(cont) = cont {
+                let e = crate::ops::predicted_effect(o, v, &[cont], true);
+                cx.predict_placed_effect(i, e);
+            }
+        }
         cx.claim(self.claim);
         cx.set_effect(self.effect);
         true
@@ -704,10 +985,10 @@ impl Memo {
     fn differs(&self, now: &Memo, v: &Values) -> Option<String> {
         let val = |m: &Memo, k: u32| m.table.value(v, k, &m.made);
         let show = |x: ValueId| v.render(x).chars().take(160).collect::<String>();
-        if (self.claim, self.effect) != (now.claim, now.effect) {
+        if (self.claim, self.effect, self.rest) != (now.claim, now.effect, now.rest) {
             return Some(format!(
-                "claim {} effect {:?}, now {} {:?}",
-                self.claim, self.effect, now.claim, now.effect
+                "claim {} effect {:?} rest {:?}, now {} {:?} {:?}",
+                self.claim, self.effect, self.rest, now.claim, now.effect, now.rest
             ));
         }
         let defs = |m: &Memo| -> Vec<(ValueId, bool, u8, i64, ValueId)> {
@@ -786,6 +1067,7 @@ impl Memo {
         let mut e = Out(&mut o);
         e.u(self.node);
         e.u(self.text);
+        e.u(u64::from(self.placed));
         e.n(self.claim);
         let (k, b) = match self.effect {
             Effect::None | Effect::Pending => (0, phitex_defuse::Brackets::default()),
@@ -795,6 +1077,11 @@ impl Memo {
         };
         for x in [k, b.closes, b.opens, u8::from(b.before)] {
             e.u(u64::from(x));
+        }
+        e.u(u64::from(self.rest.is_some()));
+        if let Some((flags, k)) = self.rest {
+            e.u(flags.cast_unsigned());
+            e.u(k.cast_unsigned());
         }
         e.n(self.siblings.len());
         for s in &self.siblings {
@@ -902,6 +1189,7 @@ impl Memo {
         let mut d = In(rest);
         let node = d.u()?;
         let text = d.u()?;
+        let placed = d.u()? != 0;
         let claim = d.n()?;
         let k = d.u()?;
         let b = phitex_defuse::Brackets {
@@ -915,6 +1203,10 @@ impl Memo {
             2 => Effect::Close,
             3 => Effect::Scope(b),
             _ => return None,
+        };
+        let rest = match d.u()? {
+            0 => None,
+            _ => Some((d.u()?.cast_signed(), d.u()?.cast_signed())),
         };
         let siblings = d.many(|d| {
             Some(Sibling {
@@ -1018,8 +1310,10 @@ impl Memo {
             made,
             node,
             text,
+            placed,
             claim,
             effect,
+            rest,
             siblings,
             paths,
             reads,
@@ -1226,8 +1520,22 @@ pub(crate) fn predicted(
 ) -> Option<Vec<(Field, ValueId)>> {
     let m = memos
         .iter()
-        .find(|m| m.text == sibling_key(v, m.node, args))?;
+        .find(|m| m.text == sibling_key(v, m.node, args, m.placed))?;
     Some(m.predicted(v))
+}
+
+/// (observe) Field `f`, whose answer refuses a record: the answer now.
+fn why_not(cx: &Ctx<'_>, f: Field, kind: &str, now: Option<ValueId>) {
+    let v = cx.values();
+    eprintln!(
+        "memo-why: load {} {kind} {}: now {}",
+        cx.node().raw(),
+        crate::val::field_name(v, f),
+        now.map_or_else(
+            || "none".to_owned(),
+            |x| v.render(x).chars().take(120).collect()
+        )
+    );
 }
 
 /// The load of `cx` applied from a record of it, if one holds
@@ -1280,4 +1588,103 @@ pub(crate) fn load(
         Applied::Waits => {}
     }
     Ok(got)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{looked_key, names};
+    use phitex_defuse::Engine;
+
+    /// Loads are named by their number among the loads, whatever stands
+    /// between them, and every slice has a name of its own.
+    #[test]
+    fn loads_are_named_by_their_number() {
+        let (c, u, b) = (
+            "\\documentclass{a}\n",
+            "\\usepackage{b}\n",
+            "\\begin{document}\n",
+        );
+        let plain = [
+            c,
+            u,
+            u,
+            "\\title{x}\n",
+            b,
+            "x\n",
+            "y\n",
+            "z\n",
+            u,
+            "w\n",
+            "v\n",
+            "\\end{document}\n",
+        ];
+        let other = [
+            "% one\n",
+            c,
+            "\n",
+            "% two\n",
+            u,
+            "% 3\n",
+            u,
+            "%\n",
+            "%\n",
+            "%\n",
+            "%\n",
+            b,
+            "x\n",
+            "\\end{document}\n",
+        ];
+        for (xs, loads) in [(&plain[..], [0, 1, 2]), (&other[..], [1, 4, 6])] {
+            let got = names(xs.iter().copied());
+            let mut all = got.clone();
+            all.sort_unstable();
+            assert_eq!(all, (0..xs.len()).collect::<Vec<_>>());
+            assert_eq!(loads.map(|k| got[k]), [0, 4, 8]);
+        }
+        assert_eq!(names(["x\n", b].into_iter()), [0usize; 0]);
+        let mut few = names([c, u, u].into_iter());
+        few.sort_unstable();
+        assert_eq!(few, [0, 1, 2]);
+    }
+
+    /// A line only looked at is another where its first token is, or may be
+    /// (a letter's code changed), and the same whatever follows that.
+    #[test]
+    fn a_line_looked_at_is_its_first_token() {
+        let eng = Engine::new();
+        let v = eng.values();
+        let key = |n: u64, text: &str| {
+            let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
+            looked_key(v, n, &[v.list(vec![seg]), v.int(1)], true)
+        };
+        let k = key(3, "\\title{One}\n");
+        assert_eq!(k, key(3, "\\title{Two, longer}\nmore\n"));
+        for (n, other) in [
+            (4, "\\title{One}\n"),
+            (3, "\\titlex{One}\n"),
+            (3, "\\title [One]\n"),
+            (3, "\\title@{One}\n"),
+            (3, "title{One}\n"),
+        ] {
+            assert_ne!(k, key(n, other), "{n} {other}");
+        }
+        // (its place in the file, where the run did not use it)
+        let at = |at: i64, placed: bool| {
+            let seg = v.list(vec![
+                v.str("s"),
+                v.str("% c"),
+                v.int(2),
+                v.int(-2),
+                v.int(3),
+                v.str("f"),
+                v.int(at),
+            ]);
+            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed)
+        };
+        assert_eq!(at(10, false), at(20, false));
+        assert_ne!(at(10, true), at(20, true));
+        assert_ne!(at(0, false), at(20, false));
+        assert_ne!(key(3, "\\a@b\n"), key(3, "\\a@c\n"));
+        assert_ne!(key(3, "% one\n"), key(3, "% two\n"));
+    }
 }

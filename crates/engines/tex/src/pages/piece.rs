@@ -1494,6 +1494,7 @@ impl Run<'_, '_> {
 
     pub(crate) fn fold_here_(&mut self, mut raw: Vec<ValueId>) -> R<()> {
         let v = self.v;
+        let peeked = self.leave_peeked()?;
         // (its input read up to the candidate: the siblings it takes are
         // known, and so are the fields it defines)
         let n = self.claim_count();
@@ -1521,7 +1522,12 @@ impl Run<'_, '_> {
         };
         let (reads, defs) = self.check_data(last);
         self.pin_reaching_page_params(&mut raw)?;
-        let (cont, locals) = self.cont_encode()?;
+        let (mut cont, locals) = self.cont_encode()?;
+        if let Some(x) = peeked {
+            let mut xs = list_of(v, cont);
+            xs.push(x);
+            cont = v.list(xs);
+        }
         if crate::exec::obs_flag!("PHITEX_CONT_DUMP") {
             let xs = list_of(v, cont);
             for (i, &x) in xs.iter().enumerate() {
@@ -2482,6 +2488,10 @@ pub(crate) fn cont_field(v: &Values, pid: ValueId, k: u32) -> Field {
     v.field(&format!("cont:{}:{k}", int_of(v, pid)))
 }
 
+/// Where in a continuation ([`Run::cont_encode`]) the sibling a load's
+/// rest goes on with is, if the cut left it one ([`Run::leave_peeked`]).
+const PEEKED: usize = 7;
+
 /// The rest of a piece after a cut: arguments `[flags, piece, k]`, the
 /// piece's text kind, the cutting piece's node and [`CUT_K`] (a cut at a
 /// candidate) or [`CLOSE_K`] (a close): nothing of the piece's state or of
@@ -2541,6 +2551,9 @@ impl Operation for Resume {
             // `crate::resume`; checkpoints taken as it goes)
             r.cont_text(cont)?;
             r.cont_state(cont, a(1))?;
+            if let Some(&x) = list_of(v, cont).get(PEEKED) {
+                r.take_peeked(x)?;
+            }
             if crate::cut::check() {
                 r.cut_check(cont);
             }

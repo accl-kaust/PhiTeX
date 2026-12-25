@@ -61,6 +61,16 @@ pub enum TraceRead {
     Placed(Option<Field>, &'static str),
 }
 
+/// A placement of a [`Trace`].
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// Its operation, by name.
+    pub op: &'static str,
+    pub args: Vec<ValueId>,
+    /// After the node and its children (`Ctx::follow`), no other place.
+    pub follow: bool,
+}
+
 /// What a node's last run read and left ([`Engine::run_trace`]).
 #[derive(Clone, Debug)]
 pub struct Trace {
@@ -68,8 +78,8 @@ pub struct Trace {
     pub reads: Vec<TraceRead>,
     pub defs: Vec<(Field, Locality, ValueId, Option<Rel>)>,
     pub contribs: Vec<(Field, ValueId)>,
-    /// Its placements' operations, by name.
-    pub placed: Vec<&'static str>,
+    /// Its placements, in order.
+    pub placed: Vec<Placed>,
     pub claim: usize,
     pub claim_all: bool,
     /// The effect its run left (its operation's where the run set none).
@@ -200,7 +210,14 @@ impl Engine {
             placed: r
                 .placed
                 .iter()
-                .map(|&p| self.node_info(p).map_or("gone", |i| i.op))
+                .map(|&p| {
+                    let n = self.node(p);
+                    Placed {
+                        op: self.node_info(p).map_or("gone", |i| i.op),
+                        args: n.args().to_vec(),
+                        follow: n.slot() == 2 && n.rank() == 0,
+                    }
+                })
                 .collect(),
             claim: r.claim,
             claim_all: r.claim_all,
