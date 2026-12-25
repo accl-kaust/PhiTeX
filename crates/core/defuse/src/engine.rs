@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::{
     AppendFn, Cause, EditSource, EnvProvider, EvalError, Limits, Monoid, NodeId, NodeInfo, NodeState, OpId, Operation,
-    PathId, ProjId, Projection, Rel, Report, SeqMonoid, Settled, Step, UnitId,
+    PathId, ProjId, Projection, Rel, Report, Seed, SeedProvider, SeqMonoid, Settled, Step, UnitId,
 };
 use crate::commit::{self, CommitStats, Predicted, own_write, place_after, settle_predictions, unfile};
 use crate::index::{FieldIndex, RangeIndex};
@@ -298,6 +298,13 @@ pub struct Engine {
     pub(crate) final_gen: AtomicU64,
     /// A test's hook into `relocate` ([`Engine::set_move_hook`]).
     pub(crate) move_hook: std::sync::OnceLock<MoveHook>,
+    /// The seeds of an earlier build (docs/spec-seeded-reads.md), asked
+    /// by key for each node made while given ([`Engine::set_seeds`]);
+    /// `seeds_on` whether any are.
+    pub(crate) seeds: Lock<Option<Arc<SeedProvider>>>,
+    pub(crate) seeds_on: AtomicBool,
+    /// The prefixes of the fields no seed carries (`Engine::set_unseeded`).
+    pub(crate) unseeded: Lock<Vec<String>>,
 }
 
 /// A test's hook into a relocation (`commit::relocate`), called with the
@@ -533,6 +540,9 @@ impl Engine {
             repair: std::sync::atomic::AtomicBool::new(false),
             busy: AtomicU64::new(0),
             final_gen: AtomicU64::new(0),
+            seeds: Lock::new(None),
+            seeds_on: AtomicBool::new(false),
+            unseeded: Lock::new(Vec::new()),
             values,
             ops: Table::new(),
             units: Table::new(),
@@ -1724,6 +1734,112 @@ impl Engine {
         *self.env.provider.write() = None;
     }
 
+    /// A node's key across builds (docs/spec-seeded-reads.md): its
+    /// operation's name and its arguments' content digests
+    /// ([`Values::digest`], the same in every store).
+    pub fn seed_key(&self, op: OpId, args: &[ValueId]) -> u64 {
+        let name = self.op(op).name();
+        let mut ws: Vec<u64> = Vec::with_capacity(args.len() + 1);
+        ws.push(crate::values::hash_bytes(0x7365_6564, name.as_bytes()));
+        ws.extend(args.iter().map(|&x| self.values.digest(x)));
+        crate::values::hash_words(0x7365_6564_6b65_79, &ws)
+    }
+
+    /// The seeds of an earlier build, asked by key for each node made
+    /// from now on (none: no more). A client gives them before the first
+    /// evaluation of a document it has no graph of, and takes them back
+    /// after it: from then on every node's last run is its own.
+    pub fn set_seeds(&self, p: Option<Box<SeedProvider>>) {
+        let on = p.is_some();
+        *self.seeds.write() = p.map(Arc::from);
+        self.seeds_on.store(on, Ordering::Release);
+    }
+
+    /// The fields whose names begin with one of `prefixes` are carried by
+    /// no seed (docs/spec-seeded-reads.md): what a node defines there is
+    /// not of its reads alone but of where the run went (a text piece's
+    /// cut and its use by the page layer, which the page layer's runs
+    /// settle), so its first run makes another value than its last run's,
+    /// and a seed of it would be wrong for a run that is right.
+    pub fn set_unseeded(&self, prefixes: Vec<String>) {
+        *self.unseeded.write() = prefixes;
+    }
+
+    /// Whether a seed carries field `f`'s definition `x`: not an alias
+    /// (it names a node of this process), not a field read back
+    /// (`At::Final`, the loop's, which starts from the files the last
+    /// build left), not one the client keeps out ([`Engine::set_unseeded`]).
+    pub(crate) fn seed_carries(&self, f: Field, x: ValueId) -> bool {
+        read::alias_of(&self.values, x).is_none()
+            && self.ranges.published(f).is_none()
+            && self
+                .values
+                .with_str(f.0, |s| !self.unseeded.read().iter().any(|p| s.starts_with(p.as_str())))
+                .unwrap_or(true)
+    }
+
+    /// The seed of a node of `op` on `args`, where seeds are given.
+    pub(crate) fn seed_of(&self, op: OpId, args: &[ValueId]) -> Option<Seed> {
+        if !self.seeds_on.load(Ordering::Acquire) {
+            return None;
+        }
+        let p = self.seeds.read().clone()?;
+        p(&self.values, self.seed_key(op, args))
+    }
+
+    /// The seeds this build leaves for a later one (docs/spec-seeded-reads.md):
+    /// per key ([`Engine::seed_key`]), each live node's last committed
+    /// run's output, and a text node's definitions (the last of each
+    /// field, with its locality; no alias, which names a node of this
+    /// process; none of a field read back, `At::Final`, the loop's,
+    /// which starts from the files the last build left) and brackets.
+    /// Not of an operation that settles at quiet points (it has its own
+    /// predictions, and its readers wait for its run). A key two nodes
+    /// share with differing seeds is left out.
+    pub fn seeds_out(&self) -> Vec<(u64, Seed)> {
+        let mut by: FxHashMap<u64, Option<Seed>> = FxHashMap::default();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            if n.state() != State::Clean || self.op(n.op()).settles_at_quiet() {
+                continue;
+            }
+            // (a seed is a record made from the node's text now, of a run
+            // that told the client nothing: one of other text is not the
+            // run of this text, and one taken in place of a run that
+            // told the client would tell it nothing, `RunRecord::made_from`,
+            // `Ctx::told_outside`)
+            let now = (n.op(), n.args());
+            let Some(r) = n.run_record().filter(|r| !r.told && r.made_from(&now)) else {
+                continue;
+            };
+            let text = self.op(n.op()).text();
+            let mut defs: Vec<(Field, ValueId, crate::api::Locality)> = Vec::with_capacity(r.defs.len());
+            for d in r.defs.iter().filter(|_| text) {
+                if !self.seed_carries(d.f, d.value) {
+                    continue;
+                }
+                // (the last of a field's definitions, as the commit files
+                // them: one a field at the node's place)
+                defs.retain(|x| x.0 != d.f);
+                defs.push((d.f, d.value, d.loc));
+            }
+            let seed = Seed {
+                defs,
+                brackets: text.then(|| r.effect.brackets()),
+                output: Some(r.output),
+            };
+            let k = self.seed_key(now.0, &now.1);
+            by.entry(k)
+                .and_modify(|e| {
+                    if e.as_ref() != Some(&seed) {
+                        *e = None;
+                    }
+                })
+                .or_insert(Some(seed));
+        }
+        by.into_iter().filter_map(|(k, s)| Some((k, s?))).collect()
+    }
+
     /// Runs on `threads` workers until nothing is dirty or running.
     pub fn evaluate(&self, threads: usize) -> Result<Report, EvalError> {
         self.evaluate_with(threads, None)
@@ -1933,6 +2049,7 @@ impl Engine {
             rep.parks += load(&w.parks);
             rep.waits += load(&w.waits);
             rep.stale_panics += load(&w.stale_panics);
+            rep.seed_holds += load(&w.seed_holds);
             rep.stopped_stale += load(&w.stopped_stale);
             rep.ticks += load(&w.ticks);
             rep.wasted_ns += load(&w.wasted_ns);

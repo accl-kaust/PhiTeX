@@ -1636,7 +1636,13 @@ impl<'a> Ctx<'a> {
     /// recorded, a peek.
     #[must_use]
     pub fn last_placed_output(&self, i: usize, op: OpId) -> Option<ValueId> {
-        let c = *self.last.as_ref()?.placed.get(i)?;
+        // (no run of mine yet: the output an earlier build's node of this
+        // placement's operation and arguments made, docs/spec-seeded-reads.md)
+        let Some(last) = self.last.as_ref() else {
+            let (pop, args) = self.product.placements.get(i)?.key();
+            return (pop == op).then(|| self.eng.seed_of(pop, args)?.output).flatten();
+        };
+        let c = *last.placed.get(i)?;
         let n = self.eng.node(c);
         (n.op() == op && n.state() != State::Gone)
             .then(|| n.run_record().map(|r| r.output))

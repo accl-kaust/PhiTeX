@@ -1584,7 +1584,20 @@ pub(crate) fn unsettled_definer_before(eng: &Engine, me: &Node) -> Option<NodeId
     })
 }
 
-fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> bool) -> Option<NodeId> {
+/// [`unsettled_definer_before`]'s last such node before me, the nearest.
+pub(crate) fn last_unsettled_definer_before(eng: &Engine, me: &Node) -> Option<NodeId> {
+    let v = eng.values();
+    let mut last = None;
+    unsettled_before_where(eng, me, |n| {
+        if !matches!(eng.op(n.op()).may_define(&n.args(), v), crate::api::MayDefine::Nothing) {
+            last = Some(n.id);
+        }
+        false
+    });
+    last
+}
+
+fn unsettled_before_where(eng: &Engine, me: &Node, mut counts: impl FnMut(&Node) -> bool) -> Option<NodeId> {
     let to = pos_of(eng, me.id)?;
     let from = unit_start(eng, me);
     let mut cur = eng.seg_for_pos(from).map(|s| s.id).or_else(|| eng.order.first());

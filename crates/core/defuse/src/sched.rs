@@ -34,7 +34,7 @@ use crate::ctx::Ctx;
 use crate::engine::Engine;
 use crate::lock::{Mx, ns, take_wait};
 use crate::node::{Node, State, Wake};
-use crate::values::{Field, FxHashMap};
+use crate::values::{Field, FxHashMap, ValueId};
 
 /// What every worker and the pool share.
 pub(crate) struct Shared {
@@ -287,6 +287,8 @@ pub(crate) struct Worker {
     pub(crate) waits: AtomicU64,
     /// Runs that panicked on inputs that moved during the run.
     pub(crate) stale_panics: AtomicU64,
+    /// Seeded runs held before their commit (`seed_hold`).
+    pub(crate) seed_holds: AtomicU64,
     /// Runs stopped at a check because a read moved while they ran
     /// (`Ctx::tick`).
     pub(crate) stopped_stale: AtomicU64,
@@ -866,6 +868,7 @@ impl Pool {
                 stopped_stale: AtomicU64::new(0),
                 ticks: AtomicU64::new(0),
                 stale_panics: AtomicU64::new(0),
+                seed_holds: AtomicU64::new(0),
                 op_ns: AtomicU64::new(0),
                 wasted_ns: AtomicU64::new(0),
                 commit_ns: AtomicU64::new(0),
@@ -2776,6 +2779,89 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
     crate::read::open_definer_before(eng, node, &r).or_else(|| crate::read::derived_target_open(eng, node, &r))
 }
 
+/// A seeded node's run whose definitions are not its seed's, with a node
+/// before it that may define something yet to commit
+/// (docs/spec-seeded-reads.md): its product is dropped and it waits for
+/// that node, its seed standing meanwhile. A run on the seeds of what it
+/// read makes its own seed again (a run is a function of its reads); one
+/// that does not read some value the nodes before it have not settled,
+/// and its commit would re-ask every reader of its seed for a value
+/// those nodes' commits take back. True: held.
+fn seed_hold(eng: &Engine, pool: &Pool, w: &Worker, node: &Arc<Node>, p: &crate::node::Product) -> bool {
+    if pool.shared.n < 2 || !node.seeded.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(seed) = node.record().filter(|r| r.provisional) else {
+        return false;
+    };
+    // (the last definition of each field, as the commit files them; a
+    // relation's value is its commit's, from the input then, and a field
+    // a seed does not carry (an alias, a field read back,
+    // `Engine::seeds_out`) is not compared)
+    let carried = |f: Field, x: ValueId| eng.seed_carries(f, x);
+    let mut mine: FxHashMap<Field, Option<ValueId>> = FxHashMap::default();
+    for d in &p.defs {
+        mine.insert(d.f, d.rel.is_none().then_some(d.value));
+    }
+    let same = seed
+        .defs
+        .iter()
+        .filter(|d| eng.seed_carries(d.f, d.value))
+        .all(|d| match mine.get(&d.f) {
+            Some(None) => true,
+            Some(Some(x)) => *x == d.value,
+            None => false,
+        })
+        && mine.iter().all(|(&f, x)| match x {
+            Some(x) => !carried(f, *x) || seed.defs.iter().any(|s| s.f == f),
+            None => true,
+        });
+    if same {
+        return false;
+    }
+    if run_log() {
+        let v = eng.values();
+        let name = |f: Field| v.as_str(f.0).unwrap_or_default();
+        let mut why: Vec<String> = Vec::new();
+        for d in &seed.defs {
+            match mine.get(&d.f) {
+                Some(Some(x)) if *x != d.value => {
+                    why.push(format!("{} {} -> {}", name(d.f), v.render(d.value), v.render(*x)))
+                }
+                None => why.push(format!("{} unmade", name(d.f))),
+                _ => {}
+            }
+        }
+        for (&f, x) in &mine {
+            if let Some(x) = x
+                && carried(f, *x)
+                && !seed.defs.iter().any(|s| s.f == f)
+            {
+                why.push(format!("{} new {}", name(f), v.render(*x)));
+            }
+        }
+        why.truncate(4);
+        eprintln!(
+            "seedwhy: node {} ({}) {}",
+            node.id.raw(),
+            eng.op(node.op()).name(),
+            why.join(" | ").chars().take(600).collect::<String>()
+        );
+    }
+    // (the nearest such node: its commit is the read most likely moved;
+    // held once, the next run commits what it makes)
+    let Some(x) = crate::read::on_one_layout(eng, || crate::read::last_unsettled_definer_before(eng, node)) else {
+        return false;
+    };
+    node.seeded.store(false, Ordering::Release);
+    if run_log() {
+        eprintln!("seed: node {} waits for {}", node.id.raw(), x.raw());
+    }
+    Worker::add(&w.seed_holds, 1);
+    park_waiting(eng, pool, w, node, Some(x));
+    true
+}
+
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
@@ -3219,6 +3305,9 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
                 node.id.raw()
             );
             let product = cx.into_product(out);
+            if stands.is_none() && seed_hold(eng, pool, w, node, &product) {
+                return Ok(());
+            }
             if product.parked_on.is_some() {
                 Worker::add(&w.parks, 1);
             }

@@ -4551,6 +4551,19 @@ impl Graph {
                     });
                 }
                 let mut r = self.eng.evaluate_absorbing(n, edits);
+                // (the seeds were the first evaluation's: from now on each
+                // node's last run is its own)
+                self.eng.set_seeds(None);
+                // (`PHITEX_SEEDS_OUT=<file>`, a measure: the seeds this
+                // build leaves, docs/spec-settled-checks.md §1)
+                if r.is_ok()
+                    && let Some(p) = crate::exec::env_str!("PHITEX_SEEDS_OUT")
+                {
+                    let b = crate::seeds::encode(self.eng.values(), &self.eng.seeds_out());
+                    if let Err(e) = std::fs::write(p, b) {
+                        eprintln!("phitex: PHITEX_SEEDS_OUT: {p}: {e}");
+                    }
+                }
                 if r.is_ok() && crate::exec::env_flag!("PHITEX_PERFECT") {
                     r = perfect_build(&self.eng, n);
                 }
@@ -7335,6 +7348,23 @@ impl Build {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&g.loads);
         crate::timeline::lap("engine: the job's environment, the loads' records");
+        // (`PHITEX_SEEDS_IN=<file>`, a measure: an earlier build's seeds,
+        // asked by each node made in the first evaluation,
+        // docs/spec-settled-checks.md §1)
+        if doc
+            && let Some(ix) = crate::exec::env_str!("PHITEX_SEEDS_IN")
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(crate::seeds::index)
+        {
+            g.eng
+                .set_seeds(Some(Box::new(move |v: &Values, k: u64| ix.seed(v, k))));
+        }
+        g.eng.set_unseeded(
+            crate::seeds::UNSEEDED
+                .iter()
+                .map(|&p| p.to_owned())
+                .collect(),
+        );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
         // (the lines before each node's text: a run reads a line of a
         // node's text from them, `dline:<node>`)

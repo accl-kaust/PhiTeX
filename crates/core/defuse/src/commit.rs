@@ -1937,6 +1937,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             &mut placed,
         );
         let old = node.last.lock().replace(rec.clone());
+        node.seeded.store(false, Ordering::Release);
         // (the record replaced, kept where it may stand again, `Node::prior`)
         *node.prior.lock() = old.clone().filter(|o| !Arc::ptr_eq(o, &rec) && o.may_stand_again());
         // (its record published: a placer that looked at it before this
@@ -4964,6 +4965,10 @@ pub(crate) struct Predicted {
     shaped: usize,
     /// Its operation's static effect, filed with the node.
     effect: Effect,
+    /// Its definitions are an earlier build's seed, each filed at the
+    /// depth its locality and the seed's brackets give it, as its run's
+    /// commit files it (docs/spec-seeded-reads.md); else at its own.
+    seeded: bool,
 }
 
 impl Predicted {
@@ -5011,7 +5016,30 @@ impl Predicted {
 
 pub(crate) fn predict(eng: &Engine, op: OpId, args: &[ValueId]) -> Predicted {
     let mut defs: Vec<DefRec> = Vec::new();
-    if let Some(pd) = eng.op(op).predicted_defs(args, eng.values()) {
+    // (an earlier build's seed of the node, its last run's definitions,
+    // first: the operation's own guess is from the text alone,
+    // docs/spec-seeded-reads.md)
+    let seed = if eng.seeds_on.load(Ordering::Acquire) && !eng.op(op).settles_at_quiet() {
+        eng.seed_of(op, args)
+    } else {
+        None
+    };
+    let mut seeded_effect = None;
+    if let Some(s) = seed {
+        defs.extend(s.defs.into_iter().map(|(f, x, loc)| DefRec {
+            f,
+            loc,
+            value: x,
+            rel: None,
+        }));
+        seeded_effect = s.brackets.map(|b| {
+            if b == Brackets::default() {
+                Effect::None
+            } else {
+                Effect::Scope(b)
+            }
+        });
+    } else if let Some(pd) = eng.op(op).predicted_defs(args, eng.values()) {
         let settling = eng.op(op).settles_at_quiet();
         for (f, x) in pd {
             if settling {
@@ -5038,7 +5066,7 @@ pub(crate) fn predict(eng: &Engine, op: OpId, args: &[ValueId]) -> Predicted {
             .collect::<Vec<_>>()
     };
     shapes.extend(learned);
-    let effect = eng.op(op).effect(args, eng.values());
+    let effect = seeded_effect.unwrap_or_else(|| eng.op(op).effect(args, eng.values()));
     let shaped = defs.len();
     defs.extend(shapes.into_iter().map(|(f, c)| DefRec {
         f,
@@ -5050,6 +5078,7 @@ pub(crate) fn predict(eng: &Engine, op: OpId, args: &[ValueId]) -> Predicted {
         rec: (!defs.is_empty()).then(|| Arc::new(RunRecord::provisional(defs))),
         shaped,
         effect,
+        seeded: seeded_effect.is_some(),
     }
 }
 
@@ -5087,7 +5116,12 @@ fn placed_effect(effects: &[(usize, Effect)], i: usize, n: &Node, pred: &mut Pre
 /// puts the value right from the true input, `settle_predictions`).
 pub(crate) fn file_predicted(eng: &Engine, seg: &Segment, inner: &mut Inner, node: &Arc<Node>, pred: Predicted) {
     let pos = node.pos_hint();
-    let Predicted { rec, shaped, effect } = pred;
+    let Predicted {
+        rec,
+        shaped,
+        effect,
+        seeded,
+    } = pred;
     // (its brackets before it runs: readers after it see the depth it
     // makes; `settle_predictions` re-asks them)
     if effect != Effect::Pending {
@@ -5110,7 +5144,14 @@ pub(crate) fn file_predicted(eng: &Engine, seg: &Segment, inner: &mut Inner, nod
         m.insert(
             pos,
             Def {
-                depth: 0,
+                // (a prediction's depth as its run's commit files it, from
+                // the brackets it is filed with: a seed's definitions of
+                // the scope it leaves open, docs/spec-seeded-reads.md)
+                depth: if seeded {
+                    def_depth(d.loc, &effect.brackets())
+                } else {
+                    0
+                },
                 value: d.value,
                 by: node.id,
                 rel: d.rel,
@@ -5125,6 +5166,7 @@ pub(crate) fn file_predicted(eng: &Engine, seg: &Segment, inner: &mut Inner, nod
     }
     // (the walk owed for them, `settle_predictions`)
     node.owed.lock().extend(rec.defs.iter().map(|d| (d.f, d.rel)));
+    node.seeded.store(seeded, Ordering::Release);
     *node.last.lock() = Some(rec);
 }
 

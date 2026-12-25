@@ -320,6 +320,9 @@ pub(crate) struct Node {
     /// wake that asked for the run still stands; its waiting ended by
     /// that node's settling clears this (`sched::release_waiting`), a
     /// quiet point's does not.
+    /// Its prediction is an earlier build's seed, not yet replaced by a
+    /// commit of its own (docs/spec-seeded-reads.md, `sched::seed_hold`).
+    pub(crate) seeded: AtomicBool,
     pub(crate) held: AtomicBool,
     /// How long its longest run that committed took, ns (`sched::work`).
     pub(crate) full_ns: AtomicU64,
@@ -433,6 +436,7 @@ impl Node {
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),
+            seeded: AtomicBool::new(false),
             effect: AtomicU32::new(0),
             has_brackets: AtomicBool::new(false),
             bracket_gen: AtomicU64::new(0),

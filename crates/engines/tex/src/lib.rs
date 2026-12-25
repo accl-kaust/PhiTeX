@@ -66,6 +66,7 @@ mod print;
 mod prof;
 mod run;
 mod scan;
+mod seeds;
 mod shell;
 mod showbox;
 mod state;
