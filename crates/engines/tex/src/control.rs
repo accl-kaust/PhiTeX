@@ -52,6 +52,7 @@ impl Run<'_, '_> {
     /// expansion is followed by the next command here, as §1030's
     /// `get_x_token` does, where nothing [`Run::run_all`] does between
     /// commands is due ([`Run::expansion_goes_on`]).
+    #[allow(clippy::too_many_lines)] // the main loop's one step
     pub(crate) fn command(&mut self) -> R<()> {
         loop {
             phitex_pdf::phase::bump(23);

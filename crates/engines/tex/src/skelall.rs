@@ -414,6 +414,7 @@ impl Run<'_, '_> {
     }
 
     /// The main list's end, for a read of it (`vlist:*`).
+    #[allow(clippy::option_option)] // not the list's field; the field empty
     pub(crate) fn skel_tail(&self, g: Field) -> Option<Option<ValueId>> {
         tail_value(self.v, &self.feed.as_ref()?.tail, g)
     }
@@ -460,6 +461,7 @@ impl Run<'_, '_> {
     }
 }
 
+#[allow(clippy::option_option)]
 fn tail_value(v: &phitex_defuse::Values, t: &MainTail, g: Field) -> Option<Option<ValueId>> {
     thread_local! {
         static NAMES: std::cell::RefCell<FxHashMap<u64, [Field; 4]>> = std::cell::RefCell::default();

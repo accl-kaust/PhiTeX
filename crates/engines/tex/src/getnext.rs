@@ -974,6 +974,7 @@ impl Run<'_, '_> {
 
     /// Claims the next sibling's text (its frames go to the back of the
     /// text).
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn pull(&mut self) -> R<bool> {
         // (an output routine's run reads its routine only: TeX would read
         // on into the text after the page's break, which is the pieces'

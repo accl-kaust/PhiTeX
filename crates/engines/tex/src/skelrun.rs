@@ -407,14 +407,13 @@ impl Run<'_, '_> {
                 crate::input::Seg::Line(s) if s.has_more() => {
                     return line_at(s).map(|line| Place { toks, line });
                 }
-                crate::input::Seg::Line(_) => {}
                 crate::input::Seg::File(f) if f.has_lines() => {
                     return Some(Place {
                         toks,
                         line: file_at(f),
                     });
                 }
-                crate::input::Seg::File(_) => {}
+                crate::input::Seg::Line(_) | crate::input::Seg::File(_) => {}
                 crate::input::Seg::Chunk(..) => return None,
             }
         }
@@ -491,9 +490,10 @@ impl Run<'_, '_> {
         }
         if self.sk_font.as_ref().is_none_or(|f| f.0 != font) {
             let known = self.sk_fonts.get(&font).cloned();
-            let t = match known {
-                Some(t) => t,
-                None => {
+            let t = if let Some(t) = known {
+                t
+            } else {
+                {
                     let mut t = [(0i32, 0i32); 128];
                     if let Ok(f) = u32::try_from(font) {
                         let mut view = crate::fonts::View::default();
@@ -620,11 +620,11 @@ impl Run<'_, '_> {
                 }
                 _ => {}
             }
-            if got.len() > 4000 || depth < 0 || !self.skel_harmless(t)? {
+            if got.len() > 4000 || depth < 0 || !Self::skel_harmless(t) {
                 break;
             }
         }
-        self.skel_put_back(got);
+        self.skel_put_back(&got);
         self.set_cur(first)?;
         Ok(false)
     }
@@ -636,7 +636,7 @@ impl Run<'_, '_> {
         }
     }
 
-    fn skel_put_back(&mut self, got: Vec<Tok>) {
+    fn skel_put_back(&mut self, got: &[Tok]) {
         if !got.is_empty() {
             let r = self.input.arena.alloc(&got);
             self.input.push_toks(r, ty::BACKED_UP);
@@ -645,12 +645,12 @@ impl Run<'_, '_> {
 
     /// Whether leaving `t` out with the text around it loses nothing
     /// known: no command known to have an effect, no macro not seen yet.
-    fn skel_harmless(&mut self, t: Tok) -> R<bool> {
+    fn skel_harmless(t: Tok) -> bool {
         let Some(n) = t.as_cs() else {
-            return Ok(true);
+            return true;
         };
         if EFFECTS.contains(&n.name()) {
-            return Ok(false);
+            return false;
         }
         let seen = LEARNED.with_borrow(|l| {
             if l.run.contains(&t) {
@@ -662,11 +662,11 @@ impl Run<'_, '_> {
             }
         });
         if let Some(x) = seen {
-            return Ok(x);
+            return x;
         }
         // (in a formula a macro is its symbols; a document's own command
         // seen nowhere else is run once)
-        Ok(true)
+        true
     }
 
     /// A command of a formula that only makes noads.
@@ -843,13 +843,13 @@ impl Run<'_, '_> {
                 return Ok(());
             }
             let w = self.sk_watch.pop().expect("a watch");
-            self.skel_verdict(w, peeked)?;
+            self.skel_verdict(&w, peeked);
         }
         Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
-    fn skel_verdict(&mut self, w: Watch, peeked: bool) -> R<()> {
+    fn skel_verdict(&mut self, w: &Watch, peeked: bool) {
         let v = self.v;
         let began = self.nest.len() == w.nest + 1
             && w.key.1 == 1
@@ -873,13 +873,13 @@ impl Run<'_, '_> {
         };
         if began {
             set(Know::Text);
-            return Ok(());
+            return;
         }
         if self.nest.len() != w.nest || self.conds.len() != w.conds || w.key.1 == 1 {
             set(Know::Run);
-            return Ok(());
+            return;
         }
-        let shape = self.skel_shape(&w, peeked);
+        let shape = self.skel_shape(w, peeked);
         let defs = self.st.written_since(w.mark, w.stamp);
         let mut fields = Vec::with_capacity(defs.len());
         let mut left: FxHashMap<Field, Leaves> = FxHashMap::default();
@@ -999,7 +999,6 @@ impl Run<'_, '_> {
             *e = Know::Skip { shape, left: out };
             l.skip.insert(w.key.0);
         });
-        Ok(())
     }
 
     /// The arguments a watched call read, from where it stood to here.
@@ -1138,7 +1137,7 @@ impl Run<'_, '_> {
                     .rposition(|t| t.cat() != Some(cmd::SPACER))
                     .map_or(0, |i| i + 1);
                 let rest = got.split_off(from);
-                self.skel_put_back(rest);
+                self.skel_put_back(&rest);
                 break;
             }
             star = false;
@@ -1170,7 +1169,7 @@ impl Run<'_, '_> {
             }
         }
         if !ok {
-            self.skel_put_back(got);
+            self.skel_put_back(&got);
             self.set_cur(first)?;
             return Ok(false);
         }
@@ -1201,7 +1200,7 @@ impl Run<'_, '_> {
     /// As [`Run::skel_harmless`], for an argument: a macro not seen yet
     /// is not left out.
     fn skel_known(&mut self, t: Tok) -> R<bool> {
-        if !self.skel_harmless(t)? {
+        if !Self::skel_harmless(t) {
             return Ok(false);
         }
         let Some(n) = t.as_cs() else {

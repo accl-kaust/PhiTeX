@@ -425,7 +425,7 @@ impl<'a> Whole<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn report(
         &self,
         eng: &Engine,
