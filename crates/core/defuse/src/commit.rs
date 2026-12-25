@@ -4316,7 +4316,15 @@ fn walk_stopped(
     st: &mut CommitStats,
 ) {
     wake_waiters(eng, w, node, st);
-    let fs = node.stopped.lock().take();
+    // (noted with the node until they are done, as its own walks are, and
+    // before its list is let go: a relocation finds each in one of the two,
+    // `lift`)
+    let walking = Walking::new(node);
+    let fs = {
+        let mut s = node.stopped.lock();
+        walking.add(s.iter().map(|x| x.0));
+        s.take()
+    };
     // (each field's least depth of its own, where both lists are long:
     // looked for once a field, not once a pair)
     let own: Option<crate::FxHashMap<Field, u16>> = (fs.len() > crate::node::FEW && defined.len() > crate::node::FEW)
@@ -6676,6 +6684,16 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
         m.transient.store(false, Ordering::Release);
         std::mem::take(&mut *u)
     };
+    // (the walks of others that stopped here while it had not committed: it
+    // has since, and its commit has yet to go on with them, from where it
+    // stands then. Left to it, a page's finisher moved past a paragraph
+    // between its commit and those walks: the finisher before it had emptied
+    // \@currlist, and the paragraph's append stood on the list from before
+    // that, its floats listed twice, "Float(s) lost"; Grail at -j8 on
+    // starts, 1 build in 300)
+    if !hole {
+        unwalked.extend(m.stopped.lock().iter().map(|x| x.0));
+    }
     // (and what a walk under way goes from here for, not gone yet:
     // `Walking`)
     unwalked.extend(m.walking.lock().drain(..).map(|x| x.0));
@@ -8696,6 +8714,45 @@ mod tests {
             crate::node::State::Clean,
             "R kept the f D took back where it stood"
         );
+    }
+
+    #[test]
+    fn a_walk_that_stopped_at_a_node_goes_from_where_the_node_stood() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // D defines f before H and R. D's f moves, and the walk for it stopped
+        // at H, which had not committed; H commits, and is lifted and lands
+        // after R before it goes on with that walk. R has to run again.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let reads = e.register(Arc::new(Reads));
+        let v = e.values();
+        let (f, g) = (v.field("f").0, v.field("g").0);
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![f, v.int(5)]);
+        let h = e.push(u, def, vec![g, v.int(1)]);
+        let r = e.push(u, reads, vec![f]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r).and_then(|o| v.as_int(o)), Some(5));
+        let (dn, hn) = (e.node(d), e.node(h));
+        {
+            let (_, mut inner) = super::own_write(&e, dn).expect("on the line");
+            let p = dn.pos_hint();
+            let m = inner.defs.get_mut(&crate::values::Field(f)).expect("f filed");
+            m.get_mut(&p).expect("D's f at its label").value = v.int(6);
+        }
+        hn.stopped.lock().push((crate::values::Field(f), 0));
+        let mut st = super::CommitStats::default();
+        assert!(super::relocate(
+            &e,
+            None,
+            h,
+            hn,
+            super::Target::After(r),
+            &Default::default(),
+            &mut st
+        ));
+        super::walk_stopped(&e, None, hn, hn.pos_hint(), hn.seg_hint(), &[], &mut st);
+        assert_ne!(e.node(r).state(), crate::node::State::Clean, "R kept D's older f");
     }
 
     #[test]
