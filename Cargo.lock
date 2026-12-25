@@ -2326,6 +2326,7 @@ dependencies = [
  "phitex-codecs",
  "phitex-defuse",
  "phitex-live",
+ "phitex-otf",
  "phitex-shelf",
  "phitex-tex",
  "serde_json",

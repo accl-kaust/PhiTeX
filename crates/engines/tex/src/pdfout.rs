@@ -2246,7 +2246,8 @@ fn fresh(v: &Values, date: String, jobname: &str, g2u: Option<ValueId>) -> PdfSt
     let p = PdfParams {
         date,
         banner: BANNER.to_owned(),
-        output_file_name: format!("{jobname}.pdf"),
+        // (the `/ID` is a hash of its bytes)
+        output_file_name: format!("{}.pdf", crate::names::to_host(false, jobname)),
         ..PdfParams::default()
     };
     // the `\pdfglyphtounicode` table a format carries (`dumptounicode`,
@@ -3212,9 +3213,10 @@ impl phitex_defuse::Operation for PdfPage {
                             g,
                             &self.docs,
                             p.document(),
+                            false,
                         )
                     });
-                    p.stream_page(k, hash, (cx.node().raw(), id), origins, |start, last| {
+                    p.stream_page(k, hash, (cx.node().raw(), id), origins, Some(v), |start, last| {
                         let t0 = std::time::Instant::now();
                         let none = crate::exec::ColorStart::new();
                         let (pdf, exact, file) = match page_alone(
@@ -3255,7 +3257,8 @@ impl phitex_defuse::Operation for PdfPage {
                         let remake: Option<crate::exec::Remake> = start.is_none().then(|| {
                             let (pc, units, objs) = (pc.clone(), units.clone(), self.objs.clone());
                             let epoch = v.epoch();
-                            Box::new(move |v: &Values, start: &crate::exec::ColorStart| {
+                            Box::new(move |v: Option<&Values>, start: &crate::exec::ColorStart| {
+                                let v = v?;
                                 if v.epoch() != epoch {
                                     return None;
                                 }

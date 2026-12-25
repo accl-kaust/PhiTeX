@@ -101,10 +101,38 @@ pub fn kpse_kind(format: KpseFormat) -> &'static str {
     }
 }
 
-/// What a host without the system's fonts says beside an error of a
-/// font not found ([`XeTeX::fonts_note`]): the fonts it has, and how a
-/// font of one's own is used there.
-pub const SHELF_FONTS_NOTE: &str = "Here XeTeX has TeX Live's fonts (from Shelf) and the project's own font files, not the fonts installed on this computer: a font that is not in TeX Live works when its file is in the project and is loaded by file name (\\setmainfont{MyFont.otf}, or [Path=fonts/] for a subfolder). fontconfig does not list the project's folder, so a family name finds only TeX Live's fonts, as with xelatex.";
+/// Which fonts XeTeX had where one is not found ([`fonts_note`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontsHere {
+    /// TeX Live's own, the project's and the computer's.
+    TexLive,
+    /// Shelf's, the project's and the computer's.
+    ShelfAndInstalled,
+    /// Shelf's and the project's (a web page: it can't read the
+    /// computer's).
+    Shelf,
+}
+
+/// What a host says beside an error of a font not found
+/// ([`XeTeX::fonts_note`]): the fonts it has, and what to do.
+#[must_use]
+pub fn fonts_note(here: FontsHere) -> String {
+    let by_file = "by file name (\\setmainfont{MyFont.otf}, or [Path=fonts/] for a subfolder)";
+    let had = match here {
+        FontsHere::TexLive => format!(
+            "The font is not in TeX Live, nor installed on this computer: install it, or put its file in the project and load it {by_file}."
+        ),
+        FontsHere::ShelfAndInstalled => format!(
+            "The font is not in TeX Live (from Shelf), nor installed on this computer: install it, or put its file in the project and load it {by_file}."
+        ),
+        FontsHere::Shelf => format!(
+            "Here XeTeX has TeX Live's fonts (from Shelf) and the project's own font files, not the fonts installed on this computer: for a font that is not in TeX Live, put its file in the project and load it {by_file}."
+        ),
+    };
+    format!(
+        "{had} For Chinese with ctex (ctexart, ctexbook, ...), the class option fontset=fandol takes fonts TeX Live has."
+    )
+}
 
 #[cfg(test)]
 mod tests {

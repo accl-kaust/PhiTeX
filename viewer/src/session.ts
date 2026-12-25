@@ -82,6 +82,7 @@ export type CoreReq =
 
 // (the page types the renderer shares: PhiTeX's viewer/src, vendored)
 import type { Link, PageImage } from "./types.ts";
+import { tr } from "./i18n/index.ts";
 export type { PageImage };
 
 /** The longest a request answered "pending" is asked again for, in all (ms). */
@@ -160,10 +161,13 @@ export type StreamEvent =
  * far it is, its problems, the build in (or a pass of it, settling), a
  * newer save superseding it, and a forward search's place.
  */
+/** A progress record as the engine makes it (crates/editor/live/src/progress.rs): a pack's, with `phase: "fetching"`. */
+type FetchRecord = Extract<WatchEvent, { event: "progress" }>;
+
 export type WatchEvent =
   | { event: "page"; k: number; hash: string; pages?: number; exact?: boolean }
   | { event: "withdrawn"; k: number; pages: number }
-  | { event: "progress"; pass?: number; pages?: number; phase?: string; ms?: number; name?: string; pack?: string; done?: number; total?: number }
+  | { event: "progress"; pass?: number; pages?: number; phase?: string; ms?: number; name?: string; pack?: string; done?: number; total?: number; downloaded?: boolean }
   | { event: "diagnostics"; items: Problem[] }
   | { event: "settled"; settling?: boolean; pass?: number; ms?: number; since_ms?: number | null; cold?: boolean; passes?: number; ran?: number; kept?: number; threads?: number; fetched?: number }
   | { event: "superseded" }
@@ -394,19 +398,39 @@ export class PreviewSession {
   readonly trace: { t: number; k: string; d?: unknown }[] = [];
   /** The core fetches what it lacks from Shelf itself (its open reply says so). */
   private coreFetches = false;
-  /** Shelf packs the core fetched in the build under way (shown as loading until it ends). */
+  /** Shelf packs the core asked for in the build under way, by its records (shown as loading until they are in). */
   private inBuild: string[] = [];
-  private tellPackages(): void {
-    this.sink.packages?.({ ...this.pkg, loading: [...this.pkg.loading], unavailable: [...this.pkg.unavailable], done: [...(this.pkg.done ?? [])], failed: [...(this.pkg.failed ?? [])] });
+  /**
+   * The packs the records asked for, out of loading, none counted: in or not
+   * (the build ended, or typesetting began, with no arrival told), a record is
+   * no download. The packages fetched are the downloads only (the host's pack
+   * events, a record's `downloaded`).
+   */
+  private settleRecords(): void {
+    this.pkg.loading = this.pkg.loading.filter((n) => !this.inBuild.includes(n));
+    this.inBuild = [];
   }
+  private tellPackages(): void {
+    const shown = (n: string) => this.packFiles.get(n) ?? n;
+    this.sink.packages?.({ ...this.pkg, loading: this.pkg.loading.map(shown), unavailable: [...this.pkg.unavailable], done: (this.pkg.done ?? []).map(shown), failed: [...(this.pkg.failed ?? [])] });
+  }
+  /**
+   * A pack's first file asked for, by the pack's id: the packages are kept by
+   * their packs' ids, the one key of both the core's records and the host's
+   * pack events (a wasm core's packs are told by both: kept by the file in one
+   * and the id in the other, each pack had counted twice), and shown by the
+   * file ("amsmath.sty", as $/progress's "Fetching amsmath.sty (12 of 40)" says it).
+   */
+  private packFiles = new Map<string, string>();
   /**
    * The core fetches a pack mid-build (the job goes on with it), as its
    * progress says (`phase: "fetching"`): the view says which. (A pack it
    * could not get is the build's trouble, said by the host, not here.)
    */
-  private onFetching(e: { pack: string; name: string; done?: number; total?: number }): void {
+  private onFetching(e: { pack: string; name: string; done?: number; total?: number; downloaded?: boolean }): void {
     this.tr("package: core fetches", e);
-    this.pkg.source = this.source.label;
+    this.pkg.source ||= this.source.label;
+    if (!this.packFiles.has(e.pack)) this.packFiles.set(e.pack, e.name);
     // (the core tells each pack twice, its ask and its arrival (crates/editor/live/src/progress.rs,
     // Meter::fetch; one it could not get arrives too), with the build's packs done and asked so
     // far: an ask counts one more asked, an arrival one more done. Each record had been taken
@@ -416,15 +440,26 @@ export class PreviewSession {
     const done = e.done ?? 0, total = e.total ?? 0;
     const arrived = total === this.fetchSeen.total && done > this.fetchSeen.done;
     this.fetchSeen = { done, total };
+    // (in: fetched only if it was downloaded. A record is told for every pack the build reads,
+    // kept on this machine or not (Files asks the host's pack source, which reads its cache
+    // first): counted as fetched, a reload's packs read from the browser's store were "2
+    // packages fetched" (ci-reload's budget of none). A download is the host's pack events (a
+    // wasm core's host, onPack) or the record's `downloaded` (phitex's own Shelf, native))
     if (arrived) {
       this.pkg.loading = this.pkg.loading.filter((n) => n !== e.pack);
       this.inBuild = this.inBuild.filter((n) => n !== e.pack);
-      if (!this.pkg.done?.includes(e.pack)) this.pkg.done = [...(this.pkg.done ?? []), e.pack];
+      if (e.downloaded && !this.pkg.done?.includes(e.pack)) this.pkg.done = [...(this.pkg.done ?? []), e.pack];
     } else if (!this.pkg.loading.includes(e.pack)) {
       this.inBuild.push(e.pack);
       this.pkg.loading = [...this.pkg.loading, e.pack];
     }
     this.tellPackages();
+  }
+  /** A record of the build's progress that is a pack's (`phase: "fetching"`), taken: true. */
+  private fetchRecord(e: FetchRecord): boolean {
+    if (e.phase !== "fetching" || !e.pack) return false;
+    this.onFetching({ pack: e.pack, name: e.name ?? e.pack, done: e.done, total: e.total, downloaded: e.downloaded === true });
+    return true;
   }
   /** The last fetch record's packs done and asked in its build (a new build counts from none). */
   private fetchSeen = { done: 0, total: 0 };
@@ -443,7 +478,7 @@ export class PreviewSession {
       if (!p.done?.includes(e.id)) p.loading = [...p.loading, e.id];
     } else if (e.state === "done") {
       if (!p.done?.includes(e.id)) ((p.done = [...(p.done ?? []), e.id]), (p.bytes = (p.bytes ?? 0) + (e.bytes ?? 0)));
-    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: "Download failed" }];
+    } else p.failed = [...(p.failed ?? []).filter((f) => f.name !== e.id), { name: e.id, error: tr("session.download_failed") }];
     this.tellPackages();
   }
 
@@ -486,6 +521,10 @@ export class PreviewSession {
       // page asked again, glyphsFetch)
       if ((e as { event?: string }).event === "origins") this.originsGen++;
       if (this.o.remote && (e as { event?: string }).event === "origins") return void (this.originsSeen++, this.glyphsAsked.clear(), this.glyphCache.clear(), this.culprits.clear(), this.sink.origins?.());
+      // (a pack the build asks for or has, its engine's own record (crates/editor/live/src/progress.rs,
+      // the record the language server's phitex/status and $/progress, the editor's status bar, are
+      // made from): the packages' state, the watch's and a core's alike, never a page's progress)
+      if (e.event === "progress" && this.fetchRecord(e as FetchRecord)) return;
       if (this.o.remote && "event" in e && WATCH.has(e.event)) return this.onWatch(e as WatchEvent);
       // (a build of the core's began or ended; `preparing`, older cores' name for it)
       if (e.event === "building" || e.event === "preparing") return this.sink.preparing?.(e.on);
@@ -531,11 +570,9 @@ export class PreviewSession {
         const res = await core.request(r).finally(() => {
           this.inflight--;
           if (builds && --this.building === 0) this.sink.busy?.(false);
-          // (the build that fetched them is done: the packs are in)
+          // (the build that asked for them is done: the packs are in, a download counted as it came)
           if (builds && this.inBuild.length) {
-            this.pkg.done = [...(this.pkg.done ?? []), ...this.inBuild.filter((n) => this.pkg.loading.includes(n))];
-            this.pkg.loading = this.pkg.loading.filter((n) => !this.inBuild.includes(n));
-            this.inBuild = [];
+            this.settleRecords();
             this.tellPackages();
           }
         });
@@ -559,14 +596,14 @@ export class PreviewSession {
           // same input to the same engine: reopened once, then stopped, however
           // long each takes; counted by time, a slow one would loop forever)
           this.traps++;
-          const why = plainWhy(res.error ?? "The engine restarted.");
+          const why = plainWhy(res.error ?? tr("session.engine_restarted"));
           if (this.traps <= 1) {
             this.sink.error(`${why} Restarting it.`);
             this.sink.connection?.(false, `${why} Restarting it.`);
             this.chain = this.chain.then(() => this.reopen());
           } else {
             this.sink.error(`${why} It happened again, so the preview has stopped. Reload the page to try again.`);
-            this.sink.connection?.(false, `${why} It happened again, so the preview has stopped. Reload the page to try again.`);
+            this.sink.connection?.(false, tr("session.happened_again_so_preview", { why }));
           }
         }
         return res;
@@ -592,7 +629,7 @@ export class PreviewSession {
     core.onLost?.(() => {
       this.opened = false;
       this.sink.error("The engine stopped. Restarting it.");
-      this.sink.connection?.(false, "The engine stopped. Restarting it.");
+      this.sink.connection?.(false, tr("session.engine_stopped_restarting"));
       this.reopen();
     });
   }
@@ -1815,6 +1852,11 @@ export class PreviewSession {
     // (a build running as the tab joins: its `building` event was sent before)
     const s = await this.core.request({ op: "status" });
     if (s.ok && typeof s.json?.building === "boolean") this.watchBusy(s.json.building);
+    // (and the build's last progress record, which it missed too: a tab that joined while the
+    // build fetched the format's pack said "Starting phitex watch" until the next record, the
+    // editor's status bar "Fetching …" all the while, crates/editor/live/src/view.rs)
+    const now = s.ok && s.json?.building ? (s.json.progress as FetchRecord | null | undefined) : undefined;
+    if (now?.event === "progress" && !this.fetchRecord(now)) this.onWatch(now);
     await this.layout();
     this.status();
     void this.watchOutline();
@@ -1871,16 +1913,12 @@ export class PreviewSession {
         this.chain = this.chain.then(() => this.layout());
         return;
       case "progress":
-        // (a pack the build fetches, the engine's own Shelf, native or wasm: as a host's fetch.
-        // The loading card lists the file asked for ("amsmath.sty", as $/progress's
-        // "Fetching amsmath.sty (12 of 40)" says it), so it goes as `pack`, the card's item;
-        // the pack's id goes as `name`, which a failure's text names: swapped on purpose)
-        if (e.phase === "fetching" && e.pack) return this.onFetching({ pack: e.name ?? e.pack, name: e.pack, done: e.done, total: e.total });
-        // (typesetting before a page is in: what was fetched is in, the loading card at its last step)
+        // (a pack's record: the session's own, before this; typesetting before a page is in: what was fetched is in, the loading card at its last step)
         if (!this.hashes.length && (this.pkg.loading.length || !this.pkg.building)) {
+          // (the records' packs read, not fetched: out of loading, uncounted; the host's own fetches in)
+          this.settleRecords();
           this.pkg.done = [...(this.pkg.done ?? []), ...this.pkg.loading];
           this.pkg.loading = [];
-          this.inBuild = [];
           this.pkg.building = true;
           this.tellPackages();
         }

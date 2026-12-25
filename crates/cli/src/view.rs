@@ -61,23 +61,31 @@ pub(crate) fn viewer_hash() -> &'static str {
 /// The viewer's page with the user's preferences in it (`prefs`: the `prefs`
 /// op's answer), read by its script before anything is drawn: the first
 /// build's opening is the one chosen, not the default's while the socket
-/// connects. `<` written `<`, so the JSON can't end its script element.
+/// connects, and its words are in the language chosen (`language`).
 pub(crate) fn index_with(prefs: Option<&Value>) -> Vec<u8> {
-    let page = String::from_utf8_lossy(INDEX);
     // (the viewer this page is for, `viewer_hash`: always, prefs or not)
-    let mut tag = format!(
+    let meta = format!(
         "<meta name=\"phitex-viewer\" content=\"{}\">\n",
         viewer_hash()
     );
+    page_with(INDEX, meta, prefs)
+}
+
+/// `page` (one of the watch's pages: the viewer's, a folder watch's index)
+/// with `tag` and the preferences `prefs` (a `#phitex-prefs` JSON script)
+/// before its module script. `<` written `\u003c`, so the JSON can't end its
+/// script element.
+pub(crate) fn page_with(page: &[u8], mut tag: String, prefs: Option<&Value>) -> Vec<u8> {
+    let text = String::from_utf8_lossy(page);
     if let Some(p) = prefs {
         let json = p.to_string().replace('<', "\\u003c");
         tag.push_str(&format!(
             "<script id=\"phitex-prefs\" type=\"application/json\">{json}</script>\n"
         ));
     }
-    match page.find("<script type=\"module\"") {
-        Some(at) => format!("{}{tag}{}", &page[..at], &page[at..]).into_bytes(),
-        None => INDEX.to_vec(),
+    match text.find("<script type=\"module\"") {
+        Some(at) => format!("{}{tag}{}", &text[..at], &text[at..]).into_bytes(),
+        None => page.to_vec(),
     }
 }
 

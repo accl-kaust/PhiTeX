@@ -191,6 +191,14 @@ pub(crate) fn provide(name: &str, file: Option<(String, Vec<u8>)>) {
     files().provide(name, file);
 }
 
+/// The host has the project's file `name`, its bytes given when a build
+/// first needs them (`phitex.want`, answered by `ph_provide`): a folder's
+/// figures and PDFs, most of which the document may never read
+/// ([`Files::declare`]).
+pub(crate) fn declare(name: &str) {
+    files().declare(name);
+}
+
 /// The host takes back the file it gave as `name` (deleted from the
 /// project): looked up from now on as if never given, by the default
 /// search (Shelf's, where the project's copy shadowed one), the host

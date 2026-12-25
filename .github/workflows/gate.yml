@@ -13,6 +13,9 @@ permissions:
   contents: read
   # (the CI image on GHCR: private, read with the workflow's token)
   packages: read
+  # (scripts/ci/await-job.sh: a shard started beside its build reads the
+  # run's jobs to know when the build's store is there)
+  actions: read
 concurrency:
   group: gate-${{ github.ref }}
   cancel-in-progress: true
@@ -117,9 +120,10 @@ jobs:
   # templates researchers start from, ci/research.json, built here by TeX
   # Live's engines and by the users' CLI, the PDFs byte for byte;
   # manuals: TeX Live's manuals, ci/manuals.json, against their oracles'
-  # pinned md5s, ci/manuals-not-identical.tsv's reported apart)
+  # pinned md5s, ci/manuals-not-identical.tsv's reported apart. Started
+  # beside build-cli, not after it: the -doc image's 4-5 minute pull while
+  # the CLI builds, then scripts/ci/await-job.sh waits for its store)
   corpus:
-    needs: build-cli
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -158,6 +162,9 @@ jobs:
       - run: scripts/ci/free-disk.sh
       - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: docker pull -q "$IMAGE-doc"
+      - run: scripts/ci/await-job.sh build-cli
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: store-cli
@@ -191,7 +198,8 @@ jobs:
   # (every other test binary: each crate's integration tests, the CLI's
   # on TeX Live among them, and phitex-live's unit tests, as `cargo test`
   # builds them; checks.yml runs the unit tests only, without TeX Live.
-  # Built in a job of their own, beside the build, and run by one shard)
+  # Built in a job of their own, beside the build, and run by the tests
+  # shards)
   build-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -219,10 +227,20 @@ jobs:
             out/r
             !out/r/store
           retention-days: 14
+  # (the tests dealt to three shards by their measured walls:
+  # scripts/ci/shards.py's family tests, ci/shard-times.tsv; the CLI's
+  # tests one at a time in each: 9 minutes of them in the one shard
+  # before. Started beside build-tests, as the corpus beside build-cli)
   tests:
-    needs: build-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tests-0, args: "tests 0 3" }
+          - { name: tests-1, args: "tests 1 3" }
+          - { name: tests-2, args: "tests 2 3" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -235,15 +253,18 @@ jobs:
       # the terminal for the missing file: input_enc_named_file and
       # page_counter_after_own_page red here, green on accl)
       - run: docker pull -q "$IMAGE-doc"
+      - run: scripts/ci/await-job.sh build-tests
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: store-tests
       - run: mkdir -p out/store && tar -C out/store -xf store.tar
-      - run: IMAGE="$IMAGE-doc" scripts/ci/gate-gh.sh tests
+      - run: IMAGE="$IMAGE-doc" scripts/ci/gate-gh.sh ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: r-tests
+          name: r-${{ matrix.name }}
           path: out/r
           retention-days: 14
   # (the frontends' checks on the commit ci/frontends.commit pins: the

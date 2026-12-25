@@ -383,20 +383,17 @@ fn trace() -> bool {
     crate::exec::obs_flag!("PHITEX_PIC_TRACE")
 }
 
-/// A test's hook into pictures ([`set_pic_hook`]), called with the point
-/// ("begin": a run at a picture's `\begin`, the picture's place `k` among
-/// the run's pictures of its text; "child": a picture's child about to
-/// run, `k` 0), the node and the body's text hash.
-pub type PicHook = Box<dyn Fn(&'static str, u64, u64, u32) + Send + Sync>;
-
-static PIC_HOOK: std::sync::OnceLock<PicHook> = std::sync::OnceLock::new();
-
-/// Sets the hook pictures call at their points ([`PicHook`]): for tests
-/// that hold a picture's child while its paragraph runs.
-#[doc(hidden)]
-pub fn set_pic_hook(h: PicHook) {
-    let _ = PIC_HOOK.set(h);
-}
+/// A test's hook into its build's pictures ([`crate::Options::pic_hook`]),
+/// called with the point ("begin": a run at a picture's `\begin`, the
+/// picture's place `k` among the run's pictures of its text; "child": a
+/// picture's child about to run, `k` 0), the node and the body's text
+/// hash. The build's own, not the process's: a hook set for the process
+/// saw (and held) the pictures of every build that ran beside its test's,
+/// another test's in the same process
+/// (`latex_pictures_pending_while_their_paragraph_runs_ask_it_once` and
+/// `latex_pictures_that_all_change_take_one_run` red together in the
+/// latex suite at 6 test threads, 3 of 41 runs on mc).
+pub type PicHook = std::sync::Arc<dyn Fn(&'static str, u64, u64, u32) + Send + Sync>;
 
 impl Run<'_, '_> {
     /// At `\begin` read by the command loop: whether the picture's body
@@ -476,7 +473,7 @@ impl Run<'_, '_> {
         // (the field's name: the body's text and its place among this
         // run's pictures of that text, never the run's position)
         let k = self.pic_mark_k(hash);
-        if let Some(h) = PIC_HOOK.get() {
+        if let Some(h) = self.ops.pic_hook.get() {
             h("begin", node, hash, k);
         }
         let field = v.field(&format!("pic:{hash:x}:{k}"));
@@ -1038,11 +1035,11 @@ impl Run<'_, '_> {
             packed,
             v.int(t.clang),
             v.int(t.prev_graf),
-            self.astate.map_or(ValueId::UNIT, |a| v.int(a)),
-            v.int(self.aopen),
+            self.rd.astate.map_or(ValueId::UNIT, |a| v.int(a)),
+            v.int(self.rd.aopen),
             v.list(self.conds.iter().map(|&c| v.int(i64::from(c))).collect()),
             v.list(self.if_codes.iter().map(|&c| v.int(i64::from(c))).collect()),
-            v.int(i64::from(self.ic_prev)),
+            v.int(i64::from(self.rd.ic_prev)),
             v.int(self.local_groups()),
             v.list(t.extra.clone()),
         ])
@@ -1141,9 +1138,9 @@ impl Run<'_, '_> {
                 l.ag = toks_of(v, ys.get(12).copied());
             }
         }
-        self.astate = some(a(13)).map(|x| int_of(v, x));
-        self.aopen = n(14);
-        self.ic_prev = i32::try_from(n(15)).unwrap_or(self.ic_prev);
+        self.rd.astate = some(a(13)).map(|x| int_of(v, x));
+        self.rd.aopen = n(14);
+        self.rd.ic_prev = i32::try_from(n(15)).unwrap_or(self.rd.ic_prev);
         // (its global definitions, made here, where TeX made them: the
         // run's own reads and definitions after the picture see them and
         // override them as TeX's do)
@@ -1396,8 +1393,8 @@ impl Run<'_, '_> {
             t.clang = n(5);
             t.prev_graf = n(6);
         }
-        self.astate = p.get(7).copied().and_then(some).map(|x| int_of(v, x));
-        self.aopen = n(8);
+        self.rd.astate = p.get(7).copied().and_then(some).map(|x| int_of(v, x));
+        self.rd.aopen = n(8);
         self.conds = list_of(v, a(2))
             .get(9)
             .map(|&c| {
@@ -1407,6 +1404,7 @@ impl Run<'_, '_> {
                     .collect()
             })
             .unwrap_or_default();
+        self.cond_openers.clear();
         self.if_codes = p
             .get(10)
             .map(|&c| {
@@ -1416,9 +1414,9 @@ impl Run<'_, '_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.ic_prev = i32::try_from(n(11)).unwrap_or(self.ic_prev);
+        self.rd.ic_prev = i32::try_from(n(11)).unwrap_or(self.rd.ic_prev);
         self.depth_add = n(12);
-        self.eof = true;
+        self.rd.eof = true;
         self.pic_child = Some(PicChild {
             field: Field(a(1)),
             view: None,
@@ -1515,7 +1513,7 @@ impl Run<'_, '_> {
         if self.closed_scope() {
             return Some("it closed the scope".to_owned());
         }
-        if self.claim_rest || self.fatal_hit {
+        if self.rd.claim_rest || self.fatal_hit {
             return Some("it ended the job".to_owned());
         }
         if self.effect != Effect::None {
@@ -1597,13 +1595,14 @@ impl Run<'_, '_> {
         self.doc_lines.clear();
         self.nest.clear();
         self.effect = Effect::None;
-        self.claim_rest = false;
+        self.rd.claim_rest = false;
         self.fatal_hit = false;
         self.cut = None;
         self.close_cont = None;
         self.input = Input::new();
         self.conds.clear();
         self.if_codes.clear();
+        self.cond_openers.clear();
         self.cond_stop = false;
         self.cond_loaded = false;
         if let Some(p) = self.pic_child.as_mut() {
@@ -1731,9 +1730,9 @@ impl Run<'_, '_> {
             v.list(locals),
             v.list(gdefs),
             v.list(reads),
-            self.astate.map_or(ValueId::UNIT, |a| v.int(a)),
-            v.int(self.aopen),
-            v.int(i64::from(self.ic_prev)),
+            self.rd.astate.map_or(ValueId::UNIT, |a| v.int(a)),
+            v.int(self.rd.aopen),
+            v.int(i64::from(self.rd.ic_prev)),
             ag,
             v.list(contribs),
             v.list(streams),
@@ -1784,7 +1783,7 @@ impl Operation for Pic {
         let _nt = crate::exec::NodeTimer::new("pic", cx.node().raw());
         let _busy = crate::exec::Busy::new(&ops(&self.0).watch, 1, cx.node().raw());
         let args = cx.args().to_vec();
-        if let Some(h) = PIC_HOOK.get() {
+        if let Some(h) = ops(&self.0).pic_hook.get() {
             let hash = args
                 .get(3)
                 .and_then(|&x| cx.values().as_int(x))

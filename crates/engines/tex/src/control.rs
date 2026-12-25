@@ -74,7 +74,7 @@ impl Run<'_, '_> {
                 }
                 self.watchdog()?;
             }
-            self.no_pull = true;
+            self.rd.no_pull = true;
             self.cmd_fetch = true;
             // (a derived name's symbol is expanded through its name,
             // [`Run::d_ok`])
@@ -82,7 +82,7 @@ impl Run<'_, '_> {
             let got = self.get_next();
             self.d_ok = false;
             self.cmd_fetch = false;
-            self.no_pull = false;
+            self.rd.no_pull = false;
             // (the command loop's one check of the token path's halt)
             self.ck()?;
             if !got {
@@ -166,7 +166,7 @@ impl Run<'_, '_> {
     fn expansion_goes_on(&mut self) -> bool {
         if crate::exec::obs_flag!("PHITEX_ANCHOR_MARKS")
             || self.pulled != 0
-            || self.claim_rest
+            || self.rd.claim_rest
             || self.closed_scope()
             || self.input.arena.len() > self.input.compact_at.max(crate::input::ARENA_COMPACT)
         {
@@ -559,7 +559,7 @@ impl Run<'_, '_> {
         // (XeTeX's `othercases` after a run of characters:
         // `check_for_post_char_toks(big_switch)`)
         if self.xe
-            && self.ic_prev != crate::xetex::CLASS_BOUNDARY
+            && self.rd.ic_prev != crate::xetex::CLASS_BOUNDARY
             && !matches!(
                 c,
                 cmd::LETTER | cmd::OTHER_CHAR | cmd::CHAR_GIVEN | cmd::CHAR_NUM | cmd::NO_BOUNDARY
@@ -624,7 +624,7 @@ impl Run<'_, '_> {
                 // command's start; expanded there instead, as here, since
                 // vertical mode ignores the blanks an expansion leaves,
                 // §1045)
-                if self.doc && self.aopen == 0 && v {
+                if self.doc && self.rd.aopen == 0 && v {
                     let p0 = self.pulled;
                     loop {
                         self.get_next_or_end()?;
@@ -685,7 +685,7 @@ impl Run<'_, '_> {
                 // the same token is read again, §1045's reswitch)
                 if self.doc
                     && self.pulled > 0
-                    && self.aopen == 0
+                    && self.rd.aopen == 0
                     && (!self.cur.tok.is_cs() || self.cur.cmd != cmd::RELAX)
                 {
                     self.back_cur();
@@ -1048,7 +1048,7 @@ impl Run<'_, '_> {
             self.set_astate(s - 1);
             (Tok::ch(2, u32::from(b'}')), "Missing } inserted")
         };
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         self.uncount_brace(t);
@@ -2263,9 +2263,7 @@ impl Run<'_, '_> {
             let text = line.unwrap_or_default();
             let e = i64::from(self.ipar(Par::endlinechar)?);
             let line = crate::input::Line::of_str(&text, e, true);
-            let saved = std::mem::replace(&mut self.input, crate::input::Input::new());
-            let saved_eof = self.eof;
-            self.eof = true;
+            let aside = self.read_apart();
             self.input.push_line(line);
             let mut res = Ok(());
             loop {
@@ -2293,8 +2291,7 @@ impl Run<'_, '_> {
                     }
                 }
             }
-            self.input = saved;
-            self.eof = saved_eof;
+            self.read_on(aside);
             res?;
             if align == 0 {
                 return Ok(out);
@@ -2445,7 +2442,7 @@ impl Run<'_, '_> {
                                     "cmd-trace {} immediate write {k}: {} tokens, halt {}",
                                     self.cx.node().raw(),
                                     body.len(),
-                                    self.halt.is_some()
+                                    self.rd.halt.is_some()
                                 );
                             }
                             self.ck()?;

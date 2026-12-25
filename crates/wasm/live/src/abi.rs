@@ -147,6 +147,12 @@ pub extern "C" fn ph_provide(
     });
 }
 
+/// [`session::declare`].
+#[unsafe(no_mangle)]
+pub extern "C" fn ph_declare(name: *const u8, name_len: usize) {
+    session::host_turn(|| session::declare(&text(name, name_len)));
+}
+
 /// [`session::withdraw`].
 #[unsafe(no_mangle)]
 pub extern "C" fn ph_withdraw(name: *const u8, name_len: usize) {

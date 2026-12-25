@@ -362,6 +362,10 @@ fn if_stack(r: &Run<'_, '_>) -> Vec<IfRec> {
 /// `if_codes`.
 pub(crate) fn if_begin(r: &mut Run<'_, '_>, code: i32) {
     r.muts += 1;
+    // (the conditionals below it carried in or begun here: none of a
+    // stale list, `Run::cond_openers`)
+    r.cond_openers.resize(r.if_codes.len(), 0);
+    r.cond_openers.push(r.input.toks_open());
     r.if_codes.push(code);
 }
 
@@ -604,7 +608,7 @@ fn last_node_type(r: &mut Run<'_, '_>) -> R<i32> {
     }
     let md = r.mode()?;
     // (a character run's lookahead: its last character the tail, §1038)
-    if r.chars_live.is_some_and(|(l, _)| l == md.lid) {
+    if r.rd.chars_live.is_some_and(|(l, _)| l == md.lid) {
         return Ok(0);
     }
     // (the main list's contributions moved to the page: `last_node_type`,

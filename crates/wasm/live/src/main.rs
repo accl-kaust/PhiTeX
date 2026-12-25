@@ -29,7 +29,9 @@
 //!   phitex-shelf) and its pack asked of the host (`phitex.fetch`), or
 //!   asked by name (`phitex.want`), by the thread that needs it, which
 //!   waits until thread 0 answers (`ph_pack`, `ph_provide`): [`files`];
-//!   each fetch the build's progress.
+//!   each fetch the build's progress. A project file the host declared
+//!   (`ph_declare`: a folder's figures and PDFs) is asked so, by name,
+//!   only when a build first needs it.
 //! - What the session keeps between sessions (the format's evaluated
 //!   state, the records) is the host's store, asked the same way
 //!   (`phitex.store_get`, answered by `ph_stored`) and put without a wait

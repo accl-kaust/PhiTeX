@@ -8,7 +8,7 @@
 import { html } from "../html.ts";
 import { layer, ending, crt, type Opening } from "./kit.ts";
 import { plain } from "../hints.ts";
-
+import { tr } from "../i18n/index.ts";
 const COLS = 26;
 
 export function dos(box: HTMLElement): Opening {
@@ -33,9 +33,9 @@ export function dos(box: HTMLElement): Opening {
 .phx-dos.clear .scr { box-shadow: none; animation: phx-dos-clear .5s steps(14, end) forwards; }
 @keyframes phx-dos-clear { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(100% 0 0 0); } }`,
     html`<div class="scr"><div class="txt"><div class="top">PhiTeX Setup</div>
-     <div class="main"><p>Please wait while Setup typesets your document.</p>
-     <div class="box"><div class="now">Starting…</div><div class="bar"></div><div class="pct">&nbsp;</div><div class="file">&nbsp;</div></div>
-     <div class="tip"><b>Did you know?</b> <span></span></div></div>
+     <div class="main"><p>${tr("openings.please_wait_while_setup")}</p>
+     <div class="box"><div class="now">${tr("openings.starting")}</div><div class="bar"></div><div class="pct">&nbsp;</div><div class="file">&nbsp;</div></div>
+     <div class="tip"><b>${tr("openings.did_you_know_2")}</b> <span></span></div></div>
      <div class="bot">  ENTER=Continue   F1=Help   F3=Exit</div></div><div class="band"></div></div>
      <div class="led"></div><div class="brand">PHITEX</div>`,
   );
@@ -70,7 +70,7 @@ export function dos(box: HTMLElement): Opening {
     el,
     () => {
       clearInterval(tick);
-      step("Setup is complete.", 100, "");
+      step(tr("openings.setup_complete"), 100, "");
       setTimeout(() => el.classList.add("clear"), 220);
       return 740;
     },

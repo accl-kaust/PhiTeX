@@ -29,9 +29,13 @@
 //!   relative to the tree named under TeX Live's (`/usr/share/texmf-dist/
 //!   fonts/...`, as xelatex's XDV names them), its faces read from Shelf's
 //!   packs as a name finds them. Fetched and kept with the release's
-//!   packs: one a release, no fontconfig here.
+//!   packs: one a release. A name it has not is looked up among the fonts
+//!   installed on the computer ([`crate::xefonts::Installed`]), and a
+//!   `[file]` Shelf has not in `OSFONTDIR`: Shelf's come first, so a
+//!   document that names TeX Live's fonts has the same bytes everywhere.
 //! - **Told**: each pack asked and in, the session's progress records
-//!   (`Meter::fetch`); a pack that could not be had (unreachable,
+//!   (`Meter::fetch`; one in that was downloaded, not read from the
+//!   cache, `Meter::downloaded`: the packages fetched); a pack that could not be had (unreachable,
 //!   refused), the terminal's warning and the editor's message
 //!   (`Meter::unreachable`).
 
@@ -289,6 +293,19 @@ impl Drop for Fetching {
 /// checked by the files before use, kept only once checked.
 struct Packs {
     index: Arc<Index>,
+    /// The packs downloaded and not yet told in ([`Packs::took`]).
+    downloaded: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl Packs {
+    /// Whether pack `id`, now in, was downloaded (not read from the
+    /// cache): asked once, as its arrival is told once.
+    fn took(&self, id: &str) -> bool {
+        self.downloaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id)
+    }
 }
 
 impl PackSource for Packs {
@@ -308,6 +325,10 @@ impl PackSource for Packs {
         // never kept)
         self.index.check(id, &b)?;
         keep(&p, &b)?;
+        self.downloaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_owned());
         Ok(b)
     }
 
@@ -341,14 +362,23 @@ pub fn files(
     let index = index()?;
     let source = Arc::new(Packs {
         index: index.clone(),
+        downloaded: std::sync::Mutex::default(),
     });
-    let files = Arc::new(Files::new(index, source, phitex_shelf::engine(engine)));
+    let files = Arc::new(Files::new(
+        index,
+        source.clone(),
+        phitex_shelf::engine(engine),
+    ));
     let m = meter.clone();
     files.on_fetch(Box::new(move |f| match *f {
         Fetch::Asked { name, pack } => m.fetch(name, pack, false),
+        // (read from the cache, or downloaded: only a download is fetched,
+        // the packages' count and the viewer's "fetched")
+        Fetch::Arrived { name, pack } if source.took(pack) => m.downloaded(name, pack),
         Fetch::Arrived { name, pack } => m.fetch(name, pack, true),
         // (said: the terminal's warning, the editor's message)
         Fetch::Failed { name, pack, why } => {
+            source.took(pack);
             m.fetch(name, pack, true);
             m.unreachable(&format!("{name}: {why}"));
         }
@@ -369,7 +399,11 @@ fn project(name: &str) -> Option<PathBuf> {
         return None;
     }
     let p = on_disk(Path::new(name))?;
-    let given = name.starts_with('/') || name.starts_with("./") || name.starts_with("../");
+    // (Windows's absolute names begin with a drive: an installed font's)
+    let given = Path::new(name).is_absolute()
+        || name.starts_with('/')
+        || name.starts_with("./")
+        || name.starts_with("../");
     Some(if given {
         p
     } else {
@@ -828,10 +862,12 @@ impl Host for ShelfHost {
 
     /// XeTeX's fonts: the release's font index ([`font_index`]), the
     /// faces and `[file]` names from Shelf's packs (the project's own
-    /// first), TECkit's mappings the same.
+    /// first), TECkit's mappings the same; what Shelf has not, the
+    /// computer's.
     fn xetex(&self) -> Option<phitex_tex::XeTeX> {
         let ix = font_index(&self.files).ok()?;
         let (f1, f2) = (self.files.clone(), self.files.clone());
+        let os_dirs: OnceLock<Vec<PathBuf>> = OnceLock::new();
         let mut x = phitex_live::xefonts::xetex_of(
             Box::new(move |path| match f1.read(path) {
                 Some(b) => Some(Arc::from(b.as_slice())),
@@ -850,14 +886,32 @@ impl Host for ShelfHost {
                     return Some(p.to_string_lossy().into_owned());
                 }
                 let kind = phitex_live::xefonts::kpse_kind(format);
-                targets
+                if let Some((p, _)) = targets.iter().find_map(|t| f2.find_in(t, kind)) {
+                    return Some(p);
+                }
+                // (`$OSFONTDIR//` ends every font path of texmf.cnf's, no
+                // other's: a TECkit mapping is not looked for there. Its
+                // directories listed once a build)
+                if format == phitex_tex::KpseFormat::MiscFonts || Path::new(name).is_absolute() {
+                    return None;
+                }
+                os_dirs
+                    .get_or_init(crate::xefonts::os_font_dirs)
                     .iter()
-                    .find_map(|t| f2.find_in(t, kind))
-                    .map(|(p, _)| p)
+                    .flat_map(|d| targets.iter().map(move |t| d.join(t)))
+                    .find_map(|p| {
+                        let p = on_disk(&p)?;
+                        p.to_str()
+                            .map(crate::xefonts::slashed)
+                            .filter(|p| !p.starts_with(phitex_shelf::TL))
+                    })
             }),
             Some(ix),
         );
-        x.fonts_note = Some(Arc::from(phitex_live::xefonts::SHELF_FONTS_NOTE));
+        x.system = Some(Arc::new(crate::xefonts::Installed));
+        x.fonts_note = Some(Arc::new(|| {
+            phitex_live::xefonts::fonts_note(phitex_live::xefonts::FontsHere::ShelfAndInstalled)
+        }));
         Some(x)
     }
 

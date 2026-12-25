@@ -1015,7 +1015,7 @@ impl Run<'_, '_> {
             return Ok(());
         }
         // (`\end` inside groups: what they own goes to the main list)
-        if self.claim_rest {
+        if self.rd.claim_rest {
             self.end_open();
         }
         let raw = self.own_outer_items();
@@ -2076,8 +2076,23 @@ impl Run<'_, '_> {
             v.int(i64::from_ne_bytes(st_of(c.stamp).to_ne_bytes())),
             v.int(i64::from(gid_of(c.next_gid))),
         ]);
+        // (the next list id: the rest's lists must not take the ids of the
+        // open lists it carries, and that is all it needs; the run's own
+        // count of the lists it made, closed ones among them, would make
+        // the continuation of a run that set one more box before the cut
+        // another, and run the rest again for nothing: a checkpoint, the
+        // run's own state, keeps it)
+        let next_lid = if raw {
+            self.next_lid
+        } else {
+            self.nest
+                .iter()
+                .map(|l| l.lid)
+                .filter(|&l| !crate::boxscope::is_global(l))
+                .fold(0, i64::min)
+        };
         let misc = v.list(vec![
-            v.int(self.next_lid),
+            v.int(next_lid),
             v.int(self.last_par.0),
             v.int(self.last_par.1),
             // (the lines the run began, in all files: counts a run
@@ -2088,9 +2103,9 @@ impl Run<'_, '_> {
             // nothing, and the rest of `\begin{document}` ran again)
             v.int(0),
             v.int(0),
-            v.int(i64::from(self.eof)),
-            v.int(i64::from(self.radix)),
-            v.int(self.cur_order as i64),
+            v.int(i64::from(self.rd.eof)),
+            v.int(i64::from(self.rd.radix)),
+            v.int(self.rd.cur_order as i64),
             // (the read-time commands' count: a resume keys its own by its
             // node, from its start, as the read-time objects' counts)
             v.int(0),
@@ -2099,18 +2114,23 @@ impl Run<'_, '_> {
             // before the cut would change the continuation for nothing)
             v.int(0),
             v.int(i64::from(self.read_back_done)),
-            v.int(i64::from(self.astate.is_some())),
-            v.int(self.astate.unwrap_or(0)),
-            v.int(self.aopen),
-            v.int(i64::from(self.claim_rest)),
+            v.int(i64::from(self.rd.astate.is_some())),
+            v.int(self.rd.astate.unwrap_or(0)),
+            v.int(self.rd.aopen),
+            v.int(i64::from(self.rd.claim_rest)),
             v.int(i64::from(self.hint_void)),
-            v.int(i64::from(self.no_pull)),
+            v.int(i64::from(self.rd.no_pull)),
             v.int(i64::from(self.rec_load)),
             v.int(i64::from(self.cond_loaded || self.cond_stop)),
             // (XeTeX's classes of the last character and of a space: a
             // cut inside a paragraph, `crate::cut`)
-            v.int(i64::from(self.ic_prev)),
-            v.int(i64::from(self.ic_space)),
+            v.int(i64::from(self.rd.ic_prev)),
+            v.int(i64::from(self.rd.ic_space)),
+            // (a page parameter changed since the last candidate, its
+            // marker not made: the rest makes it, `State::pp_dirty`; the
+            // cut is at that candidate, so the run's own marker, made at
+            // its end, is after it, in what the rest goes on with)
+            v.int(i64::from(self.st.page_params_changed())),
         ]);
         let cont = v.list(vec![
             v.list(frames),
@@ -2344,6 +2364,7 @@ impl Run<'_, '_> {
             .iter()
             .map(|&c| u8::try_from(int_of(v, c)).unwrap_or(0))
             .collect();
+        self.cond_openers.clear();
         self.if_codes = list_of(v, a(3))
             .iter()
             .map(|&c| i32::try_from(int_of(v, c)).unwrap_or(0))
@@ -2353,22 +2374,25 @@ impl Run<'_, '_> {
         self.next_lid = n(0);
         self.last_par = (n(1), n(2));
         self.lines_entered = n(3);
-        self.eof = n(5) != 0;
-        self.radix = i32::try_from(n(6)).unwrap_or(0);
-        self.cur_order = crate::val::order(n(7));
+        self.rd.eof = n(5) != 0;
+        self.rd.radix = i32::try_from(n(6)).unwrap_or(0);
+        self.rd.cur_order = crate::val::order(n(7));
         self.pdf_occ = usize::try_from(n(8)).unwrap_or(0);
         self.muts = 0;
         self.read_back_done = n(10) != 0;
-        self.astate = (n(11) != 0).then(|| n(12));
-        self.aopen = n(13);
-        self.claim_rest = n(14) != 0;
+        self.rd.astate = (n(11) != 0).then(|| n(12));
+        self.rd.aopen = n(13);
+        self.rd.claim_rest = n(14) != 0;
         self.hint_void = n(15) != 0;
-        self.no_pull = n(16) != 0;
+        self.rd.no_pull = n(16) != 0;
         self.rec_load = n(17) != 0;
         self.cond_loaded = n(18) != 0;
         if m.len() > 20 {
-            self.ic_prev = i32::try_from(n(19)).unwrap_or(0);
-            self.ic_space = i32::try_from(n(20)).unwrap_or(0);
+            self.rd.ic_prev = i32::try_from(n(19)).unwrap_or(0);
+            self.rd.ic_space = i32::try_from(n(20)).unwrap_or(0);
+        }
+        if n(21) != 0 {
+            self.st.page_params_changed_before();
         }
         Ok(())
     }

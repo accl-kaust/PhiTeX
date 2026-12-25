@@ -25,10 +25,10 @@
 export CLUSTER=${CLUSTER:-accl}
 case $CLUSTER in
   accl)
-    # acclhead1 lost its NFS home (2026-11-03): only its sacct is used (a
-    # node's sacct cannot reach slurmdbd); a node stages and submits.
-    H=acclnode03 SH=acclhead1 remote=accl-nfs part="-p build --qos=build4" light="-p light"
-    ws_node=acclnode01 gate_x=--exclude=harrier perf_node=acclnode04 gate_ctl=566fb842 gate_one=0
+    # acclhead1 stages and submits (its NFS home, lost 2026-11-03, is back
+    # and the nodes take no ssh from outside, 2026-12-25); no job runs on it.
+    H=acclhead1 SH=acclhead1 remote=accl part="-p build --qos=build4 --exclude=acclhead1" light="-p light --exclude=acclhead1"
+    ws_node=acclnode01 gate_x=--exclude=harrier,acclhead1 perf_node=acclnode04 gate_ctl=566fb842 gate_one=0
     runs=$HOME/code/flinner/phitex-runs ;;
   mc)
     # (MC_FEATURE: another node feature, or empty for any mc node)

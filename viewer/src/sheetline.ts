@@ -15,6 +15,8 @@
 //     the name the last one asked for, kept between two fetches.
 
 /** The least time between two drawings of the line (ms): four a second at most. */
+
+import { tr, ltr } from "./i18n/index.ts";
 export const LINE_GAP = 250;
 
 /** What the line says: the step, how far (undefined: not known), the detail. */
@@ -143,7 +145,7 @@ export class SheetLine {
 
 /** A size: "36 KB", "4.2 MB" (none: ""). */
 export function size(b?: number): string {
-  return b ? (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`) : "";
+  return b ? ltr(b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`) : "";
 }
 
 /** A package as the writer knows it: a Shelf pack's id without its hash ("pdfescape-e885d9813aea": "pdfescape"), a file's name as it is. */
@@ -192,5 +194,5 @@ export class Tally {
 
 /** The packages' detail, one shape throughout: "12 fetched · 2.8 MB · 1 not found · l3kernel". */
 export function fetchedLine(f: Fetched, name = true): string {
-  return [`${f.done} fetched`, size(f.bytes), f.missing ? `${f.missing} not found` : "", name ? f.name : ""].filter(Boolean).join(" · ");
+  return [tr("sheetline.fetched", { n: f.done }), size(f.bytes), f.missing ? tr("sheetline.not_found", { n: f.missing }) : "", name ? f.name : ""].filter(Boolean).join(" · ");
 }

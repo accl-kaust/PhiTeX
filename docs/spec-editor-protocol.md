@@ -99,7 +99,8 @@ Progress = {phase: "fetching" | "typesetting",
             pages: n,         // pages shipped so far in this pass (0: none yet)
             name?: string,    // fetching: the file whose pack is fetched ("amsmath.sty")
             pack?: string,    // fetching: Shelf's pack id ("amsmath-3f9a2c41b0de")
-            done?: n, total?: n}  // fetching: packs fetched / asked so far in this build
+            done?: n, total?: n,  // fetching: packs in / asked so far in this build
+            downloaded?: true}    // fetching, an arrival: the pack was downloaded, not read from the cache
 ```
 
 - `typesetting` records come as the engine reaches a new page, at most
@@ -110,6 +111,13 @@ Progress = {phase: "fetching" | "typesetting",
   (`done` one more). Native: the Shelf source (§5); wasm: the host's
   `phitex.fetch`, through the same `phitex-shelf` files. With
   `files = "texlive"` there are none.
+- A record is told for every pack the build reads, kept on this machine
+  or not: it is the build's step ("Fetching packages"), not a download.
+  Only a download is a package fetched (the viewer's count, `settled`'s
+  and `status`'s `fetched`): native, the arrival's `downloaded: true`
+  (the Shelf source fetched it, not its cache); wasm, the host's own
+  `pack` events (the core cannot tell its host's cache from the network,
+  and never says `downloaded`).
 
 ### 2.1 The viewer event
 
@@ -495,6 +503,16 @@ stays the viewer's `outline` op: it has pages, not source places.)
   nowhere, Shelf's copy of the name too), as the answer to
   `phitex.want` or before it is asked. Each giving is the file's key (a
   Rebuild reads a file again when it was given again).
+  `ph_declare(name, name_len)` names a project file (its path from the
+  project's root) without its bytes: the project's from then on, as a
+  given one, its bytes asked by `phitex.want` (answered by `ph_provide`
+  at `./name`) only when a lookup, or a loaded graph's check of its key,
+  first needs them; a folder of large PDFs the document never reads
+  costs nothing. Declared again (changed on disk), the bytes had are
+  dropped: the next lookup asks again, a new key. Only the engine's
+  threads ever wait for such an answer, never a host's call, so thread 0
+  answers it as any `want` (VS Code declares the project's figures,
+  PDFs and fonts, and gives its text files).
   `ph_withdraw(name, name_len)` takes a name back (a file deleted from
   the project): looked up from then on as a name never given, by Shelf's
   index where there is one (a class the project had a copy of, its
@@ -572,7 +590,12 @@ pub trait PackSource: Send + Sync {
   fonts/...`, as xelatex's XDV names them), each face read from Shelf's
   packs as it is found. A release without one: an XeTeX job with `files =
   "shelf"` is refused at the start, said so (tl2026.6 has none: the next
-  release is to be made with `FONT_INDEX`).
+  release is to be made with `FONT_INDEX`). A name the index has not is
+  looked up among the computer's fonts: the CLI reads them itself, the
+  wasm core asks its host by `phitex.want` for `installed:` (their
+  tables, asked at each look: never kept) and `installed:PATH` (a file),
+  answered by `ph_provide` at the same name, or as absent
+  (docs/spec-xetex.md §3.1).
 
 ## 6. The `--json` event stream
 

@@ -1238,7 +1238,12 @@ fn serve(sh: &Arc<Shared>, conn: TcpStream) {
     };
     match rest.as_str() {
         "" | "index.html" => {
-            let _ = ws::respond(&mut w, "200 OK", "text/html; charset=utf-8", INDEX);
+            // (the user's language for its words, as the documents' pages have it)
+            let language = crate::config::prefs(None)
+                .ok()
+                .map(|p| serde_json::json!({ "language": p["language"] }));
+            let page = crate::view::page_with(INDEX, String::new(), language.as_ref());
+            let _ = ws::respond(&mut w, "200 OK", "text/html; charset=utf-8", &page);
         }
         "dir.js" => {
             let _ = ws::respond(&mut w, "200 OK", "text/javascript; charset=utf-8", SCRIPT);

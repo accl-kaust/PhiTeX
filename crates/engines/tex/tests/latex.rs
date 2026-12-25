@@ -1491,7 +1491,7 @@ impl PicHold {
 
 /// [`latex_pictures_that_all_change_take_one_run`]'s document with five
 /// pictures, at -j8. The second pass's picture children are held in their
-/// runs (`set_pic_hook`); once the paragraph's run has passed its last
+/// runs (`Options::pic_hook`); once the paragraph's run has passed its last
 /// picture, the first of them goes and commits while the others are
 /// still in their runs. The pictures ask their paragraph once: counted as
 /// run, the others let that commit ask it at once, and their own commits
@@ -1508,8 +1508,10 @@ fn latex_pictures_pending_while_their_paragraph_runs_ask_it_once() {
     std::fs::write(dir.join("pending.tex"), &doc).expect("write");
     let st = std::sync::Arc::new(PicHold::default());
     let hs = st.clone();
-    phitex_tex::set_pic_hook(Box::new(move |at, _node, h, k| hs.event(at, h, k)));
     let opts = Options {
+        pic_hook: Some(std::sync::Arc::new(move |at, _node, h, k| {
+            hs.event(at, h, k);
+        })),
         threads: Some(8),
         fixpoint: true,
         ..pdf_opts("pending", &dir)

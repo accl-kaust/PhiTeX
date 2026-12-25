@@ -7,7 +7,7 @@
 // pages show each heading, crates/editor/live/src/toc.rs) and the viewer.
 
 import { html } from "./html.ts";
-
+import { tr } from "./i18n/index.ts";
 /** An outline item: its title, its page (from 0), its page's number as the document prints it, its top in points (null: none), its children. */
 export interface Entry {
   t: string;
@@ -37,7 +37,7 @@ export class Outline {
     this.place = place;
     this.el = document.createElement("nav");
     this.el.className = "phx-outline";
-    this.el.setAttribute("aria-label", "Contents");
+    this.el.setAttribute("aria-label", tr("outline.contents"));
     root.append(this.el);
     this.el.addEventListener("click", (ev) => {
       const t = ev.target as HTMLElement;
@@ -65,7 +65,7 @@ export class Outline {
     this.flat = [];
     this.marked = null;
     if (!items.length) {
-      this.el.innerHTML = `<p class="phx-none">No contents. The document has no sections.</p>`;
+      this.el.replaceChildren(html`<p class="phx-none">${tr("outline.no_contents")}</p>`);
       return;
     }
     const list = (es: Entry[], path: string, depth: number): DocumentFragment =>
@@ -75,7 +75,7 @@ export class Outline {
         const p = `${path}/${e.t}`;
         const kids = e.k.length ? list(e.k, p, depth + 1) : "";
         const cls = [e.k.length ? "parent" : "", this.folded.has(p) ? "folded" : ""].filter(Boolean).join(" ");
-        return html`<li data-i="${i}" data-path="${p}" class="${cls}"><div class="phx-row" style="--d:${depth}">${e.k.length ? html`<span class="phx-fold" aria-hidden="true"></span>` : html`<span class="phx-dot"></span>`}<a href="#" class="phx-t" title="${e.t}">${e.t}</a>${e.p != null ? html`<span class="phx-p" title="${e.l != null && e.l !== String(Number(e.p) + 1) ? `page ${e.l} (the PDF's page ${Number(e.p) + 1})` : `page ${Number(e.p) + 1}`}">${e.l ?? Number(e.p) + 1}</span>` : ""}</div>${kids}</li>`;
+        return html`<li data-i="${i}" data-path="${p}" class="${cls}"><div class="phx-row" style="--d:${depth}">${e.k.length ? html`<span class="phx-fold" aria-hidden="true"></span>` : html`<span class="phx-dot"></span>`}<a href="#" class="phx-t" title="${e.t}">${e.t}</a>${e.p != null ? html`<span class="phx-p" title="${e.l != null && e.l !== String(Number(e.p) + 1) ? tr("outline.page_pdf_s_page", { label: e.l, page: Number(e.p) + 1 }) : tr("outline.page", { page: Number(e.p) + 1 })}">${e.l ?? Number(e.p) + 1}</span>` : ""}</div>${kids}</li>`;
       })}</ul>`;
     this.el.replaceChildren(list(items, "", 0));
     for (const li of this.el.querySelectorAll<HTMLElement>("li")) {
@@ -113,7 +113,9 @@ export class Outline {
 
 /** The sidebar's CSS, in the host's tokens where it has them (--ink, --dim, --bar). */
 export const OUTLINE_CSS = `
-.phx-outline { overflow: auto; font: inherit; color: var(--ph-fg, #333); padding: 6px 0 24px; text-align: left; }
+.phx-outline { overflow: auto; font: inherit; color: var(--ph-fg, #333); padding: 6px 0 24px; text-align: start; }
+/* (a heading is the document's words: its own direction, right to left or not, whatever the panel's) */
+.phx-outline .phx-t { unicode-bidi: plaintext; }
 .phx-outline ul { list-style: none; margin: 0; padding: 0; }
 .phx-outline li.folded > ul { display: none; }
 .phx-row { display: flex; align-items: baseline; gap: 6px; padding: 3px 10px 3px calc(10px + var(--d) * 14px); border-radius: var(--ph-radius, 4px); margin: 0 6px; }

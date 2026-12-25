@@ -49,6 +49,7 @@ mod input;
 mod inputs;
 mod log;
 mod math;
+mod names;
 mod native;
 mod nest;
 mod nodes;
@@ -89,7 +90,7 @@ pub use exec::{
     set_spawn_worker, start_threads,
 };
 pub use native::NativeFonts;
-pub use pic::{PicHook, set_pic_hook};
+pub use pic::PicHook;
 
 /// Whether lists are left open across nodes (`PHITEX_BOXSCOPE`,
 /// docs/spec-slices.md §6.1): pictures are then no children, their
@@ -125,7 +126,7 @@ pub use phitex_otf::{FontSource, KpseFormat};
 pub use shell::{ShellHook, ShellRan, TEXLIVE_COMMANDS, texlive_commands};
 pub use tcx::translate_file;
 pub use xdvpdf::XdvPdf;
-pub use xetex::{FontFiles, XeTeX};
+pub use xetex::{FontFiles, FontsNote, SystemFonts, XeTeX};
 
 /// Whether this build has the timing and counter lines (`profile`).
 pub const PROFILE: bool = cfg!(feature = "profile");

@@ -18,8 +18,13 @@ if [ "${1:-}" != --inside ]; then
     cache=(-v "$SCCACHE_PATH:/usr/local/bin/sccache:ro" -e PHITEX_SCCACHE=/usr/local/bin/sccache
       -e SCCACHE_GHA_ENABLED=true -e ACTIONS_RESULTS_URL -e ACTIONS_RUNTIME_TOKEN -e ACTIONS_CACHE_URL -e ACTIONS_CACHE_SERVICE_V2)
   fi
-  exec docker run --rm -v "$PWD:/src" -w /src -e IMAGE="$IMAGE" -e GATE_TEST_TIMEOUT -e GATE_TEST_PAR "${cache[@]}" \
+  docker run --rm -v "$PWD:/src" -w /src -e IMAGE="$IMAGE" -e GATE_TEST_TIMEOUT -e GATE_TEST_PAR "${cache[@]}" \
     "$IMAGE" bash scripts/ci/gate-gh.sh --inside "$@"
+  st=$?
+  # (the root's room at the shard's end, its image and work on it:
+  # scripts/ci/free-disk.sh's NEED is checked against these)
+  echo "disk at the end: $(df -h / | tail -1)"
+  exit $st
 fi
 shift
 export r=/src/out/r w=/src/out/w

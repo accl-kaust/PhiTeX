@@ -21,7 +21,7 @@
 // them.
 
 import { LAYER_LINES, ensureText, type TextLine } from "./text.ts";
-
+import { tr } from "./i18n/index.ts";
 /** The colours (Settings, Colour lines): a preset's or the user's two. */
 export type WaspColours = "classic" | "blues" | "gray" | "warm" | "custom";
 
@@ -32,10 +32,10 @@ export type WaspColours = "classic" | "blues" | "gray" | "warm" | "custom";
  * `vividDark` (bright, saturated tints, still above Dark PDF's grey page).
  */
 export const WASP_PRESETS: { id: Exclude<WaspColours, "custom">; name: string; light: [string, string]; dark: [string, string]; vivid: [string, string]; vividDark: [string, string] }[] = [
-  { id: "classic", name: "Classic", light: ["#1747d6", "#d0202a"], dark: ["#6e98ff", "#ff7b72"], vivid: ["#0000ff", "#ff0000"], vividDark: ["#4f86ff", "#ff4646"] },
-  { id: "blues", name: "Blues", light: ["#1a3ccf", "#0a8fc7"], dark: ["#7d93ff", "#5cc8ff"], vivid: ["#0028ff", "#00a2ff"], vividDark: ["#5a74ff", "#1fbcff"] },
-  { id: "gray", name: "Gray", light: ["#6e6e6e", "#8c8c8c"], dark: ["#8c8c8c", "#a6a6a6"], vivid: ["#9c9c9c", "#b8b8b8"], vividDark: ["#5e5e5e", "#787878"] },
-  { id: "warm", name: "Warm", light: ["#d8620a", "#8a2bbf"], dark: ["#ffa05a", "#c590ff"], vivid: ["#ff7000", "#a000ff"], vividDark: ["#ff8526", "#b060ff"] },
+  { id: "classic", name: tr("wasp.classic"), light: ["#1747d6", "#d0202a"], dark: ["#6e98ff", "#ff7b72"], vivid: ["#0000ff", "#ff0000"], vividDark: ["#4f86ff", "#ff4646"] },
+  { id: "blues", name: tr("wasp.blues"), light: ["#1a3ccf", "#0a8fc7"], dark: ["#7d93ff", "#5cc8ff"], vivid: ["#0028ff", "#00a2ff"], vividDark: ["#5a74ff", "#1fbcff"] },
+  { id: "gray", name: tr("wasp.gray"), light: ["#6e6e6e", "#8c8c8c"], dark: ["#8c8c8c", "#a6a6a6"], vivid: ["#9c9c9c", "#b8b8b8"], vividDark: ["#5e5e5e", "#787878"] },
+  { id: "warm", name: tr("wasp.warm"), light: ["#d8620a", "#8a2bbf"], dark: ["#ffa05a", "#c590ff"], vivid: ["#ff7000", "#a000ff"], vividDark: ["#ff8526", "#b060ff"] },
 ];
 
 /** `c` (#rrggbb) more saturated: pushed away from its grey, `t` of itself again (clamped). */
@@ -116,26 +116,31 @@ export function bands(lines: TextLine[], all = false): Band[] {
   // (all: headings, captions, footnotes too, each line at its own size)
   const runs = lines.filter((l) => (all || Math.abs(l.size - body) <= body * 0.12) && l.text.trim());
   if (!runs.length) return [];
-  // (the columns: the long runs' spans merged where they overlap; a page
-  // with none (slides, a page of maths), every run's. A run much wider
-  // than the columns' measure (the long runs' median) is set across them,
-  // a two-column page's title or figure*'s caption: merged in, it made the
-  // columns one, each band across both and the alternation lost)
+  // (the columns: the spans of the full lines, a column's measure wide
+  // (the long runs' median, give or take 15%), merged where they overlap;
+  // a page with no long runs (slides, a page of maths), every run's. No
+  // other run takes part: a table's row or a figure*'s centred caption,
+  // wider than a column or over the gutter, merged in, bridged the gutter
+  // and made the columns one, each band across both and the alternation
+  // lost)
   const long = runs.filter((l) => l.w > em * 15);
-  const base = long.length ? long : runs;
-  const ws = base.map((l) => l.w).sort((a, b) => a - b);
+  const ws = (long.length ? long : runs).map((l) => l.w).sort((a, b) => a - b);
   const measure = ws[ws.length >> 1];
-  const across = (l: TextLine) => l.w > measure * 1.4;
-  const spans = base.filter((l) => !across(l)).map((l) => [l.x, l.x + l.w] as [number, number]).sort((a, b) => a[0] - b[0]);
+  const full = long.length ? long.filter((l) => Math.abs(l.w - measure) <= measure * 0.15) : runs;
+  const spans = full.map((l) => [l.x, l.x + l.w] as [number, number]).sort((a, b) => a[0] - b[0]);
   const cols: [number, number][] = [];
   for (const s of spans) {
     const last = cols[cols.length - 1];
     if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]);
     else cols.push([...s]);
   }
-  // (the runs across the columns: lines of their own, over the page's
-  // width, first: a title's, an abstract's, a figure*'s caption's)
-  const wide = runs.filter(across);
+  // (the runs over two columns or more: lines of their own, over the
+  // page's width, first: a title's, an abstract's, a figure*'s caption's,
+  // a table's rows)
+  const over = (l: TextLine) => cols.filter(([a, b]) => Math.min(b, l.x + l.w) - Math.max(a, l.x) > em).length;
+  const wide = cols.length > 1 ? runs.filter((l) => over(l) > 1) : [];
+  const set = new Set(wide);
+  const across = (l: TextLine) => set.has(l);
   if (wide.length) cols.unshift([Math.min(...wide.map((l) => l.x)), Math.max(...wide.map((l) => l.x + l.w))]);
   const colOf = (l: TextLine) => {
     if (wide.length && across(l)) return 0;

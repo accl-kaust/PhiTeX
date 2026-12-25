@@ -11,7 +11,7 @@
 import { html } from "../html.ts";
 import { layer, ending, ellipsis, type Opening } from "./kit.ts";
 import { keyed } from "../hints.ts";
-
+import { tr } from "../i18n/index.ts";
 /** The PDF's window before it is maximized, in percent of the sheet: its page area (the frame and bars around it). */
 const RESTORED = { left: 9, top: 15, width: 82, height: 66 };
 
@@ -62,10 +62,10 @@ export function win98(box: HTMLElement, doc = "document.tex"): Opening {
 .phx-w98.max .pdfw { left: 0; top: 0; width: 100%; height: 100%; }
 .phx-w98.max .task { transform: translateY(110%); }`,
     html`<div class="w bev"><div class="t"><span>PhiTeX Setup</span><i>_</i><i>□</i><i>×</i></div><div class="b"><div class="fl"><div class="fold f1"></div><div class="pg"></div><div class="fold f2"></div></div>
-       <p class="msg">Starting…</p><p class="det"></p><div class="bar march"><span></span></div></div></div>
+       <p class="msg">${tr("openings.starting")}</p><p class="det"></p><div class="bar march"><span></span></div></div></div>
      <div class="pdfw"><div class="chrome"><div class="t"><span>${pdf} - PhiTeX</span><i>_</i><i class="mx">□</i><i>×</i></div><div class="menu"><span><u>F</u>ile</span><span><u>E</u>dit</span><span><u>V</u>iew</span><span><u>W</u>indow</span><span><u>H</u>elp</span></div></div></div>
      <div class="task"><div class="start">⊞ Start</div><div class="btn on">PhiTeX Setup</div><div class="clock"></div></div>
-     <div class="tip"><b>Did you know?</b><span></span></div>
+     <div class="tip"><b>${tr("openings.did_you_know_2")}</b><span></span></div>
      <div class="fly">${pdf} - PhiTeX</div>`,
   );
   const $ = (s: string) => el.querySelector<HTMLElement>(s)!;
@@ -89,8 +89,8 @@ export function win98(box: HTMLElement, doc = "document.tex"): Opening {
   return ending(
     el,
     () => {
-      step("Setup is complete", 100, "");
-      $(".msg").textContent = "Setup is complete.";
+      step(tr("openings.setup_complete_2"), 100, "");
+      $(".msg").textContent = tr("openings.setup_complete");
       at(260, () => {
         // (the dialog closed; the PDF's button in its place, its title bar flying up from it)
         w.style.display = "none";

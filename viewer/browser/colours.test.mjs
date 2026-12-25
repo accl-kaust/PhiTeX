@@ -7,12 +7,12 @@
 //   PHITEX_BIN=target/release/phitex node --test viewer/browser/colours.test.mjs
 //   (PHITEX_SHOTS=dir: screenshots of each step)
 
-import { test, before, after, afterEach } from "node:test";
+import { before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Browser, Watch, project, sleep } from "./lib.mjs";
+import { test, Browser, Watch, project, sleep } from "./lib.mjs";
 
 const home = mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-home-"));
 process.env.PHITEX_CACHE_DIR ??= join(home, "cache");

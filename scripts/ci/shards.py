@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The gate's shards dealt by measured time (gate.yml's matrix,
 gate-shard.sh): each family's items (a manual at one -j, a research
-document, an edited document, a latex test) weigh their wall on the gate's
+document, an edited document, a latex test, a test of the tests shard's
+binaries) weigh their wall on the gate's
 runners, ci/shard-times.tsv, and go heaviest first to the shard that ends
 soonest with them; the same list, times and N give the same shards.
 
@@ -11,6 +12,9 @@ soonest with them; the same list, times and N give the same shards.
                                               median of each item, as
                                               ci/shard-times.tsv
     shards.py pick latex K N < NAMES          shard K of N of the latex tests
+    shards.py pick tests K N < NAMES          shard K of N of the tests shard's
+                                              (BINARY::TEST, as test-walls.txt
+                                              names them)
     shards.py plan FAMILY N [--list L] [--jobs 1,4]   every shard's items and
                                               its estimated wall
     shards.py check [--workflow GATE_YML]     every family of gate.yml's matrix:
@@ -22,7 +26,8 @@ phase), the longest item or the phase's sum over its lanes, whichever is
 more: the sweep runs a manual's -j1 builds four at once (GATE_MANUALS_PAR's
 1:4) and its -j4 builds one at a time; the research sweep its oracle four
 at once, then -j1 four at once and -j4 alone; the latex tests and the edits
-four at once. A manual's -j1 and -j4 builds are separate items (the oracle
+four at once; the tests shard's CLI tests one at a time beside the other
+binaries' four at once. A manual's -j1 and -j4 builds are separate items (the oracle
 is pinned: nothing is shared between them), so one long manual's two
 builds go to two shards. An item without a measured time weighs its
 family's fallback: a manual the oracle's wall (pdflatex on the runner,
@@ -48,7 +53,7 @@ SPLIT_J = {"manuals"}
 # --par of GATE_MANUALS_PAR and GATE_RESEARCH_SWEEP_PAR, GATE_RESEARCH_PAR,
 # GATE_EDITS_PAR, GATE_TEST_PAR; the model only, the shards' runs keep
 # their own settings)
-LANES = {"j1": 4, "oracle": 4, "edits": 4, "latex": 4}
+LANES = {"j1": 4, "oracle": 4, "edits": 4, "latex": 4, "tests": 4, "tests-cli": 1}
 # (the -j a corpus document not split by -j weighs its builds at: the
 # gate's GATE_RESEARCH_JOBS)
 MODEL_JOBS = (1, 4)
@@ -100,7 +105,10 @@ def units(family, items, jobs, times):
     out = []
     for c in items:
         if not isinstance(c, dict):
-            out.append((c, c, None, [(family, get(c))]))
+            # (the tests shard's two lanes: the CLI's tests one at a time,
+            # gate-shard.sh's `tests`)
+            ph = "tests-cli" if family == "tests" and c.startswith("phitex-cli--") else family
+            out.append((c, c, None, [(ph, get(c))]))
         elif family in SPLIT_J:
             for j in js:
                 w = t.get(f"{c['id']} -j{j}")
@@ -214,14 +222,14 @@ def cmd_pick(a):
 
 
 def family_items(family, names=None):
-    if family == "latex":
-        return names if names is not None else sorted(load_times().get("latex", {}))
+    if family in ("latex", "tests"):
+        return names if names is not None else sorted(load_times().get(family, {}))
     return load_list(LISTS[family])
 
 
 # (the -j list each family's sweep runs: GATE_MANUALS_JOBS and
 # GATE_RESEARCH_JOBS's default; none for the edits and the tests)
-FAMILY_JOBS = {"manuals": "1,4", "research": "1,4", "edits": None, "latex": None}
+FAMILY_JOBS = {"manuals": "1,4", "research": "1,4", "edits": None, "latex": None, "tests": None}
 
 
 def cmd_plan(a):
@@ -235,7 +243,7 @@ def cmd_plan(a):
 def matrix(path):
     """gate.yml's shards of each family: {family: [(K, N)...]}."""
     out = {}
-    for m in re.finditer(r'args:\s*"(manuals|research|edits|latex) (\d+) (\d+)', Path(path).read_text()):
+    for m in re.finditer(r'args:\s*"(manuals|research|edits|latex|tests) (\d+) (\d+)', Path(path).read_text()):
         out.setdefault(m.group(1), []).append((int(m.group(2)), int(m.group(3))))
     return out
 
@@ -266,7 +274,7 @@ def check_family(family, ks, names=None):
             if len(got) != 1:
                 reds.append(f"{family}: {name}{'' if j is None else ' -j%d' % j} is in {len(got)} shards {got}, not one")
     reds += [f"{family}: {x} -j{j} is in a shard but not in the list" for x, j in sorted(set(seen) - want, key=str)]
-    if family != "latex":
+    if family not in ("latex", "tests"):
         # (each user of a shard its same documents: the sweep and the
         # verdict (with the -j) and the oracle (without))
         for k in range(n):
@@ -285,7 +293,7 @@ def cmd_check(a):
         if family not in m:
             reds.append(f"{family}: no shard of it in {a.workflow}")
             continue
-        reds += check_family(family, m[family], names if family == "latex" else None)
+        reds += check_family(family, m[family], names if family in ("latex", "tests") else None)
     for r in reds:
         print("shards: " + r)
     sys.exit(1 if reds else 0)
@@ -296,7 +304,8 @@ def collect(dirs):
     r-manuals-*/manuals/<id>-j<J>.json (wall_s; a timeout weighs its
     limit), r-research-*/research/<id>-j<J>.json and
     r-research-*/oracle/oracle-*.txt (`id: ok ... 12.3s`, the oracle's
-    wall), r-edits-*/edits/<id>.json (wall_s), r-latex-*/test-walls.txt."""
+    wall), r-edits-*/edits/<id>.json (wall_s), r-latex-*/test-walls.txt,
+    r-tests*/test-walls.txt."""
     got = {}
 
     def add(f, k, s):
@@ -320,11 +329,12 @@ def collect(dirs):
             r = json.loads(p.read_text())
             if r.get("wall_s") is not None:
                 add("edits", r["id"], r["wall_s"])
-        for p in Path(d).glob("**/r-latex-*/test-walls.txt"):
-            for l in p.read_text().splitlines():
-                x = l.split()
-                if len(x) >= 2:
-                    add("latex", x[0], x[1])
+        for fam, pat in (("latex", "**/r-latex-*/test-walls.txt"), ("tests", "**/r-tests*/test-walls.txt")):
+            for p in Path(d).glob(pat):
+                for l in p.read_text().splitlines():
+                    x = l.split()
+                    if len(x) >= 2:
+                        add(fam, x[0], x[1])
     return got
 
 
@@ -357,7 +367,8 @@ def main():
     p = sub.add_parser("check")
     p.add_argument("--workflow", default=str(WORKFLOW))
     p.add_argument("--family")
-    p.add_argument("--latex-names", help="the latex tests the binary lists (else the measured ones)")
+    p.add_argument("--latex-names", "--names", dest="latex_names",
+                   help="the latex (or tests) family's tests the binaries list (else the measured ones)")
     a = ap.parse_args()
     {"collect": cmd_collect, "pick": cmd_pick, "plan": cmd_plan, "check": cmd_check}[a.cmd](a)
 

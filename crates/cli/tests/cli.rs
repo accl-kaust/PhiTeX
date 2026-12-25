@@ -72,13 +72,13 @@ fn cache() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phitex-cache")
 }
 
-/// A fresh directory for a test's run.
+/// A fresh directory for a test's run, none of an earlier run's state
+/// in the cache either ([`crate::fresh::dir`]).
 fn scratch(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("cli")
         .join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("a scratch directory");
+    crate::fresh::dir(&d, &cache());
     d
 }
 
@@ -5602,8 +5602,8 @@ fn xetex_from_shelf() {
 /// `MyFont.otf`), fontspec's `Path=` (`[fonts/Other.otf]`), the path
 /// `./name` as kpathsea gives it; a font the project's
 /// `lmroman10-regular.otf` names is the project's, not Shelf's. A font
-/// found nowhere is said with the host's note: Shelf's fonts, not the
-/// computer's, and how a font of one's own is used.
+/// found nowhere, the computer's fonts included, is said with the host's
+/// note: what to do.
 #[test]
 fn xetex_from_shelf_finds_project_fonts() {
     let _one = one();
@@ -5686,9 +5686,337 @@ fn xetex_from_shelf_finds_project_fonts() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("installed font not found")
-            && err.contains("not the fonts installed on this computer"),
+            && err.contains("nor installed on this computer")
+            && err.contains("fontset=fandol"),
         "{err}"
     );
+}
+
+/// A TrueType collection of `faces` (a single sfnt each), its name table
+/// replaced: an English family and a Chinese one, a Regular of its own
+/// PostScript name. A system's collection (`simsun.ttc` is `SimSun` and
+/// `NSimSun`) made of free fonts.
+fn collection(faces: &[(&[u8], &str, &str)]) -> Vec<u8> {
+    let u16_at = |b: &[u8], o: usize| u16::from_be_bytes([b[o], b[o + 1]]);
+    let u32_at =
+        |b: &[u8], o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let be16 = |n: usize| u16::try_from(n).expect("a small number").to_be_bytes();
+    let be32 = |n: usize| u32::try_from(n).expect("a small number").to_be_bytes();
+    let name_table = |en: &str, zh: &str| {
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<u8>>()
+        };
+        let ps = en.replace(' ', "");
+        let records = [
+            (0x409, 1, utf16(en)),
+            (0x409, 2, utf16("Regular")),
+            (0x409, 4, utf16(en)),
+            (0x409, 6, utf16(&ps)),
+            (0x804, 1, utf16(zh)),
+            (0x804, 4, utf16(zh)),
+        ];
+        let (mut t, mut strings) = (Vec::new(), Vec::new());
+        for v in [0, records.len(), 6 + 12 * records.len()] {
+            t.extend_from_slice(&be16(v));
+        }
+        for (lang, id, s) in records {
+            for v in [3, 1, lang, id, s.len(), strings.len()] {
+                t.extend_from_slice(&be16(v));
+            }
+            strings.extend_from_slice(&s);
+        }
+        t.extend_from_slice(&strings);
+        t
+    };
+    let faces: Vec<Vec<([u8; 4], Vec<u8>)>> = faces
+        .iter()
+        .map(|(b, en, zh)| {
+            (0..usize::from(u16_at(b, 4)))
+                .map(|i| {
+                    let r = 12 + 16 * i;
+                    let (o, l) = (u32_at(b, r + 8), u32_at(b, r + 12));
+                    let t = [b[r], b[r + 1], b[r + 2], b[r + 3]];
+                    let data = if &t == b"name" {
+                        name_table(en, zh)
+                    } else {
+                        b[o..o + l].to_vec()
+                    };
+                    (t, data)
+                })
+                // (a signature of the file it was)
+                .filter(|(t, _)| t != b"DSIG")
+                .collect()
+        })
+        .collect();
+    let mut head = b"ttcf\0\x01\0\0".to_vec();
+    head.extend_from_slice(&be32(faces.len()));
+    let mut dirs = 12 + 4 * faces.len();
+    for f in &faces {
+        head.extend_from_slice(&be32(dirs));
+        dirs += 12 + 16 * f.len();
+    }
+    let mut data = Vec::new();
+    for f in &faces {
+        head.extend_from_slice(&[0, 1, 0, 0]);
+        head.extend_from_slice(&be16(f.len()));
+        head.extend_from_slice(&[0; 6]);
+        for (t, b) in f {
+            head.extend_from_slice(t);
+            head.extend_from_slice(&[0; 4]);
+            head.extend_from_slice(&be32(dirs + data.len()));
+            head.extend_from_slice(&be32(b.len()));
+            data.extend_from_slice(b);
+            data.resize(data.len().next_multiple_of(4), 0);
+        }
+    }
+    head.extend_from_slice(&data);
+    head
+}
+
+/// The build events of `phitex build --json`'s `out`: the first.
+fn build_event(out: &std::process::Output) -> serde_json::Value {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|e| e["event"] == "build")
+        .unwrap_or_else(|| panic!("no build event: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+/// `--shelf`'s XeTeX finds a font installed on the computer by name
+/// (issue #80: `fontset=windows`, `SimSun` and `SimHei`, on Windows without
+/// TeX Live): the second face of a collection too, by its English and its
+/// Chinese name, its PDF `xetex`'s with the same fonts in fontconfig;
+/// with `fc-list`, and without it the font directories read in process,
+/// as on Windows and macOS. Shelf's own come first: a computer's font of
+/// the name of one of Shelf's is never asked for, and a document that
+/// names only Shelf's never lists the computer's. One removed and
+/// installed again is gone and there again, the persisted graph's build
+/// and a running watch's (`r`) included.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one font folder, its steps in order")]
+fn xetex_from_shelf_finds_installed_fonts() {
+    let _one = one();
+    let which = |format: &str, name: &str| {
+        let out = Command::new("kpsewhich")
+            .args(["-progname=dvipdfmx", "-format", format, name])
+            .output()
+            .expect("kpsewhich (TeX Live) on the test machine");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let out = Command::new("kpsewhich")
+        .args(["-var-value", "TEXMFDIST"])
+        .output()
+        .expect("kpsewhich (TeX Live) on the test machine");
+    let dist = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let rel = "fonts/opentype/public/lm/lmroman10-regular.otf";
+    let abs = format!("{dist}/{rel}");
+    let face = std::fs::read(&abs).expect("Latin Modern Roman");
+    let mut e = phitex_otf::index::FaceEntry::read(&abs, std::sync::Arc::from(face.clone()), 0);
+    e.fc_names = Some(phitex_otf::xetex::fontmgr::fc_names(&e));
+    let index = phitex_otf::index::FontIndex { entries: vec![e] }.relative_to(&dist);
+    let mut files = vec![
+        (rel.to_owned(), face),
+        (
+            "fonts/misc/partex/fontindex.pxfi".to_owned(),
+            index.to_bytes(),
+        ),
+    ];
+    // (the PDF writer's: its configuration and the maps it names)
+    for (format, name, to) in [
+        ("other text files", "dvipdfmx.cfg", "dvipdfmx/dvipdfmx.cfg"),
+        ("map", "pdftex.map", "fonts/map/pdftex/updmap/pdftex.map"),
+        ("map", "ckx.map", "fonts/map/dvipdfmx/ckx.map"),
+    ] {
+        files.push((
+            to.to_owned(),
+            std::fs::read(which(format, name)).expect("the PDF writer's file"),
+        ));
+    }
+    let (port, _) = shelf_server(&files, false);
+
+    let root = scratch("shelf-xetex-installed");
+    // (its names past ASCII, as a user's are)
+    let fonts = root.join("fonts/字体 é");
+    std::fs::create_dir_all(&fonts).expect("the computer's font folder");
+    let ttf = |n: &str| {
+        std::fs::read(format!("{dist}/fonts/truetype/public/{n}")).expect("a TrueType font")
+    };
+    let (sans, serif) = (ttf("dejavu/DejaVuSans.ttf"), ttf("dejavu/DejaVuSerif.ttf"));
+    let ttc = collection(&[
+        (&sans, "Scan Song", "扫描宋体"),
+        (&serif, "Scan Hei", "扫描黑体"),
+    ]);
+    let installed = fonts.join("扫描 á.ttc");
+    std::fs::write(&installed, &ttc).expect("an installed collection");
+    let conf = root.join("fonts.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">\n<fontconfig>\n  <dir>{dist}/fonts/opentype/public/lm</dir>\n  <dir>{}</dir>\n  <cachedir>{}</cachedir>\n</fontconfig>\n",
+            root.join("fonts").display(),
+            root.join("fc-cache").display()
+        ),
+    )
+    .expect("fonts.conf");
+    // (a PATH with no fc-list)
+    let bare = root.join("bin");
+    std::fs::create_dir_all(&bare).expect("bin");
+    let timeout = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|d| d.join("timeout"))
+        .find(|p| p.is_file())
+        .expect("timeout");
+    std::os::unix::fs::symlink(timeout, bare.join("timeout")).expect("a link");
+
+    let ini = "\\catcode`\\{=1 \\catcode`\\}=2 ";
+    let shelf_only = format!(
+        "{ini}\\font\\c=\"LMRoman10-Regular\" at 10pt \\shipout\\hbox{{\\c Shelf's own}}\\end\n"
+    );
+    let text = format!(
+        "{ini}\\font\\a=\"Scan Song\" at 10pt \\font\\b=\"扫描黑体\" at 12pt \\font\\c=\"LMRoman10-Regular\" at 10pt \\font\\d=\"Scan Hei/OT\" at 10pt \\shipout\\hbox{{\\a Installed Ag \\b by a Chinese name \\c Shelf's \\d again}}\\end\n"
+    );
+    // (fontconfig's cache has a directory's time in whole seconds: two
+    // changes in one leave its list, `xelatex`'s too, as after the first)
+    let change = |there: bool| {
+        std::thread::sleep(Duration::from_millis(1100));
+        if there {
+            std::fs::write(&installed, &ttc).expect("the font again");
+        } else {
+            std::fs::remove_file(&installed).expect("the font removed");
+        }
+    };
+    let args = ["--shelf", "--ini", "--engine", "xetex", "doc.tex"];
+    let phitex = |dir: &Path, verb: &str, scan: bool| {
+        let mut c = command(Path::new(env!("CARGO_BIN_EXE_phitex")), dir);
+        c.arg(verb)
+            .args(args)
+            .env("PHITEX_CACHE_DIR", dir.join("cache"))
+            .env("PHITEX_SHELF_RELEASE", SHELF_RELEASE)
+            .env("PHITEX_GRAPH", "1")
+            .env(
+                "PHITEX_SHELF_URL",
+                format!("http://127.0.0.1:{port}/tl2026/"),
+            )
+            .env("FONTCONFIG_FILE", &conf);
+        if scan {
+            c.env("PATH", &bare);
+        }
+        c
+    };
+    let listed = |dir: &Path| {
+        std::fs::read_dir(dir.join("cache"))
+            .expect("the cache")
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("xetex-installed")
+            })
+    };
+    let pdf = |dir: &Path| std::fs::read(dir.join("doc.pdf")).expect("the PDF");
+    let oracle = |name: &str, text: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("the oracle's folder");
+        std::fs::write(dir.join("doc.tex"), text).expect("the document");
+        let out = Command::new("xetex")
+            .args(["-ini", "-interaction=nonstopmode", "doc.tex"])
+            .current_dir(&dir)
+            .env("FONTCONFIG_FILE", &conf)
+            .env("SOURCE_DATE_EPOCH", "0")
+            .env("FORCE_SOURCE_DATE", "1")
+            .output()
+            .expect("xetex runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        pdf(&dir)
+    };
+    let (want, want_shelf) = (oracle("x", &text), oracle("xs", &shelf_only));
+    // (one of the name of a font of Shelf's: never taken. Not there for xetex, whose
+    // one list has either first)
+    std::fs::write(
+        fonts.join("other.ttc"),
+        collection(&[(&serif, "LMRoman10-Regular", "假的")]),
+    )
+    .expect("an installed font of Shelf's name");
+    for scan in [false, true] {
+        let what = if scan { "directories read" } else { "fc-list" };
+        let dir = root.join(if scan { "scan" } else { "list" });
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let build = || {
+            let mut c = phitex(&dir, "build", scan);
+            c.arg("--json").output().expect("phitex runs")
+        };
+        let good = |what: &str| {
+            let out = build();
+            let ev = build_event(&out);
+            assert!(
+                out.status.success(),
+                "{what}: {ev}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(pdf(&dir) == want, "{what}: the PDF is xetex's");
+            ev
+        };
+        // (only Shelf's named: the computer's never listed)
+        std::fs::write(dir.join("doc.tex"), &shelf_only).expect("the document");
+        assert!(build().status.success(), "{what}");
+        assert!(pdf(&dir) == want_shelf, "{what}: Shelf's font, not another");
+        assert!(!listed(&dir), "{what}: the computer's fonts listed unasked");
+
+        std::fs::write(dir.join("doc.tex"), &text).expect("the document");
+        good(what);
+        assert!(listed(&dir), "{what}");
+        // (nothing changed: the persisted graph's)
+        let ev = good(what);
+        assert_eq!(ev["rounds"], 0, "{what}: from its graph: {ev}");
+        // (removed: not found, and said)
+        change(false);
+        let out = build();
+        let ev = build_event(&out).to_string();
+        // (its help, on the terminal)
+        let told = phitex(&dir, "build", scan).output().expect("phitex runs");
+        let err = String::from_utf8_lossy(&told.stderr);
+        assert!(
+            ev.contains("installed font not found") && err.contains("nor installed on this"),
+            "{what}: {ev}\n{err}"
+        );
+        change(true);
+        good(what);
+    }
+    // (a running watch: `r` once the font is gone, and there again)
+    let dir = root.join("watch");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::write(dir.join("doc.tex"), &text).expect("the document");
+    let mut child = phitex(&dir, "watch", false)
+        .args(["--json", "--no-view"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("phitex watch runs");
+    let mut stdin = child.stdin.take().expect("its input");
+    let mut lines = BufReader::new(child.stdout.take().expect("its output"))
+        .lines()
+        .map_while(Result::ok);
+    let mut seen = Vec::new();
+    let mut r = |ask: bool| {
+        if ask {
+            stdin.write_all(b"r\n").expect("r");
+            stdin.flush().expect("r");
+        }
+        until(&mut lines, "event", &"build".into(), &mut seen)["ok"].clone()
+    };
+    assert_eq!(r(false), true);
+    change(false);
+    assert_eq!(r(true), false, "the font removed");
+    change(true);
+    assert_eq!(r(true), true, "the font installed again");
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// `phitex watch`'s idle point says the file on disk is exact
@@ -6353,6 +6681,7 @@ fn the_viewers_settings_are_the_users() {
         ("dark-pdf", "theme"),
         ("opening", "tetris,badapple"),
         ("underline", "off"),
+        ("language", "zh-CN"),
         ("threads", "2"),
     ] {
         let (ok, said) = phitex(&["config", key, value]);
@@ -6364,6 +6693,7 @@ fn the_viewers_settings_are_the_users() {
         "dark-pdf = \"theme\"",
         "opening = \"tetris,badapple\"",
         "underline = false",
+        "language = \"zh-CN\"",
         "threads = 2",
     ] {
         assert!(written.contains(line), "{line} not written:\n{written}");
@@ -6372,6 +6702,12 @@ fn the_viewers_settings_are_the_users() {
     let (ok, said) = phitex(&["config", "follow", "always"]);
     assert!(
         !ok && said.contains("cursor, selection, dblclick"),
+        "{said}"
+    );
+    assert_eq!(user(), written);
+    let (ok, said) = phitex(&["config", "language", "fr"]);
+    assert!(
+        !ok && said.contains("auto, en, ar, zh-CN, hi, es"),
         "{said}"
     );
     assert_eq!(user(), written);
@@ -7056,6 +7392,432 @@ fn cmp_session_doc(dir: &Path) -> (String, String) {
 fn line_of(text: &str, needle: &str) -> u64 {
     let at = text.find(needle).expect("the needle");
     u64::try_from(text[..at].matches('\n').count() + 1).expect("a line")
+}
+
+/// File and folder names with letters past ASCII, every kind (issue #79):
+/// the main file (so `\\jobname`), `\\usepackage`, `\\input`, in a folder
+/// too and past Latin-1, `\\include`, pictures (a PDF's name goes in the
+/// output, `/PTEX.FileName`), a file the job writes and reads back,
+/// `.bib` and `.bst`; one asked for and not there, and one that is there
+/// in Unicode's other normalization only. The PDF, each `.aux`, the
+/// `.toc` and the file written are TeX Live's byte for byte, by pdfTeX
+/// and by XeTeX; and a watch's edits of such files give a clean build's
+/// PDF.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one document, in order")]
+fn names_past_ascii_are_tex_lives() {
+    const DOC: &str = r"\documentclass{article}
+\usepackage{graphicx}
+\usepackage{styé}
+\begin{document}
+\tableofcontents
+\section{One}
+\stycmd \input{incluido_á.tex} \input{dír/pärt} \input{中文.tex}
+\includegraphics{fíg/bild_ö.png}
+\includegraphics{seite_ü.pdf}
+\newwrite\w
+\immediate\openout\w=\detokenize{écrit.txt}
+\immediate\write\w{WROTE}
+\immediate\closeout\w
+\input{écrit.txt}
+\IfFileExists{absent_ñ.tex}{YES}{NO} \IfFileExists{dír/pärt.tex}{YES}{NO}
+\IfFileExists{norm_é.tex}{YES}{NO}
+Job: \expandafter\detokenize\expandafter{\jobname}
+\cite{k}
+\include{chäp}
+\bibliographystyle{stÿle}
+\bibliography{réfs}
+\end{document}
+";
+    let _one = one();
+    let top = scratch("names-past-ascii");
+    let tex = |dir: &Path, args: &[&str]| {
+        let out = Command::new(args[0])
+            .args(&args[1..])
+            .current_dir(dir)
+            .env("SOURCE_DATE_EPOCH", "0")
+            .env("FORCE_SOURCE_DATE", "1")
+            .env("FONTCONFIG_FILE", tl_fonts_conf())
+            .stdin(Stdio::null())
+            .output()
+            .expect("TeX Live on the test machine");
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        out.stdout
+    };
+    std::fs::write(
+        top.join("seite.tex"),
+        "\\pdfpagewidth3cm\\pdfpageheight3cm\\hsize2cm\\nopagenumbers Seite\\bye\n",
+    )
+    .expect("a page");
+    tex(&top, &["pdftex", "-interaction=batchmode", "seite.tex"]);
+    let plain = String::from_utf8(tex(&top, &["kpsewhich", "plain.bst"])).expect("a path");
+    let lay = |d: &Path| {
+        for s in ["dír", "fíg"] {
+            std::fs::create_dir_all(d.join(s)).expect("a folder");
+        }
+        let texts = [
+            ("thèse.tex", DOC),
+            ("incluido_á.tex", "Hola.\n"),
+            ("dír/pärt.tex", "Part.\n"),
+            ("中文.tex", "Zhong.\n"),
+            (
+                "styé.sty",
+                "\\ProvidesPackage{styé}\n\\newcommand\\stycmd{Sty.}\n",
+            ),
+            ("chäp.tex", "\\section{Chap}\\label{c} See \\ref{c}.\n"),
+            (
+                "réfs.bib",
+                "@book{k,author={A. Uthor},title={Title},publisher={P},year=2001}\n",
+            ),
+            // (decomposed: the document asks for the composed name)
+            ("norm_e\u{301}.tex", "Other.\n"),
+        ];
+        for (n, t) in texts {
+            std::fs::write(d.join(n), t).expect("a file");
+        }
+        std::fs::write(
+            d.join("fíg/bild_ö.png"),
+            checker_png(30, 10, [200, 30, 30], [30, 30, 200]),
+        )
+        .expect("a picture");
+        std::fs::copy(top.join("seite.pdf"), d.join("seite_ü.pdf")).expect("a page");
+        std::fs::copy(plain.trim(), d.join("stÿle.bst")).expect("a style");
+    };
+    for engine in ["pdflatex", "xelatex"] {
+        // (each in a folder of one name: the PDF's /ID hashes it)
+        let (theirs, ours) = (
+            top.join(engine).join("tl/dóc"),
+            top.join(engine).join("px/dóc"),
+        );
+        lay(&theirs);
+        lay(&ours);
+        let run = [engine, "-interaction=nonstopmode", "thèse.tex"];
+        tex(&theirs, &run);
+        tex(&theirs, &["bibtex", "thèse"]);
+        for _ in 0..3 {
+            tex(&theirs, &run);
+        }
+        let bin = Path::new(env!("CARGO_BIN_EXE_phitex"));
+        let build = |dir: &Path| {
+            let out = command(bin, dir)
+                .args(["build", "--engine", engine, "thèse.tex"])
+                .output()
+                .expect("phitex runs");
+            assert!(
+                out.status.success(),
+                "{engine}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        build(&ours);
+        for n in [
+            "thèse.pdf",
+            "thèse.aux",
+            "chäp.aux",
+            "thèse.toc",
+            "écrit.txt",
+        ] {
+            let read = |d: &Path| std::fs::read(d.join(n)).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(
+                read(&ours) == read(&theirs),
+                "{engine}: {n} is not TeX Live's"
+            );
+        }
+        // (edited under a watch: the files' names are the disk's)
+        let dir = top.join(engine).join("watch/dóc");
+        lay(&dir);
+        let s = PngSession::start(&dir, "thèse.tex", &["--exact", "--engine", engine]);
+        for (n, t) in [
+            ("incluido_á.tex", "Adiós.\n"),
+            ("dír/pärt.tex", "Another part.\n"),
+            (
+                "réfs.bib",
+                "@book{k,author={B. Uthor},title={Second},publisher={P},year=2002}\n",
+            ),
+        ] {
+            for d in [&dir, &ours] {
+                std::fs::write(d.join(n), t).expect("an edit");
+            }
+            s.json(&["wait"]);
+            build(&ours);
+            let want = std::fs::read(ours.join("thèse.pdf")).expect("a clean build's");
+            let end = Instant::now() + Duration::from_secs(60);
+            while std::fs::read(dir.join("thèse.pdf")).ok().as_deref() != Some(&want[..]) {
+                assert!(
+                    Instant::now() < end,
+                    "{engine}: {n} edited: the watch's PDF is not a clean build's"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let st = s.json(&["status"]);
+        assert_eq!(st["main"], "thèse.tex", "{engine}: {st}");
+        // (cmr10 has no glyph for `è`'s two bytes, said of the \jobname:
+        // nothing else)
+        let v = s.json(&["problems"]);
+        let said: Vec<&str> = (v["problems"].as_array().into_iter().flatten())
+            .filter_map(|p| p["message"].as_str())
+            .filter(|m| !m.starts_with("Missing character"))
+            .collect();
+        assert!(said.is_empty(), "{engine}: {said:?}");
+    }
+}
+
+/// A line the job writes is read once apart, for what it defines, and
+/// leaves nothing of that reading in the document's own: written with a
+/// brace the line does not close, in a `tabular`'s and an `\halign`'s
+/// cell (its count stayed in `align_state`: "Missing \cr inserted" to the
+/// hundredth error), and under xeCJK (issue #83: the class of its last
+/// character and the text's end met by a look ahead stayed, and the rest
+/// of the macro that wrote it was dropped with no error); and a line
+/// `\read` in a cell, with a `&` and a brace of its own. gbt7714 3
+/// writes its style's settings so, then `\bibdata`: here a database
+/// written and cited. What follows each write is
+/// run (`\wlog`), and the PDF, the `.aux` and the files written are TeX
+/// Live's byte for byte.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one document each, in order")]
+fn a_written_line_leaves_the_reading_as_it_was() {
+    const CELLS: &str = r"\documentclass{article}
+\newwrite\w
+\newread\r
+\begin{document}
+\edef\lb{\string{}\edef\rb{\string}}
+\immediate\openout\w=cells.txt
+\begin{tabular}{ll}
+A\immediate\write\w{\lb}\wlog{M-1}&B\wlog{M-2}\\
+C\immediate\write\w{x\rb y}\wlog{M-3}&D\wlog{M-4}\\
+\end{tabular}
+
+\setbox0\vbox{\halign{#&#\cr
+A\immediate\write\w{a\lb}\wlog{M-5}&B\cr
+C\immediate\write\w{\rb}\wlog{M-6}&D\cr}}
+\box0
+\immediate\write\w{p&q\lb&\rb}
+\immediate\closeout\w
+\immediate\openout\w=line.txt
+\immediate\write\w{p&q\lb&}
+\immediate\write\w{&\rb r}
+\immediate\closeout\w
+\openin\r=line.txt
+\begin{tabular}{ll}
+A\read\r to\x\wlog{M-7\meaning\x}&B\\
+C&D\wlog{M-8}\\
+\end{tabular}
+\closein\r
+\end{document}
+";
+    const CJK: &str = r"\documentclass{article}
+\usepackage{xeCJK}
+\setCJKmainfont{lmroman10-regular.otf}
+\ExplSyntaxOn
+\iow_new:N \l_my_iow
+\cs_new:Npn \mycmd {
+  \iow_open:Nn \l_my_iow { test.txt }
+  \wlog{M-1}
+  \iow_now:Ne \l_my_iow { a\c_left_brace_str }
+  \wlog{M-2}
+  \iow_now:Ne \l_my_iow { \c_right_brace_str }
+  \wlog{M-3}
+  \iow_close:N \l_my_iow
+  \wlog{M-4}
+}
+\ExplSyntaxOff
+\begin{document}
+First paragraph.
+
+\mycmd\wlog{M-5}
+\wlog{M-6}
+\end{document}
+";
+    const BIB: &str = r"\documentclass{article}
+\usepackage{xeCJK}
+\setCJKmainfont{lmroman10-regular.otf}
+\ExplSyntaxOn
+\iow_new:N \l_my_iow
+\cs_new:Npn \mybib #1 {
+  \iow_open:Nn \l_my_iow { made.bib }
+  \iow_now:Ne \l_my_iow { @book \c_left_brace_str k, }
+  \iow_now:Ne \l_my_iow { author = {A.~Uthor},~title = {Title}, }
+  \iow_now:Ne \l_my_iow { publisher = {Press},~year = 2001 }
+  \iow_now:Ne \l_my_iow { \c_right_brace_str }
+  \iow_close:N \l_my_iow
+  \bibliography {#1}
+}
+\ExplSyntaxOff
+\bibliographystyle{plain}
+\begin{document}
+First paragraph\cite{k}.
+
+\mybib{made}\wlog{M-1}
+\end{document}
+";
+    let _one = one();
+    let top = scratch("written-line-apart");
+    for (name, engine, doc, marks, files) in [
+        (
+            "cells",
+            "pdflatex",
+            CELLS,
+            8,
+            &["cells.txt", "line.txt"][..],
+        ),
+        ("cells", "xelatex", CELLS, 8, &["cells.txt", "line.txt"][..]),
+        ("cjk", "xelatex", CJK, 6, &["test.txt"][..]),
+        ("bib", "xelatex", BIB, 1, &["made.bib"][..]),
+    ] {
+        // (each in a folder of one name: the PDF's /ID hashes it)
+        let at = |who: &str| top.join(format!("{name}-{engine}")).join(who).join("doc");
+        let main = format!("{name}.tex");
+        let (theirs, ours) = (at("tl"), at("px"));
+        for d in [&theirs, &ours] {
+            std::fs::create_dir_all(d).expect("a folder");
+            std::fs::write(d.join(&main), doc).expect("the document");
+        }
+        let tex = |args: &[&str]| {
+            let out = command(Path::new(args[0]), &theirs)
+                .args(&args[1..])
+                .stdin(Stdio::null())
+                .output()
+                .expect("TeX Live on the test machine");
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        let run = [engine, "-interaction=nonstopmode", &main];
+        tex(&run);
+        if name == "bib" {
+            tex(&["bibtex", name]);
+        }
+        tex(&run);
+        tex(&run);
+        let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &ours)
+            .args(["build", "--engine", engine, &main])
+            .output()
+            .expect("phitex runs");
+        assert!(
+            out.status.success(),
+            "{name}, {engine}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let marked = |d: &Path| {
+            let log = std::fs::read(d.join(format!("{name}.log"))).expect("the log");
+            String::from_utf8_lossy(&log)
+                .lines()
+                .filter(|l| l.starts_with("M-"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&theirs).len(), marks, "{name}, {engine}: TeX Live's");
+        assert_eq!(marked(&ours), marked(&theirs), "{name}, {engine}");
+        for n in [&format!("{name}.pdf"), &format!("{name}.aux")]
+            .into_iter()
+            .map(String::as_str)
+            .chain(files.iter().copied())
+        {
+            let read = |d: &Path| std::fs::read(d.join(n)).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(
+                read(&ours) == read(&theirs),
+                "{name}, {engine}: {n} is not TeX Live's"
+            );
+        }
+    }
+}
+
+/// `phitex session compare` writes its marked-up files in
+/// `.phitex/compare/tex` only, whatever the watch was given as its main
+/// file (issue #81: with a `phitex.toml` in the directory and an absolute
+/// path, as editors give one, the marked-up text went onto the user's own
+/// `main.tex`): the absolute path, one through a link to the project, one
+/// with `..` in it, each the project's `main.tex` from there on; and a
+/// main file outside the project's folder, whose copy goes under it too,
+/// with the file it inputs by an absolute name.
+#[test]
+fn session_compare_never_writes_a_source() {
+    let _one = one();
+    let top = scratch("session-compare-safe");
+    let doc = |w: &str, more: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\nhello {w}world\n\n{more}\\end{{document}}\n"
+        )
+    };
+    let files = |d: &Path| {
+        let mut out = Vec::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(x) = stack.pop() {
+            for e in std::fs::read_dir(&x).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    for case in ["absolute", "link", "dots", "outside"] {
+        let dir = top.join(case);
+        let away = top.join(format!("{case}-away"));
+        for d in [&dir, &away, &dir.join("sub")] {
+            std::fs::create_dir_all(d).expect("a folder");
+        }
+        std::fs::write(dir.join("phitex.toml"), "").expect("the settings");
+        let home = if case == "outside" { &away } else { &dir };
+        let part = away.join("part.tex");
+        std::fs::write(&part, "A part away.\n").expect("the part");
+        let input = format!("\\input{{{}}}\n", part.display());
+        let (old, new) = (doc("", &input), doc("brave ", &input));
+        std::fs::write(dir.join("old.tex"), &old).expect("the old version");
+        std::fs::write(home.join("main.tex"), &new).expect("the main file");
+        let given = match case {
+            "link" => {
+                let l = top.join("linked");
+                std::os::unix::fs::symlink(&dir, &l).expect("a link");
+                l.join("main.tex")
+            }
+            "dots" => PathBuf::from("sub/../main.tex"),
+            _ => home.join("main.tex"),
+        };
+        let s = PngSession::start(&dir, given.to_str().expect("UTF-8"), &["-o", "out"]);
+        let st = s.json(&["status"]);
+        let v = s.json(&["compare", dir.join("old.tex").to_str().expect("UTF-8")]);
+        let read = |p: &Path| std::fs::read_to_string(p).expect("there");
+        assert_eq!(read(&home.join("main.tex")), new, "{case}: the main file");
+        assert_eq!(read(&part), "A part away.\n", "{case}: its part");
+        assert_eq!(read(&dir.join("old.tex")), old, "{case}: the old version");
+        if case != "outside" {
+            assert_eq!(st["main"], "main.tex", "{case}: {st}");
+        }
+        let tex = dir.join(".phitex/compare/tex");
+        assert_eq!(
+            PathBuf::from(v["tex"].as_str().expect("its folder"))
+                .canonicalize()
+                .ok(),
+            tex.canonicalize().ok(),
+            "{case}: {v}"
+        );
+        let made = files(&tex);
+        let main = made
+            .iter()
+            .find(|p| p.ends_with("main.tex"))
+            .unwrap_or_else(|| panic!("{case}: no marked-up main file: {made:?}"));
+        if case != "outside" {
+            assert_eq!(*main, tex.join("main.tex"), "{case}");
+        }
+        assert!(read(main).contains("\\DIFadd"), "{case}: {}", read(main));
+        // (the outputs where `-o` says, from the project's folder)
+        assert!(
+            dir.join("out/main.log").is_file() || v["pdf"].is_string(),
+            "{case}: {v}"
+        );
+    }
 }
 
 /// `phitex session compare REV`: the files as they are diffed against a

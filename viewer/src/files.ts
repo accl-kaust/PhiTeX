@@ -9,7 +9,7 @@
 
 import { html } from "./html.ts";
 import { counts, crumbs, filterEntries, rank, runs, sizeOf, sortEntries, stateOf, up, when, whenFull, type FileEntry, type Folder, type RunningDoc, type SortKey } from "./folders.ts";
-
+import { tr } from "./i18n/index.ts";
 /** Material icons (Apache-2.0), inline. */
 const ICONS: Record<string, string> = {
   folder: "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
@@ -226,24 +226,24 @@ export class FileList {
     this.el = document.createElement("div");
     this.el.className = `fm${compact ? " compact" : ""}`;
     this.el.append(html`<div class="fm-bar">
-  <button type="button" class="fm-ib fm-up" title="Up a folder (Backspace)" aria-label="Up a folder">${fileIcon("up", 18)}</button>
-  <nav class="fm-crumbs" aria-label="Folder"></nav>
+  <button type="button" class="fm-ib fm-up" title="${tr("files.up_folder_backspace")}" aria-label="${tr("files.up_folder")}">${fileIcon("up", 18)}</button>
+  <nav class="fm-crumbs" aria-label="${tr("files.folder")}"></nav>
   <span class="fm-grow"></span>
-  <label class="fm-filter">${fileIcon("search", 16)}<input type="search" placeholder="Filter" aria-label="Filter this folder" spellcheck="false" autocomplete="off"></label>
-  <button type="button" class="fm-ib fm-sort" title="Sort" aria-label="Sort"></button>
+  <label class="fm-filter">${fileIcon("search", 16)}<input type="search" placeholder="${tr("files.filter")}" aria-label="${tr("files.filter_this_folder")}" spellcheck="false" autocomplete="off"></label>
+  <button type="button" class="fm-ib fm-sort" title="${tr("files.sort")}" aria-label="${tr("files.sort")}"></button>
 </div>
 <div class="fm-note" role="status" hidden></div>
-<section class="fm-run" aria-label="Running" hidden><header><b>Running</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="Stop all documents and free their memory">Stop all</button></header><div class="fm-run-list"></div></section>
+<section class="fm-run" aria-label="${tr("files.running")}" hidden><header><b>${tr("files.running")}</b><span class="fm-run-n"></span><span class="fm-grow"></span><button type="button" class="fm-btn fm-stopall" title="${tr("files.stop_all_documents_free")}">${tr("files.stop_all")}</button></header><div class="fm-run-list"></div></section>
 <div class="fm-head" role="presentation">
   <span class="fm-c-icon"></span>
-  <button type="button" class="fm-h" data-sort="name">Name<span class="fm-dir"></span></button>
-  <span class="fm-h fm-c-state">Status</span>
-  <button type="button" class="fm-h fm-c-time" data-sort="mtime">Modified<span class="fm-dir"></span></button>
-  <span class="fm-h fm-c-size">Size</span>
+  <button type="button" class="fm-h" data-sort="name">${tr("files.name")}<span class="fm-dir"></span></button>
+  <span class="fm-h fm-c-state">${tr("files.status")}</span>
+  <button type="button" class="fm-h fm-c-time" data-sort="mtime">${tr("files.modified")}<span class="fm-dir"></span></button>
+  <span class="fm-h fm-c-size">${tr("files.size")}</span>
 </div>
-<div class="fm-list" aria-label="Files"></div>
+<div class="fm-list" aria-label="${tr("files.files")}"></div>
 <div class="fm-empty" hidden></div>
-<div class="fm-foot"><span class="fm-count"></span><span class="fm-grow"></span><button type="button" class="fm-qo" title="Find a document by its name (${MOD}+P)">${fileIcon("search", 15)}<span>Find a document</span><kbd>${MOD}</kbd><kbd>P</kbd></button></div>`);
+<div class="fm-foot"><span class="fm-count"></span><span class="fm-grow"></span><button type="button" class="fm-qo" title="${tr("files.find_document_by_name", { mod: MOD })}">${fileIcon("search", 15)}<span>${tr("files.find_document")}</span><kbd>${MOD}</kbd><kbd>P</kbd></button></div>`);
     const $ = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T;
     this.list = $(".fm-list");
     this.filter = $(".fm-filter input");
@@ -319,8 +319,8 @@ export class FileList {
   }
 
   private renderSortButton(): void {
-    this.sortBtn.textContent = this.by === "name" ? "A–Z" : "Newest";
-    this.sortBtn.title = this.by === "name" ? "Sorted by name. Click to sort by date modified." : "Sorted by date modified, newest first. Click to sort by name.";
+    this.sortBtn.textContent = this.by === "name" ? "A–Z" : tr("files.newest");
+    this.sortBtn.title = this.by === "name" ? tr("files.sorted_by_name_click") : tr("files.sorted_by_date_modified");
     for (const h of this.head.querySelectorAll<HTMLElement>("[data-sort]")) {
       const on = h.dataset.sort === this.by;
       h.classList.toggle("on", on);
@@ -375,7 +375,7 @@ export class FileList {
   private connection(on: boolean): void {
     this.lost = !on;
     if (on) this.say(null);
-    else this.say(this.link.everUp ? "phitex watch has stopped. Start it again in this folder and this page will reconnect automatically." : "Joining phitex watch…", this.link.everUp ? "bad" : "info");
+    else this.say(this.link.everUp ? tr("files.phitex_watch_has_stopped") : tr("files.joining_phitex_watch"), this.link.everUp ? "bad" : "info");
     this.el.classList.toggle("lost", !on && this.link.everUp);
   }
 
@@ -409,7 +409,7 @@ export class FileList {
         const a = document.createElement("a");
         a.className = "fm-run-name";
         a.href = this.host.docHref(d.id, d.path);
-        a.title = `Open ${d.path} (${MOD}+click to open in a new tab)`;
+        a.title = tr("files.open_click_open_new", { path: d.path, mod: MOD });
         a.append(fileIcon("tex", 16), Object.assign(document.createElement("span"), { textContent: d.path }));
         const state = document.createElement("span");
         state.className = `fm-badge tone-${st.tone}`;
@@ -417,12 +417,12 @@ export class FileList {
         state.append(document.createElement("i"), st.text);
         const tabs = document.createElement("span");
         tabs.className = "fm-run-tabs";
-        tabs.textContent = d.tabs === 0 ? "no tabs" : d.tabs === 1 ? "1 tab" : `${d.tabs} tabs`;
+        tabs.textContent = tr("files.n_tabs", { n: d.tabs });
         const stop = document.createElement("button");
         stop.type = "button";
         stop.className = "fm-btn fm-stop";
-        stop.textContent = "Stop";
-        stop.title = `Stop ${d.path} and free its memory. Open it again to restart it.`;
+        stop.textContent = tr("files.stop");
+        stop.title = tr("files.stop_free_its_memory", { path: d.path });
         stop.onclick = () => ((stop.disabled = true), this.link.stop(d.path));
         row.append(a, state, tabs, stop);
         return row;
@@ -457,7 +457,7 @@ export class FileList {
     const f = this.folder;
     if (!f) {
       this.empty.hidden = false;
-      this.empty.replaceChildren(html`<div class="fm-e-title">Loading…</div>`);
+      this.empty.replaceChildren(html`<div class="fm-e-title">${tr("files.loading")}</div>`);
       return;
     }
     const c = crumbs(this.root, f.dir);
@@ -465,7 +465,7 @@ export class FileList {
       ...c.flatMap((x, i) => {
         const last = i === c.length - 1;
         const b = document.createElement(last ? "span" : "button");
-        if (!last) ((b as HTMLButtonElement).type = "button"), (b.dataset.path = x.path), (b.title = `Go to ${x.path || x.name}`);
+        if (!last) ((b as HTMLButtonElement).type = "button"), (b.dataset.path = x.path), (b.title = tr("files.go", { name: x.path || x.name }));
         else b.setAttribute("aria-current", "location");
         b.className = `fm-crumb${i === 0 ? " root" : ""}`;
         if (i === 0) b.append(fileIcon(c.length === 1 ? "folder_open" : "folder", 16));
@@ -488,8 +488,8 @@ export class FileList {
     // (the states said in words, not the list alone)
     const tex = f.entries.filter((e) => e.kind === "tex").length;
     const dirs = f.entries.filter((e) => e.kind === "dir").length;
-    if (!f.entries.length) this.emptyState("This folder is empty", f.dir ? "Files you add here will show up right away." : "Add a .tex file here and it will show up right away.");
-    else if (!this.shown.length) this.emptyState(`Nothing here matches “${q.trim()}”`, "", true);
+    if (!f.entries.length) this.emptyState(tr("files.this_folder_empty"), f.dir ? tr("files.files_you_add_here") : tr("files.add_tex_file_here"));
+    else if (!this.shown.length) this.emptyState(tr("files.nothing_here_matches", { query: q.trim() }), "", true);
     else this.empty.hidden = true;
     // (a folder with files but no document: said above them, not in their place)
     const noTex = f.entries.length > 0 && !tex && !dirs && !q;
@@ -499,14 +499,14 @@ export class FileList {
       tip ??= this.list.insertBefore(document.createElement("div"), this.list.firstChild);
       tip.className = "fm-tip";
       tip.setAttribute("role", "presentation");
-      tip.replaceChildren(html`<b>No .tex files here.</b> Only .tex files can be opened. Other files are listed for reference.`);
+      tip.replaceChildren(html`<b>${tr("files.no_tex_files_here")}</b> ${tr("files.only_tex_files_can")}`);
     }
-    this.foot.textContent = q ? `${this.shown.length} of ${f.entries.length} shown` : counts(f.entries);
+    this.foot.textContent = q ? tr("files.shown", { shown: this.shown.length, total: f.entries.length }) : counts(f.entries);
   }
 
   private emptyState(title: string, text: string, clear = false): void {
     this.empty.hidden = false;
-    this.empty.replaceChildren(html`<div class="fm-e-icon">${fileIcon(clear ? "search" : "folder_open", 40)}</div><div class="fm-e-title">${title}</div>${text ? html`<div class="fm-e-text">${text}</div>` : ""}${clear ? html`<button type="button" class="fm-btn">Clear the filter</button>` : ""}`);
+    this.empty.replaceChildren(html`<div class="fm-e-icon">${fileIcon(clear ? "search" : "folder_open", 40)}</div><div class="fm-e-title">${title}</div>${text ? html`<div class="fm-e-text">${text}</div>` : ""}${clear ? html`<button type="button" class="fm-btn">${tr("files.clear_filter")}</button>` : ""}`);
     const b = this.empty.querySelector<HTMLButtonElement>(".fm-btn");
     if (b) b.onclick = () => ((this.filter.value = ""), this.render(), this.filter.focus());
   }
@@ -525,8 +525,8 @@ export class FileList {
     name.className = "fm-name";
     const at = q ? e.name.toLowerCase().indexOf(q.trim().toLowerCase()) : -1;
     name.append(at >= 0 ? marked(e.name, Array.from({ length: q.trim().length }, (_, k) => at + k)) : e.name);
-    const kindWord = { dir: "Folder", tex: "Document", pdf: "PDF", image: "Picture", other: "File" }[e.kind];
-    r.title = e.kind === "other" ? `${e.name}: only .tex files can be opened here` : e.path === this.host.current ? `${e.name}: open in this tab` : `${e.name}: click to open${e.kind === "dir" ? " the folder" : ""} (${MOD}+click to open in a new tab)`;
+    const kindWord = { dir: tr("files.folder"), tex: tr("files.document"), pdf: "PDF", image: tr("files.picture"), other: tr("files.file") }[e.kind];
+    r.title = e.kind === "other" ? tr("files.only_tex_files_can_2", { name: e.name }) : e.path === this.host.current ? tr("files.open_this_tab", { name: e.name }) : tr(e.kind === "dir" ? "files.click_open_folder" : "files.click_open", { name: e.name, mod: MOD });
     const sub = document.createElement("span");
     sub.className = "fm-sub";
     sub.textContent = [e.kind === "dir" ? kindWord : "", when(e.mtime), e.kind === "dir" ? "" : sizeOf(e.size)].filter(Boolean).join(" · ");
@@ -656,10 +656,10 @@ export class QuickOpen {
     this.back = document.createElement("div");
     this.back.className = "qo-back";
     this.back.hidden = true;
-    this.back.append(html`<div class="qo" role="dialog" aria-modal="true" aria-label="Open a document by its name">
-  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="Open a .tex file by name" aria-label="Document name" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
-  <div class="qo-list" id="qo-list" role="listbox" aria-label="Documents"></div>
-  <div class="qo-foot"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>${MOD}</kbd><kbd>Enter</kbd> new tab</span><span><kbd>Esc</kbd> close</span>${hint ? html`<span class="qo-hint">${hint}</span>` : ""}</div>
+    this.back.append(html`<div class="qo" role="dialog" aria-modal="true" aria-label="${tr("files.open_document_by_its")}">
+  <label class="qo-in">${fileIcon("search", 18)}<input type="text" placeholder="${tr("files.open_tex_file_by")}" aria-label="${tr("files.document_name")}" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="qo-list"></label>
+  <div class="qo-list" id="qo-list" role="listbox" aria-label="${tr("files.documents")}"></div>
+  <div class="qo-foot"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> open</span><span><kbd>${MOD}</kbd><kbd>Enter</kbd> ${tr("files.new_tab")}</span><span><kbd>Esc</kbd> close</span>${hint ? html`<span class="qo-hint">${hint}</span>` : ""}</div>
 </div>`);
     this.input = this.back.querySelector("input")!;
     this.listEl = this.back.querySelector(".qo-list")!;
@@ -751,7 +751,7 @@ export class QuickOpen {
 
   private render(): void {
     if (!this.files) {
-      this.listEl.replaceChildren(html`<div class="qo-none">Looking for documents…</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none">${tr("files.looking_for_documents")}</div>`);
       return;
     }
     const q = this.input.value;
@@ -760,11 +760,11 @@ export class QuickOpen {
     this.shown = ms.map((m) => byPath.get(m.path)!);
     this.hitsOf = new Map(ms.map((m) => [m.path, m.hits]));
     if (!this.files.length) {
-      this.listEl.replaceChildren(html`<div class="qo-none"><b>No .tex files in this folder</b>Add one and it will appear here.</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>${tr("files.no_tex_files_this")}</b>${tr("files.add_one_will_appear")}</div>`);
       return;
     }
     if (!this.shown.length) {
-      this.listEl.replaceChildren(html`<div class="qo-none"><b>No document matches “${q.trim()}”</b>Try fewer letters or part of the folder name.</div>`);
+      this.listEl.replaceChildren(html`<div class="qo-none"><b>${tr("files.no_document_matches", { query: q.trim() })}</b>${tr("files.try_fewer_letters_or")}</div>`);
       return;
     }
     this.at = Math.min(this.at, this.shown.length - 1);
@@ -781,7 +781,7 @@ export class QuickOpen {
         r.setAttribute("role", "option");
         r.setAttribute("aria-selected", String(k === this.at));
         if (f.path === this.host.current) r.setAttribute("aria-current", "page");
-        r.append(fileIcon("tex", 18), html`<span class="qo-name">${marked(f.path.slice(cut), hits, cut)}</span><span class="qo-dir">${cut ? marked(f.path.slice(0, cut - 1), hits, 0) : ""}</span>${f.path === this.host.current ? html`<span class="qo-here">this tab</span>` : ""}`);
+        r.append(fileIcon("tex", 18), html`<span class="qo-name">${marked(f.path.slice(cut), hits, cut)}</span><span class="qo-dir">${cut ? marked(f.path.slice(0, cut - 1), hits, 0) : ""}</span>${f.path === this.host.current ? html`<span class="qo-here">${tr("files.this_tab")}</span>` : ""}`);
         return r;
       }),
     );
@@ -827,16 +827,16 @@ button.fm-h:hover { color: var(--ph-fg); background: var(--ph-hover); }
 button.fm-h:focus-visible { outline: 2px solid var(--ph-accent); }
 .fm-h.on { color: var(--ph-fg); }
 .fm-h .fm-dir { display: inline-flex; width: 16px; }
-.fm-c-time, .fm-c-size { text-align: right; justify-content: flex-end; }
+.fm-c-time, .fm-c-size { text-align: end; justify-content: flex-end; }
 .fm-head .fm-c-time { justify-self: end; }
 .fm-head .fm-c-size { justify-self: end; }
 .fm-list { flex: 1; min-height: 0; overflow: auto; outline: none; padding: 4px 0 12px; overscroll-behavior: contain; }
-.fm-row { position: relative; height: var(--fm-row); cursor: default; user-select: none; border-left: 3px solid transparent; padding-left: 11px; color: inherit; text-decoration: none; outline: none; }
+.fm-row { position: relative; height: var(--fm-row); cursor: default; user-select: none; border-inline-start: 3px solid transparent; padding-inline-start: 11px; color: inherit; text-decoration: none; outline: none; }
 a.fm-row { cursor: pointer; }
 .fm-row:hover { background: var(--ph-hover); }
 .fm-row[aria-selected=true] { background: color-mix(in srgb, var(--ph-accent) 12%, transparent); }
 .fm-row:focus-visible { background: color-mix(in srgb, var(--ph-accent) 20%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ph-accent) 55%, transparent); }
-.fm-row[aria-current=page] { border-left-color: var(--ph-accent); }
+.fm-row[aria-current=page] { border-inline-start-color: var(--ph-accent); }
 .fm-row[aria-current=page] .fm-name { font-weight: 650; }
 .fm-c-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ph-fg2); }
 .k-dir .fm-c-icon { color: var(--fm-folder, #d69a2d); }
@@ -873,7 +873,7 @@ a.fm-row { cursor: pointer; }
 .fm-run-name svg { color: var(--ph-link, var(--ph-accent)); }
 .fm-run-name:hover span { text-decoration: underline; }
 .fm-run-name:focus-visible { outline: 2px solid var(--ph-accent); border-radius: 4px; }
-.fm-run-tabs { color: var(--ph-fg2); font-size: 12px; white-space: nowrap; text-align: right; }
+.fm-run-tabs { color: var(--ph-fg2); font-size: 12px; white-space: nowrap; text-align: end; }
 .fm-badge.ended { opacity: .6; }
 .fm-badge.shown i { box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 30%, transparent); }
 @keyframes fm-pulse { 50% { opacity: .25; } }
@@ -929,7 +929,7 @@ a.fm-row { cursor: pointer; }
 .fm.compact .fm-badge { font-size: 0; gap: 0; padding: 4px; background: none; }
 .fm.compact .fm-badge i { width: 8px; height: 8px; }
 .fm.compact .fm-sort { display: inline-flex; }
-.fm.compact .fm-foot { padding-left: 8px; }
+.fm.compact .fm-foot { padding-inline-start: 8px; }
 .fm.compact .fm-tip { padding: 8px 10px; }
 .fm.compact .fm-empty { padding: 24px 12px; }
 
@@ -951,6 +951,6 @@ a.fm-row { cursor: pointer; }
 .qo-none { display: flex; flex-direction: column; gap: 2px; padding: 22px 12px; text-align: center; color: var(--ph-fg2); }
 .qo-none b { color: var(--ph-fg); font-weight: 600; }
 .qo-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 14px; border-top: 1px solid var(--ph-border); color: var(--ph-fg2); font-size: 12px; }
-.qo-hint { margin-left: auto; }
+.qo-hint { margin-inline-start: auto; }
 @media (max-width: 520px) { .qo-foot span:nth-child(n+3) { display: none; } .qo-back { padding-top: 12px; } }
 `;

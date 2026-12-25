@@ -102,6 +102,10 @@ pub struct Config {
     pub opening: Option<String>,
     /// Whether the viewer underlines what each problem is about (yours only).
     pub underline: Option<bool>,
+    /// The viewer's interface language (yours only): `auto` (the default:
+    /// the browser's languages), `en`, `ar`, `zh-CN`, `hi` or `es`. The
+    /// terminal's words are English whatever it is.
+    pub language: Option<String>,
     /// How much of latexmk's rc files applies: `find` (the default: only
     /// what helps the build find files) or `exact` (latexmk's engine,
     /// output folder and options too; docs/latexmkrc.md).
@@ -148,6 +152,7 @@ const KEYS: &[&str] = &[
     "dark-pdf",
     "opening",
     "underline",
+    "language",
     "latexmk",
     "inputs",
 ];
@@ -157,6 +162,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("follow", &["cursor", "selection", "dblclick"]),
     ("review-mode", &["direct", "propose"]),
     ("dark-pdf", &["off", "on", "theme"]),
+    ("language", &["auto", "en", "ar", "zh-CN", "hi", "es"]),
     (
         "opening",
         &[
@@ -644,6 +650,7 @@ pub fn prefs(
         "follow": c.follow.unwrap_or_else(|| "cursor".to_owned()),
         "dark-pdf": c.dark_pdf.unwrap_or_else(|| "off".to_owned()),
         "opening": c.opening.unwrap_or_else(|| "random".to_owned()),
+        "language": c.language.unwrap_or_else(|| "auto".to_owned()),
         "threads": c.threads.unwrap_or(0),
         "cores": std::thread::available_parallelism().map_or(1, usize::from),
         "cache-limit": c.cache_limit,
@@ -789,6 +796,11 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "the viewer underlines what each problem is about (yours only)",
     ),
     (
+        "language",
+        "auto",
+        "the viewer's language: auto (the browser's), en, ar, zh-CN, hi, es; the terminal's stays English (yours only)",
+    ),
+    (
         "latexmk",
         "find",
         "how much of a .latexmkrc applies: find (its search paths) or exact (its engine, output folder and options too)",
@@ -827,6 +839,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("dark-pdf", "\"off\""),
     ("opening", "\"random\""),
     ("underline", "true"),
+    ("language", "\"auto\""),
     ("latexmk", "\"find\""),
     ("inputs", "[\"../common/tex//\"]"),
 ];
@@ -1147,6 +1160,7 @@ const USERS_ALONE: &[&str] = &[
     "dark-pdf",
     "opening",
     "underline",
+    "language",
     "experimental-review",
 ];
 /// Keys a project may set: what its build is, none naming anything to run
@@ -1255,6 +1269,7 @@ pub fn without_permissions(mut project: Config, root: &Path) -> Config {
     project.dark_pdf = None;
     project.opening = None;
     project.underline = None;
+    project.language = None;
     project
 }
 
@@ -1373,6 +1388,7 @@ impl Config {
             dark_pdf: self.dark_pdf.or(under.dark_pdf),
             opening: self.opening.or(under.opening),
             underline: self.underline.or(under.underline),
+            language: self.language.or(under.language),
             latexmk: self.latexmk.or(under.latexmk),
             inputs: self.inputs.or(under.inputs),
             warnings: [self.warnings, under.warnings].concat(),
@@ -1747,6 +1763,7 @@ mod tests {
                 dark_pdf: None,
                 opening: None,
                 underline: None,
+                language: None,
                 latexmk: None,
                 inputs: None,
                 warnings: vec![],

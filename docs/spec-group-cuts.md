@@ -1,13 +1,89 @@
 # Cuts at group closes (2026-11-26)
 
-Status: **off in release 1.0.5**: the code is removed from the release
-(no switch is left), and dev keeps it until the design is fixed in
-1.0.6. The rest of this document is the design as built on dev
-(`Run::group_cut` in `crates/engines/tex/src/cut.rs`, tests
-`cuts::group_cut_*` there). The placement race it exposed at eight
-threads is fixed in defuse (see "The relocation race"); that fix stays
-in 1.0.5.
+Status: **off in release 1.0.5** (the code removed from the release, no
+switch left); on dev, from 2026-12-11, with the rule of "1.0.6: what
+stays open is the document's" below, which is the fix for 1.0.6. The
+sections after it are the design as first built (`Run::group_cut` in
+`crates/engines/tex/src/cut.rs`, tests `cuts::group_cut_*`) and the
+fixes tried before. The placement race it exposed at eight threads is
+fixed in defuse (see "The relocation race"); that fix stays in 1.0.5.
 
+## 1.0.6: what stays open is the document's (2026-12-11)
+
+### The rule
+
+A brace group's or a box's close inside one macro's expansion (rule 2
+below) is a cut only where **nothing a macro still being read opened is
+left open**: no group of the run's (`Level::opener`, now recorded for
+every group, `\begingroup` too) and no conditional
+(`Run::cond_openers`, recorded at `\if...` beside `if_codes`) whose token
+list (`Input::toks_open` at its open) still has tokens to read
+(`Input::toks_left`). Groups and conditionals opened at the text, by an
+expansion that has ended (an environment's `\begin`) or carried in by a
+continuation may stay open. Everything else is the rule as built.
+
+Why it does not multiply nodes: a close inside a macro's own group or
+conditional is a step of that one command's work. The cuts that made
+tkz-tab and the icon manuals slow were all of that kind (traced with
+`PHITEX_CUT_TRACE`, which now names the macros being expanded):
+
+- KOMA's `\scr@sect` opens a `\begingroup` and calls `\@hangfrom`'s
+  `\hbox{{#1}}` and `\selectfont`'s `\size@update` inside it: 890 and
+  700 cut events in tkz-tab's clean build; tkz-tab's examples are
+  measured in `\tkz@layout`'s and `\tkz@measurecode`'s own groups (1300
+  more); the TOC lines' `\scr@dte@tocline` inside `\l@subsection`'s.
+- longtable's `\LT@make@row` closes a group inside its own `\ifx`: the
+  group is there only once the `.aux` has the table's widths, so the
+  cut appeared in the second round, and the rest and every node after it
+  in the chain were made anew (tablericons and openmoji: their pass 2
+  ran twice the runs; the same build with that cut alone left out ran
+  24.8 s against 42.5 s). A group inside a macro's conditional exists on
+  some data only: refusing it is what keeps the cuts the same between
+  rounds, the property "Why no bar" asks of the rule.
+
+beamer's are kept: `\beamer@calculateheadfoot` measures the footline at
+the frame's level, nothing open; `\beamer@setuplinks` runs the `.nav`
+loop inside the `beamer@frameslide` environment, opened by `\begin`
+(an ended expansion), no conditional open. lineno's numbered lines and
+longtable's head (`\LT@start`, `\LT@get@widths`) are cut too, and gain.
+
+### Two fixes of what a continuation carries (same branch)
+
+- A page parameter changed since the run's last candidate goes across
+  the cut (`State::pp_dirty` in the continuation's misc, the rest makes
+  the marker), instead of the refusal of d1e966cb5 (12-06, tikz-cd's
+  `{\topskip\z@\null}`). That refusal had already taken the beamer gain
+  away on dev: `\beamer@calculateheadfoot` sets `\vsize` before the
+  `.nav` loop's group in every frame, so it was no cut (insert 6.7 s
+  against 4.7 s before it). Test
+  `cuts::group_cut_carries_a_page_parameter_changed_since_the_candidate`.
+- The next list id a continuation carries is what its open lists need,
+  not the run's count of the lists it made: 1400 of 4004 continuations
+  re-encoded in tkz-tab's clean build differed only there, and their
+  rests ran again for nothing.
+
+### Measured (n11, fastdev, clean builds unless said; seconds)
+
+`dev`: group cuts at every close (d277e43b4); `off`: the same binary with
+group cuts off (1.0.5's choice); `new`: this branch. Every PDF of a case
+is the same in all three.
+
+| case | dev | off | new |
+|---|---|---|---|
+| lab3 deck, frame inserted, -j1 | 6.64, 6.66, 6.64 | 7.29, 7.23, 7.23 | 5.06, 4.98, 4.97 |
+| lab3 deck, frame inserted, -j8 | 7.41, 5.99, 6.56 | 7.81, 7.99, 7.73 | 4.47, 4.17, 4.48 |
+| lab3 deck clean -j1 | 29.7, 29.7, 29.7 | 30.1, 30.0, 30.0 | 28.2, 28.2 (one 37.6) |
+| lab3 deck clean -j8 | 22.8, 22.7, 22.1 | 23.5, 22.4, 22.8 | 20.2, 20.0, 20.4 |
+| tkz-tab -j1 (xelatex) | 121, 111 (14.3k runs) | 93.0, 92.4 (7.9k) | 77.9, 68.7 (5.7k) |
+| tablericons -j1 | 36.6, 36.8 | 27.3, 27.1 | 25.5, 25.2 |
+| openmoji -j1 | 49.1, 48.8 | 35.7, 35.5 | 33.7, 33.9 |
+| lineno -j1 | 86.1, 86.0 (97k runs) | 70.5, 70.8 (77k) | 39.3, 39.1 (44k) |
+| amsldoc -j1 (5 runs) | 1.92-1.93 | 1.87-1.89 | 1.86-1.87 |
+| amsldoc -j8 (5 runs) | 2.50-2.60 | 2.04-2.13 | 2.03-2.13 |
+
+(The icon manuals end with an error on n11, the Shelf's packages older
+than the documents' icons: the same error and PDF in all three. The
+gate's numbers are the CI image's.)
 ## Off in 1.0.5, and why
 
 Group cuts made a clean build of many documents much slower at one

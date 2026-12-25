@@ -2005,7 +2005,7 @@ impl phitex_defuse::Operation for XdvPage {
             return Ok(ValueId::UNIT);
         };
         let origins = origins.and_then(|inst| {
-            crate::origins::StreamedOrigins::of(inst, w.id, &self.docs, progress.document())
+            crate::origins::StreamedOrigins::of(inst, w.id, &self.docs, progress.document(), true)
         });
         let id = (node.cast_unsigned(), u32::try_from(i).unwrap_or(u32::MAX));
         progress.page_colors(id, xdv_color_ops(&ops), v);
@@ -2079,7 +2079,7 @@ impl phitex_defuse::Operation for XdvPage {
             let remake: Option<crate::exec::Remake> = start.is_none().then(|| {
                 let (p, prog, ops, at) = (p.clone(), progress.clone(), ops.clone(), at.clone());
                 let comment = comment.clone();
-                Box::new(move |_: &Values, start: &crate::exec::ColorStart| {
+                Box::new(move |_: Option<&Values>, start: &crate::exec::ColorStart| {
                     let before = prog.doc_specials_before(k)?;
                     let mut all: Vec<Op> = before.iter().map(|s| Op::Special(s.clone())).collect();
                     all.extend(color_prelude(start));

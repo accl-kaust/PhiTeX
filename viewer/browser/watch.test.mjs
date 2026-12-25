@@ -3,12 +3,12 @@
 // reported, then checks it stays fixed.
 //
 //   PHITEX_BIN=target/fastdev/phitex node --test --test-concurrency=1 viewer/browser/watch.test.mjs
-import { test, before, after, afterEach } from "node:test";
+import { before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Browser, SHELF, Watch, project, sleep, git } from "./lib.mjs";
+import { test, Browser, SHELF, Watch, project, sleep, git } from "./lib.mjs";
 
 // (the PDFs dated alike: an edited one compared with a full build)
 process.env.SOURCE_DATE_EPOCH = "0";
@@ -64,6 +64,26 @@ test("Clean rebuild builds again from nothing; Rebuild reads the files again (it
   const again = w.out.split("a clean rebuild was asked: a new session\n");
   assert.equal(again.length, 2, `the new session said: ${w.out}`);
   assert.match(again[1], /^ok:\s+1\s+clean build/m);
+  await w.stop();
+});
+
+test("the viewer's language is `language` in the user's phitex.toml: Arabic right to left, the pages left to right; changed, the page served again is in the new one; the terminal stays English", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const at = mkdtempSync(join(process.env.PHITEX_BROWSER_TMP ?? tmpdir(), "phitex-home-"));
+  const config = (v) => execFileSync(process.env.PHITEX_BIN ?? "phitex", ["config", "language", v], { env: { ...process.env, HOME: at, XDG_CONFIG_HOME: join(at, ".config") } });
+  config("ar");
+  const { w, t } = await open({ "main.tex": doc("Hello.") }, { at });
+  await waitBuild(w, 1);
+  assert.deepEqual(await t.q(`[document.documentElement.lang, document.documentElement.dir]`), ["ar", "rtl"]);
+  assert.equal(await t.q(`$("#go")?.textContent.trim()`), "إعادة البناء");
+  // (the PDF's pages are never mirrored)
+  assert.equal(await t.q(`getComputedStyle($("#viewer .slot")).direction`), "ltr");
+  config("es");
+  await reloaded(t);
+  await t.until(`+$("#pgn")?.textContent > 0`, "the first page", 60000);
+  assert.deepEqual(await t.q(`[document.documentElement.lang, document.documentElement.dir]`), ["es", "ltr"]);
+  assert.equal(await t.q(`$("#go")?.textContent.trim()`), "Regenerar");
+  assert.match(w.out, /^ok:\s+1/m);
   await w.stop();
 });
 

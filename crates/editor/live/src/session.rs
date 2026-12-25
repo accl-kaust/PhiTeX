@@ -662,6 +662,11 @@ pub struct Session {
     /// What the builds read outside the environment (XeTeX's fonts, its
     /// PDF's files), where graphs are kept ([`crate::graph::Outside`]).
     outside: Option<crate::graph::Outside>,
+    /// The computer's fonts as the build's XeTeX has them (none: the host
+    /// gives none apart), and their key when a build looked a name up in
+    /// them ([`crate::graph::KeyedSystem`]).
+    system_fonts: Option<Arc<dyn phitex_tex::SystemFonts>>,
+    system_key: crate::graph::SystemKey,
     /// The cold build's wall (ms): a loaded build's stuck bound.
     cold_ms: u64,
     /// The build is the graph loaded and nothing moved since: no save
@@ -855,6 +860,8 @@ impl Session {
             graph_notes: Mutex::default(),
             graph_quiet: false,
             outside: crate::graph::on().then(Arc::default),
+            system_fonts: None,
+            system_key: Arc::default(),
             cold_ms: 0,
             graph_same: false,
             graph_key: std::sync::OnceLock::new(),
@@ -1154,8 +1161,17 @@ impl Session {
     /// XeTeX's fonts and its PDF's files, each lookup and read noted for
     /// the persisted graph ([`crate::graph::KeyedFonts`]), where graphs are
     /// kept; its native fonts loaded afresh for the session, so that each
-    /// one it uses is read through them.
-    fn xetex_keyed(&self, x: phitex_tex::XeTeX) -> phitex_tex::XeTeX {
+    /// one it uses is read through them. The computer's fonts noted
+    /// always ([`Session::system_fonts_moved`]).
+    fn xetex_keyed(&mut self, mut x: phitex_tex::XeTeX) -> phitex_tex::XeTeX {
+        self.system_fonts.clone_from(&x.system);
+        self.system_key = Arc::default();
+        x.system = x.system.map(|inner| {
+            Arc::new(crate::graph::KeyedSystem {
+                inner,
+                key: self.system_key.clone(),
+            }) as Arc<dyn phitex_tex::SystemFonts>
+        });
         let Some(log) = &self.outside else {
             return x;
         };
@@ -1174,6 +1190,18 @@ impl Session {
             native: Arc::default(),
             ..x
         }
+    }
+
+    /// Whether a build looked a font up in the computer's and one was
+    /// installed or removed since: the names it found there, or did not,
+    /// may be others now.
+    fn system_fonts_moved(&self) -> bool {
+        let was = self
+            .system_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        was.is_some_and(|k| self.system_fonts.as_ref().map(|s| s.key()) != Some(k))
     }
 
     /// The names the builds read whose file moved since its key was kept
@@ -1278,6 +1306,11 @@ impl Session {
             xe.and_then(|x| x.fonts.as_ref()),
             xe.and_then(|x| x.pdf.as_ref()).map(|x| &x.files),
         )?;
+        if let Some(was) = &m.system_fonts
+            && xe.and_then(|x| x.system.as_ref()).map(|s| s.key()).as_ref() != Some(was)
+        {
+            return Err("the fonts installed on the computer changed".into());
+        }
         let t1 = Instant::now();
         let opts = p.opts.clone();
         let (mut b, st) =
@@ -1314,6 +1347,10 @@ impl Session {
             .collect();
         *self.wrote.lock().unwrap_or_else(PoisonError::into_inner) =
             m.wrote.into_iter().map(PathBuf::from).collect();
+        *self
+            .system_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = m.system_fonts;
         if let Some(log) = &self.outside {
             // (what the saved session read outside, the build stands on it;
             // but the PDF writer's where its file is made again: it reads
@@ -1663,6 +1700,11 @@ impl Session {
                     .as_ref()
                     .map(|l| l.lock().unwrap_or_else(PoisonError::into_inner).clone())
                     .unwrap_or_default(),
+                system_fonts: self
+                    .system_key
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
                 cold_ms: self.cold_ms,
             };
             let e = crate::graph::encode_start(self.graph_key(), &b.prelude_key(), &m, body.len());
@@ -1764,18 +1806,8 @@ impl Session {
     pub fn forget_build(&mut self) {
         // (from the start: a graph saved by the document's last session is
         // not the build to start from either)
-        self.graph_first = false;
         self.reread_all();
-        self.stamps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.wrote
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.build = None;
-        self.built_text = None;
+        self.drop_build();
     }
 
     /// Every file the builds read is to be read again from disk at the
@@ -1894,9 +1926,14 @@ impl Session {
             }
         }
         drop((stamps, wrote));
+        // (a font installed or removed since a build looked one up among
+        // the computer's: what it found is in the runs, which no file
+        // names, so the next build is a clean one, its fonts looked up
+        // afresh)
+        let fonts_moved = self.system_fonts_moved();
         let r = Reread {
             checked: self.inputs.len() + tools.len(),
-            changed: stale.len(),
+            changed: stale.len() + usize::from(fonts_moved),
             looked_up,
             keys,
             lookups,
@@ -1904,7 +1941,26 @@ impl Session {
             absent,
         };
         self.changed.extend(stale);
+        if fonts_moved {
+            self.drop_build();
+        }
         r
+    }
+
+    /// The engine's build dropped with what it read and wrote: the next
+    /// one is a clean build, no saved graph loaded for it.
+    fn drop_build(&mut self) {
+        self.graph_first = false;
+        self.stamps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.build = None;
+        self.built_text = None;
     }
 
     /// A handle to send the main text to a build while it runs, from
@@ -2862,8 +2918,9 @@ impl Session {
         for l in written("aux").lines() {
             if let Some(list) = l.strip_prefix("\\bibdata{").and_then(|r| r.split_once('}')) {
                 for d in list.0.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+                    let d = tex::name(d);
                     let f = if d.ends_with(".bib") {
-                        d.to_owned()
+                        d
                     } else {
                         format!("{d}.bib")
                     };
@@ -2878,7 +2935,7 @@ impl Session {
                 if let Some(f) = part
                     .split_once('>')
                     .and_then(|(_, r)| r.split_once('<'))
-                    .map(|(f, _)| f.trim().to_owned())
+                    .map(|(f, _)| tex::name(f.trim()))
                     && !f.is_empty()
                     && !out.contains(&f)
                 {
@@ -2930,6 +2987,7 @@ impl Session {
     fn toc(&self) -> String {
         let files = self.build.as_ref().map(Build::files_shared);
         let file = |name: &str| -> Option<String> {
+            let name = tex::name(name);
             let bare = name.trim_start_matches("./");
             files
                 .as_ref()?
@@ -3202,14 +3260,15 @@ impl Session {
                 .strip_prefix("\\openout")
                 .and_then(|r| r.split_once(" = `"))
                 .and_then(|(_, r)| r.strip_suffix("'."))
+                .map(tex::name)
             else {
                 continue;
             };
-            if out_name_ok(n)
-                && !out.iter().any(|(m, _)| m == n)
-                && let Some(t) = read(n)
+            if out_name_ok(&n)
+                && !out.iter().any(|(m, _)| *m == n)
+                && let Some(t) = read(&n)
             {
-                out.push((n.to_owned(), t));
+                out.push((n, t));
             }
         }
         let aux = format!("{}.aux", self.job.jobname);

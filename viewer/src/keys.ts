@@ -3,7 +3,7 @@
 // not, where the editor owns the keys). Counts as in vim: `3j`, `12G`.
 
 import { Glide, LINE, ZOOM_STEP } from "./glide.ts";
-
+import { tr } from "./i18n/index.ts";
 /** What the keys move: the viewer's pages, its scroller, the host's zoom. */
 export interface KeyTarget {
   /** How many pages, and the one most in view (from 0). */
@@ -38,24 +38,24 @@ export interface KeyTarget {
 
 /** The keys, for a help overlay: [keys, what they do]. */
 export const KEYS: [string, string][] = [
-  ["j k  ↓ ↑", "Scroll down / up"],
-  ["h l", "Scroll left / right"],
-  ["Ctrl+d  Ctrl+u", "Scroll half a screen down / up"],
-  ["Ctrl+b", "Scroll a screen up"],
-  ["Ctrl+f  /", "Find in the pages"],
-  ["Enter  n / Shift+Enter  N", "Next / previous match"],
-  ["Space  Shift+Space", "Next / previous page"],
-  ["→ ←  PgDn PgUp", "Next / previous page"],
-  ["gg  Home", "First page"],
-  ["G  End", "Last page"],
-  ["12G  12gg", "Go to page 12"],
-  ["K J  + −", "Zoom in / out"],
-  ["Ctrl+wheel  pinch", "Zoom at the pointer"],
-  ["Ctrl+ +  Ctrl+ −  Ctrl+0", "Zoom in / out / fit"],
-  ["0  w", "Fit the page width"],
-  ["f", "Fit the whole page"],
-  ["?", "Show keyboard shortcuts"],
-  ["Esc", "Close, or cancel a typed count"],
+  ["j k  ↓ ↑", tr("keys.scroll_down_up")],
+  ["h l", tr("keys.scroll_left_right")],
+  ["Ctrl+d  Ctrl+u", tr("keys.scroll_half_screen_down")],
+  ["Ctrl+b", tr("keys.scroll_screen_up")],
+  ["Ctrl+f  /", tr("keys.find_pages")],
+  ["Enter  n / Shift+Enter  N", tr("keys.next_previous_match")],
+  ["Space  Shift+Space", tr("keys.next_previous_page")],
+  ["→ ←  PgDn PgUp", tr("keys.next_previous_page")],
+  ["gg  Home", tr("keys.first_page")],
+  ["G  End", tr("keys.last_page")],
+  ["12G  12gg", tr("keys.go_page_12")],
+  ["K J  + −", tr("keys.zoom_out")],
+  ["Ctrl+wheel  pinch", tr("keys.zoom_at_pointer")],
+  ["Ctrl+ +  Ctrl+ −  Ctrl+0", tr("keys.zoom_out_fit")],
+  ["0  w", tr("keys.fit_page_width")],
+  ["f", tr("keys.fit_whole_page")],
+  ["?", tr("keys.show_keyboard_shortcuts")],
+  ["Esc", tr("keys.close_or_cancel_typed")],
 ];
 
 /**

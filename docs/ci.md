@@ -38,16 +38,25 @@ merge.
 | job | image | what |
 |---|---|---|
 | build | base | the CLIs (the users' release, and the profile/observe one the checks read) and phitex-tex's test binaries, passed to the others as the `store` artifact |
-| build-tests | base | the tests job's binaries, beside the build |
+| build-cli | base | the users' release CLI alone, for the corpus, beside the build |
+| build-tests | base | the tests shards' binaries, beside the build |
 | shard: suites | base | phitex-tex's pdftex, edits, pages, page_steps, plain, etex, hints and inputs suites |
 | shard: latex-0..3 | base | the latex target's tests, dealt out (its red corpus fixtures run and reported apart) |
 | shard: ams | base | amsldoc `--exact-pdf` at -j1, -j8 and -j16, md5 against TeX Live's build in this image |
 | shard: amsedit | base | amsldoc's edit histories at -j4, each edit's PDF against a cold build |
-| tests | base | every other test binary: each crate's integration tests (the CLI's, on TeX Live, one at a time) and phitex-live's unit tests; `scripts/accl/gate-known-reds.txt`'s reported apart |
+| tests: tests-0..2 | `-doc` | every other test binary: each crate's integration tests (the CLI's, on TeX Live, one at a time) and phitex-live's unit tests, dealt by their measured walls (`scripts/ci/shards.py`'s family `tests`); `scripts/accl/gate-known-reds.txt`'s reported apart |
 | corpus: research-0..1 | `-doc` | the research corpus (below), byte-identical against TeX Live built in the job |
-| corpus: manuals-0..7 | `-doc` | TeX Live's manuals (below), byte-identical against their oracles' pinned md5s |
+| corpus: manuals-0..15 | `-doc` | TeX Live's manuals (below), byte-identical against their oracles' pinned md5s |
 | wasm | base | `scripts/wasm.sh check`: the engine as wasm32-wasip1-threads (its own build), its documents in Node at -j4 and -j1 against pdfTeX's |
+| frontends | — | `frontends.yml`: the editors, the watch's viewer in Chrome (three jobs) and the browsers, on this tree |
 | gate | — | green only when every job above is |
+
+The corpus and tests shards start beside their build (build-cli,
+build-tests), not after it: each pulls its image while the build runs,
+then `scripts/ci/await-job.sh` waits for the build's job (red if it
+failed) before its store is downloaded. `scripts/ci/free-disk.sh` removes
+the runner's unused toolchains only when the root has less than 60 GB
+free.
 
 XeTeX is checked by the corpora (the research corpus's XeLaTeX
 documents, the manuals' 75 XeLaTeX ones) and by phitex-tex's xetex tests

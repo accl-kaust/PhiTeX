@@ -73,9 +73,9 @@ impl Run<'_, '_> {
         let c = self.cur.cmd;
         if (cmd::CALL..cmd::END_TEMPLATE).contains(&c) {
             // (the common case: no other state to keep)
-            let saved = (self.radix, self.cur_order);
+            let saved = (self.rd.radix, self.rd.cur_order);
             self.macro_call();
-            (self.radix, self.cur_order) = saved;
+            (self.rd.radix, self.rd.cur_order) = saved;
             return;
         }
         if let Err(h) = self.expand_other() {
@@ -86,10 +86,10 @@ impl Run<'_, '_> {
     /// `expand` of what is not a macro call.
     #[inline]
     fn expand_other(&mut self) -> R<()> {
-        let saved = (self.radix, self.cur_order);
+        let saved = (self.rd.radix, self.rd.cur_order);
         let c = self.cur.cmd;
         if crate::etex::expand(self)? {
-            (self.radix, self.cur_order) = saved;
+            (self.rd.radix, self.rd.cur_order) = saved;
             return Ok(());
         }
         {
@@ -127,9 +127,9 @@ impl Run<'_, '_> {
                     // is no runaway, §336)
                     // (only the token is used: of its meaning, the class a
                     // stored token's fetch reads)
-                    let was = self.scanner.take();
+                    let was = self.rd.scanner.take();
                     self.get_token_stored();
-                    self.scanner = was;
+                    self.rd.scanner = was;
                     self.ck()?;
                     let t = self.cur.tok;
                     let cs = t.is_cs_or_active();
@@ -206,7 +206,7 @@ impl Run<'_, '_> {
                 }
             }
         }
-        (self.radix, self.cur_order) = saved;
+        (self.rd.radix, self.rd.cur_order) = saved;
         crate::etex::after_expand(self, c);
         Ok(())
     }
@@ -445,7 +445,7 @@ impl Run<'_, '_> {
     /// (§390), as [`Run::macro_call`] reads one.
     pub(crate) fn push_macro_body(&mut self, m: &Macro) {
         let r = self.body_range(&m.body);
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         self.push_range(r, crate::input::ty::MACRO);
@@ -515,7 +515,7 @@ impl Run<'_, '_> {
             let r = self.body_range(&m.body);
             // §390: the lists read to their end popped (a u template's
             // end with them, §324)
-            if self.aopen != 0 {
+            if self.rd.aopen != 0 {
                 self.end_spent_lists();
             }
             self.input.push_macro(r, name, 0);
@@ -523,21 +523,22 @@ impl Run<'_, '_> {
         }
         // §389: `scanner_status:=matching; warning_index:=warning_index`
         let was = self
+            .rd
             .scanner
             .replace((crate::run::SCAN_MATCHING, self.cur.tok));
         let base = self.input.arena.scratch_begin();
         let ok = self.macro_args(&m, base);
-        self.scanner = was;
-        if ok && self.halt.is_none() && m.params.len() == 2 && self.clist_call(name, &m, base) {
+        self.rd.scanner = was;
+        if ok && self.rd.halt.is_none() && m.params.len() == 2 && self.clist_call(name, &m, base) {
             self.input.arena.scratch_end(base);
             return;
         }
-        if ok && self.halt.is_none() {
+        if ok && self.rd.halt.is_none() {
             // §400: the body with its arguments substituted, written
             // straight into the arena as the macro's level (§390: the
             // lists read to their end popped first, a u template's end
             // with them, §324)
-            if self.aopen != 0 {
+            if self.rd.aopen != 0 {
                 self.end_spent_lists();
             }
             self.input.pop_spent();
@@ -586,7 +587,7 @@ impl Run<'_, '_> {
             return false;
         }
         self.exps += 1;
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         self.input.pop_spent();
@@ -698,7 +699,7 @@ impl Run<'_, '_> {
         };
         toks.truncate(close + 1);
         toks.push(sw);
-        if self.aopen != 0 {
+        if self.rd.aopen != 0 {
             self.end_spent_lists();
         }
         self.input.pop_spent();
@@ -733,7 +734,7 @@ impl Run<'_, '_> {
             let mut rbrace: Option<usize> = None;
             'cont: loop {
                 let tok = self.get_token_tok();
-                if self.halt.is_some() {
+                if self.rd.halt.is_some() {
                     return false;
                 }
                 // (a deferred read's symbol outside braces: TeX matched
@@ -821,11 +822,11 @@ impl Run<'_, '_> {
                     }
                     r = s0;
                 }
-                if tok == par && (!long_state || self.outer_call) {
+                if tok == par && (!long_state || self.rd.outer_call) {
                     // §392: the `\par` §338 inserted ends the call quietly
                     // (§338's error logged now, its runaway list this
                     // argument so far)
-                    if std::mem::take(&mut self.outer_call) {
+                    if std::mem::take(&mut self.rd.outer_call) {
                         let so_far = self.arg_so_far(base, start);
                         self.lift(|r| r.take_runaway(Some(&so_far)));
                         return false;
@@ -842,12 +843,12 @@ impl Run<'_, '_> {
                         self.input.arena.scratch_push(tok);
                         loop {
                             let t2 = self.get_token_tok();
-                            if self.halt.is_some() {
+                            if self.rd.halt.is_some() {
                                 return false;
                             }
-                            if t2 == par && (!long_state || self.outer_call) {
+                            if t2 == par && (!long_state || self.rd.outer_call) {
                                 let so_far = self.arg_so_far(base, start);
-                                if std::mem::take(&mut self.outer_call) {
+                                if std::mem::take(&mut self.rd.outer_call) {
                                     self.lift(|r| r.take_runaway(Some(&so_far)));
                                     return false;
                                 }
@@ -980,15 +981,15 @@ impl Run<'_, '_> {
                 // never meets an end, §362 checks a file's end and §336
                 // puts a `\fi` there; returned as if at an `\else`, the
                 // loops of §500 and §510 called this again for ever)
-                if self.halt.is_none() {
+                if self.rd.halt.is_none() {
                     self.skip_ended(&mut ended);
-                    if self.halt.is_none() {
+                    if self.rd.halt.is_none() {
                         continue;
                     }
                 }
                 break;
             }
-            if self.halt.is_some() {
+            if self.rd.halt.is_some() {
                 break;
             }
             // (the command loop's checks, which a skip never reaches: a
@@ -1027,7 +1028,7 @@ impl Run<'_, '_> {
     #[cold]
     #[inline(never)]
     fn skip_ended(&mut self, ended: &mut bool) {
-        if !self.eof {
+        if !self.rd.eof {
             return self.raise(crate::run::Halt::Starve);
         }
         if *ended {
@@ -1489,9 +1490,9 @@ impl Run<'_, '_> {
             12 => {
                 // §507: `scanner_status:=normal` while the two tokens are
                 // read (a file's end between them is no runaway, §336)
-                let was = self.scanner.take();
+                let was = self.rd.scanner.take();
                 let r = self.if_x();
-                self.scanner = was;
+                self.rd.scanner = was;
                 r?
             }
             13 => {

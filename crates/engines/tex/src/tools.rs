@@ -386,6 +386,8 @@ enum Need {
 /// tool again, until it asks for nothing new).
 #[derive(Default)]
 struct Served {
+    /// Whether the engine is XeTeX: its names (`crate::names`).
+    xe: bool,
     got: crate::FxHashMap<Need, Option<(String, Vec<u8>)>>,
     missing: Vec<Need>,
 }
@@ -402,7 +404,7 @@ impl Served {
     }
 
     fn file(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let n = chars(name);
+        let n = crate::names::of_bytes(self.xe, name);
         let n = n.strip_prefix("./").unwrap_or(&n).to_owned();
         self.get(Need::File(n)).map(|(_, b)| b)
     }
@@ -413,7 +415,7 @@ impl phitex_bibtex::Files for Served {
         self.file(name)
     }
     fn bst(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let n = chars(name);
+        let n = crate::names::of_bytes(self.xe, name);
         let n = if n.contains('.') {
             n
         } else {
@@ -423,7 +425,7 @@ impl phitex_bibtex::Files for Served {
             .map(|(_, b)| b)
     }
     fn bib(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let n = chars(name);
+        let n = crate::names::of_bytes(self.xe, name);
         let n = if n.to_ascii_lowercase().ends_with(".bib") {
             n
         } else {
@@ -436,10 +438,14 @@ impl phitex_bibtex::Files for Served {
 
 impl phitex_biber::Files for Served {
     fn datasource(&mut self, name: &str) -> Option<(String, Vec<u8>)> {
-        if let Some((_, b)) = self.get(Need::File(name.to_owned())) {
+        // (biber's names are the `.bcf`'s, UTF-8 decoded)
+        let n = crate::names::to_tex(self.xe, name).into_owned();
+        if let Some((_, b)) = self.get(Need::File(n.clone())) {
             return Some((name.to_owned(), b));
         }
-        self.get(Need::Support(ToolSearch::BibData, name.to_owned()))
+        let xe = self.xe;
+        self.get(Need::Support(ToolSearch::BibData, n))
+            .map(|(p, b)| (crate::names::to_host(xe, &p).into_owned(), b))
     }
 }
 
@@ -453,9 +459,10 @@ impl phitex_makeindex::Files for Served {
     fn style(&mut self, name: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
         // (kpathsea's `ist` path starts with the current directory: a
         // style the job wrote, glossaries' `STEM.ist`, is found there)
-        let n = chars(name);
+        let n = crate::names::of_bytes(self.xe, name);
+        let xe = self.xe;
         self.get(Need::Data(ToolSearch::IndexStyle, n))
-            .map(|(p, b)| (bytes(&p), Some(b)))
+            .map(|(p, b)| (crate::names::to_bytes(xe, &p), Some(b)))
     }
     fn out_name_ok(&mut self, _name: &[u8]) -> Result<(), Vec<u8>> {
         Ok(())
@@ -559,7 +566,11 @@ impl Operation for ToolRun {
         // (a files' node's run: the files the job writes as this pass
         // wrote them, [`look_up`])
         let streams = args.get(5).is_some_and(|&x| crate::val::int_of(v, x) != 0);
-        let mut served = Served::default();
+        let xe = ops(&self.0).xe.get().is_some();
+        let mut served = Served {
+            xe,
+            ..Served::default()
+        };
         // (the input first: as a `\write18`'s node read it, else as the
         // round before wrote it; none written, no run)
         let given = args
@@ -642,14 +653,21 @@ impl Operation for ToolRun {
         let (made, said) = loop {
             let (made, said) = match tool {
                 Tool::Makeindex => {
-                    let a: Vec<Vec<u8>> = targs.iter().map(|a| bytes(a)).collect();
+                    let a: Vec<Vec<u8>> = targs
+                        .iter()
+                        .map(|a| crate::names::to_bytes(xe, a))
+                        .collect();
                     let o = phitex_makeindex::run(&a, MAKEINDEX_VERSION, &mut served);
-                    let said = makeindex_said(o.ilg.as_ref().map_or(&[][..], |f| &f.contents));
+                    let said = makeindex_said(xe, o.ilg.as_ref().map_or(&[][..], |f| &f.contents));
                     (o.ind.map(|f| f.contents), said)
                 }
                 Tool::Bibtex => {
-                    let o = phitex_bibtex::run(input.as_bytes(), &opts.bibtex, &mut served);
-                    let said = bibtex_said(o.blg.as_ref().map_or(&[][..], |f| &f.contents));
+                    let o = phitex_bibtex::run(
+                        &crate::names::to_bytes(xe, &input),
+                        &opts.bibtex,
+                        &mut served,
+                    );
+                    let said = bibtex_said(xe, o.blg.as_ref().map_or(&[][..], |f| &f.contents));
                     (o.bbl.map(|f| f.contents), said)
                 }
                 Tool::Biber => {
@@ -913,8 +931,8 @@ fn outcome_value(v: &Values, tool: Tool, output: &str, out: &Made) -> ValueId {
 /// What BibTeX's `.blg` says a user should see: its warnings
 /// (`Warning--…`) and its errors (a message followed by its place,
 /// `---line N of file F`, joined into one), each `(error, message)`.
-fn bibtex_said(blg: &[u8]) -> Vec<(bool, String)> {
-    let t = chars(blg);
+fn bibtex_said(xe: bool, blg: &[u8]) -> Vec<(bool, String)> {
+    let t = crate::names::of_bytes(xe, blg);
     let lines: Vec<&str> = t.lines().collect();
     let mut out = Vec::new();
     for (k, l) in lines.iter().enumerate() {
@@ -930,8 +948,8 @@ fn bibtex_said(blg: &[u8]) -> Vec<(bool, String)> {
 /// What makeindex's `.ilg` says a user should see: each `## Warning`
 /// and `!! Input index error` with the line after it (its reason), as
 /// `(error, message)`.
-fn makeindex_said(ilg: &[u8]) -> Vec<(bool, String)> {
-    let t = chars(ilg);
+fn makeindex_said(xe: bool, ilg: &[u8]) -> Vec<(bool, String)> {
+    let t = crate::names::of_bytes(xe, ilg);
     let lines: Vec<&str> = t.lines().collect();
     let mut out = Vec::new();
     for (k, l) in lines.iter().enumerate() {

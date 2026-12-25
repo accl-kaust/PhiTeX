@@ -2239,6 +2239,14 @@ impl State {
         self.pp_dirty
     }
 
+    /// A page parameter changed before this run began, its marker not
+    /// made yet: a continuation's ([`State::page_params_changed`] at the
+    /// cut, `Run::cont_state`): the rest makes the marker at its first
+    /// item, candidate or end, as the run before the cut would have.
+    pub(crate) fn page_params_changed_before(&mut self) {
+        self.pp_dirty = true;
+    }
+
     /// A binding changed in place (§1079, §1247), nothing saved:
     /// `base` when the binding is the run's base level's (then it is
     /// the run's definition there, `global` at level one), else a
