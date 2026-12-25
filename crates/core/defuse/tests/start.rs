@@ -559,3 +559,37 @@ fn a_run_on_its_start_is_held_by_nothing_it_was_given() {
         }
     }
 }
+
+/// Only a node whose start is wrong runs again: one after it whose start is
+/// right keeps its run, whatever the wrong one left on the line until it had
+/// run again.
+#[test]
+fn a_wrong_start_runs_no_reader_with_a_right_one_again() {
+    for seed in 0..12 {
+        let first = text(seed, 300, 7, 300);
+        first.eng.evaluate(1).expect("evaluates");
+        let (want, right) = (outs(&first), table(&first));
+        let mut wrong = 0;
+        let mut tb = right;
+        for (i, r) in tb.iter_mut().enumerate() {
+            if mix(seed ^ 77, i as u64).is_multiple_of(20)
+                && let Some(x) = r.first_mut()
+            {
+                x.1 = Some(x.1.unwrap_or(0) ^ 1);
+                wrong += 1;
+            }
+        }
+        for n in THREADS {
+            let t = text(seed, 300, 7, 300);
+            give(&t, tb.clone());
+            t.eng.evaluate(n).expect("evaluates");
+            assert_eq!(outs(&t), want, "seed {seed} -j{n}");
+            let runs = t.op.runs.load(Ordering::SeqCst);
+            assert!(
+                runs <= 300 + wrong,
+                "seed {seed} -j{n}: {runs} runs, {wrong} wrong starts"
+            );
+            assert!(t.eng.check_invariants().is_empty(), "seed {seed} -j{n}");
+        }
+    }
+}

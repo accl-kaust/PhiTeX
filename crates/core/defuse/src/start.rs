@@ -177,6 +177,15 @@ pub(crate) struct Front {
     /// point ([`check_all`]).
     began: crate::lock::Mx<Vec<NodeId>>,
     pub(crate) failed: crate::lock::Mx<Vec<Failed>>,
+    /// The nodes taken off their starts and not settled since: asked, put
+    /// back (`early`), or run again.
+    asking: crate::lock::Mx<Vec<NodeId>>,
+    /// The nodes put back on their starts: the line did not say what the
+    /// start does, and a node before them was not settled ([`verify`]).
+    early: crate::lock::Mx<Vec<NodeId>>,
+    early_n: std::sync::atomic::AtomicUsize,
+    /// The node (raw id plus one) a quiet point asks for good.
+    decide: AtomicU64,
     /// The runs committed (none that stood), and how many as the last quiet
     /// point came, plus one.
     pub(crate) commits: AtomicU64,
@@ -217,6 +226,10 @@ impl Front {
             moving: AtomicBool::new(false),
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
+            asking: crate::lock::Mx::new(Vec::new()),
+            early: crate::lock::Mx::new(Vec::new()),
+            early_n: std::sync::atomic::AtomicUsize::new(0),
+            decide: AtomicU64::new(0),
             failed: crate::lock::Mx::new(Vec::new()),
             commits: AtomicU64::new(0),
             quiet_at: AtomicU64::new(0),
@@ -328,6 +341,7 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
         // (before `on_start` is cleared: at no moment does it look settled)
         n.start_checked.store(true, Ordering::SeqCst);
         n.on_start.store(false, Ordering::SeqCst);
+        eng.front.asking.lock().push(n.id);
     }
     // (looked at after `on_start` is cleared: a run of it begun since reads
     // the line)
@@ -349,6 +363,70 @@ fn wake(eng: &Engine, field: Field) -> Wake {
     }
 }
 
+/// Whether every node before `n` is settled, of those taken off their
+/// starts: none of them is asked, on its start again or running again.
+fn settled_before(eng: &Engine, n: &Node) -> bool {
+    let mut asking = eng.front.asking.lock();
+    asking.retain(|&id| {
+        eng.placed_node(id).is_some_and(|x| match x.state() {
+            State::Gone | State::Inert | State::RunningInert => false,
+            State::Clean => unsettled(x),
+            _ => true,
+        })
+    });
+    let at = n.pos_hint();
+    !asking.iter().any(|&id| id != n.id && eng.node(id).pos_hint() < at)
+}
+
+/// `n` on its start again, to be asked once every node before it is settled
+/// ([`ask_again`]). A start is confirmed as soon as the line says the same;
+/// it is refuted only by the final text. Refuted by what the text above held
+/// meanwhile, a page's finisher whose start was right ran on a mark the
+/// finisher before it had yet to define, and those after it on what that run
+/// left (sample-sigconf: finishers 389, 408, 435, 443 again up to six times).
+fn put_back(eng: &Engine, n: &Arc<Node>) {
+    let _one = n.start.lock();
+    // (woken since: it runs, on the line)
+    if n.state() != State::Clean {
+        return;
+    }
+    n.on_start.store(true, Ordering::SeqCst);
+    let mut early = eng.front.early.lock();
+    early.push(n.id);
+    eng.front.early_n.store(early.len(), Ordering::SeqCst);
+}
+
+/// Asks the first of the nodes put back again, where every node before it is
+/// settled, or for good at a quiet point (`quiet`), where nothing is on its
+/// way. Looked at as a node settles, by the worker that did it.
+fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
+    let fr = &eng.front;
+    if fr.early_n.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let first = {
+        let mut early = fr.early.lock();
+        early.retain(|&id| {
+            eng.placed_node(id)
+                .is_some_and(|x| x.on_start.load(Ordering::SeqCst) && !matches!(x.state(), State::Gone | State::Inert))
+        });
+        let first = early
+            .iter()
+            .copied()
+            .min_by_key(|&id| eng.node(id).pos_hint())
+            .filter(|&id| quiet || settled_before(eng, eng.node(id)));
+        early.retain(|&id| Some(id) != first);
+        fr.early_n.store(early.len(), Ordering::SeqCst);
+        first
+    };
+    if let Some(id) = first {
+        if quiet {
+            fr.decide.store(id.raw() + 1, Ordering::SeqCst);
+        }
+        check(eng, Some(w), eng.node(id));
+    }
+}
+
 /// A committed node taken off its start ([`check`]), taken from a queue by
 /// any worker: each read it made of a field its start has asked of the
 /// line. Where all hold it is as any clean node, no run, no commit; at the
@@ -361,11 +439,15 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
         return;
     }
     let stands = verify_reads(eng, w, n);
+    if stands.is_none() {
+        put_back(eng, n);
+    }
     // (unsettled until here, `unsettled`)
     n.start_checked.store(false, Ordering::SeqCst);
-    if stands {
+    if stands == Some(true) {
         eng.front.stood.fetch_add(1, Ordering::Relaxed);
     }
+    ask_again(eng, w, false);
     // (whatever the answer: a run that committed meanwhile let go who waited
     // then, and one may have come to wait since)
     crate::sched::release_waiting(eng, Some(w), n.id);
@@ -377,12 +459,12 @@ pub(crate) fn unsettled(n: &Node) -> bool {
     n.on_start.load(Ordering::SeqCst) || n.start_checked.load(Ordering::SeqCst)
 }
 
-fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
+fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
     let (Some(s), Some(r)) = (n.start.lock().clone(), n.run_record()) else {
-        return false;
+        return Some(false);
     };
     if n.state() != State::Clean {
-        return false;
+        return Some(false);
     }
     let mut memo = crate::node::HoldMemo::default();
     let moved = r.scope_moved(eng);
@@ -391,6 +473,9 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
             && (!r.read_holds(eng, n, rd, moved, &mut memo) || !crate::commit::witnessed(eng, n, &r, rd))
     });
     if let Some(rd) = bad {
+        if !settled_before(eng, n) && eng.front.decide.load(Ordering::SeqCst) != n.id.raw() + 1 {
+            return None;
+        }
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
         if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
             let v = eng.values();
@@ -417,9 +502,9 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
         }
         let f = rd.kind().field().unwrap_or(eng.depth_field);
         crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
-        return false;
+        return Some(false);
     }
-    true
+    Some(true)
 }
 
 /// (profile, `PHITEX_STANDS_TRACE`) A read a start answered that its check
@@ -523,6 +608,9 @@ pub(crate) fn advance(eng: &Engine, w: Option<&Worker>) {
     if !fr.on.load(Ordering::Acquire) {
         return;
     }
+    if let Some(w) = w {
+        ask_again(eng, w, false);
+    }
     fr.again.store(true, Ordering::SeqCst);
     while fr.again.load(Ordering::SeqCst) {
         if fr.moving.swap(true, Ordering::SeqCst) {
@@ -623,6 +711,9 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
         }
     }
     if w.shared.outstanding.load(Ordering::SeqCst) == 0 {
+        ask_again(eng, w, true);
+    }
+    if w.shared.outstanding.load(Ordering::SeqCst) == 0 {
         // (nothing to run, and so every check made)
         #[cfg(debug_assertions)]
         for i in 0..eng.nodes.len() {
@@ -658,6 +749,10 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
     eng.front.began.lock().clear();
+    eng.front.asking.lock().clear();
+    eng.front.early.lock().clear();
+    eng.front.early_n.store(0, Ordering::Release);
+    eng.front.decide.store(0, Ordering::Release);
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
     eng.front.finals.write().clear();
