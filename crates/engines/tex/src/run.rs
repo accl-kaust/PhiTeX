@@ -911,6 +911,9 @@ pub(crate) struct Run<'c, 'a> {
     /// and the rest of the line as two text segments
     /// ([`Run::give_back_peeked`]).
     pub pull_orig: Vec<Option<crate::input::Line>>,
+    /// What was read of the sibling a cut left this rest of a load
+    /// ([`Run::take_peeked`]), for a cut of its own to leave on.
+    pub peeked: Option<ValueId>,
     /// Per pulled sibling: whether a box of the run's own was open when
     /// it was pulled (a figure's float: one node, like a picture).
     pub pull_box: Vec<bool>,
@@ -1491,6 +1494,7 @@ impl<'c, 'a> Run<'c, 'a> {
             pull_at: Vec::new(),
             pull_lev: None,
             pull_orig: Vec::new(),
+            peeked: None,
             pull_box: Vec::new(),
             pic_on: false,
             pic_stop: false,

@@ -55,7 +55,7 @@ def doc(cls, which):
 
 def lines(cls, which):
     a = which == "a"
-    pk = (["amsmath", "graphicx", "booktabs", "hyperref"] if a else ["amsmath", "graphicx", "xcolor", "enumitem", "hyperref"])
+    pk = (["amsmath", "graphicx", "booktabs", "hyperref"] if a else ["xcolor", "amsmath", "graphicx", "enumitem", "hyperref"])
     if LAYOUT != "other":
         a = True
         pk = ["amsmath", "graphicx", "booktabs", "hyperref"]
