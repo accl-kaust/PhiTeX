@@ -61,7 +61,7 @@ const MAGIC: &[u8; 8] = b"phipkm01";
 fn known_contribution(name: &str) -> bool {
     matches!(
         name,
-        "lines" | "defs" | "fread" | "log" | "items" | "pitems" | "pdf:items" | "vprof"
+        "lines" | "defs" | "fread" | "log" | "diags" | "items" | "pitems" | "pdf:items" | "vprof"
     ) || name == crate::pdfout::XPAGES
         || name.starts_with("frames:")
         || name.starts_with("hints:")
@@ -159,10 +159,8 @@ pub(crate) fn make(
     let name = |f: Field| crate::val::field_name(v, f);
     if t.outside || !t.placed.is_empty() || t.claim_all || t.output != ValueId::UNIT {
         return Err(format!(
-            "its run placed {} nodes, claimed the rest {}, outside {}",
-            t.placed.len(),
-            t.claim_all,
-            t.outside
+            "its run placed {:?}, claimed the rest {}, outside {}",
+            t.placed, t.claim_all, t.outside
         ));
     }
     if t.effect == Effect::Pending {
@@ -183,7 +181,7 @@ pub(crate) fn make(
         let (kind, f, path, seen, own) = match *rd {
             TraceRead::Field { f, path, seen, by } => (FIELD, f, path, seen, by.is_none()),
             TraceRead::Env { f, path, seen } => (ENV, f, path, seen, false),
-            TraceRead::Before { f, seen } => (BEFORE, f, PathId::WHOLE, seen, false),
+            TraceRead::Before { f, path, seen } => (BEFORE, f, path, seen, false),
             TraceRead::Final { f, path, seen } => (FINAL, f, path, seen, false),
             TraceRead::End { f, seen } => (END, f, PathId::WHOLE, seen, false),
             TraceRead::Following { i, ends, seen } => {
@@ -625,7 +623,7 @@ impl Memo {
                     x
                 }
                 ENV => cx.env_path(f, p)?,
-                BEFORE => Some(cx.fold(f, None, None)?),
+                BEFORE => cx.fold_path(f, None, None, p)?,
                 FINAL => cx.read_final_path(f, p)?,
                 _ => match cx.read_at(f, At::End(cx.unit()))? {
                     FieldAt::Def(x, _) => Some(x),

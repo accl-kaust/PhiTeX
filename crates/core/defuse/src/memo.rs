@@ -8,7 +8,7 @@
 //! and a run that makes one again does so through its own [`crate::Ctx`]
 //! (its reads, definitions and contributions filed as any run's).
 
-use crate::api::{Effect, Locality, NodeId, OpId, PathId, ProjId, Rel, Step};
+use crate::api::{Effect, Locality, NodeId, PathId, ProjId, Rel, Step};
 use crate::engine::Engine;
 use crate::node::{Anchor, ReadKind};
 use crate::read::SITE;
@@ -31,8 +31,13 @@ pub enum TraceRead {
         path: PathId,
         seen: Option<ValueId>,
     },
-    /// The fold of the contributions to `f` before the run.
-    Before { f: Field, seen: Option<ValueId> },
+    /// The fold of the contributions to `f` before the run, through a path
+    /// (`Ctx::fold_path`; the whole, `Ctx::fold`).
+    Before {
+        f: Field,
+        path: PathId,
+        seen: Option<ValueId>,
+    },
     /// The last definition of `f` on the line (`At::Final`), through a
     /// path.
     Final {
@@ -63,8 +68,8 @@ pub struct Trace {
     pub reads: Vec<TraceRead>,
     pub defs: Vec<(Field, Locality, ValueId, Option<Rel>)>,
     pub contribs: Vec<(Field, ValueId)>,
-    /// Its placements' operations.
-    pub placed: Vec<OpId>,
+    /// Its placements' operations, by name.
+    pub placed: Vec<&'static str>,
     pub claim: usize,
     pub claim_all: bool,
     /// The effect its run left (its operation's where the run set none).
@@ -170,8 +175,8 @@ impl Engine {
                         f,
                         from: None,
                         to: None,
-                        ..
-                    } if path == PathId::WHOLE => TraceRead::Before { f, seen },
+                        incl: false,
+                    } => TraceRead::Before { f, path, seen },
                     ReadKind::Field { f, at: Anchor::Final } => TraceRead::Final { f, path, seen },
                     ReadKind::Field { f, at: Anchor::End(_) } if path == PathId::WHOLE => TraceRead::End { f, seen },
                     ReadKind::Field { f, .. } => TraceRead::Placed(Some(f), "at a node"),
@@ -192,7 +197,11 @@ impl Engine {
             reads,
             defs: r.defs.iter().map(|d| (d.f, d.loc, d.value, d.rel)).collect(),
             contribs: r.contribs.clone(),
-            placed: r.placed.iter().map(|&p| self.node(p).op()).collect(),
+            placed: r
+                .placed
+                .iter()
+                .map(|&p| self.node_info(p).map_or("gone", |i| i.op))
+                .collect(),
             claim: r.claim,
             claim_all: r.claim_all,
             effect: r.effect,
