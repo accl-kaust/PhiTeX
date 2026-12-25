@@ -4370,6 +4370,14 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         if again && !asked && s.up_to_date() {
             again = false;
         }
+        // (an edit put off while no viewer is shown is told its end by its
+        // build, once one is)
+        if !again
+            && deferred.is_empty()
+            && let Some(v) = view.as_deref()
+        {
+            v.nothing_to_build();
+        }
         phitex_tex::timeline::lap("watch: whether the last build is up to date");
         if again {
             why.dedup();

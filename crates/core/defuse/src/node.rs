@@ -328,6 +328,9 @@ pub(crate) struct Node {
     pub(crate) start_again: AtomicBool,
     /// It asked for a start the guide had yet to give (`guide::offer`).
     pub(crate) start_missed: AtomicBool,
+    /// A run of it at work on its start is asked for the line
+    /// (`start::ASK`, `start::HAND_OVER`; 0: not).
+    pub(crate) start_told: std::sync::atomic::AtomicU8,
     /// A guess it went on where starts are given was wrong in this
     /// evaluation (`Ctx::guess_missed`).
     pub(crate) guess_missed: AtomicBool,
@@ -465,6 +468,7 @@ impl Node {
             start_kept: AtomicBool::new(false),
             start_missed: AtomicBool::new(false),
             start_again: AtomicBool::new(false),
+            start_told: std::sync::atomic::AtomicU8::new(0),
             guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),

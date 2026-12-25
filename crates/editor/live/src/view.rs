@@ -25,7 +25,9 @@
 //!   `files_from` on (the table only grows). The diff ops (`diff_*`) are
 //!   asked of the host, which diffs.
 //! - **Events.** `settled` (a build is in: the viewer loads the PDF again
-//!   and draws the pages whose hashes changed), `origins` before it where
+//!   and draws the pages whose hashes changed; or an edit answered
+//!   `queued` left nothing to build, no `ms` then: each such edit's end is
+//!   told, [`Viewer::nothing_to_build`]), `origins` before it where
 //!   the host tells it (`{pages, edits}`: the pages whose origins changed,
 //!   from 0, and the edits since the last as `[file, at, delta]`, the
 //!   viewer shifting the offsets it keeps, [`OriginsChanged`]),
@@ -43,7 +45,7 @@
 //!   The pages are drawn here, as strips (`phitex_render`): the viewer
 //!   loads no PDF.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
@@ -337,6 +339,16 @@ struct Pages {
 /// [`Viewer::on_select`]'s: file, the start's and the end's (line, column), from 1.
 pub type SelectFn = Box<dyn Fn(&str, (usize, usize), (usize, usize)) + Send>;
 
+/// How many edits were answered `queued` ([`Viewer::answer`]'s `edit` and
+/// `set_file`), taken by the host, and told their end (`settled`): each
+/// counted from the first.
+#[derive(Default)]
+struct Ends {
+    queued: AtomicU64,
+    taken: AtomicU64,
+    told: AtomicU64,
+}
+
 pub struct Viewer {
     pages: Mutex<Pages>,
     diagnostics: Mutex<Value>,
@@ -348,6 +360,8 @@ pub struct Viewer {
     /// not "no build yet" until the next edit.
     last_built: Mutex<(Value, Value)>,
     asks: Mutex<Vec<Ask>>,
+    /// The edits answered `queued`, whose end the viewer waits for.
+    ends: Ends,
     wake: Mutex<Option<Box<dyn Fn() + Send>>>,
     building: AtomicBool,
     /// The build under way's last progress record, as sent (none between
@@ -538,6 +552,7 @@ impl Default for Viewer {
             diff: Mutex::new(Diff::default()),
             transcript: Mutex::new((Arc::from(""), u64::MAX)),
             builds: std::sync::atomic::AtomicU64::new(0),
+            ends: Ends::default(),
             cache: Mutex::new(None),
             prefs: Mutex::new(None),
             info: Mutex::new(None),
@@ -1222,7 +1237,22 @@ impl Viewer {
     }
 
     pub fn take_asks(&self) -> Vec<Ask> {
-        std::mem::take(&mut *lock(&self.asks))
+        let mut q = lock(&self.asks);
+        self.ends
+            .taken
+            .store(self.ends.queued.load(Ordering::Relaxed), Ordering::Relaxed);
+        std::mem::take(&mut *q)
+    }
+
+    /// The asks taken left nothing to build (a character replaced by
+    /// itself, a file no build reads): the edits among them whose end no
+    /// build has told are told it, `settled` with no build's time. A
+    /// viewer sends its next edit only once the last one's end is told.
+    pub fn nothing_to_build(&self) {
+        let taken = self.ends.taken.load(Ordering::Relaxed);
+        if self.ends.told.fetch_max(taken, Ordering::Relaxed) < taken {
+            self.emit(&json!({"event": "settled", "since_ms": null}).to_string());
+        }
     }
 
     /// Page `k` (from 0) made while the build runs, `hash` its identity
@@ -1525,6 +1555,10 @@ impl Viewer {
         e.insert("history".into(), json!(b.history));
         e.extend(b.parts.clone());
         let settled = Value::Object(e);
+        // (the end of every edit asked before it)
+        self.ends
+            .told
+            .fetch_max(self.ends.queued.load(Ordering::Relaxed), Ordering::Relaxed);
         self.emit(&settled.to_string());
         lock(&self.last_built).0 = settled;
         (changed, n)
@@ -1555,7 +1589,17 @@ fn hashes_json(hs: &[u64]) -> Value {
 }
 
 impl Viewer {
+    /// [`Viewer::ask`] of an edit answered `queued`: its end is told, by
+    /// the build that takes it or [`Viewer::nothing_to_build`].
+    fn ask_queued(&self, a: Ask) {
+        self.ask_as(a, true);
+    }
+
     fn ask(&self, a: Ask) {
+        self.ask_as(a, false);
+    }
+
+    fn ask_as(&self, a: Ask, queued: bool) {
         // (the editor's cursor: the viewers' alone, shown at once, never
         // queued behind a build: the pages it streams follow it, their
         // origins made while it runs)
@@ -1578,6 +1622,9 @@ impl Viewer {
             None => a,
         };
         q.push(a);
+        if queued {
+            self.ends.queued.fetch_add(1, Ordering::Relaxed);
+        }
         drop(q);
         if let Some(w) = lock(&self.wake).as_ref() {
             w();
@@ -1748,10 +1795,11 @@ impl Viewer {
                         text: body,
                     }
                 };
-                s.ask(a);
+                s.ask_queued(a);
                 // (answered at once with the last build's pages, the edit
                 // queued: its build's time and parts come with `settled`
-                // when it is in; the last build's were said as this
+                // when it is in, and a `settled` without them when it
+                // left nothing to build; the last build's were said as this
                 // keystroke's, a reopen's 7.8 s as a letter's)
                 let (hs, history, _, _) = state();
                 ok(json!({

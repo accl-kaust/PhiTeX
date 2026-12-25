@@ -57,8 +57,6 @@ pub(crate) struct Shared {
     /// Nodes run so far in the evaluation, and at each pass's start
     /// (`Report::pass_runs`).
     runs_now: AtomicU64,
-    /// When a run last ended (`Engine::now_ns`).
-    ended_ns: AtomicU64,
     /// Each worker's runnable nodes by place ([`Ready`]), indexed by the
     /// worker's `ix`: its own taken first, a thief takes another's.
     ready: Vec<Ready>,
@@ -783,10 +781,6 @@ const fn offer_ns() -> u64 {
 /// (`Pool::keep_longest`).
 const LONG_NS: u64 = 1_000_000;
 
-/// How long a worker finds nothing to do, no run ending, before the runs at
-/// work on their starts are told (`start::check_at_work`).
-const START_ALONE: Duration = Duration::from_millis(20);
-
 /// Spins before parking.
 const SPINS: u32 = 64;
 /// A block is stolen from only with this much left, half of it at a time
@@ -824,7 +818,6 @@ impl Pool {
             deal_k: AtomicUsize::new(DEAL_RUN),
             passes: AtomicU64::new(0),
             runs_now: AtomicU64::new(0),
-            ended_ns: AtomicU64::new(0),
             ready: (0..n).map(|_| Ready::new(t0)).collect(),
             block_stealers,
             block_busy: (0..n).map(|_| AtomicBool::new(false)).collect(),
@@ -1509,22 +1502,16 @@ impl Pool {
                 break None;
             }
             let was = crate::obs::im_place("release");
-            let released = self.release_past_only(eng, w)
-                || self.release_window_only(eng, w)
-                || (t_idle.elapsed() >= START_ALONE
-                    && eng
-                        .now_ns()
-                        .saturating_sub(self.shared.ended_ns.load(Ordering::Relaxed))
-                        >= u64::try_from(START_ALONE.as_nanos()).unwrap_or(0)
-                    && crate::start::check_at_work(
-                        eng,
-                        w,
-                        self.shared.at_work.iter().map(|s| s.load(Ordering::Relaxed)),
-                    ));
+            let released = self.release_past_only(eng, w) || self.release_window_only(eng, w);
             crate::obs::im_place(was);
             if released {
                 continue;
             }
+            crate::start::alone(
+                eng,
+                self.shared.at_work.iter().map(|s| s.load(Ordering::SeqCst)),
+                t_idle.elapsed(),
+            );
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
             }
@@ -1682,12 +1669,6 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     continue;
                 }
             }
-            // (the nodes still on their starts, checked: none is written
-            // out on a prediction)
-            crate::start::check_all(eng, w);
-            if pool.outstanding() > 0 {
-                continue;
-            }
             #[cfg(debug_assertions)]
             assert!(
                 crate::commit::OWED.lock().as_ref().is_none_or(|m| m.is_empty()),
@@ -1735,9 +1716,14 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     // seen once, and a first form that checked the first
                     // wake's field let a stale read of the second stand, an
                     // amsldoc -j16 build wrong by one /PageLabels entry)
-                    let moved = node
-                        .record()
-                        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, &mut memo)));
+                    // (what its start answers is asked once it is off it)
+                    let start = crate::start::of(node);
+                    let asked = |rd: &crate::node::ReadRec| !start.as_ref().is_some_and(|s| s.answers(eng, node, rd));
+                    let moved = node.record().is_some_and(|r| {
+                        r.reads
+                            .iter()
+                            .any(|rd| asked(&rd) && !crate::read::holds(eng, node, &rd, &mut memo))
+                    });
                     if !moved {
                         continue;
                     }
@@ -1793,6 +1779,13 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             eng.frontier_gen.fetch_add(1, Ordering::AcqRel);
             let old = eng.frontier.swap(0, Ordering::AcqRel);
             log_frontier(eng, old, 0, None, "quiet");
+            // (the front of the starts goes on with it, as far as the first
+            // of those let go. The nodes after that one are not checked now:
+            // the pages before them are still to come. Checked at every
+            // quiet point, amsldoc's whole index was asked while the runs
+            // held at the frontier before it had yet to give it its page,
+            // 37 right starts refuted)
+            crate::start::advance(eng, Some(w));
             let mut rel: Vec<NodeId> = std::mem::take(&mut *pool.shared.frontier_waiting.lock())
                 .into_iter()
                 .filter(|&n| eng.placed_node(n).is_some_and(|x| x.state() == State::Dirty))
@@ -1833,7 +1826,19 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // those runs had yet to write them, and ran again at each quiet
             // point after: Grail at -j8 read its `.aux` back and ran BibTeX
             // on it four times, -j1 once, mc 86379)
+            // (nothing left to let go, or nothing committed since the last
+            // quiet point, and so no page still to come: every node still on
+            // its start is checked. None is read back or written out on a
+            // prediction)
+            let still = eng.front.still();
+            if (rel.is_empty() || still) && pool.outstanding() == 0 {
+                crate::start::check_all(eng, w);
+            }
             if rel.is_empty() {
+                if pool.outstanding() > 0 {
+                    pool.shared.deferred.lock().extend(read_backs);
+                    continue;
+                }
                 rel = read_backs;
             } else {
                 pool.shared.deferred.lock().extend(read_backs);
@@ -3214,7 +3219,6 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         Worker::add(&w.runs, 1);
     }
     w.shared.runs_now.fetch_add(1, Ordering::Relaxed);
-    w.shared.ended_ns.store(eng.now_ns(), Ordering::Relaxed);
     {
         let mut log = w.log.lock();
         if !waited {
@@ -3408,11 +3412,15 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             let front = eng.front.on.load(Ordering::Acquire);
             if front {
                 pool.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+                if stands.is_none() {
+                    eng.front.commits.fetch_add(1, Ordering::Relaxed);
+                }
             }
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);
             }
             if front {
+                crate::start::committed(eng, w, node);
                 crate::start::advance(eng, Some(w));
                 pool.shared.done_one();
             }

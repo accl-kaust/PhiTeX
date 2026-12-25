@@ -3342,7 +3342,7 @@ impl DocFile {
                 node_args(v, &self.text, Some(&self.incr), n, loads, Some(name))
             });
             let s = n.start();
-            now.entry(v.stable_raw(a[0]))
+            now.entry(crate::run::frames_owner(v, a[0]))
                 .and_modify(|k| *k = None)
                 .or_insert(Some(lines_before(&starts, len, s)));
         }
@@ -3386,7 +3386,7 @@ pub(crate) type RestLines = Arc<std::sync::Mutex<FxHashMap<ValueId, i64>>>;
 fn rest_line(v: &Values, rest: &RestLines, n: u64) -> Option<i64> {
     rest.locked()
         .iter()
-        .find_map(|(f, &k)| (v.stable_raw(*f) == n).then_some(k))
+        .find_map(|(f, &k)| (crate::run::frames_owner(v, *f) == n).then_some(k))
 }
 
 /// [`RestLines`] for the pieces `(frames, byte)` cut of the rest of
@@ -4556,6 +4556,9 @@ impl Graph {
                         }
                     });
                 }
+                if crate::exec::env_str!("PHITEX_STARTS_OUT").is_some() {
+                    self.eng.note_reads();
+                }
                 let mut r = self.eng.evaluate_absorbing(n, edits);
                 // (the seeds were the first evaluation's: from now on each
                 // node's last run is its own)
@@ -4585,6 +4588,7 @@ impl Graph {
                         &self.eng.starts_out(),
                         &self.eng.finals_out(),
                         &self.eng.ids_out(),
+                        &self.ops.syms.snapshot(),
                     );
                     if let Err(e) = std::fs::write(p, b) {
                         eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
@@ -4614,7 +4618,15 @@ impl Graph {
                 let now = self.eng.acc_value(unit, v.field(crate::pdfout::XPAGES));
                 if let Some(line) = now.filter(|_| now != self.xpages_pruned) {
                     self.xpages_pruned = now;
-                    let line: Vec<ValueId> = crate::val::CatMemo::default().walk(v, line, Some);
+                    let mut memo = crate::val::CatMemo::default();
+                    let mut line: Vec<ValueId> = memo.walk(v, line, Some);
+                    // (and what a record a run may take again names: its
+                    // pages and commands are on the line once more then.
+                    // Left out, a definition put back in amsldoc found
+                    // its piece's commands gone: the link wrote no file)
+                    for x in self.eng.named_off_line(v.field(crate::pdfout::XPAGES)) {
+                        line.extend(memo.walk(v, x, Some));
+                    }
                     crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
                     crate::pdfout::prune_pieces(v, &line);
                 }
@@ -7452,6 +7464,10 @@ impl Build {
             }
             if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
                 g.eng.set_ids(&given.ids.0, given.ids.1);
+                // (they name nodes by those ids)
+                if g.ops.syms.counts() == (0, 0) {
+                    g.ops.syms.restore(given.syms);
+                }
             }
             let held = all.values().cloned().collect();
             g.eng.set_starts(
@@ -9870,7 +9886,7 @@ impl Build {
             .rest_lines
             .locked()
             .iter()
-            .find_map(|(&f, &l)| (v.stable_raw(f) == n).then_some((f, l)))?;
+            .find_map(|(&f, &l)| (crate::run::frames_owner(v, f) == n).then_some((f, l)))?;
         let first = list_of(v, frames).first().copied()?;
         let name = str_of(v, *list_of(v, first).get(5)?);
         let bare = name.strip_prefix("./").unwrap_or(&name);
@@ -10414,7 +10430,7 @@ impl Build {
                 let shift = match whose {
                     Some(o) => doc_shifts
                         .values()
-                        .find(|(fs, _)| v.stable_raw(*fs) == o)
+                        .find(|(fs, _)| crate::run::frames_owner(v, *fs) == o)
                         .map_or(0, |&(_, d)| d),
                     None => piece_shift(&self.g.eng, &doc_shifts, node),
                 };

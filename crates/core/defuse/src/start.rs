@@ -28,7 +28,10 @@ use crate::engine::Engine;
 use crate::node::{Anchor, Node, ReadKind, ReadRec, State, Wake};
 use crate::order::SegId;
 use crate::sched::Worker;
-use crate::values::{Field, FxHashMap, ValueId};
+use crate::values::{Field, FxHashMap, FxHashSet, ValueId};
+
+/// A value and the node that defined it, none for none.
+pub type Defined = (Option<ValueId>, Option<NodeId>);
 
 /// The state a node starts from: the value of each field it is given
 /// (none: the field has none there), as it reaches the node. A field left
@@ -36,6 +39,12 @@ use crate::values::{Field, FxHashMap, ValueId};
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Start {
     fields: FxHashMap<Field, Option<ValueId>>,
+    /// What reaches other nodes than its own place, where it reads there
+    /// (`At::Before`, `At::AfterOwn`, the last flag), and the node that
+    /// defined it, which such a read gives too.
+    at: FxHashMap<(Field, NodeId, bool), Defined>,
+    /// The fields of `at`.
+    at_fields: FxHashSet<Field>,
     /// The node is expected to be claimed by one before it: it does not
     /// run until the front reaches it unclaimed.
     claimed: bool,
@@ -67,38 +76,35 @@ impl Start {
     pub fn new(fields: impl IntoIterator<Item = (Field, Option<ValueId>)>) -> Start {
         Start {
             fields: fields.into_iter().collect(),
-            claimed: false,
-            trail: None,
+            ..Start::default()
         }
+    }
+
+    /// With what reaches node `n`, before it or (the flag) after its own
+    /// definitions, of each field given: what the node reads there.
+    #[must_use]
+    pub fn with_at(mut self, xs: impl IntoIterator<Item = (Field, NodeId, bool, Defined)>) -> Start {
+        for (f, n, own, x) in xs {
+            self.at.insert((f, n, own), x);
+            self.at_fields.insert(f);
+        }
+        self
     }
 
     /// Of a node a node before it is expected to claim.
     #[must_use]
     pub fn claimed() -> Start {
         Start {
-            fields: FxHashMap::default(),
             claimed: true,
-            trail: None,
+            ..Start::default()
         }
     }
 
     /// The state a guide says piece `k` begins with.
     pub(crate) fn on_trail(t: Arc<crate::guide::Trail>, k: u32, over: Option<Arc<crate::guide::Over>>) -> Start {
         Start {
-            fields: FxHashMap::default(),
-            claimed: false,
             trail: Some(OnTrail(t, k, over)),
-        }
-    }
-
-    /// What the node reads of `f`, where the start answers it.
-    pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
-        match &self.trail {
-            Some(OnTrail(t, k, over)) => match over.as_ref().and_then(|o| o.get(&f)) {
-                Some(&x) if t.has(eng, f) => Some(x),
-                _ => t.get(eng, f, *k),
-            },
-            None => self.get(f),
+            ..Start::default()
         }
     }
 
@@ -120,14 +126,6 @@ impl Start {
         };
         let x = crate::read::through(eng, r, p);
         x == rd.seen() || x == crate::read::through_aliases(eng, rd.seen())
-    }
-
-    /// Whether it may answer a read of `f`.
-    pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
-        match &self.trail {
-            Some(OnTrail(t, ..)) => t.has(eng, f),
-            None => self.fields.contains_key(&f),
-        }
     }
 
     #[must_use]
@@ -154,22 +152,74 @@ impl Start {
         self.fields.iter().map(|(&f, &x)| (f, x))
     }
 
+    /// What it says of other nodes' places ([`Start::with_at`]).
+    pub fn iter_at(&self) -> impl Iterator<Item = (Field, NodeId, bool, Defined)> + '_ {
+        self.at.iter().map(|(&(f, n, own), &x)| (f, n, own, x))
+    }
+
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
-        for (f, x) in self.iter() {
+        let at = self.iter_at().map(|(f, _, _, x)| (f, x.0));
+        for (f, x) in self.iter().chain(at) {
             keep(f.0);
             x.into_iter().for_each(&mut *keep);
         }
     }
 
+    /// What the node reads of `f` where it stands, where the start says.
+    pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
+        if !self.has(eng, f) {
+            return None;
+        }
+        match &self.trail {
+            Some(OnTrail(t, k, over)) => match over.as_ref().and_then(|o| o.get(&f)) {
+                Some(&x) => Some(x),
+                None => t.get(eng, f, *k),
+            },
+            None => self.get(f),
+        }
+    }
+
+    /// Whether it answers a read of `f` where the node stands. Never the
+    /// scope depth: what a run closes is filed at its commit, before its
+    /// start is checked, and the walks of a change of brackets take the
+    /// brackets on the line to fit one another; a node that closed, on a
+    /// wrong start, a scope the line had not open left readers after it that
+    /// no change asked again (a wrong PDF, found on the skeleton's starts).
+    pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
+        f != eng.depth_field
+            && match &self.trail {
+                Some(OnTrail(t, ..)) => t.has(eng, f),
+                None => self.fields.contains_key(&f),
+            }
+    }
+
+    /// What it says of `f` at another node ([`Start::with_at`]).
+    pub(crate) fn look_at(&self, f: Field, n: NodeId, own: bool) -> Option<Defined> {
+        if self.at.is_empty() {
+            return None;
+        }
+        self.at.get(&(f, n, own)).copied()
+    }
+
+    /// Whether it may answer some read of `f`: such a read is asked of the
+    /// line once, when the node is taken off it.
+    pub(crate) fn touches(&self, eng: &Engine, f: Field) -> bool {
+        self.has(eng, f) || self.at_fields.contains(&f)
+    }
+
     /// Whether read `rd` of a node on this start is one the start answers:
     /// of a field it has, where the node's reads of what reaches it are
-    /// made.
+    /// made, or of one it has at the node the read names.
     pub(crate) fn answers(&self, eng: &Engine, me: &Node, rd: &ReadRec) -> bool {
-        match *rd.kind() {
-            ReadKind::Field { f, at } => {
-                (at == Anchor::Me || me.parent.is_some_and(|p| at == Anchor::Before(p))) && self.has(eng, f)
-            }
-            _ => false,
+        let ReadKind::Field { f, at } = *rd.kind() else {
+            return false;
+        };
+        match at {
+            // (who defines it the line alone says, `Ctx::def_site`)
+            Anchor::Me => rd.path() != crate::read::SITE && self.has(eng, f),
+            Anchor::Before(n) => (me.parent == Some(n) && self.has(eng, f)) || self.look_at(f, n, false).is_some(),
+            Anchor::AfterOwn(n) => self.look_at(f, n, true).is_some(),
+            Anchor::End(_) | Anchor::Final => false,
         }
     }
 }
@@ -188,9 +238,29 @@ pub(crate) struct Front {
     /// The nodes that began on a start, let go at the latest at a quiet
     /// point ([`check_all`]).
     began: crate::lock::Mx<Vec<NodeId>>,
+    pub(crate) failed: crate::lock::Mx<Vec<Failed>>,
+    /// The nodes taken off their starts and not settled since: asked, put
+    /// back (`early`), or run again.
+    asking: crate::lock::Mx<Vec<NodeId>>,
+    /// The nodes put back on their starts: the line did not say what the
+    /// start does, and a node before them was not settled ([`verify`]).
+    early: crate::lock::Mx<Vec<NodeId>>,
+    early_n: std::sync::atomic::AtomicUsize,
+    /// The front stands at a node that waits for one before it to settle.
+    stands: AtomicBool,
+    /// The node (raw id plus one) a quiet point asks for good.
+    decide: AtomicU64,
+    /// The runs committed (none that stood), and how many as the last quiet
+    /// point came, plus one.
+    pub(crate) commits: AtomicU64,
+    quiet_at: AtomicU64,
     pub(crate) used: AtomicU64,
     pub(crate) stood: AtomicU64,
     pub(crate) refuted: AtomicU64,
+    /// The fields each node's runs read, by where, while noted
+    /// ([`Engine::note_reads`]).
+    pub(crate) wide: AtomicBool,
+    pub(crate) ever: crate::lock::Mx<FxHashMap<NodeId, FxHashSet<(Field, Anchor)>>>,
     /// Who gives a node its start at its first run, if anyone.
     pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
     /// What the loop-back reads (`At::Final`) begin from, by field.
@@ -211,6 +281,27 @@ pub(crate) struct Front {
 pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
 
 impl Front {
+    /// `rec`, node `n`'s run in: its reads noted, where asked.
+    pub(crate) fn note_reads(&self, n: NodeId, rec: &crate::node::RunRecord) {
+        if !self.wide.load(Ordering::Relaxed) {
+            return;
+        }
+        self.ever
+            .lock()
+            .entry(n)
+            .or_default()
+            .extend(rec.reads.iter().filter_map(|rd| match *rd.kind() {
+                ReadKind::Field { f, at } => Some((f, at)),
+                _ => None,
+            }));
+    }
+
+    /// At a quiet point: whether nothing has committed since the last.
+    pub(crate) fn still(&self) -> bool {
+        let n = self.commits.load(Ordering::Acquire) + 1;
+        self.quiet_at.swap(n, Ordering::AcqRel) == n
+    }
+
     pub(crate) fn new() -> Front {
         Front {
             on: AtomicBool::new(false),
@@ -218,6 +309,16 @@ impl Front {
             moving: AtomicBool::new(false),
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
+            asking: crate::lock::Mx::new(Vec::new()),
+            early: crate::lock::Mx::new(Vec::new()),
+            early_n: std::sync::atomic::AtomicUsize::new(0),
+            stands: AtomicBool::new(false),
+            decide: AtomicU64::new(0),
+            wide: AtomicBool::new(false),
+            ever: crate::lock::Mx::new(FxHashMap::default()),
+            failed: crate::lock::Mx::new(Vec::new()),
+            commits: AtomicU64::new(0),
+            quiet_at: AtomicU64::new(0),
             used: AtomicU64::new(0),
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
@@ -241,6 +342,9 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     let at_front = || {
         eng.front.at.load(Ordering::SeqCst) == node.id.raw() + 1
             && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::SeqCst))
+            // (the front goes past a node as soon as it asks: what one asked
+            // left on the line may be wrong yet, and a run on it wasted)
+            && final_before(eng, node)
     };
     if at_front() {
         return false;
@@ -256,6 +360,20 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
             if node.record().is_none() && crate::guide::may_come(eng, node.id) {
                 node.start_asked.store(false, Ordering::Release);
                 node.start_missed.store(true, Ordering::Release);
+            }
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                let v = eng.values();
+                let args: Vec<String> = node
+                    .args()
+                    .iter()
+                    .map(|&x| format!("{:x}={}", v.digest(x), v.render(x).chars().take(60).collect::<String>()))
+                    .collect();
+                elog!(
+                    "no-start: node {} ({}) {}",
+                    node.id.raw(),
+                    eng.op(node.op()).name(),
+                    args.join(" | ")
+                );
             }
             return false;
         };
@@ -312,7 +430,7 @@ pub(crate) fn defers(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     let (Cause::Changed { field, .. } | Cause::Rebind { field, .. }) = wake.cause else {
         return false;
     };
-    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.has(eng, field))
+    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.touches(eng, field))
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
@@ -325,6 +443,17 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     if !n.on_start.load(Ordering::Relaxed) {
         return;
     }
+    // (a run at work is not thrown away for the front having come to it: it
+    // asks the line for what it has read, and goes on reading the line.
+    // Right starts lost their runs so, Grail's pictures up to 0.9 s each)
+    if w.is_some() && n.state() == State::Running {
+        n.start_told.store(HAND_OVER, Ordering::SeqCst);
+        if n.state() == State::Running {
+            // (its commit looks, `committed`)
+            return;
+        }
+        n.start_told.store(0, Ordering::SeqCst);
+    }
     {
         // (one takes it off, under the lock: a second that came between
         // the two stores took back the first's `start_checked`, and the
@@ -336,6 +465,7 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
         // (before `on_start` is cleared: at no moment does it look settled)
         n.start_checked.store(true, Ordering::SeqCst);
         n.on_start.store(false, Ordering::SeqCst);
+        eng.front.asking.lock().push(n.id);
     }
     // (looked at after `on_start` is cleared: a run of it begun since reads
     // the line)
@@ -363,6 +493,163 @@ pub(crate) fn wake(eng: &Engine, field: Field) -> Wake {
     }
 }
 
+/// [`Node::start_told`]: the run asks the line for what it has read, and
+/// goes on, on its start still.
+pub(crate) const ASK: u8 = 1;
+/// The run asks the line for what it has read, and reads the line from there.
+pub(crate) const HAND_OVER: u8 = 2;
+
+/// `n`, on its start, has committed: checked now where it was told at work
+/// and ended before it looked.
+pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    if n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER {
+        check(eng, Some(w), n);
+    }
+}
+
+/// A run at work on its start, told to (`told`), asks the line for what it
+/// has read (`reads`): refuted, or handed over to the line, its reads those
+/// of any run from there (true).
+pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads: &mut [ReadRec], told: u8) -> bool {
+    let Some(s) = of(n) else { return true };
+    let mut memo = crate::read::FoldMemo::new();
+    let mut bad = None;
+    for rd in reads.iter_mut().filter(|rd| s.answers(eng, n, rd)) {
+        let Some(f) = rd.kind().field() else { continue };
+        // (the field's count before its value is compared: a change after is
+        // the commit's to see, as for a read of the line)
+        let e = eng.field_epoch(f);
+        if !crate::read::holds(eng, n, rd, &mut memo) {
+            bad = Some(f);
+            break;
+        }
+        if told == HAND_OVER {
+            rd.epoch = e;
+        }
+    }
+    if bad.is_none() && told != HAND_OVER {
+        return false;
+    }
+    {
+        let _one = n.start.lock();
+        n.on_start.store(false, Ordering::SeqCst);
+        eng.front.asking.lock().push(n.id);
+    }
+    if let Some(f) = bad {
+        eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+        crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
+    }
+    true
+}
+
+/// Nothing but runs on their starts is at work (`at_work`, raw ids plus one)
+/// and nothing else can begin, for `alone` now: the first of them on the line
+/// is told. It stands past the settling layer's frontier, where the front
+/// does not come, and the layer may be waiting for it: on a wrong start it
+/// may go round for ever. Asked, a right one goes on and loses nothing; one
+/// still alone after [`ENDLESS`] reads the line. (Only that a run ends rests
+/// on this, no result: a start may be checked at any time.)
+pub(crate) fn alone(eng: &Engine, at_work: impl Iterator<Item = u64>, alone: std::time::Duration) {
+    if !eng.front.on.load(Ordering::Acquire) || alone < ALONE {
+        return;
+    }
+    let mut first: Option<&Arc<Node>> = None;
+    for x in at_work.filter_map(|x| x.checked_sub(1)) {
+        let Some(n) = eng.placed_node(NodeId::from_raw(x)) else {
+            return;
+        };
+        if !n.on_start.load(Ordering::SeqCst) {
+            return;
+        }
+        if first.is_none_or(|m| n.pos_hint() < m.pos_hint()) {
+            first = Some(n);
+        }
+    }
+    if let Some(n) = first {
+        n.start_told
+            .fetch_max(if alone < ENDLESS { ASK } else { HAND_OVER }, Ordering::SeqCst);
+    }
+}
+
+/// How long a worker finds nothing to do before [`alone`] asks, and hands over.
+const ALONE: std::time::Duration = std::time::Duration::from_millis(20);
+const ENDLESS: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether every node before `n` is settled, of those taken off their
+/// starts: none of them is asked, on its start again or running again.
+fn settled_before(eng: &Engine, n: &Node) -> bool {
+    let mut asking = eng.front.asking.lock();
+    asking.retain(|&id| {
+        eng.placed_node(id).is_some_and(|x| match x.state() {
+            State::Gone | State::Inert | State::RunningInert => false,
+            State::Clean => unsettled(x),
+            _ => true,
+        })
+    });
+    let at = n.pos_hint();
+    !asking.iter().any(|&id| id != n.id && eng.node(id).pos_hint() < at)
+}
+
+/// [`settled_before`], for a node the front stands at: where it is not, the
+/// next node settled has the front look again.
+fn final_before(eng: &Engine, n: &Node) -> bool {
+    if settled_before(eng, n) {
+        return true;
+    }
+    eng.front.stands.store(true, Ordering::SeqCst);
+    // (settled between the two looks: none after would look)
+    settled_before(eng, n)
+}
+
+/// `n` on its start again, to be asked once every node before it is settled
+/// ([`ask_again`]). A start is confirmed as soon as the line says the same;
+/// it is refuted only by the final text. Refuted by what the text above held
+/// meanwhile, a page's finisher whose start was right ran on a mark the
+/// finisher before it had yet to define, and those after it on what that run
+/// left (sample-sigconf: finishers 389, 408, 435, 443 again up to six times).
+fn put_back(eng: &Engine, n: &Arc<Node>) {
+    let _one = n.start.lock();
+    // (woken since: it runs, on the line)
+    if n.state() != State::Clean {
+        return;
+    }
+    n.on_start.store(true, Ordering::SeqCst);
+    let mut early = eng.front.early.lock();
+    early.push(n.id);
+    eng.front.early_n.store(early.len(), Ordering::SeqCst);
+}
+
+/// Asks the first of the nodes put back again, where every node before it is
+/// settled, or for good at a quiet point (`quiet`), where nothing is on its
+/// way. Looked at as a node settles, by the worker that did it.
+fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
+    let fr = &eng.front;
+    if fr.early_n.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let first = {
+        let mut early = fr.early.lock();
+        early.retain(|&id| {
+            eng.placed_node(id)
+                .is_some_and(|x| x.on_start.load(Ordering::SeqCst) && !matches!(x.state(), State::Gone | State::Inert))
+        });
+        let first = early
+            .iter()
+            .copied()
+            .min_by_key(|&id| eng.node(id).pos_hint())
+            .filter(|&id| quiet || settled_before(eng, eng.node(id)));
+        early.retain(|&id| Some(id) != first);
+        fr.early_n.store(early.len(), Ordering::SeqCst);
+        first
+    };
+    if let Some(id) = first {
+        if quiet {
+            fr.decide.store(id.raw() + 1, Ordering::SeqCst);
+        }
+        check(eng, Some(w), eng.node(id));
+    }
+}
+
 /// A committed node taken off its start ([`check`]), taken from a queue by
 /// any worker: each read it made of a field its start has asked of the
 /// line. Where all hold it is as any clean node, no run, no commit; at the
@@ -375,10 +662,19 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
         return;
     }
     let stands = verify_reads(eng, w, n);
+    if stands.is_none() {
+        put_back(eng, n);
+    }
     // (unsettled until here, `unsettled`)
     n.start_checked.store(false, Ordering::SeqCst);
-    if stands {
+    if stands == Some(true) {
         eng.front.stood.fetch_add(1, Ordering::Relaxed);
+    }
+    // (a node the front stands at may wait for just this, `final_before`)
+    if eng.front.stands.swap(false, Ordering::SeqCst) {
+        advance(eng, Some(w));
+    } else {
+        ask_again(eng, w, false);
     }
     // (whatever the answer: a run that committed meanwhile let go who waited
     // then, and one may have come to wait since)
@@ -391,20 +687,23 @@ pub(crate) fn unsettled(n: &Node) -> bool {
     n.on_start.load(Ordering::SeqCst) || n.start_checked.load(Ordering::SeqCst)
 }
 
-fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
+fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
     let (Some(s), Some(r)) = (n.start.lock().clone(), n.run_record()) else {
-        return false;
+        return Some(false);
     };
     if n.state() != State::Clean {
-        return false;
+        return Some(false);
     }
     let mut memo = crate::node::HoldMemo::default();
     let moved = r.scope_moved(eng);
     let bad = r.reads.iter().find(|rd| {
-        rd.kind().field().is_some_and(|f| s.has(eng, f))
+        rd.kind().field().is_some_and(|f| s.touches(eng, f))
             && (!r.read_holds(eng, n, rd, moved, &mut memo) || !crate::commit::witnessed(eng, n, &r, rd))
     });
     if let Some(rd) = bad {
+        if !settled_before(eng, n) && eng.front.decide.load(Ordering::SeqCst) != n.id.raw() + 1 {
+            return None;
+        }
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
         if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
             let v = eng.values();
@@ -420,12 +719,109 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
                 show(rd.seen()),
                 show(now)
             );
+            elog!("start-diff: node {} {}", n.id.raw(), first_diff(eng, rd.seen(), now));
+            eng.front.failed.lock().push(Failed {
+                node: n.id,
+                rd,
+                at: eng.now_ns(),
+                now,
+                products: products(&r),
+            });
         }
         let f = rd.kind().field().unwrap_or(eng.depth_field);
         crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
-        return false;
+        return Some(false);
     }
-    true
+    Some(true)
+}
+
+/// (profile, `PHITEX_STANDS_TRACE`) A read a start answered that its check
+/// found otherwise.
+pub(crate) struct Failed {
+    node: NodeId,
+    rd: ReadRec,
+    at: u64,
+    now: Option<ValueId>,
+    products: Products,
+}
+
+/// What a run made: its output, definitions and contributions.
+type Products = (ValueId, Vec<(Field, ValueId)>, Vec<(Field, ValueId)>);
+
+fn products(r: &crate::node::RunRecord) -> Products {
+    let mut defs: Vec<_> = r.defs.iter().map(|d| (d.f, d.value)).collect();
+    defs.sort_unstable_by_key(|d| d.0.0);
+    (r.output, defs, r.contribs.iter().map(|c| (c.0, c.1)).collect())
+}
+
+/// (profile) Where two values first differ, by the places of the lists.
+fn first_diff(eng: &Engine, a: Option<ValueId>, b: Option<ValueId>) -> String {
+    let v = eng.values();
+    let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(150).collect());
+    let list = |x: Option<ValueId>| -> Option<Vec<ValueId>> {
+        let x = x?;
+        match &*v.get(x) {
+            crate::values::Value::List(xs) => Some(xs.to_vec()),
+            crate::values::Value::Seq(_) => Some(v.seq_to_vec(x)),
+            _ => None,
+        }
+    };
+    let (mut a, mut b, mut at) = (a, b, String::new());
+    while let (Some(xs), Some(ys)) = (list(a), list(b)) {
+        let n = xs.len().max(ys.len());
+        let Some(i) = (0..n).find(|&i| xs.get(i) != ys.get(i)) else {
+            break;
+        };
+        at = format!("{at}[{i}/{}/{}]", xs.len(), ys.len());
+        (a, b) = (xs.get(i).copied(), ys.get(i).copied());
+    }
+    format!("at {at}: start {} line {}", show(a), show(b))
+}
+
+/// (profile) Each start refuted, as the evaluation ends: whether the line
+/// came to what it had said after all, and whether the node's last run made
+/// anything other than the one on its start.
+fn report_failed(eng: &Engine) {
+    let v = eng.values();
+    for x in std::mem::take(&mut *eng.front.failed.lock()) {
+        let Some(n) = eng.placed_node(x.node) else { continue };
+        let end = crate::read::answer(eng, n, x.rd.kind(), x.rd.path());
+        let what = match n.run_record() {
+            _ if n.state() != State::Clean => "gone".to_owned(),
+            Some(r) => {
+                let p = products(&r);
+                let mut ds: Vec<String> = Vec::new();
+                for (f, y) in &p.1 {
+                    if !x.products.1.contains(&(*f, *y)) {
+                        ds.push(v.render(f.0));
+                    }
+                }
+                let n = ds.len();
+                ds.truncate(3);
+                format!(
+                    "output {} contribs {} defs {n} {}",
+                    if p.0 == x.products.0 { "same" } else { "moved" },
+                    if p.2 == x.products.2 { "same" } else { "moved" },
+                    ds.join(" ")
+                )
+            }
+            None => "no run".to_owned(),
+        };
+        elog!(
+            "start-end: node {} ({}) {} at {}: the start {}; {what}",
+            x.node.raw(),
+            eng.op(n.op()).name(),
+            x.rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+            x.at,
+            if end == x.rd.seen() {
+                "was right"
+            } else if end == x.now {
+                "was wrong"
+            } else {
+                "and the check were wrong"
+            }
+        );
+    }
 }
 
 /// Moves the front past every node committed from where it stands, each
@@ -439,6 +835,9 @@ pub(crate) fn advance(eng: &Engine, w: Option<&Worker>) {
     let fr = &eng.front;
     if !fr.on.load(Ordering::Acquire) {
         return;
+    }
+    if let Some(w) = w {
+        ask_again(eng, w, false);
     }
     fr.again.store(true, Ordering::SeqCst);
     while fr.again.load(Ordering::SeqCst) {
@@ -491,6 +890,11 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 // (before the node is looked at, `begin`)
                 fr.at.store(id.raw() + 1, Ordering::SeqCst);
                 fence(Ordering::SeqCst);
+            }
+            // (one at work on its start goes on until the text before it is
+            // settled: `verify` looks here again then)
+            if !past && stops && n.on_start.load(Ordering::SeqCst) && !final_before(eng, n) {
+                return;
             }
             if !past {
                 check(eng, w, n);
@@ -548,6 +952,9 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
         }
     }
     if w.shared.outstanding.load(Ordering::SeqCst) == 0 {
+        ask_again(eng, w, true);
+    }
+    if w.shared.outstanding.load(Ordering::SeqCst) == 0 {
         // (nothing to run, and so every check made)
         #[cfg(debug_assertions)]
         for i in 0..eng.nodes.len() {
@@ -566,35 +973,14 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
     }
 }
 
-/// Nothing has ended for a while and nothing else can begin: the runs at
-/// work on their starts are told, and ask the line. The front does not come
-/// to one past the settling layer's frontier, and the layer may be waiting
-/// for it; on a wrong start it may go round for ever. (Only that a run ends
-/// rests on this, no result: a start may be checked at any time.) Whether
-/// there was one.
-pub(crate) fn check_at_work(eng: &Engine, w: &Worker, at_work: impl Iterator<Item = u64>) -> bool {
-    if !eng.front.on.load(Ordering::Acquire) {
-        return false;
-    }
-    let mut any = false;
-    for x in at_work.filter_map(|x| x.checked_sub(1)) {
-        if let Some(n) = eng.placed_node(NodeId::from_raw(x))
-            && n.on_start.load(Ordering::SeqCst)
-        {
-            check(eng, Some(w), n);
-            any = true;
-        }
-    }
-    any
-}
-
 /// The evaluation's end: no start outlives it.
 pub(crate) fn end(eng: &Engine) {
     if !eng.front.on.swap(false, Ordering::AcqRel) {
         return;
     }
+    report_failed(eng);
     // (`PHITEX_END_CHECK=1`, a check: every read of every clean node asked
-    // again, `crate::Engine::unheld`)
+    // again, `Engine::unheld`)
     if std::env::var_os("PHITEX_END_CHECK").is_some() {
         for l in eng.unheld() {
             eprintln!("end-check: {l}");
@@ -602,7 +988,14 @@ pub(crate) fn end(eng: &Engine) {
     }
     eng.guide.clear();
     eng.front.at.store(0, Ordering::Release);
+    eng.front.quiet_at.store(0, Ordering::Release);
+    eng.front.commits.store(0, Ordering::Release);
     eng.front.began.lock().clear();
+    eng.front.asking.lock().clear();
+    eng.front.early.lock().clear();
+    eng.front.early_n.store(0, Ordering::Release);
+    eng.front.decide.store(0, Ordering::Release);
+    eng.front.stands.store(false, Ordering::Release);
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
     eng.front.finals.write().clear();

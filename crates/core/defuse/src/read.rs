@@ -12,8 +12,10 @@ use crate::segment::{Def, GLOBAL, Inner, RangeReader, Reader, Segment, reduce};
 use crate::values::{Field, FxHashMap, Value, ValueId, Values};
 
 /// A path that is no path: the defining node's id as an integer
-/// (`Ctx::def_site`).
-pub(crate) const SITE: PathId = PathId(u32::MAX);
+/// (`Ctx::def_site`). The last of the ids every engine makes for the
+/// projections (`PROJ_PATHS`), which no projection takes: a reader is filed
+/// with it and a graph saved with it as with any path.
+pub(crate) const SITE: PathId = PathId(crate::engine::PROJ_PATHS as u32 - 1);
 
 /// What reaches a position.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

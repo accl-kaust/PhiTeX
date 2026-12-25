@@ -309,6 +309,9 @@ impl Document {
         if again && self.builds > 0 && !asked && self.session.up_to_date() {
             again = false;
         }
+        if !again {
+            self.viewer.nothing_to_build();
+        }
         if again {
             self.build(&why.join(", "), came);
         } else if self.session.synctex_due() && !self.viewer.has_asks() {
@@ -1791,6 +1794,96 @@ mod tests {
         let ev = step(&mut d);
         let built = ev.iter().find(|e| e["event"] == "build").expect("built");
         assert_eq!(built["pages"], 3, "{ev:?}");
+    }
+
+    /// Every edit asked is told its end, `settled`, once, whether it is
+    /// built or leaves the text as the last build took it (a character
+    /// replaced by itself, an insert and its deletion, the whole file as
+    /// it is, a file no job reads named outside the project): the viewer
+    /// sends the next edit only then (issue #86: Overleaf's Instant view
+    /// stood still for good after `}` was typed over the editor's own).
+    /// The edit after each is built, a clean build's output.
+    #[test]
+    fn an_edit_that_changes_nothing_is_told_its_end() {
+        let doc = "\\catcode`\\{=1 \\catcode`\\}=2 \\vsize=100pt \\hsize=100pt \
+            \\output={\\shipout\\box255}\n\\hbox{abc}\n\n\\penalty-10000 \\end\n";
+        let session = |text: &str| {
+            Session::new(
+                job(),
+                Arc::from(text),
+                Arc::new(Nothing),
+                None,
+                Arc::new(Memory::default()),
+                Arc::new(Status::default()),
+            )
+        };
+        let ends = |ev: &[Value]| {
+            ev.iter()
+                .filter(|e| e["event"] == "settled" || e["event"] == "failed")
+                .count()
+        };
+        let built = |ev: &[Value]| ev.iter().any(|e| e["event"] == "build");
+        let edit = |s: usize, e: usize, t: &str| json!({"id": 1, "op": "edit", "file": "doc.tex", "start": s, "end": e, "text": t});
+        let set = |f: &str, t: &str| json!({"id": 1, "op": "set_file", "file": f, "text": t});
+        let mut d = Document::new(session(doc), "doc.tex");
+        step(&mut d);
+        assert_eq!(d.request(&set("doc.tex", doc))["json"]["queued"], true);
+        let ev = step(&mut d);
+        assert!(!built(&ev), "the editor's buffer, as on disk: {ev:?}");
+        assert_eq!(ends(&ev), 1, "the editor's buffer, as on disk: {ev:?}");
+        let mut text = doc.to_owned();
+        for k in 0..6 {
+            // (typed inside the box: the closing brace after it)
+            let at = text.find("}\n\n").unwrap();
+            let (what, asks) = match k {
+                0 => ("a character by itself", vec![edit(at, at + 1, "}")]),
+                1 => (
+                    "an insert and its deletion",
+                    vec![edit(at, at, "xy"), edit(at, at + 2, "")],
+                ),
+                2 => ("the whole file", vec![edit(0, text.len(), &text)]),
+                3 => ("the whole file set", vec![set("doc.tex", &text)]),
+                4 => (
+                    "two places, each by itself",
+                    vec![edit(0, 1, "\\"), edit(at, at + 1, "}")],
+                ),
+                _ => ("a file outside the project", vec![set("../x.tex", "x")]),
+            };
+            for a in &asks {
+                assert_eq!(d.request(a)["json"]["queued"], true, "{what}");
+            }
+            let ev = step(&mut d);
+            assert!(!built(&ev), "{what}: nothing to build: {ev:?}");
+            assert_eq!(ends(&ev), 1, "{what}: its end told once: {ev:?}");
+            // (nothing asked since: nothing told)
+            assert_eq!(ends(&step(&mut d)), 0, "{what}: told once");
+            // (the edit after it)
+            d.request(&edit(at, at, "d"));
+            text.insert(at, 'd');
+            let ev = step(&mut d);
+            assert!(built(&ev), "{what}: the edit after it: {ev:?}");
+            assert_eq!(ends(&ev), 1, "{what}: the edit after it: {ev:?}");
+            let mut cold = Document::new(session(&text), "doc.tex");
+            step(&mut cold);
+            assert_eq!(
+                d.output().map(|o| o.1),
+                cold.output().map(|o| o.1),
+                "{what}: the edit after it, a clean build's output"
+            );
+        }
+        // (an edit the running build took, asked before its end was told:
+        // that end is its own)
+        let absorb = d.absorber();
+        let at = text.find("}\n\n").unwrap();
+        d.request(&edit(at, at, "e"));
+        absorb(Ask::Edit {
+            file: "doc.tex".into(),
+            start: at,
+            end: at + 1,
+            text: "e".into(),
+        });
+        assert_eq!(ends(&step(&mut d)), 1);
+        assert_eq!(ends(&step(&mut d)), 0);
     }
 
     /// The viewer's `edit` counts UTF-16 code units of the buffer, as the

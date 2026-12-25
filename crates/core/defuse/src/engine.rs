@@ -833,7 +833,8 @@ impl Engine {
 
     pub fn register_projection(&self, p: Projection) -> ProjId {
         let i = self.projections.push(p);
-        assert!(i < PROJ_PATHS, "too many projections");
+        // (the last is `read::SITE`)
+        assert!(i < PROJ_PATHS - 1, "too many projections");
         ProjId(u16::try_from(i).expect("projection ids"))
     }
 
@@ -1416,25 +1417,48 @@ impl Engine {
         }
         let r = n.run_record()?;
         let mut m: FxHashMap<Field, Option<ValueId>> = FxHashMap::default();
-        for rd in r.reads.iter() {
-            let crate::node::ReadKind::Field { f, at } = *rd.kind() else {
-                continue;
+        let mut there = Vec::new();
+        let last = r.reads.iter().filter_map(|rd| match *rd.kind() {
+            crate::node::ReadKind::Field { f, at } => Some((f, at)),
+            _ => None,
+        });
+        // (and what its runs before read, where noted: a first run elsewhere
+        // may go as the first did here)
+        let ever = self.front.ever.lock().get(&n.id).cloned().unwrap_or_default();
+        for (f, at) in last.chain(ever) {
+            // (at another node, what reaches there and from which)
+            let (p, own) = match at {
+                crate::node::Anchor::Me => (n.id, false),
+                crate::node::Anchor::Before(p) => (p, false),
+                crate::node::Anchor::AfterOwn(p) => (p, true),
+                crate::node::Anchor::End(_) | crate::node::Anchor::Final => continue,
             };
-            let at = match at {
-                crate::node::Anchor::Me => n.id,
-                crate::node::Anchor::Before(p) if n.parent == Some(p) => p,
-                _ => continue,
-            };
-            if m.contains_key(&f) {
+            if at != crate::node::Anchor::Me
+                && let Some(x) = read::reaching_at(self, f, p, own)
+            {
+                there.push((f, p, own, (x.value, x.by)));
+            }
+            if own || (at != crate::node::Anchor::Me && n.parent != Some(p)) {
                 continue;
             }
-            if f == self.depth_field {
-                m.insert(f, rd.seen());
-            } else if let Some(x) = read::reaching_at(self, f, at, false) {
+            let at = p;
+            if f == self.depth_field || m.contains_key(&f) {
+                continue;
+            }
+            if let Some(x) = read::reaching_at(self, f, at, false) {
                 m.insert(f, x.value);
             }
         }
-        Some(crate::start::Start::new(m))
+        Some(crate::start::Start::new(m).with_at(there))
+    }
+
+    /// Notes from here what every run reads, not each node's last alone, for
+    /// [`Engine::starts_out`]: a file loaded by commands on a node's first
+    /// run is loaded from its record on the next, whose reads are fewer, and
+    /// a first run given a start of those stood at the first name it lacked
+    /// until the preamble was done (Grail's picture 534, 0.7 s, after it).
+    pub fn note_reads(&self) {
+        self.front.wide.store(true, Ordering::Release);
     }
 
     /// The start state of each live node its last run read
@@ -2575,6 +2599,9 @@ impl Engine {
         self.monoids.read().by_field.keys().for_each(|f| keep(f.0));
         self.shapes.read().keys().for_each(|(_, f)| keep(f.0));
         keep(self.depth_field.0);
+        for (f, _) in self.front.ever.lock().values().flatten() {
+            keep(f.0);
+        }
         // (what marked nodes settled with, not taken yet: an output since
         // superseded on its node is in the client's next take)
         self.settled.lock().iter().for_each(|s| keep(s.output));
@@ -2766,6 +2793,30 @@ impl Engine {
                 Some((n.id, x))
             })
             .collect()
+    }
+
+    /// What the records a run may take again define `f` with and
+    /// contribute to it, that are not the line's now: the ones the
+    /// nodes' last commits replaced (`Node::prior`,
+    /// `Ctx::prior_run_stands`), and the last ones of nodes out of the
+    /// line (claimed, or to run). Taken again, their values are on the
+    /// line once more: a client that keeps things outside the store by
+    /// what the line names keeps these too.
+    pub fn named_off_line(&self, f: Field) -> Vec<ValueId> {
+        let mut out = Vec::new();
+        for n in (0..self.nodes.len()).filter_map(|i| self.nodes.get(i)) {
+            let state = n.state();
+            if state == State::Gone {
+                continue;
+            }
+            let last = n.last.lock().clone().filter(|_| state != State::Clean);
+            let prior = n.prior.lock().clone();
+            for r in last.iter().chain(&prior) {
+                out.extend(r.defs.iter().filter(|d| d.f == f).map(|d| d.value));
+                out.extend(r.contribs.iter().filter(|c| c.0 == f).map(|c| c.1));
+            }
+        }
+        out
     }
 
     pub fn live_nodes(&self) -> usize {

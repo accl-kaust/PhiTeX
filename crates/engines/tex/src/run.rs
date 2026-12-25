@@ -8514,15 +8514,22 @@ pub(crate) fn dline_field(v: &Values, n: u64) -> Field {
 /// top-level node's its own; a piece of a cut file's, its text's frames: a
 /// reader that runs again makes the node anew, and a file two nodes read
 /// has the same lines under both (the client gives them,
-/// `DocFile::dlines`; a sequence's id never is a node's). The frames by
-/// their id as every store holding them at their place has it
-/// (`Values::stable_raw`): the lines a graph loaded holds
-/// (`crate::api::Build::load`) are given under the fields its runs read.
+/// `DocFile::dlines`), [`frames_owner`].
 pub(crate) fn lines_owner(v: &Values, node: u64, args: &[ValueId]) -> u64 {
     match args {
-        [frames, top, ..] if int_of(v, *top) != 3 => v.stable_raw(*frames),
+        [frames, top, ..] if int_of(v, *top) != 3 => frames_owner(v, *frames),
         _ => node,
     }
+}
+
+/// The owner of the lines of the text with these `frames`: their content's
+/// digest, never a node's id (its top bit set). By an id of the value, which
+/// a build gives in the order its runs make values, a run's rest and a
+/// picture cut of a file's text differed from one build to the next though
+/// the text did not: no start found its picture by its arguments and the
+/// rests were 100 wrong starts (Grail).
+pub(crate) fn frames_owner(v: &Values, frames: ValueId) -> u64 {
+    v.digest(frames) | 1 << 63
 }
 
 /// Node `owner`'s text's lines (`segs`, decoded from its arguments,

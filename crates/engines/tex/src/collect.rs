@@ -41,11 +41,15 @@ use crate::run::Ops;
 
 pub(crate) fn roots(o: &Ops, eng: &Engine, keep: &mut dyn FnMut(ValueId)) {
     let v = eng.values();
-    // (the pages the runs that shipped them name, `pdfout::PAGE_KEYS`)
+    // (the pages the runs that shipped them name, `pdfout::PAGE_KEYS`:
+    // the last runs, and those a run may take again)
+    let keys = v.field(crate::pdfout::PAGE_KEYS);
     let live: FxHashSet<u64> = eng
-        .defined_by_live(v.field(crate::pdfout::PAGE_KEYS))
+        .defined_by_live(keys)
         .into_iter()
-        .flat_map(|(_, ks)| crate::val::list_of(v, ks))
+        .map(|(_, ks)| ks)
+        .chain(eng.named_off_line(keys))
+        .flat_map(|ks| crate::val::list_of(v, ks))
         .filter_map(|k| v.as_int(k))
         .map(|k| u64::from_ne_bytes(k.to_ne_bytes()))
         .collect();

@@ -877,6 +877,26 @@ impl<'a> Ctx<'a> {
         {
             return Err(stop());
         }
+        // (what my start says reaches there, and from which node: both asked
+        // of the line once, as what it says reaches me)
+        if let Some(s) = self.start.as_ref()
+            && let Some((anchor, (value, by))) = match at {
+                At::Before(n) => s.look_at(f, n, false).map(|x| (Anchor::Before(n), x)),
+                At::AfterOwn(n) => s.look_at(f, n, true).map(|x| (Anchor::AfterOwn(n), x)),
+                At::Final | At::End(_) => None,
+            }
+        {
+            let r = Reaching {
+                value,
+                by,
+                provisional: false,
+            };
+            for p in [SITE, PathId::WHOLE] {
+                self.ep = u64::MAX;
+                self.record(ReadKind::Field { f, at: anchor }, p, through(self.eng, r, p));
+            }
+            return Ok(value.map_or(FieldAt::Unset, |x| FieldAt::Def(x, by)));
+        }
         self.before_read(f);
         let (anchor, r) = match at {
             At::Before(n) => (Anchor::Before(n), reaching_at(self.eng, f, n, false)),
@@ -2126,11 +2146,34 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         self.check()?;
-        let line: Vec<Field> = fields.iter().copied().filter(|&f| !self.starts_with(f)).collect();
-        if line.is_empty() && !fields.is_empty() {
-            return Ok(None);
-        }
-        let fields = &line[..];
+        // (on its start, a run has of the text before it what the start says;
+        // left to ask about is what it read of the line all the same, none
+        // of it the environment's or the last pass's, which no node before
+        // me defines, nor the scope depth, which a definition is not. An
+        // `\\input` reads the file's name and size in the environment: held
+        // for those, Grail's chapters waited 2 s for the text before them
+        // with all they read of it given)
+        let line: Vec<Field>;
+        let fields = if let Some(s) = self.start.as_ref() {
+            let of_line: Vec<Field> = self
+                .product
+                .reads
+                .iter()
+                .filter(|rd| !s.answers(self.eng, self.me, rd))
+                .filter_map(|rd| match rd.kind() {
+                    ReadKind::Field { at: Anchor::Final, .. } => None,
+                    ReadKind::Field { f, .. } if *f != self.eng.depth_field => Some(*f),
+                    _ => None,
+                })
+                .collect();
+            line = fields.iter().copied().filter(|f| of_line.contains(f)).collect();
+            if line.is_empty() {
+                return Ok(None);
+            }
+            &line[..]
+        } else {
+            fields
+        };
         let (h, first) = read::on_one_layout(self.eng, || read::hole_before_defining(self.eng, self.me, fields));
         if h.is_some() {
             self.record(ReadKind::Hole, PathId::WHOLE, read::hole_value(self.eng, first));
@@ -2171,6 +2214,19 @@ impl<'a> Ctx<'a> {
         if let Some(x) = h {
             self.wait_on = Some(x);
             self.wait_why = "wait_for_definer";
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                elog!(
+                    "definer: node {} (start {}) waits for {} over {}",
+                    self.me.id.raw(),
+                    self.start.is_some(),
+                    x.raw(),
+                    fields
+                        .iter()
+                        .map(|f| self.values().render(f.0))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
             self.waits_only = nothing_done;
             return Err(stop());
         }
@@ -2361,13 +2417,7 @@ impl<'a> Ctx<'a> {
     pub fn depth(&mut self) -> Result<u32, Stop> {
         self.check()?;
         let f = self.eng.depth_field;
-        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, f)).flatten()
-            && let Some(d) = self.values().as_int(x).and_then(|d| u32::try_from(d).ok())
-        {
-            self.ep = u64::MAX;
-            self.record(ReadKind::Field { f, at: Anchor::Me }, PathId::WHOLE, Some(x));
-            return Ok(d);
-        }
+        // (never my start's, `Start::has`)
         self.before_read(f);
         let d = if crate::skel::active() {
             crate::skel::depth(self.eng).ok_or_else(stop)?
@@ -2846,6 +2896,13 @@ impl<'a> Ctx<'a> {
     /// commit, as before.
     pub fn tick(&mut self, _n: u64) -> Result<(), Stop> {
         self.check()?;
+        if self.start.is_some() {
+            let told = self.me.start_told.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if told != 0 && crate::start::ask_at_work(self.eng, self.worker, self.me, &mut self.product.reads, told) {
+                self.start = None;
+                self.check()?;
+            }
+        }
         // (what waits behind a run gone long)
         if let Some(w) = self.worker {
             w.offer();
