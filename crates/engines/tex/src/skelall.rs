@@ -341,7 +341,8 @@ impl Run<'_, '_> {
         let written = self.st.take_written(!self.sk_watch.is_empty());
         let mut delta = Vec::with_capacity(written.len());
         for &l in &written {
-            let x = self.st.id_of(l, v);
+            // (cleared: what a field never defined reads as)
+            let x = self.st.id_of(l, v).filter(|&x| x != ValueId::UNIT);
             delta.push((self.loc_field(l), x));
         }
         if f.tell.is_some() {

@@ -2079,6 +2079,9 @@ impl<'a> Ctx<'a> {
     /// every piece of which stands ends the job at once, no piece after
     /// it begun.
     pub fn wait_text_before(&mut self) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return Ok(());
+        }
         self.check()?;
         if let Some(x) = read::on_one_layout(self.eng, || read::text_to_run_before(self.eng, self.me)) {
             self.wait_on = Some(x);
@@ -2119,6 +2122,9 @@ impl<'a> Ctx<'a> {
     /// taken, removed or moved, runs me again, and I look again); None is
     /// not recorded.
     pub fn hole_before_defining(&mut self, fields: &[Field]) -> Result<Option<NodeId>, Stop> {
+        if crate::skel::active() {
+            return Ok(None);
+        }
         self.check()?;
         let line: Vec<Field> = fields.iter().copied().filter(|&f| !self.starts_with(f)).collect();
         if line.is_empty() && !fields.is_empty() {
@@ -2151,6 +2157,9 @@ impl<'a> Ctx<'a> {
     /// stop is a wait, not a run (`Report::waits`): a piece run beside
     /// the text before it that reads a name that text defines, at once.
     pub fn wait_for_definer(&mut self, fields: &[Field], nothing_done: bool) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return Ok(());
+        }
         self.check()?;
         // (what my start answers waits for no definer)
         let line: Vec<Field> = fields.iter().copied().filter(|&f| !self.starts_with(f)).collect();
@@ -2180,6 +2189,9 @@ impl<'a> Ctx<'a> {
     /// before, and a definition that moves it re-asks it.
     pub fn wait_for_first_definer(&mut self, f: Field) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::Acquire;
+        if crate::skel::active() {
+            return Ok(());
+        }
         if !self.eng.first_read_wait.load(Acquire)
             || !self.has_other_threads()
             || self.seen.contains_key(&f)
@@ -2225,6 +2237,9 @@ impl<'a> Ctx<'a> {
     /// scopes it opens and closes stand as filed.
     pub fn wait_for_scope_opener(&mut self) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::Acquire;
+        if crate::skel::active() {
+            return Ok(());
+        }
         if !self.eng.window_on.load(Acquire)
             || !self.eng.first_reads_on.load(Acquire)
             || !self.has_other_threads()
