@@ -2279,7 +2279,11 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             Here::Done => {}
             Here::On(by) => reask_later(eng, ww, f, seg_id, seg_lo, by, &mut st),
             Here::From(by) => reask(eng, ww, f, eng.node(by).pos_hint(), seg_id, by, &mut st),
-            Here::Stopped(h) => stop_at(eng, ww, h, f, 0, &mut st),
+            Here::Stopped(h, at, by) => {
+                if !stop_at(eng, ww, (at, h), f, 0, &mut st) {
+                    reask(eng, ww, f, eng.node(by).pos_hint(), seg_id, by, &mut st);
+                }
+            }
         }
     }
     if serial == 1 {
@@ -3465,7 +3469,7 @@ enum Here {
     /// from `by`'s definition after the lock.
     From(NodeId),
     /// It stopped at a node that has not committed (`first_hole`).
-    Stopped(NodeId),
+    Stopped(NodeId, Pos, NodeId),
 }
 
 /// The walk forward (`reask_from`) within the committing node's segment,
@@ -3531,8 +3535,8 @@ fn walk_here(
                 });
             }
         }
-        if let Some((_, h)) = hole {
-            return Here::Stopped(h);
+        if let Some((at, h)) = hole {
+            return Here::Stopped(h, at, by);
         }
         let Some((p, d)) = next else {
             return Here::On(by);
@@ -4092,9 +4096,12 @@ pub(crate) fn reask_from(
                 }
             }
         }
-        if let Some((_, h)) = hole {
-            stop_at(eng, w, h, f, level, st);
-            return;
+        if let Some(h) = hole {
+            if stop_at(eng, w, h, f, level, st) {
+                return;
+            }
+            // (moved: looked for again from the same definition)
+            continue;
         }
         match next {
             Some((_, d, k)) => {
@@ -4294,13 +4301,27 @@ fn first_hole(eng: &Engine, inner: &Inner, op: OpId, from: Pos, to: Option<Pos>)
 /// Files `f` with the node a walk stopped at, with the depth of the
 /// definition walked from, after the walk's lock. A node that has
 /// committed (or gone) meanwhile has taken its list already: the walk
-/// goes on from it here.
-fn stop_at(eng: &Engine, w: Option<&Worker>, h: NodeId, f: Field, level: u16, st: &mut CommitStats) {
+/// goes on from it here. False where it no longer stands at the label the walk
+/// found it at: moved past nodes the walk had yet to come to, or relabelled.
+/// Its mover took its list from where it stood (`lift`), and may have done so
+/// before this was in it: the walk goes on by itself.
+fn stop_at(
+    eng: &Engine,
+    w: Option<&Worker>,
+    (at, h): (Pos, NodeId),
+    f: Field,
+    level: u16,
+    st: &mut CommitStats,
+) -> bool {
     let n = eng.node(h);
     n.stopped.lock().add(f, level);
-    if !n.is_hole() {
-        walk_stopped(eng, w, n, n.pos_hint(), n.seg_hint(), &[], st);
+    if n.pos_hint() != at {
+        return false;
     }
+    if !n.is_hole() {
+        walk_stopped(eng, w, n, at, n.seg_hint(), &[], st);
+    }
+    true
 }
 
 /// The walks that stopped at `node` (`first_hole`), on from it, but for
@@ -8753,6 +8774,44 @@ mod tests {
         ));
         super::walk_stopped(&e, None, hn, hn.pos_hint(), hn.seg_hint(), &[], &mut st);
         assert_ne!(e.node(r).state(), crate::node::State::Clean, "R kept D's older f");
+    }
+
+    #[test]
+    fn a_walk_is_not_left_with_a_node_moved_since_it_was_found() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A walk of f finds H, not committed, before R, and before it is left
+        // there H is moved past R, its list of walks taken with none in it.
+        // Left with H all the same, the walk went on from past R.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let reads = e.register(Arc::new(Reads));
+        let v = e.values();
+        let (f, g) = (v.field("f").0, v.field("g").0);
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![f, v.int(5)]);
+        let r = e.push(u, reads, vec![f]);
+        e.evaluate(1).unwrap();
+        let h = e.insert_after(d, def, vec![g, v.int(1)]);
+        let hn = e.node(h);
+        let at = hn.pos_hint();
+        let mut st = super::CommitStats::default();
+        let f = crate::values::Field(f);
+        assert!(hn.is_hole() && super::stop_at(&e, None, (at, h), f, 0, &mut st));
+        hn.stopped.lock().clear();
+        assert!(super::relocate(
+            &e,
+            None,
+            d,
+            hn,
+            super::Target::After(r),
+            &Default::default(),
+            &mut st
+        ));
+        assert!(hn.is_hole());
+        assert!(
+            !super::stop_at(&e, None, (at, h), f, 0, &mut st),
+            "the walk is left past R"
+        );
     }
 
     #[test]
