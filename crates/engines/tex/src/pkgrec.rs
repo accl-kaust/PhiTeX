@@ -274,36 +274,31 @@ const VALUE_MAX: usize = 64 << 10;
 
 /// The entry a recorded run contributes to `pkgrecs`: `[node, files,
 /// writes, reads, flags, values, key]`, files `[name, hash]` (hash 0:
-/// absent), flags 1 no scope, 2 no sibling taken, values `[name,
-/// global, value]`, key its [`node_key`].
+/// absent), flags 1 no scope, 2 no sibling taken, values `name, global,
+/// value` one after another, key its [`node_key`]. Names are fields'
+/// own values: a load defines thousands, on its build's wait.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn entry(
     v: &Values,
     node: u64,
     key: &str,
     files: &[(String, u64)],
-    writes: &[String],
-    reads: &[String],
+    writes: Vec<ValueId>,
+    reads: Vec<ValueId>,
     flags: i64,
-    values: &[(String, bool, ValueId)],
+    values: Vec<ValueId>,
 ) -> ValueId {
     let fs = files
         .iter()
         .map(|(n, h)| v.list(vec![v.str(n), crate::val::int_id(v, h.cast_signed())]))
         .collect();
-    let strs = |xs: &[String]| v.list(xs.iter().map(|x| v.str(x)).collect());
     v.list(vec![
         crate::val::int_id(v, node.cast_signed()),
         v.list(fs),
-        strs(writes),
-        strs(reads),
+        v.list(writes),
+        v.list(reads),
         v.int(flags),
-        v.list(
-            values
-                .iter()
-                .map(|(n, g, x)| v.list(vec![v.str(n), v.int(i64::from(*g)), *x]))
-                .collect(),
-        ),
+        v.list(values),
         v.str(key),
     ])
 }
@@ -339,14 +334,13 @@ pub(crate) fn decode_entry(v: &Values, e: ValueId) -> Option<(u64, String, Rec)>
         .get(5)
         .map(|&l| {
             list_of(v, l)
-                .into_iter()
-                .filter_map(|e| {
-                    let ys = list_of(v, e);
-                    let b = crate::api::tree_bytes(v, *ys.get(2)?);
-                    if node_rec && b.len() > VALUE_MAX {
-                        return None;
-                    }
-                    Some((str_of(v, *ys.first()?), int_of(v, *ys.get(1)?) != 0, b))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|&[n, g, x]| {
+                    let b = crate::api::tree_bytes(v, x);
+                    (!node_rec || b.len() <= VALUE_MAX)
+                        .then(|| (str_of(v, n), int_of(v, g) != 0, b))
                 })
                 .collect()
         })

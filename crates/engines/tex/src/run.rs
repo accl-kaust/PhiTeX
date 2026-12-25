@@ -8001,10 +8001,7 @@ impl<'c, 'a> Run<'c, 'a> {
         files.dedup();
         // (with the lists it appended to without reading them, relations
         // whose values a later build does not predict, `Run::append_def`)
-        let mut writes: Vec<String> = published
-            .iter()
-            .map(|&(f, _, _)| crate::val::field_name(v, f))
-            .collect();
+        let mut writes: Vec<ValueId> = published.iter().map(|&(f, _, _)| f.0).collect();
         let appended: Vec<Loc> = self
             .appending
             .iter()
@@ -8012,21 +8009,23 @@ impl<'c, 'a> Run<'c, 'a> {
             .chain(self.appending_vals.iter().map(|x| x.0))
             .collect();
         for l in appended {
-            writes.push(crate::val::field_name(v, self.loc_field(l)));
+            writes.push(self.loc_field(l).0);
         }
         // (a field the load put back as it found it is no read of its
         // predecessor's either: only the net effect is recorded)
-        let restored: Vec<Loc> = self
+        let restored: phitex_defuse::FxHashSet<Loc> = self
             .pubs
             .as_ref()
-            .map_or_else(|| self.st.publication(v, true).1, |p| p.2.clone());
-        let reads: Vec<String> = self
+            .map_or_else(|| self.st.publication(v, true).1, |p| p.2.clone())
+            .into_iter()
+            .collect();
+        let reads: Vec<ValueId> = self
             .st
             .used_locs()
             .into_iter()
             .filter(|l| !restored.contains(l))
-            .map(|l| crate::val::field_name(v, self.loc_field(l)))
-            .filter(|n| !n.starts_with("file:"))
+            .map(|l| self.loc_field(l).0)
+            .filter(|&n| v.with_str(n, |n| n.starts_with("file:")) != Some(true))
             .collect();
         // ("took no sibling" only when it pulled none: a load that read
         // a blank sibling (an operand's look-ahead) claims it, and its
@@ -8037,9 +8036,9 @@ impl<'c, 'a> Run<'c, 'a> {
         let node = self.cx.node().raw();
         // (the values published: a later build's prediction of this
         // load's outputs, `crate::pkgrec::LoadHints::prediction`)
-        let values: Vec<(String, bool, ValueId)> = published
+        let values: Vec<ValueId> = published
             .iter()
-            .map(|&(f, x, l)| (crate::val::field_name(v, f), l == Locality::Global, x))
+            .flat_map(|&(f, x, l)| [f.0, v.int(i64::from(l == Locality::Global)), x])
             .collect();
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             let skips: Vec<String> = self
@@ -8050,7 +8049,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 .collect();
             eprintln!("pkgrec: skip reads of node {node}: {skips:?}");
         }
-        let e = crate::pkgrec::entry(v, node, &key, &files, &writes, &reads, flags, &values);
+        let e = crate::pkgrec::entry(v, node, &key, &files, writes, reads, flags, values);
         self.contribute("pkgrecs", v.seq_unit(e));
         self.ops.rec_ran.locked().push(node);
     }
