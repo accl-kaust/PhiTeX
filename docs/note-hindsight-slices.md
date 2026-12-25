@@ -12,10 +12,10 @@ version of the same day; what it had wrong is in §8.
    nine real documents (Grail: 17.5%, its pictures; §3). The floor with
    hindsight is 1-39%, 55% for beamer (§2). The gap is macro code that turns
    out not to matter, which no rule tried here can tell beforehand.
-2. **Do not count on every read being right.** 91-99% of the start-state
+2. **Do not count on every read being right.** 90-99.8% of the start-state
    reads come out right without the learnt table, 83% on amsldoc, but a
-   piece needs all of its own: pieces wholly right hold 14-97% of the text's
-   time. Check each value and go on from the settled one: with errors
+   piece needs all of its own: pieces wholly right hold 6% (Grail) to 97% (cover) of the
+   text's time. Check each value and go on from the settled one: with errors
    forgotten after 16 pieces amsldoc goes from 83% to 97% of reads (§3).
 3. **Never skip**: displays (labels, `\@currentlabel`, counters), boxes
    (70-95% of reads right: they are measured), and a formula with an
@@ -197,15 +197,15 @@ are relations.
 
 The bold column is the floor for an interpreter: the plain slice drops a
 conditional that decided nothing, which only hindsight knows. With first
-uses as state it is up to 6 points more (acm 26.3%, revtex 43.3%).
+uses as state it is up to 7 points more than the plain slice (acm 26.3%, revtex 43.3%).
 
-Of the output routines' own steps, 30-50% of the time is in the slice
+Of the output routines' own time, 14-47% is in the slice
 (amsldoc 57 of 122 ms, Grail 132 of 414, beamer 504 of 1117).
 
 ## 3. What can be skipped (model)
 
 Time outside the slice, ms: publication and run set-up amsldoc 170 of 726,
-Grail 832 of 8860; assignments 84 and 1838; conditionals (amsldoc) 88; macro
+Grail 828 of 8860; assignments 84 and 1838; conditionals (amsldoc) 88; macro
 calls 72 and 1738; line breaking only 17 and 40, box packing 6 and 16.
 **Typesetting is not where the time is**, except in pictures.
 
@@ -229,7 +229,7 @@ never needed there (535-921 macros); so each table row is a hold-out.
 | tikz-cd | 35% | 87% | 84% | 75% | 90.1% | 90.1% |
 | para4000 | 7% | 69% | 11% | 11% | 100% | 100% |
 
-- **The table is not worth it**: 1-12 points of time, and on the book it
+- **The table is not worth it**: 0.5-10 points of time, and on the book it
   takes the reads right from 95% to 62%. A looser one (macros needed in up
   to 1% of their calls) leaves 54-80% and gets 55-95% of reads right.
 - H was shaped while looking at these documents (the exception for
@@ -274,13 +274,14 @@ never needed there (535-921 macros); so each table row is a hold-out.
 A paragraph put into the middle, a `\section`, a letter put into the
 preamble's most used short definition. Model: the edit's own runs, -j8.
 Measured: release build in one watch session, wall from the event, median
-of three.
+of three (amsldoc's heading and definition from job 57764, the rest from
+57773).
 
 | edit | runs' work | ideal -j8: waited for / start states known / read-back too | unbounded, both known | measured -j1 / -j8 / -j16 |
 |---|---|---|---|---|
 | amsldoc paragraph | 162 | 111 / 45 / 45 | 33 | 162 / (155) / (154) |
-| amsldoc heading | 196 | 124 / 101 / 96 | 88 | 204 / 143 / 141 |
-| amsldoc definition | 398 | 261 / 164 / 147 | 143 | 466 / 360 / 369 |
+| amsldoc heading | 196 | 124 / 101 / 96 | 88 | 211 / 135 / 141 |
+| amsldoc definition | 398 | 261 / 164 / 147 | 143 | 430 / 329 / 369 |
 | Grail paragraph | 53 | 51 / 50 / 50 | 50 | 55 / 61 / 59 |
 | Grail heading | 758 | 590 / 536 / 519 | 519 | 699 / 588 / 600 |
 | Grail definition, first time | 3590 | 3271 / 1883 / 1937 | 1937 | 3429 / - / - |
