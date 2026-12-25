@@ -1812,7 +1812,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // quiet point, and so no page still to come: every node still on
             // its start is checked. None is read back or written out on a
             // prediction)
-            let still = eng.front.still(eng.version.load(Ordering::Acquire));
+            let still = eng.front.still();
             if (rel.is_empty() || still) && pool.outstanding() == 0 {
                 crate::start::check_all(eng, w);
             }
@@ -3384,6 +3384,9 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             let front = eng.front.on.load(Ordering::Acquire);
             if front {
                 pool.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+                if stands.is_none() {
+                    eng.front.commits.fetch_add(1, Ordering::Relaxed);
+                }
             }
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);

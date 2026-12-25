@@ -177,7 +177,9 @@ pub(crate) struct Front {
     /// point ([`check_all`]).
     began: crate::lock::Mx<Vec<NodeId>>,
     pub(crate) failed: crate::lock::Mx<Vec<Failed>>,
-    /// The commits made as the last quiet point came, plus one.
+    /// The runs committed (none that stood), and how many as the last quiet
+    /// point came, plus one.
+    pub(crate) commits: AtomicU64,
     quiet_at: AtomicU64,
     pub(crate) used: AtomicU64,
     pub(crate) stood: AtomicU64,
@@ -202,9 +204,10 @@ pub(crate) struct Front {
 pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
 
 impl Front {
-    /// A quiet point at `commits` commits: whether the last was at as many.
-    pub(crate) fn still(&self, commits: u64) -> bool {
-        self.quiet_at.swap(commits + 1, Ordering::AcqRel) == commits + 1
+    /// At a quiet point: whether nothing has committed since the last.
+    pub(crate) fn still(&self) -> bool {
+        let n = self.commits.load(Ordering::Acquire) + 1;
+        self.quiet_at.swap(n, Ordering::AcqRel) == n
     }
 
     pub(crate) fn new() -> Front {
@@ -215,6 +218,7 @@ impl Front {
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
             failed: crate::lock::Mx::new(Vec::new()),
+            commits: AtomicU64::new(0),
             quiet_at: AtomicU64::new(0),
             used: AtomicU64::new(0),
             stood: AtomicU64::new(0),
@@ -652,6 +656,7 @@ pub(crate) fn end(eng: &Engine) {
     }
     eng.front.at.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
+    eng.front.commits.store(0, Ordering::Release);
     eng.front.began.lock().clear();
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
