@@ -6912,9 +6912,18 @@ pub(crate) fn match_placements(eng: &Engine, last: &[NodeId], new: &[Placement])
         .collect()
 }
 
-/// `rel_value` at a node's label, read under its segment's lock.
+/// `rel_value` at a node's label, read on one layout: nothing checks a
+/// relation's input again later, as a read's record is checked. Searched back
+/// with no such check, the segment the index named split before it was looked
+/// into: the definition had gone to the new one after it, and the search went
+/// on before both. While pages were placed there the segment split again and
+/// again, `settle_rel`'s second look missed it too, and a counter was stepped
+/// from the section before: appendix A.3 numbered A.2 (Grail at -j16, 1 build
+/// in 200).
 pub(crate) fn rel_value_at(eng: &Engine, f: Field, at: NodeId, c: Rel) -> ValueId {
-    read::rel_value(eng, f, reaching_at(eng, f, at, false).and_then(|r| r.value), c)
+    read::on_one_layout(eng, || {
+        read::rel_value(eng, f, reaching_at(eng, f, at, false).and_then(|r| r.value), c)
+    })
 }
 
 /// The brackets a commit files for its node: what its run set, else its
@@ -8842,6 +8851,53 @@ mod tests {
         assert!(super::stop_at(&e, None, (at, h), f, 0, &mut st));
         super::lifted_walks(&e, None, hn, left, &mut st);
         assert_eq!(hn.stopped.lock().take(), vec![(f, 0)], "the mover took the walk along");
+    }
+
+    #[test]
+    fn a_relations_input_is_found_while_its_segment_splits() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // F defines f, then D, nearer, defines it again before N. Nodes placed
+        // between F and D split D's segment over and over. A relation at N
+        // adds to D's value at every moment, never to F's.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let f = v.field("f").0;
+        let u = e.new_unit();
+        e.push(u, def, vec![f, v.int(5)]);
+        for k in 0..600 {
+            e.push(u, text, vec![v.int(k)]);
+        }
+        let at = e.push(u, text, vec![v.int(-1)]);
+        e.push(u, def, vec![f, v.int(7)]);
+        for k in 0..600 {
+            e.push(u, text, vec![v.int(k)]);
+        }
+        let n = e.push(u, text, vec![v.int(-2)]);
+        e.evaluate(1).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let f = crate::values::Field(f);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !done.load(Ordering::Acquire) {
+                        let x = super::rel_value_at(&e, f, n, crate::api::Rel::Add(1));
+                        if v.as_int(x) != Some(8) {
+                            done.store(true, Ordering::Release);
+                            panic!("a step from {:?}, not from 7", v.as_int(x).map(|x| x - 1));
+                        }
+                    }
+                });
+            }
+            for k in 0..20_000 {
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+                e.insert_after(at, text, vec![v.int(k)]);
+            }
+            done.store(true, Ordering::Release);
+        });
     }
 
     #[test]
