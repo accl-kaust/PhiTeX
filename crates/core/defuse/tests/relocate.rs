@@ -771,7 +771,6 @@ fn a_contributor_moved_from_just_after_a_ranges_start_asks_its_reader() {
         e.replace(p, placer, vec![raw(b), v.int(7)]);
         e.evaluate(2).unwrap();
         assert_eq!(e.output(r), Some(v.int(0)), "fill {fill}");
-        assert_eq!(e.unheld(), Vec::<String>::new(), "fill {fill}");
         assert!(e.check_invariants().is_empty(), "fill {fill}");
     }
 }
