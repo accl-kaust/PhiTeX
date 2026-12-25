@@ -1994,6 +1994,37 @@ pub(crate) fn open(chain: &mut Vec<u64>, n: NodeId, b: &Brackets) {
     chain.extend((0..b.opens).map(|j| opener(n, j)));
 }
 
+/// The openers of the scopes open at node `n`, and the last brackets
+/// before it as they are filed (a trace's).
+pub(crate) fn scopes_told(eng: &Engine, n: NodeId) -> String {
+    let node = eng.node(n);
+    let seg = eng.seg(node.seg_hint());
+    let start = chain_start(eng, seg);
+    let p = node.pos_hint();
+    let open: Vec<u64> = {
+        let inner = seg.inner.read();
+        reader_chain(&inner, &start, p, false).iter().map(|x| x >> 8).collect()
+    };
+    let mut out = Vec::new();
+    let mut cur = Some(seg.id);
+    while let Some(s) = cur.filter(|_| out.len() < 16) {
+        let s = eng.seg(s);
+        let inner = s.inner.read();
+        for (_, (m, b)) in inner.brackets.range(..=p).rev() {
+            out.push(format!(
+                "{}@{}({},{})",
+                m.raw(),
+                eng.node(*m).pos_hint().0,
+                b.closes,
+                b.opens
+            ));
+        }
+        cur = eng.order.prev(s.id, s.lo);
+    }
+    out.truncate(16);
+    format!("at {} open {open:?} after {}", p.0, out.join(" "))
+}
+
 /// Whether any node on the line has brackets: without, every definition
 /// reaches every later position and no scope is walked.
 pub(crate) fn scoped(eng: &Engine) -> bool {

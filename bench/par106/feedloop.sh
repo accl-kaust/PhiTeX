@@ -4,6 +4,7 @@
 # reads asked again at the end (PHITEX_END_CHECK); the output of those that
 # failed is kept. ENVS="A=1 B=2" for the builds; BIN=po an observe build.
 set -u
+ENVS=${ENVS:-A=1}; ENVS=${ENVS//+/ }
 S=$r/summary.txt; N=${N:-100} J=${J:-8} K=${K:-4} DOCS=${DOCS:-amsldoc}; DOCS=${DOCS//,/ }
 say() { echo "$*" | tee -a "$S"; }
 T=$w/t-new; [ -z "${FEAT:-}" ] || T=$w/t-feat

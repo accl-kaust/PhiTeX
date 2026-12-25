@@ -647,7 +647,7 @@ impl Engine {
                     continue;
                 }
                 out.push(format!(
-                    "node {} ({}) start {} runs {}: {} {:?} seen {} now {}",
+                    "node {} ({}) start {} runs {}: {} {:?} seen {} now {} {}",
                     n.id.raw(),
                     self.op(n.op()).name(),
                     n.start.lock().is_some(),
@@ -656,6 +656,7 @@ impl Engine {
                     *rd.kind(),
                     show(rd.seen()),
                     show(crate::read::answer(self, n, rd.kind(), rd.path())),
+                    crate::read::scopes_told(self, n.id),
                 ));
             }
         }
