@@ -148,12 +148,22 @@ fn a_right_start_never_runs_its_reader_again() {
         for n in THREADS {
             let t = text(seed, 400, 12, 300);
             give(&t, tb.clone());
-            t.eng.evaluate(n).expect("evaluates");
+            let r = t.eng.evaluate(n).expect("evaluates");
             assert_eq!(outs(&t), want, "seed {seed} -j{n}");
-            assert_eq!(
-                t.op.runs.load(Ordering::SeqCst),
-                400,
-                "seed {seed} -j{n}: a run made again"
+            let mut ran = t.op.ran.lock().expect("no run panics").clone();
+            ran.sort_unstable();
+            let twice: Vec<_> = ran
+                .windows(2)
+                .filter(|w| w[0] == w[1])
+                .map(|w| {
+                    let why: Vec<_> = r.rerun_causes.iter().filter(|c| c.0 == w[0]).collect();
+                    format!("{why:?} {}", t.eng.debug_node(w[0]))
+                })
+                .collect();
+            assert!(
+                twice.is_empty(),
+                "seed {seed} -j{n}: run again: {twice:?}; {} waits",
+                r.waits
             );
             let (used, stood, refuted) = t.eng.starts_checked();
             // (one checked while its first run was at work is checked by that
