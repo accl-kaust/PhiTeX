@@ -57,6 +57,8 @@ pub(crate) struct Shared {
     /// Nodes run so far in the evaluation, and at each pass's start
     /// (`Report::pass_runs`).
     runs_now: AtomicU64,
+    /// When a run last ended (`Engine::now_ns`).
+    ended_ns: AtomicU64,
     /// Each worker's runnable nodes by place ([`Ready`]), indexed by the
     /// worker's `ix`: its own taken first, a thief takes another's.
     ready: Vec<Ready>,
@@ -822,6 +824,7 @@ impl Pool {
             deal_k: AtomicUsize::new(DEAL_RUN),
             passes: AtomicU64::new(0),
             runs_now: AtomicU64::new(0),
+            ended_ns: AtomicU64::new(0),
             ready: (0..n).map(|_| Ready::new(t0)).collect(),
             block_stealers,
             block_busy: (0..n).map(|_| AtomicBool::new(false)).collect(),
@@ -1509,7 +1512,10 @@ impl Pool {
             let released = self.release_past_only(eng, w)
                 || self.release_window_only(eng, w)
                 || (t_idle.elapsed() >= START_ALONE
-                    && self.shared.runs_now.load(Ordering::Relaxed) == runs0
+                    && eng
+                        .now_ns()
+                        .saturating_sub(self.shared.ended_ns.load(Ordering::Relaxed))
+                        >= u64::try_from(START_ALONE.as_nanos()).unwrap_or(0)
                     && crate::start::check_at_work(
                         eng,
                         w,
@@ -3208,6 +3214,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         Worker::add(&w.runs, 1);
     }
     w.shared.runs_now.fetch_add(1, Ordering::Relaxed);
+    w.shared.ended_ns.store(eng.now_ns(), Ordering::Relaxed);
     {
         let mut log = w.log.lock();
         if !waited {
