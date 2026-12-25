@@ -6,7 +6,7 @@ export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC LC_ALL=C.UTF-8
 if [ "$1" = count ]; then
   cargo build -q --profile fastdev -p phitex-cli --features phitex-tex/profile,phitex-tex/observe > "$r/build.txt" 2>&1 || { tail -30 "$r/build.txt" > "$S"; exit 1; }
   b=$PWD/target/fastdev/phitex; case ${CARGO_TARGET_DIR:-} in /*) b=$CARGO_TARGET_DIR/fastdev/phitex ;; esac
-  cp "$b" "$w/pb/new/phitex"; python3 bench/par106/pairs.py count "$w/pb/new/phitex" "$r/log" > "$S" 2> "$r/err.txt"
+  cp "$b" "$w/pb/new/phitex"; for l in ${LAYOUTS:-other same comments}; do echo "== $l"; LAYOUT=$l python3 bench/par106/pairs.py count "$w/pb/new/phitex" "$r/log/$l"; done > "$S" 2> "$r/err.txt"
 else
   . bench/par106/common.sh
   git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-f972e3420}

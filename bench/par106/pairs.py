@@ -8,7 +8,8 @@ first's kept runs (crates/engines/tex/src/pkgmemo.rs) serves the second.
 For each class, A is built in a cache that holds the format alone, then B,
 never built there, of another name in another folder: the class and its
 options the same, the packages after it, the text and the title its own, two
-packages the two share. `count` takes an observe build (PHITEX_MEMO_WHY) and
+packages the two share (LAYOUT=same: all packages the same; LAYOUT=comments:
+that, with comment lines and blank ones before and between them). `count` takes an observe build (PHITEX_MEMO_WHY) and
 also compares B's PDF with one built in a cache without A, and what each load
 applied left with what its run leaves (PHITEX_MEMO_CHECK).
 """
@@ -41,13 +42,28 @@ CLASSES = {
 }
 
 
+LAYOUT = os.environ.get("LAYOUT", "other")
+
+
 def doc(cls, which):
+    t = lines(cls, which)
+    if which == "a" or LAYOUT != "comments":
+        return "\n".join(t)
+    k = t.index(r"\begin{document}")
+    return "\n".join(["% a second document", "%", *(x for l in t[:k] for x in ((l, "", "% " + "-" * 40, "% what comes next", "") if l[:5] in (r"\docu", r"\usep") else (l,))), *t[k:]])
+
+
+def lines(cls, which):
     a = which == "a"
     pk = (["amsmath", "graphicx", "booktabs", "hyperref"] if a else ["amsmath", "graphicx", "xcolor", "enumitem", "hyperref"])
+    if LAYOUT != "other":
+        a = True
+        pk = ["amsmath", "graphicx", "booktabs", "hyperref"]
     if "beamer" in cls:
         pk = [p for p in pk if p not in ("hyperref", "enumitem")]
     if "acmart" in cls:
         pk = ["subcaption"] if a else ["multirow", "subcaption"]
+    a = which == "a"
     t = [cls, *(r"\usepackage{%s}" % p for p in pk), r"\title{%s}" % ("A First Report" if a else "Notes on Something Else"), r"\author{%s}" % ("One Author" if a else "Another Person")]
     if "acmart" in cls:
         t.append(r"\affiliation{\institution{An Institute}\country{Nowhere}}")
@@ -59,7 +75,7 @@ def doc(cls, which):
         t.append(r"\maketitle")
         for i in range(2 if a else 3):
             t += [r"\section{%s %d}" % ("Part" if a else "Chapter", i), "", *(x for k in range(4) for x in (BODY % k, ""))]
-    return "\n".join([*t, r"\end{document}", ""])
+    return [*t, r"\end{document}", ""]
 
 
 def put(name, which):
@@ -109,7 +125,7 @@ def formats(b, tag):
 def count(b, out):
     os.makedirs(out, exist_ok=True)
     f = formats(b, "o")
-    sync = {"PHITEX_GRAPH": "sync", "PHITEX_PKG_TRACE": "1", "PHITEX_PKG_STATS": "1", "PHITEX_MEMO_WHY": "1"}
+    sync = {"PHITEX_GRAPH": "sync", "PHITEX_PKG_TRACE": "1", "PHITEX_PKG_STATS": "1", "PHITEX_MEMO_WHY": "1", "PHITEX_TEX_TIME": "1"}
     bad = 0
     for n, (_, xe) in CLASSES.items():
         c = fresh(f[xe], f"{W}/c")
@@ -133,7 +149,11 @@ def count(b, out):
         why = collections.OrderedDict()
         for l, x in re.findall(r"^memo-why: load (\d+) (.*)$", e, re.M):
             why.setdefault(l, []).append(x)
+        done = sorted(int(x) for x in re.findall(r"^pkgmemo: load (\d+) applied", e, re.M))
+        print("    B applied:", done, "; none held:", [x[:150] for x in re.findall(r"^pkgmemo: (load \d+ .*none of .*)$", e, re.M)])
         for l, xs in why.items():
+            if int(l) in done:
+                continue
             xs = list(dict.fromkeys(xs))
             print(f"    B load {l}, {len(xs)}: " + "; ".join(x[:110] for x in xs[:9]))
     print(f"pairs: {len(CLASSES)} classes, {bad} wrong")
