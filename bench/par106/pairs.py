@@ -40,6 +40,8 @@ CLASSES = {
     "article-xe": (r"\documentclass{article}", 1),
     "acmart-xe": (r"\documentclass[sigconf]{acmart}", 1),
 }
+if "amsldoc0" in sys.argv + os.environ.get("CLASSES", "").split():
+    CLASSES["amsldoc0"] = ("@amsldoc", 0)
 if os.environ.get("CLASSES"):
     CLASSES = {k: v for k, v in CLASSES.items() if k in os.environ["CLASSES"].split()}
 
@@ -56,6 +58,9 @@ def doc(cls, which):
 
 
 def lines(cls, which):
+    if cls == "@amsldoc":
+        t = open("bench/amsldoc/amsldoc.tex", encoding="latin-1").read()
+        return [t[: t.index("\n\\begin{document}")], r"\begin{document}", "x", r"\end{document}", ""]
     a = which == "a"
     pk = (["amsmath", "graphicx", "booktabs", "hyperref"] if a else ["xcolor", "amsmath", "graphicx", "enumitem", "hyperref"])
     if LAYOUT != "other":

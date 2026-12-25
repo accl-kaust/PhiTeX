@@ -12,6 +12,7 @@ b . new & b "$w/baset" base & wait
 LAYOUT=${2:-other} python3 - "$1" "$w/pb" "$r" "$cores" "${REPS:-9}" >> "$S" 2>&1 <<'PY'
 import collections, os, re, statistics as st, sys
 cls, bins, out, cores, reps = sys.argv[1:]
+sys.argv = ["pairs.py", cls]
 src = open("bench/par106/pairs.py").read().split("os.makedirs(W, exist_ok=True)")[0]
 exec(src)
 os.makedirs(W, exist_ok=True)
