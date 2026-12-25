@@ -13,5 +13,5 @@ run() { # NAME DIR
     done
     timeout 400 cargo test --profile fastdev -p phitex-cli --test tests -- page_counter_after_own_page > "$r/$1-pc-$i.txt" 2>&1; echo "$1 page_counter #$i: $(grep "^test result" "$r/$1-pc-$i.txt" | cut -c1-60) $(grep -o "the PDF differs.*first errors.\{0,150\}" "$r/$1-pc-$i.txt")" >> "$S"
   done; }
-run base "$w/baset" & run new "$PWD" & wait
+[ -n "${NOBASE:-}" ] || run base "$w/baset" & run new "$PWD" & wait
 sort "$S" -o "$S"; exit 0
