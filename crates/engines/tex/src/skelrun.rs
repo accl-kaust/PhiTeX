@@ -220,6 +220,29 @@ impl Next {
     }
 }
 
+/// What the skeleton leaves out (`PHITEX_SKEL_MODE`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    /// Whatever it can.
+    Least,
+    /// As [`Mode::Least`], but registers' boxes are made whole.
+    Boxes,
+    /// Nothing: the whole text run as one, the least wrong a skeleton of
+    /// this kind can be.
+    All,
+}
+
+pub(crate) fn mode() -> Mode {
+    static M: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+    *M.get_or_init(
+        || match crate::exec::env_str!("PHITEX_SKEL_MODE").as_deref() {
+            Some("boxes") => Mode::Boxes,
+            Some("all") => Mode::All,
+            _ => Mode::Least,
+        },
+    )
+}
+
 thread_local! {
     static TARGET: std::cell::Cell<Option<Place>> = const { std::cell::Cell::new(None) };
 }
@@ -375,9 +398,11 @@ impl Run<'_, '_> {
     /// Whether what is typeset here is not part of the state: no box being
     /// made for a register (its content, the register's value).
     fn skel_quiet(&self) -> bool {
+        let boxes = mode() == Mode::Boxes;
         !self.nest.iter().any(|l| {
             l.owns
-                && matches!(l.group, group::HBOX | group::ADJUSTED_HBOX)
+                && (matches!(l.group, group::HBOX | group::ADJUSTED_HBOX)
+                    || boxes && matches!(l.group, group::VBOX | group::VTOP))
                 && l.extra.first().is_some_and(|&c| {
                     let c = int_of(self.v, c);
                     c >= crate::control::BOX_FLAG
@@ -388,6 +413,9 @@ impl Run<'_, '_> {
     /// The command just fetched, left out or done the short way; false:
     /// run as written.
     pub(crate) fn skel_command(&mut self) -> R<bool> {
+        if mode() == Mode::All {
+            return Ok(false);
+        }
         let c = self.cur.cmd;
         if c > cmd::MAX_COMMAND {
             if (cmd::CALL..cmd::END_TEMPLATE).contains(&c) {

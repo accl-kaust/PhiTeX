@@ -122,7 +122,10 @@ impl Run<'_, '_> {
             if self.pic_here() && self.pic_begin()? {
                 return self.ck();
             }
-            if self.feed.is_some() && self.skel_pic()? {
+            if self.feed.is_some()
+                && crate::skelrun::mode() != crate::skelrun::Mode::All
+                && self.skel_pic()?
+            {
                 return self.ck();
             }
             // (the skeleton: what leaves no state left out, `crate::skelrun`)
