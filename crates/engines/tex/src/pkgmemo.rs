@@ -54,7 +54,7 @@ const VARIANTS: usize = 4;
 /// latest (acmart's class is 12.7 MB, amsmath 0.3).
 const VARIANTS_BYTES: usize = 16 << 20;
 
-const MAGIC: &[u8; 8] = b"phipkm01";
+const MAGIC: &[u8; 8] = b"phipkm02";
 
 /// The contributions a load's record may hold: each is the engine's alone,
 /// or its client table's part is in the record.
@@ -117,6 +117,9 @@ pub(crate) struct Memo {
     text: u64,
     claim: usize,
     effect: Effect,
+    /// The rest it was cut before ([`make`]): its flags and its cut's
+    /// number.
+    rest: Option<(i64, i64)>,
     siblings: Vec<Sibling>,
     paths: Vec<Vec<(u8, u64, Option<u32>)>>,
     reads: Vec<Read>,
@@ -143,6 +146,51 @@ fn sibling_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
     phitex_defuse::hash_words(0x7369_626c, &[n, d(0), d(1)])
 }
 
+/// A sibling the run did not take, only looked at: its node and what was
+/// read of its text, its first token. A control word on the text's first
+/// line, by its name and the character that ends it, one that can only
+/// end it whatever the codes a load gave the others; else its whole text
+/// ([`sibling_key`]). (`\\documentclass` looks for a date after its
+/// class's name, `\\usepackage` too, and gives the line back,
+/// `Run::give_back_peeked`: the token is read, put back and found the
+/// same, the line at the same place after it, or the line is taken.)
+fn looked_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
+    let whole = || sibling_key(v, n, args);
+    let Some(first) = args
+        .first()
+        .and_then(|&a| list_of(v, a).first().map(|&f| list_of(v, f)))
+    else {
+        return whole();
+    };
+    let (Some(&kind), Some(&text)) = (first.first(), first.get(1)) else {
+        return whole();
+    };
+    if str_of(v, kind) != "s" {
+        return whole();
+    }
+    let text = str_of(v, text);
+    let Some(name) = text.strip_prefix('\\') else {
+        return whole();
+    };
+    let k = name.bytes().take_while(u8::is_ascii_alphabetic).count();
+    if k == 0 {
+        return whole();
+    }
+    let end = match name.as_bytes().get(k) {
+        None => 0,
+        Some(&c @ (b'{' | b'[' | b' ' | b'\\' | b'%')) => u64::from(c) + 1,
+        Some(_) => return whole(),
+    };
+    let mut words = vec![
+        n,
+        phitex_defuse::hash_bytes(0x6c6f_6f6b, &name.as_bytes()[..k]),
+        end,
+    ];
+    words.extend(first[2..].iter().map(|&x| digest(v, x)));
+    words.push(args.get(1).map_or(0, |&x| digest(v, x)));
+    phitex_defuse::hash_words(0x6c6f_6f6b, &words)
+}
+
 // ---------------------------------------------------------------------
 // Making one
 
@@ -157,10 +205,28 @@ pub(crate) fn make(
     let v = eng.values();
     let t = eng.run_trace(n).ok_or("no run")?;
     let name = |f: Field| crate::val::field_name(v, f);
-    if t.outside || !t.placed.is_empty() || t.claim_all || t.output != ValueId::UNIT {
+    // (a run cut where a page fires in it, a class's `\\onecolumn`: the
+    // rest of the load is a node after it, `[flags, piece, k]`, and all it
+    // goes on from a definition of the run's, `crate::pages::cont_field`)
+    let rest = match &t.placed[..] {
+        [p] if p.op == "resume" && p.follow => match p.args[..] {
+            [flags, pid, k] if int_of(v, pid).cast_unsigned() == n.raw() => {
+                Some((int_of(v, flags), int_of(v, k)))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if t.outside
+        || (rest.is_none() && !t.placed.is_empty())
+        || t.claim_all
+        || t.output != ValueId::UNIT
+    {
         return Err(format!(
             "its run placed {:?}, claimed the rest {}, outside {}",
-            t.placed, t.claim_all, t.outside
+            t.placed.iter().map(|p| p.op).collect::<Vec<_>>(),
+            t.claim_all,
+            t.outside
         ));
     }
     if t.effect == Effect::Pending {
@@ -196,7 +262,11 @@ pub(crate) fn make(
                         if op != Some("exec") {
                             return Err(format!("a sibling that is {op:?}"));
                         }
-                        Some(sibling_key(v, id, &args))
+                        Some(if i < t.claim {
+                            sibling_key(v, id, &args)
+                        } else {
+                            looked_key(v, id, &args)
+                        })
                     }
                 };
                 siblings.push(Sibling { i, ends, key });
@@ -328,6 +398,7 @@ pub(crate) fn make(
         text,
         claim: t.claim,
         effect: t.effect,
+        rest,
         siblings,
         paths,
         reads,
@@ -484,8 +555,24 @@ pub(crate) fn apply(
 ) -> Result<Applied, Stop> {
     let mut last = None;
     let text = sibling_key(cx.values(), cx.node().raw(), cx.args());
+    let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
     for m in memos {
         if m.node != cx.node().raw() || m.text != text {
+            // (observe: what else would refuse it here)
+            if why {
+                eprintln!(
+                    "memo-why: load {} a record of node {}, its text {}",
+                    cx.node().raw(),
+                    m.node,
+                    if m.text == text {
+                        "the same"
+                    } else {
+                        "another"
+                    }
+                );
+                let _ = m.holds(cx, o, base)?;
+                cx.begin_again(0);
+            }
             continue;
         }
         let t0 = std::time::Instant::now();
@@ -566,6 +653,9 @@ impl Memo {
         base: &dyn Fn(&Values, Field) -> Option<ValueId>,
     ) -> Result<Result<(), Option<Field>>, Stop> {
         let v = cx.values();
+        // (observe: every read that refuses the record, not the first alone)
+        let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
+        let mut refused: Option<Option<Field>> = None;
         for s in &self.siblings {
             let ok = if s.ends {
                 cx.ends_before(s.i, o.exec)
@@ -573,14 +663,30 @@ impl Memo {
                 match cx.following(s.i) {
                     None => s.key.is_none(),
                     Some((op, args)) => {
+                        let key = if s.i < self.claim {
+                            sibling_key
+                        } else {
+                            looked_key
+                        };
                         op == o.exec
                             && cx
                                 .followed(s.i)
-                                .is_some_and(|n| s.key == Some(sibling_key(v, n.raw(), &args)))
+                                .is_some_and(|n| s.key == Some(key(v, n.raw(), &args)))
                     }
                 }
             };
             if !ok {
+                if why {
+                    eprintln!(
+                        "memo-why: load {} sibling {} (taken {}, the end {})",
+                        cx.node().raw(),
+                        s.i,
+                        s.i < self.claim,
+                        s.ends
+                    );
+                    refused = Some(None);
+                    continue;
+                }
                 return Ok(Err(None));
             }
         }
@@ -616,6 +722,11 @@ impl Memo {
                     let (whole, env, x) = cx.read_again(f, p)?;
                     if r.seen == Seen::Format {
                         if !env || whole != base(v, f) {
+                            if why {
+                                why_not(cx, f, "the format's", whole);
+                                refused.get_or_insert(Some(f));
+                                continue;
+                            }
                             return Ok(Err(Some(f)));
                         }
                         continue;
@@ -632,10 +743,16 @@ impl Memo {
             };
             let now = x.map_or(Seen::None, |x| Seen::Is(digest(v, x)));
             if now != r.seen {
+                if why {
+                    let kind = ["", "environment", "contributions before", "last", "end"];
+                    why_not(cx, f, kind.get(r.kind as usize).unwrap_or(&""), x);
+                    refused.get_or_insert(Some(f));
+                    continue;
+                }
                 return Ok(Err(Some(f)));
             }
         }
-        Ok(Ok(()))
+        Ok(refused.map_or(Ok(()), Err))
     }
 
     /// What the run left, left again; `false` (nothing left) where a PDF
@@ -694,6 +811,27 @@ impl Memo {
         for &(f, x) in &self.contribs {
             cx.contribute(self.field(v, f), self.table.value(v, x, &self.made));
         }
+        if let Some((flags, k)) = self.rest {
+            let pid = v.int(cx.node().raw().cast_signed());
+            let i = cx.follow(o.resume, vec![v.int(flags), pid, v.int(k)]);
+            // (its brackets until it runs, as the run foretold them,
+            // `Run::fold_here`)
+            let f = crate::pages::cont_field(v, pid, u32::try_from(k).unwrap_or(0));
+            let cont = self
+                .defs
+                .iter()
+                .find(|(g, ..)| self.field(v, *g) == f)
+                .and_then(|(_, _, d)| match d {
+                    Def::Is(x) => list_of(v, self.table.value(v, *x, &self.made))
+                        .first()
+                        .copied(),
+                    _ => None,
+                });
+            if let Some(cont) = cont {
+                let e = crate::ops::predicted_effect(o, v, &[cont], true);
+                cx.predict_placed_effect(i, e);
+            }
+        }
         cx.claim(self.claim);
         cx.set_effect(self.effect);
         true
@@ -704,10 +842,10 @@ impl Memo {
     fn differs(&self, now: &Memo, v: &Values) -> Option<String> {
         let val = |m: &Memo, k: u32| m.table.value(v, k, &m.made);
         let show = |x: ValueId| v.render(x).chars().take(160).collect::<String>();
-        if (self.claim, self.effect) != (now.claim, now.effect) {
+        if (self.claim, self.effect, self.rest) != (now.claim, now.effect, now.rest) {
             return Some(format!(
-                "claim {} effect {:?}, now {} {:?}",
-                self.claim, self.effect, now.claim, now.effect
+                "claim {} effect {:?} rest {:?}, now {} {:?} {:?}",
+                self.claim, self.effect, self.rest, now.claim, now.effect, now.rest
             ));
         }
         let defs = |m: &Memo| -> Vec<(ValueId, bool, u8, i64, ValueId)> {
@@ -795,6 +933,11 @@ impl Memo {
         };
         for x in [k, b.closes, b.opens, u8::from(b.before)] {
             e.u(u64::from(x));
+        }
+        e.u(u64::from(self.rest.is_some()));
+        if let Some((flags, k)) = self.rest {
+            e.u(flags.cast_unsigned());
+            e.u(k.cast_unsigned());
         }
         e.n(self.siblings.len());
         for s in &self.siblings {
@@ -916,6 +1059,10 @@ impl Memo {
             3 => Effect::Scope(b),
             _ => return None,
         };
+        let rest = match d.u()? {
+            0 => None,
+            _ => Some((d.u()?.cast_signed(), d.u()?.cast_signed())),
+        };
         let siblings = d.many(|d| {
             Some(Sibling {
                 i: d.n()?,
@@ -1020,6 +1167,7 @@ impl Memo {
             text,
             claim,
             effect,
+            rest,
             siblings,
             paths,
             reads,
@@ -1228,6 +1376,20 @@ pub(crate) fn predicted(
         .iter()
         .find(|m| m.text == sibling_key(v, m.node, args))?;
     Some(m.predicted(v))
+}
+
+/// (observe) Field `f`, whose answer refuses a record: the answer now.
+fn why_not(cx: &Ctx<'_>, f: Field, kind: &str, now: Option<ValueId>) {
+    let v = cx.values();
+    eprintln!(
+        "memo-why: load {} {kind} {}: now {}",
+        cx.node().raw(),
+        crate::val::field_name(v, f),
+        now.map_or_else(
+            || "none".to_owned(),
+            |x| v.render(x).chars().take(120).collect()
+        )
+    );
 }
 
 /// The load of `cx` applied from a record of it, if one holds
