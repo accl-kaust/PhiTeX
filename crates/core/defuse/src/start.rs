@@ -269,6 +269,20 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if node.start.lock().is_none() {
         let given = eng.front.given.read().clone();
         let Some(s) = given.and_then(|g| g(eng, node.id, node.op(), &node.args())) else {
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                let v = eng.values();
+                let args: Vec<String> = node
+                    .args()
+                    .iter()
+                    .map(|&x| format!("{:x}={}", v.digest(x), v.render(x).chars().take(60).collect::<String>()))
+                    .collect();
+                elog!(
+                    "no-start: node {} ({}) {}",
+                    node.id.raw(),
+                    eng.op(node.op()).name(),
+                    args.join(" | ")
+                );
+            }
             return false;
         };
         *node.start.lock() = Some(s);

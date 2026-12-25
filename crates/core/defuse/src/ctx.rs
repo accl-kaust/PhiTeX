@@ -2167,6 +2167,19 @@ impl<'a> Ctx<'a> {
         if let Some(x) = h {
             self.wait_on = Some(x);
             self.wait_why = "wait_for_definer";
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                elog!(
+                    "definer: node {} (start {}) waits for {} over {}",
+                    self.me.id.raw(),
+                    self.start.is_some(),
+                    x.raw(),
+                    fields
+                        .iter()
+                        .map(|f| self.values().render(f.0))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
             self.waits_only = nothing_done;
             return Err(stop());
         }
