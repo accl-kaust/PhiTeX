@@ -136,7 +136,7 @@ to be compared.
   disk stayed as it was from that edit on, for the rest of the session, the
   build reported as good. amsldoc, the third watch over one cache, at -j1:
   every time [57780]. After: the same history is right [57795].
-  `Engine::may_be_contributed_again` gives pruning what such records name;
+  `Engine::named_off_line` (dev) gives pruning what such records name;
   test `commands_undone_and_back_are_still_linked`.
 - **A load's commit was quadratic in what it defines** (`88e8adf6c`): the
   fields filed at the next hole were looked for in a list one by one, a fifth

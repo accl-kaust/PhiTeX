@@ -2500,35 +2500,19 @@ pub(crate) fn prune_pieces(v: &Values, line: &[ValueId]) {
 /// run between evaluations, when no run is in work. (During one, a run
 /// that made a command may commit after a link read the line: the link
 /// it re-asks would find the command gone, and write no file.)
-/// `again`, the contributions to the line that may come back with no run
-/// (`Engine::may_be_contributed_again`), asked only where commands are to
-/// go: a sentence typed and undone put back records whose commands had
-/// gone, and the link gave no file from then on, the PDF on disk left as
-/// it was (amsldoc, in the third watch over one cache).
-pub(crate) fn prune_cmds(
-    v: &Values,
-    line: &[ValueId],
-    cmds: &CmdMemo,
-    again: impl FnOnce() -> Vec<ValueId>,
-) {
+pub(crate) fn prune_cmds(v: &Values, line: &[ValueId], cmds: &CmdMemo) {
     let mut m = cmds.locked();
     if m.len() <= 64 {
         return;
     }
-    let named = |line: &[ValueId]| -> FxHashSet<u64> {
-        recs(v, line)
-            .into_iter()
-            .filter_map(|r| match r {
-                Rec::Cmd(s) => Some(s),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut keep = named(line);
+    let keep: FxHashSet<u64> = recs(v, line)
+        .into_iter()
+        .filter_map(|r| match r {
+            Rec::Cmd(s) => Some(s),
+            _ => None,
+        })
+        .collect();
     if m.len() > 2 * keep.len() + 64 {
-        for x in again() {
-            keep.extend(named(&crate::val::CatMemo::default().walk(v, x, Some)));
-        }
         m.retain(|s, _| keep.contains(s));
     }
 }

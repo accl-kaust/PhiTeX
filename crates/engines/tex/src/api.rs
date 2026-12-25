@@ -4536,11 +4536,16 @@ impl Graph {
                 let now = self.eng.acc_value(unit, v.field(crate::pdfout::XPAGES));
                 if let Some(line) = now.filter(|_| now != self.xpages_pruned) {
                     self.xpages_pruned = now;
-                    let line: Vec<ValueId> = crate::val::CatMemo::default().walk(v, line, Some);
-                    crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds, || {
-                        self.eng
-                            .may_be_contributed_again(v.field(crate::pdfout::XPAGES))
-                    });
+                    let mut memo = crate::val::CatMemo::default();
+                    let mut line: Vec<ValueId> = memo.walk(v, line, Some);
+                    // (and what a record a run may take again names: its
+                    // pages and commands are on the line once more then.
+                    // Left out, a definition put back in amsldoc found
+                    // its piece's commands gone: the link wrote no file)
+                    for x in self.eng.named_off_line(v.field(crate::pdfout::XPAGES)) {
+                        line.extend(memo.walk(v, x, Some));
+                    }
+                    crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
                     crate::pdfout::prune_pieces(v, &line);
                 }
                 crate::timeline::lap("engine: the PDF commands pruned");

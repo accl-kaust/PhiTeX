@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PreviewSession, type EditorHost } from "../src/session.ts";
-import { textSum, type Edit } from "../src/edits.ts";
+import { Batch, textSum, type Edit } from "../src/edits.ts";
 import { plainWhy } from "../src/words.ts";
 
 test("a change whose length is not the session's asks the editor for its text again", () => {
@@ -647,4 +647,60 @@ test("built() waits for an edit given while the send loop lays its pages out; fl
   assert.equal(await viaFlush, 1, "flush(): the loop's end, the second edit not sent");
   assert.equal(await viaBuilt, 2, "built(): the second edit sent and built too");
   assert.equal(core, "one TWO THREE\n");
+});
+
+// Issue #86: an edit whose net change is empty. The core's text stays as
+// its last build took it, so nothing is built and the build's end the send
+// loop waits for never came: every edit after it stayed queued for good
+// (Overleaf: `}` typed over the `}` the editor had inserted, "Built" said
+// and the pages still). Each kind, then an edit after it.
+const empties: [string, (text: string) => Edit[]][] = [
+  ["a character replaced by itself", (t) => [{ from: t.indexOf("}"), to: t.indexOf("}") + 1, text: "}" }]],
+  ["an insert and its deletion", () => [{ from: 3, to: 3, text: "xy" }, { from: 3, to: 5, text: "" }]],
+  ["a deletion and its insert, apart", (t) => [{ from: 0, to: 1, text: "" }, { from: 9, to: 9, text: "q" }, { from: 9, to: 10, text: "" }, { from: 0, to: 0, text: t[0] }]],
+  ["the whole file replaced by the same text", (t) => [{ from: 0, to: t.length, text: t }]],
+  ["two cursors, each a replacement by itself", (t) => [{ from: 0, to: 1, text: t[0] }, { from: 8, to: 9, text: t[8] }]],
+  ["nothing replaced by nothing", () => [{ from: 4, to: 4, text: "" }]],
+];
+for (const [name, make] of empties)
+  test(`${name}: nothing to build, and the edit after it is built`, async () => {
+    let open!: (f: string, t: string) => void;
+    let change!: (f: string, es: Edit[], len?: number) => void;
+    const host: EditorHost = { loadProject: async () => ({}), onOpen: (cb) => (open = cb), onChanges: (cb) => (change = cb) };
+    const before = "\\emph{ab} one two\n";
+    let core = before;
+    let emit!: (e: unknown) => void;
+    const request = async (r: { op: string; start: number; end: number; text: string }) => {
+      if (r.op !== "edit") return { ok: true, json: {} };
+      const now = core.slice(0, r.start) + r.text + core.slice(r.end);
+      // (a core that says no end for a change that leaves its text as it was, as 1.0.5's did)
+      if (now !== core) setTimeout(() => emit({ event: "settled", ms: 20, ran: 1, kept: 0, passes: 1 }), 1);
+      core = now;
+      return { ok: true, json: { queued: true, pages: 1 } };
+    };
+    const sink = new Proxy({}, { get: () => () => undefined });
+    const s = new PreviewSession(host, { request, onEvent: (cb: (e: unknown) => void) => (emit = cb) } as never, sink as never, { schedule: () => undefined });
+    (s as unknown as { opened: boolean }).opened = true;
+    open("main.tex", before);
+    change("main.tex", make(before), before.length);
+    const ends = () => Promise.race([s.flush().then(() => true), new Promise((r) => setTimeout(() => r(false), 500))]);
+    assert.equal(await ends(), true, "the send loop ends");
+    assert.equal(s.builds, 0, "no build asked");
+    const at = before.indexOf(" one");
+    change("main.tex", [{ from: at, to: at, text: " more" }], before.length + 5);
+    assert.equal(await ends(), true, "the edit after it is sent and its build ends");
+    assert.equal(core, "\\emph{ab} more one two\n");
+    assert.equal(s.text("main.tex"), core);
+    assert.equal(s.builds, 1);
+  });
+
+// One range that changes the text beside one that does not (two cursors, one
+// typing over the same character): the change alone is sent.
+test("two cursors, one a replacement by itself: the other's change is sent", () => {
+  const b = new Batch("ab cd\n");
+  b.push({ from: 0, to: 1, text: "a" });
+  b.push({ from: 3, to: 4, text: "X" });
+  assert.deepEqual(b.take(), { start: 3, end: 4, text: "X" });
+  b.push({ from: 0, to: 0, text: "z" });
+  assert.deepEqual(b.take(), { start: 0, end: 0, text: "z" });
 });
