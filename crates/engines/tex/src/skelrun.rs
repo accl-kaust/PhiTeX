@@ -205,6 +205,21 @@ impl Place {
         self.toks == 0 && self.line == Next::Line(file, at)
     }
 
+    /// A name for the place; `next`: where the text after the piece it is
+    /// in begins.
+    pub(crate) fn key(self, v: &phitex_defuse::Values, next: Option<Place>) -> Option<ValueId> {
+        let (n, p, more) = match self.line {
+            Next::Line(n, p) | Next::File(n, Some(p)) => (n, p, 0),
+            Next::File(_, None) => return None,
+            Next::End | Next::Any | Next::Start => match next?.line {
+                Next::Line(n, p) | Next::File(n, Some(p)) => (n, p, next?.toks),
+                _ => return None,
+            },
+        };
+        let int = |x: usize| v.int(i64::try_from(x).unwrap_or(-1));
+        Some(v.list(vec![int(self.toks + more), n, int(p)]))
+    }
+
     /// What follows a piece's own tokens is not said.
     pub(crate) fn of_a_piece(mut self) -> Place {
         if self.line == Next::End {

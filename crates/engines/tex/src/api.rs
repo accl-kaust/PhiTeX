@@ -4566,9 +4566,9 @@ impl Graph {
                     && crate::exec::env_flag!("PHITEX_STARTS_REPORT")
                 {
                     let (used, stood, refuted) = self.eng.starts_checked();
-                    let ([timely, again, late], ms, from) = self.eng.guided();
+                    let ([timely, again, late, placed, astray], ms, from) = self.eng.guided();
                     eprintln!(
-                        "guided: {timely} in time, {again} again, {late} late, {ms:.1} ms from {from:.1}"
+                        "guided: {timely} in time, {again} again, {late} late, {placed} on the way ({astray} astray), {ms:.1} ms from {from:.1}"
                     );
                     eprintln!(
                         "starts: used {used}, confirmed {stood}, refuted {refuted}; {} nodes, {} runs, {:.1} ms",
@@ -5061,6 +5061,7 @@ impl Graph {
                     })
                     .unwrap_or(true)
             }),
+            crate::skelall::place_key(&pieces),
             Box::new(move |g| crate::skelall::guide(g, &ops, &mine)),
         );
     }

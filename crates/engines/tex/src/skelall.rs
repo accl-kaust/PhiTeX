@@ -48,13 +48,20 @@ pub(crate) struct Boundary {
     pub ns: u64,
 }
 
+/// A field's value.
+type Told1 = (Field, Option<ValueId>);
+
 /// What is told of a piece ([`Feed::tell`]).
 pub(crate) enum Told {
     /// It begins with that many groups open since the text began, these
     /// fields changed since the piece told before.
-    Begins(usize, usize, Vec<(Field, Option<ValueId>)>),
+    Begins(usize, usize, Vec<Told1>),
     /// The piece before it reads its text.
     Taken(usize),
+    /// At the place of that name: the groups open that are not its piece's
+    /// own, the fields changed since something was told, what a rest that
+    /// begins there reads otherwise.
+    Here(ValueId, usize, Vec<Told1>, Vec<Told1>),
 }
 
 /// The skeleton's input and what it gives.
@@ -71,6 +78,10 @@ pub(crate) struct Feed<'a> {
     pub out: Vec<Boundary>,
     /// The pieces' nodes (a field may name the node it was defined by).
     nodes: Vec<u64>,
+    /// The groups open since before the piece being run began.
+    floor: usize,
+    /// The last place told of.
+    last: Option<ValueId>,
     /// The scopes open where the text begins.
     pub depth: u32,
     /// Who is told of each piece as it begins, if anyone; then `out` is
@@ -97,6 +108,8 @@ impl<'a> Feed<'a> {
             want,
             out: Vec::new(),
             nodes,
+            floor: 0,
+            last: None,
             depth: 0,
             tell: None,
             tail: MainTail::START,
@@ -150,13 +163,21 @@ impl Run<'_, '_> {
                 if self.skel_line_due() {
                     self.skel_rest();
                 }
+                if self.skel_file_line() {
+                    self.skel_here_told();
+                }
                 self.command()?;
                 self.mark.active = false;
                 if self.rd.claim_rest {
                     return Ok(());
                 }
                 if self.nest.len() < open {
+                    if let Some(f) = self.feed.as_mut() {
+                        let open = self.nest.iter().filter(|l| l.group != 0).count();
+                        f.floor = f.floor.min(open);
+                    }
                     self.skel_rest();
+                    self.skel_here_told();
                 }
             }
             self.csname_force()?;
@@ -288,6 +309,19 @@ impl Run<'_, '_> {
         }
     }
 
+    /// Whether a line of a file the text reads is read next.
+    fn skel_file_line(&self) -> bool {
+        self.feed.as_ref().is_some_and(|f| f.tell.is_some())
+            && self.input.levels.last().is_some_and(|l| match l.kind {
+                kind::TOKS => false,
+                kind::LINE => {
+                    let s = self.input.line(*l);
+                    s.loc == 0 && self.input.levels.iter().any(|l| l.kind == kind::FILE)
+                }
+                _ => true,
+            })
+    }
+
     /// Whether the next piece's text was read into and it has not begun.
     pub(crate) fn skel_pulled(&self) -> bool {
         self.feed.as_ref().is_some_and(|f| f.pending.is_some())
@@ -336,25 +370,11 @@ impl Run<'_, '_> {
             return;
         };
         f.due = at + 1;
-        let v = self.v;
-        // (what changed: each location written since, its value now)
-        let written = self.st.take_written(!self.sk_watch.is_empty());
-        let mut delta = Vec::with_capacity(written.len());
-        for &l in &written {
-            let g = self.loc_field(l);
-            // (a group's close gave back what the run never read: as it
-            // stood before the text)
-            let x = if self.st.load_state(l) == 0 {
-                self.cx.read(g).ok().flatten()
-            } else {
-                self.st.id_of(l, v)
-            };
-            // (cleared: what a field never defined reads as)
-            delta.push((g, x.filter(|&x| x != ValueId::UNIT)));
-        }
+        let mut delta = self.skel_delta();
         if f.tell.is_some() {
-            self.skel_kept(&f, &mut delta);
             let depth = self.nest.iter().filter(|l| l.group != 0).count();
+            f.floor = depth;
+            self.skel_kept(&f, depth, &mut delta);
             if let Some(t) = &f.tell {
                 t(Told::Begins(at, depth, delta));
             }
@@ -405,20 +425,100 @@ impl Run<'_, '_> {
         self.feed = Some(f);
     }
 
+    /// What changed since this was last asked: each location written since,
+    /// its value now.
+    fn skel_delta(&mut self) -> Vec<Told1> {
+        let v = self.v;
+        let written = self.st.take_written(!self.sk_watch.is_empty());
+        let mut delta = Vec::with_capacity(written.len() + 8);
+        for &l in &written {
+            let g = self.loc_field(l);
+            // (a group's close gave back what the run never read: as it
+            // stood before the text)
+            let x = if self.st.load_state(l) == 0 {
+                self.cx.read(g).ok().flatten()
+            } else {
+                self.st.id_of(l, v)
+            };
+            // (cleared: what a field never defined reads as)
+            delta.push((g, x.filter(|&x| x != ValueId::UNIT)));
+        }
+        delta
+    }
+
+    /// A place where a piece may be cut and its rest begin, or where a
+    /// file's piece begins: the state told under its name.
+    fn skel_here_told(&mut self) {
+        let Some(f) = self.feed.as_ref().filter(|f| f.tell.is_some()) else {
+            return;
+        };
+        if self.nest.iter().any(|l| l.owns) {
+            return;
+        }
+        let v = self.v;
+        let next = f
+            .texts
+            .get(f.next)
+            .and_then(|s| s.args.first())
+            .and_then(|&a| crate::skelrun::place_of_text(v, a));
+        let Some(key) = self.skel_here().and_then(|p| p.key(v, next)) else {
+            return;
+        };
+        if f.last == Some(key) {
+            return;
+        }
+        self.skel_fold();
+        let Some(mut f) = self.feed.take() else {
+            return;
+        };
+        f.last = Some(key);
+        let open = self.nest.iter().filter(|l| l.group != 0).count();
+        f.floor = f.floor.min(open);
+        let delta = self.skel_delta();
+        let mut over = Vec::new();
+        self.skel_kept(&f, f.floor, &mut over);
+        let below = self
+            .nest
+            .iter()
+            .filter(|l| l.group != 0)
+            .nth(f.floor)
+            .map(|l| l.save_base);
+        if let Some(b) = below {
+            let mut ls = self.st.saved_locs(b);
+            ls.sort_unstable();
+            ls.dedup();
+            for l in ls {
+                let g = self.loc_field(l);
+                let x = self.skel_value(&f, g, below);
+                over.push((g, x.filter(|&x| x != ValueId::UNIT)));
+            }
+        }
+        if let Some(t) = &f.tell {
+            t(Told::Here(key, f.floor, delta, over));
+        }
+        self.feed = Some(f);
+    }
+
     /// The fields a piece reads that the run holds as its own: the main
     /// list's end, the innermost group and its `\\aftergroup` tokens.
-    fn skel_kept(&mut self, f: &Feed<'_>, out: &mut Vec<(Field, Option<ValueId>)>) {
+    fn skel_kept(&mut self, f: &Feed<'_>, groups: usize, out: &mut Vec<Told1>) {
         let v = self.v;
         for g in tail_fields(v) {
             out.push((g, tail_value(v, &f.tail, g).flatten()));
         }
         let ag = self.ops.fields.get_at(v, self.cx.values_epoch(), "ag");
-        let x = self.skel_value(f, ag, None);
+        let below = self
+            .nest
+            .iter()
+            .filter(|l| l.group != 0)
+            .nth(groups)
+            .map(|l| l.save_base);
+        let x = self.skel_value(f, ag, below);
         out.push((ag, x));
         let d0 = i64::from(f.depth);
         let mut depth = d0;
         let mut kind = None;
-        for l in self.nest.iter().filter(|l| l.group != 0) {
+        for l in self.nest.iter().filter(|l| l.group != 0).take(groups) {
             depth += 1;
             kind = Some((l, depth));
         }
@@ -504,6 +604,7 @@ impl Run<'_, '_> {
         self.contribute("items", v.seq_unit(v.list(vec![v.int(0), m])));
         self.skel_rest();
         self.skel_fold();
+        self.skel_here_told();
         Ok(())
     }
 
@@ -621,6 +722,7 @@ pub(crate) fn guide(
         match t {
             Told::Begins(at, depth, delta) => g.piece(n(at), base + n(depth), &delta),
             Told::Taken(at) => g.claimed(n(at)),
+            Told::Here(key, depth, delta, over) => g.place(key, base + n(depth), &delta, over),
         }
     }));
     let (_, ns, why) = g.with_ctx(|cx| run(cx, ops, feed));
@@ -631,4 +733,40 @@ pub(crate) fn guide(
             why.map_or_else(String::new, |w| format!(", stopped: {w}"))
         );
     }
+}
+
+/// The name of the place a node placed by a piece begins at: a rest's, by
+/// its continuation; a file's piece's, by its text.
+#[allow(clippy::type_complexity)]
+pub(crate) fn place_key(
+    pieces: &[phitex_defuse::NodeId],
+) -> Box<dyn Fn(&phitex_defuse::Engine, phitex_defuse::NodeId) -> Option<ValueId> + Send + Sync> {
+    let at: FxHashMap<phitex_defuse::NodeId, usize> =
+        pieces.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    let pieces = pieces.to_vec();
+    Box::new(move |eng, n| {
+        let v = eng.values();
+        let i = eng.node_info(n)?;
+        let p = match i.op {
+            "exec" => crate::skelrun::place_of_text(v, *i.args.first()?)?,
+            "resume" => {
+                let k = u32::try_from(crate::val::int_of(v, *i.args.get(2)?)).ok()?;
+                let f = crate::pages::cont_field(v, *i.args.get(1)?, k);
+                crate::skelrun::place_of(v, eng.value_reaching(n, f)?)?
+            }
+            _ => return None,
+        };
+        let next = || {
+            let mut up = i.parent?;
+            let k = loop {
+                match at.get(&up) {
+                    Some(&k) => break k,
+                    None => up = eng.node_info(up)?.parent?,
+                }
+            };
+            let a = eng.node_info(*pieces.get(k + 1)?)?.args;
+            crate::skelrun::place_of_text(v, *a.first()?)
+        };
+        p.key(v, next())
+    })
 }

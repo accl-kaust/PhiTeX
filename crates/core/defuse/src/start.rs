@@ -44,9 +44,9 @@ pub struct Start {
     trail: Option<OnTrail>,
 }
 
-/// Piece `.1` of a guide's trail.
+/// Place `.1` of a guide's trail, with what is otherwise for the node.
 #[derive(Clone)]
-struct OnTrail(Arc<crate::guide::Trail>, u32);
+struct OnTrail(Arc<crate::guide::Trail>, u32, Option<Arc<crate::guide::Over>>);
 
 impl PartialEq for OnTrail {
     fn eq(&self, o: &OnTrail) -> bool {
@@ -83,18 +83,21 @@ impl Start {
     }
 
     /// The state a guide says piece `k` begins with.
-    pub(crate) fn on_trail(t: Arc<crate::guide::Trail>, k: u32) -> Start {
+    pub(crate) fn on_trail(t: Arc<crate::guide::Trail>, k: u32, over: Option<Arc<crate::guide::Over>>) -> Start {
         Start {
             fields: FxHashMap::default(),
             claimed: false,
-            trail: Some(OnTrail(t, k)),
+            trail: Some(OnTrail(t, k, over)),
         }
     }
 
     /// What the node reads of `f`, where the start answers it.
     pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
         match &self.trail {
-            Some(OnTrail(t, k)) => t.get(eng, f, *k),
+            Some(OnTrail(t, k, over)) => match over.as_ref().and_then(|o| o.get(&f)) {
+                Some(&x) if t.has(eng, f) => Some(x),
+                _ => t.get(eng, f, *k),
+            },
             None => self.get(f),
         }
     }
@@ -122,7 +125,7 @@ impl Start {
     /// Whether it may answer a read of `f`.
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
         match &self.trail {
-            Some(OnTrail(t, _)) => t.has(eng, f),
+            Some(OnTrail(t, ..)) => t.has(eng, f),
             None => self.fields.contains_key(&f),
         }
     }

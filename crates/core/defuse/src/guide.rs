@@ -23,6 +23,9 @@ const SHARDS: usize = 64;
 /// One field's values along the text, each from the piece it holds at on.
 type Line = Vec<(u32, Option<ValueId>)>;
 
+/// What a node reads otherwise than the trail has it at its place.
+pub(crate) type Over = FxHashMap<Field, Option<ValueId>>;
+
 /// What a guide has said: each field's value from piece to piece. Written
 /// by the guide alone, read by every worker; a piece's part of it does not
 /// change once the piece is given out.
@@ -31,8 +34,17 @@ pub(crate) struct Trail {
     shards: Vec<Lock<FxHashMap<Field, Line>>>,
     /// The pieces' nodes, by their number.
     at: FxHashMap<NodeId, u32>,
-    /// How many pieces the guide has come to.
-    done: AtomicU32,
+    nodes: Vec<NodeId>,
+    /// Where on the trail each begins, plus one (0: the guide has not come
+    /// there).
+    begun: Vec<AtomicU32>,
+    /// How often the guide has said something.
+    seq: AtomicU32,
+    /// Where nodes placed on the way may begin, by the client's key for
+    /// the place, with what is otherwise for them there.
+    places: Lock<FxHashMap<ValueId, (u32, Arc<Over>)>>,
+    /// The key of the place where a node placed on the way begins.
+    key: Box<dyn Fn(&Engine, NodeId) -> Option<ValueId> + Send + Sync>,
     /// The pieces it came to that it says one before them takes.
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
@@ -80,6 +92,13 @@ impl Trail {
     }
 
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        for (&k, (_, o)) in self.places.read().iter() {
+            keep(k);
+            for (f, x) in o.iter() {
+                keep(f.0);
+                x.iter().for_each(|&x| keep(x));
+            }
+        }
         for s in &self.shards {
             for (f, l) in s.read().iter() {
                 keep(f.0);
@@ -109,6 +128,10 @@ pub(crate) struct Guide {
     pub(crate) late: AtomicU64,
     /// Those run again on what it says.
     pub(crate) again: AtomicU64,
+    /// Nodes placed on the way that began on one.
+    pub(crate) placed: AtomicU64,
+    /// Those asked for where it had said nothing.
+    pub(crate) astray: AtomicU64,
     /// When it began and ended, the evaluation's clock.
     pub(crate) began: AtomicU64,
     pub(crate) ended: AtomicU64,
@@ -124,6 +147,8 @@ impl Guide {
             timely: AtomicU64::new(0),
             late: AtomicU64::new(0),
             again: AtomicU64::new(0),
+            placed: AtomicU64::new(0),
+            astray: AtomicU64::new(0),
             began: AtomicU64::new(0),
             ended: AtomicU64::new(0),
         }
@@ -204,26 +229,49 @@ impl GuideCx<'_> {
         crate::read::on_one_layout(self.eng, || crate::read::depth_of(self.eng, self.trail.base)).unwrap_or(0)
     }
 
-    /// Where piece `k` begins `defs` are the changes since the piece told
+    /// Where piece `k` begins `defs` are the changes since it said something
     /// before, `depth` scopes open.
     pub fn piece(&self, k: u32, depth: u32, defs: &[(Field, Option<ValueId>)]) {
-        for &(f, x) in defs {
-            self.trail.put(f, k, x);
-        }
         let d = self.eng.values().int(i64::from(depth));
-        self.trail.put(self.eng.depth_field, k, Some(d));
-        self.out(k);
+        let at = self.say(defs.iter().copied().chain([(self.eng.depth_field, Some(d))]));
+        self.out(k, at);
+    }
+
+    /// At the place `key` names `defs` are the changes since it said
+    /// something before; a node that begins there has `depth` scopes open
+    /// and reads `over` otherwise.
+    pub fn place(
+        &self,
+        key: ValueId,
+        depth: u32,
+        defs: &[(Field, Option<ValueId>)],
+        over: impl IntoIterator<Item = (Field, Option<ValueId>)>,
+    ) {
+        let d = self.eng.values().int(i64::from(depth));
+        let at = self.say(defs.iter().copied());
+        let over = over.into_iter().chain([(self.eng.depth_field, Some(d))]).collect();
+        self.trail.places.write().insert(key, (at, Arc::new(over)));
+    }
+
+    fn say(&self, defs: impl Iterator<Item = (Field, Option<ValueId>)>) -> u32 {
+        let at = self.trail.seq.load(Ordering::Relaxed) + 1;
+        for (f, x) in defs {
+            self.trail.put(f, at, x);
+        }
+        self.trail.seq.store(at, Ordering::Release);
+        at
     }
 
     /// Piece `k` is taken by one before it.
     pub fn claimed(&self, k: u32) {
         self.trail.claimed.write().insert(k);
-        self.out(k);
+        self.out(k, self.trail.seq.load(Ordering::Relaxed));
     }
 
-    fn out(&self, k: u32) {
-        let from = self.trail.done.swap(k + 1, Ordering::AcqRel);
-        for (&n, _) in self.trail.at.iter().filter(|x| *x.1 == k && from <= k) {
+    fn out(&self, k: u32, at: u32) {
+        let i = usize::try_from(k).unwrap_or(usize::MAX);
+        if let (Some(b), Some(&n)) = (self.trail.begun.get(i), self.trail.nodes.get(i)) {
+            b.store(at + 1, Ordering::Release);
             offer(self.eng, self.w, n);
         }
     }
@@ -271,14 +319,22 @@ fn offer(eng: &Engine, w: &Worker, n: NodeId) {
 /// The start the guide has for `n`, if it has come there.
 pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
     let t = eng.guide.trail.read().clone()?;
-    let k = *t.at.get(&n)?;
-    if t.done.load(Ordering::Acquire) <= k {
-        return None;
-    }
+    let Some(&k) = t.at.get(&n) else {
+        let key = (t.key)(eng, n)?;
+        let Some((at, over)) = t.places.read().get(&key).cloned() else {
+            eng.guide.astray.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        eng.guide.placed.fetch_add(1, Ordering::Relaxed);
+        return Some(Arc::new(Start::on_trail(t, at, Some(over))));
+    };
+    let at = t.begun[usize::try_from(k).ok()?]
+        .load(Ordering::Acquire)
+        .checked_sub(1)?;
     if t.claimed.read().contains(&k) {
         return Some(Arc::new(Start::claimed()));
     }
-    Some(Arc::new(Start::on_trail(t, k)))
+    Some(Arc::new(Start::on_trail(t, at, None)))
 }
 
 /// Whether `n` is one the guide may still come to.
@@ -319,11 +375,12 @@ impl Engine {
     /// The next evaluation has a guide, on more than one thread: `run` goes
     /// through `pieces` (their nodes, in order, the first where it begins)
     /// ahead of their runs. `may`: whether what it says of a field is to be
-    /// used.
+    /// used. `key`: a name for where a node placed on the way begins.
     pub fn set_guide(
         &self,
         pieces: &[NodeId],
         may: Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>,
+        key: Box<dyn Fn(&Engine, NodeId) -> Option<ValueId> + Send + Sync>,
         run: Box<GuideRun>,
     ) {
         let Some(&base) = pieces.first() else { return };
@@ -333,12 +390,16 @@ impl Engine {
             base,
             shards: (0..SHARDS).map(|_| Lock::new(FxHashMap::default())).collect(),
             at,
-            done: AtomicU32::new(0),
+            nodes: pieces.to_vec(),
+            begun: pieces.iter().map(|_| AtomicU32::new(0)).collect(),
+            seq: AtomicU32::new(0),
+            places: Lock::new(FxHashMap::default()),
+            key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,
         }));
         *g.run.write() = Some(Arc::from(run));
-        for c in [&g.timely, &g.late, &g.again, &g.began, &g.ended] {
+        for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {
             c.store(0, Ordering::Relaxed);
         }
         g.base.store(base.raw() + 1, Ordering::Relaxed);
@@ -350,13 +411,13 @@ impl Engine {
     /// said and those it was too late for, and its run in
     /// ms, from when.
     #[must_use]
-    pub fn guided(&self) -> ([u64; 3], f64, f64) {
+    pub fn guided(&self) -> ([u64; 5], f64, f64) {
         let g = &self.guide;
         let t = |c: &AtomicU64| c.load(Ordering::Relaxed);
         #[allow(clippy::cast_precision_loss)]
         let ms = |n: u64| n as f64 / 1e6;
         (
-            [t(&g.timely), t(&g.again), t(&g.late)],
+            [t(&g.timely), t(&g.again), t(&g.late), t(&g.placed), t(&g.astray)],
             ms(t(&g.ended).saturating_sub(t(&g.began))),
             ms(t(&g.began)),
         )
