@@ -174,9 +174,15 @@ impl Run<'_, '_> {
     /// per command.
     pub(crate) fn group_cut(&mut self) -> R<bool> {
         let op = self.cx.op();
+        // (a package load is one node: its record, `crate::pkgrec`, and its
+        // run kept, `crate::pkgmemo`, are of the whole load; cut, they were
+        // of what came before its first cut, amsldoc's class 285 of 800
+        // definitions, hyperref 535 of 6 700, the rest a node nothing
+        // recorded)
         if !self.doc
             || !(op == self.ops.exec || op == self.ops.resume)
             || self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX
+            || self.rec_load
         {
             return Ok(false);
         }
@@ -284,8 +290,8 @@ impl Run<'_, '_> {
         let op = self.cx.op();
         let checks: [(bool, &'static str); 7] = [
             (
-                !(op == self.ops.exec || op == self.ops.resume) || !self.doc,
-                "not a document's piece",
+                !(op == self.ops.exec || op == self.ops.resume) || !self.doc || self.rec_load,
+                "not a document's piece, or a package load",
             ),
             (
                 self.cmds < self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed),

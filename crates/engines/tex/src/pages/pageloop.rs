@@ -46,7 +46,8 @@ use super::*;
 use crate::vprof::{PItem, ScanState};
 
 /// What a piece read across the candidates of its own it went on past,
-/// where a page can fire: `pages:used:<piece>`, a list of two. First, the
+/// where a page can fire: `pages:used:<piece>`, a list of two, or of three
+/// for a package load (the third says so, [`fire_used_bucket`]). First, the
 /// stretches by [`fire_used_bucket`] of the field, each flat (field, first k,
 /// last k): a piece can read tens of thousands of fields and a finisher asks
 /// after a few. Second, the candidates it went on past. The finisher of a
@@ -61,10 +62,17 @@ pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 /// The list of [`FIRE_USED`]'s first part that holds field `f`: by its
 /// id as every store holding it at its place has it (`Values::stable_raw`),
 /// so the lists a graph loaded holds (`crate::api::Build::load`) are those
-/// its runs make again.
-pub(crate) fn fire_used_bucket(v: &Values, f: ValueId) -> usize {
-    let h = v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
-    usize::try_from(h).unwrap_or(0)
+/// its runs make again. A package load's (`load`) by its name's digest, the
+/// same in every build: its run is kept for other builds
+/// (`crate::pkgmemo`), whose ids for the same names are others, and a
+/// field looked for there by its id was not found.
+pub(crate) fn fire_used_bucket(v: &Values, f: ValueId, load: bool) -> usize {
+    let h = if load {
+        v.digest(f)
+    } else {
+        v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    };
+    usize::try_from(h >> 56).unwrap_or(0)
 }
 
 /// [`FIRE_USED`]' field of `piece`.

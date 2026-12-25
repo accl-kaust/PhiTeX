@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 const MAGIC: &[u8; 8] = b"PXBUILD\x01";
 /// The client's encoding's version: any change of its layout bumps it.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const HASH_SEED: u64 = 0x7078_6275_696c_6431;
 
 type R<T> = Result<T, String>;
@@ -531,6 +531,7 @@ impl Build {
     /// [`Build::save`] at the end.
     #[must_use]
     pub fn save_start(&self) -> Save {
+        self.merge_due();
         Save {
             part: SavePart::Client(0),
             j: 0,
@@ -1462,6 +1463,12 @@ impl Build {
             let (fmt, made) = (Arc::clone(&cached.env), Arc::clone(&made));
             let base: super::EnvBase = Arc::new(move |v, f| fmt.get_field(v, f, &made));
             g.env_base = Some(Arc::clone(&base));
+            if let Some(l) = &g.loads {
+                let _ = l.memos.base.set(Arc::clone(&base));
+                if let Some(s) = &opts.pkgmemo_source {
+                    let _ = l.memo_source.set(Arc::clone(s));
+                }
+            }
             g.eng
                 .set_env_provider(Box::new(move |v, f| base(v, f).map(Some)));
         }
@@ -1516,6 +1523,7 @@ impl Build {
             serial: super::next_serial(),
             incr,
             loads_ran,
+            recs_due: std::sync::Mutex::default(),
             staged: false,
             date_due: None,
             evaluated,

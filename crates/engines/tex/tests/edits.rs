@@ -670,6 +670,43 @@ fn exact_pdf_edit_on_page_k_reruns_its_piece_finisher_place_and_the_link_only() 
     assert_eq!(common::runs_of(&b, "dvi"), 1, "one link");
 }
 
+/// Exact PDF, read-time commands (`\immediate\pdfobj`) that write a macro
+/// an edit changes, and changes back: the paragraphs' records of two builds
+/// ago stand again with no run, and the commands they name are kept for the
+/// link though no build since had them on its line. (They were pruned as
+/// named by nothing, and the link gave no file: the PDF stayed as it was,
+/// that edit and every one after.)
+#[test]
+fn commands_undone_and_back_are_still_linked() {
+    use std::fmt::Write as _;
+    let fx = common::fixtures().join("dvi");
+    let text = |n: u32| {
+        let mut src = format!(
+            "\\pdfoutput=1 \\pdfcompresslevel=0 \\hsize=6in \\vsize=8.5in\n\n\\def\\x{{{n}}}\n\n"
+        );
+        for k in 0..100 {
+            let _ = writeln!(
+                src,
+                "Paragraph {k}.\\immediate\\pdfobj{{<< /K {k} /X \\x{{}} >>}} Some words.\n"
+            );
+        }
+        src.push_str("\\bye\n");
+        src
+    };
+    let prelude = common::plain();
+    let opts = || common::options("./pc.tex", "pc", "", &fx);
+    let mut b = common::build(opts(), Some(&prelude), &text(1));
+    for n in [2, 3, 2, 3, 4, 3, 1] {
+        b.edit(&text(n));
+        let clean = common::build(opts(), Some(&prelude), &text(n));
+        let d = common::first_difference(&b.output().0, &clean.output().0);
+        assert!(
+            d.is_none(),
+            "\\x is {n}: the edit differs from a clean build: {d:?}"
+        );
+    }
+}
+
 /// Exact PDF, a link removed on page k of n where every paragraph
 /// makes a link (`\pdfstartlink`): a link's object number is named only
 /// by PDF bytes, so no later piece reads a count its loss moves; the

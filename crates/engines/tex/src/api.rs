@@ -327,6 +327,10 @@ pub struct Options {
     /// again, two seconds and gigabytes). Stored back by
     /// [`Build::changed_pkgrecs`].
     pub pkgrec_source: Option<PkgrecSource>,
+    /// The runs kept of a package load, asked by its key as the build meets
+    /// it: what [`Build::fresh_pkgmemos`] gave. A load one of them stands
+    /// for is applied from it, not run. None: every load runs.
+    pub pkgmemo_source: Option<PkgrecSource>,
     /// The document nodes' records ([`Build::export_noderec`]): those
     /// whose own text cannot bound what they define, keyed by their
     /// text, kept per document (`crate::pkgrec`). Merged with
@@ -1209,6 +1213,7 @@ impl Default for Options {
             made_init: Vec::new(),
             pkgrec: Vec::new(),
             pkgrec_source: None,
+            pkgmemo_source: None,
             noderec: Vec::new(),
             node_records: true,
             pkg_predict: false,
@@ -2314,6 +2319,10 @@ pub struct Stats {
     /// as their own node).
     pub pkg_claimed: u64,
     pub pkg_recorded: u64,
+    /// The package loads applied from a kept run ([`Options::pkgmemo_source`]),
+    /// and those with kept runs none of which held.
+    pub pkg_applied: u64,
+    pub pkg_not_applied: u64,
     pub pkg_optimistic: u64,
     pub pkg_runs: u64,
     pub pkg_max_concurrent: usize,
@@ -7117,6 +7126,9 @@ pub struct Build {
     /// the loads' records change (`crate::pkgrec`; a record is only a
     /// load's run's), so only then are they merged and stored.
     loads_ran: bool,
+    /// The recorded nodes that ran whose records are not merged yet
+    /// ([`Build::merge_due`]).
+    recs_due: std::sync::Mutex<phitex_defuse::FxHashSet<u64>>,
     /// Files changed ([`Build::stage_file`]) not evaluated yet: the next
     /// [`Build::absorb_pending`] evaluates them with the text sent, one
     /// evaluation (its stats the nodes both ran).
@@ -7296,6 +7308,14 @@ impl Build {
             optimistic,
             predict,
         )));
+        if let (Some(l), Some(b)) = (&g.loads, &g.env_base) {
+            let _ = l.memos.base.set(Arc::clone(b));
+            if let Some(s) = &opts.pkgmemo_source {
+                let _ = l.memo_source.set(Arc::clone(s));
+            }
+            l.alone
+                .store(g.threads <= 1, std::sync::atomic::Ordering::Relaxed);
+        }
         // (the loads' predictions, asked by the engine per load node)
         g.ops
             .pkg_loads
@@ -7402,6 +7422,7 @@ impl Build {
             settles: 0,
             serial: next_serial(),
             loads_ran: false,
+            recs_due: std::sync::Mutex::default(),
             staged: false,
             date_due: None,
             evaluated: false,
@@ -7550,10 +7571,26 @@ impl Build {
                 .collect();
         ran.extend(self.g.ops.pkg_log.locked().iter().map(|r| r.0));
         self.loads_ran = !ran.is_empty();
-        if self.loads_ran
+        self.recs_due
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(ran);
+    }
+
+    /// The records of the nodes that ran, merged with the rest: when they
+    /// are asked for (stored, saved, or an edit about to run on them), not
+    /// at the evaluation's end. A record holds every definition's value
+    /// written out, 40 ms for acmart's class, which the build that made it
+    /// does not need.
+    fn merge_due(&self) {
+        let ran = std::mem::take(&mut *self.recs_due.locked());
+        if !ran.is_empty()
             && let Some(l) = &self.g.loads
         {
-            l.merge(self.fresh_records(|n, _| ran.contains(&n)));
+            let fresh = self.fresh_records(|n, _| ran.contains(&n));
+            crate::timeline::lap("engine: the loads' records decoded");
+            l.merge(fresh);
+            crate::timeline::lap("engine: the loads' records merged");
         }
     }
 
@@ -7641,6 +7678,7 @@ impl Build {
         if self.nothing_to_settle() {
             return;
         }
+        self.merge_due();
         // (a loaded build's date, kept while nothing else changed: this
         // evaluation runs, so its date is now the job's)
         if let Some(job) = self.date_due.take() {
@@ -7836,6 +7874,7 @@ impl Build {
     /// The document changed to `text`: the nodes whose slices differ are
     /// replaced, inserted or removed, and the graph re-evaluated.
     pub fn edit(&mut self, text: &str) {
+        self.merge_due();
         let crs = crate::expand::cr_lines(text);
         let text = crs.as_deref().unwrap_or(text);
         let t0 = std::time::Instant::now();
@@ -8862,23 +8901,76 @@ impl Build {
     /// load ran). Kept machine-wide, beside the format.
     #[must_use]
     pub fn export_pkgrec(&self) -> Vec<u8> {
+        self.merge_due();
         match &self.g.loads {
             Some(l) => l.bytes_where(|k| !crate::pkgrec::is_node_key(k)),
             None => self.opts.pkgrec.clone(),
         }
     }
 
-    /// The package loads' records this build changed or made, each as
-    /// the bytes [`Options::pkgrec_source`] gives back for its key: what
+    /// The package loads' records this build changed or made since this was
+    /// last asked, each as the bytes [`Options::pkgrec_source`] gives back for its key: what
     /// a host keeping the records one by one stores (the rest are as it
     /// gave them).
     #[must_use]
     pub fn changed_pkgrecs(&self) -> Vec<(String, Vec<u8>)> {
-        self.g
+        self.merge_due();
+        let Some(l) = &self.g.loads else {
+            return Vec::new();
+        };
+        l.changed(|k| !crate::pkgrec::is_node_key(k))
+    }
+
+    /// The runs of the package loads that ran their commands since this was
+    /// last asked, each by its load's key as the bytes
+    /// [`Options::pkgmemo_source`] gives back for it (those kept before
+    /// among them, a few a load): a later build where every read of such a
+    /// run gives the same answer applies it instead of running the load
+    /// (`crate::pkgmemo`). None without that source.
+    #[must_use]
+    pub fn fresh_pkgmemos(&self) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        self.fresh_pkgmemos_until(&|| false, &mut |k, b| out.push((k.to_owned(), b.to_vec())));
+        out
+    }
+
+    /// [`Build::fresh_pkgmemos`], each given to `put` as it is made; `stop`
+    /// is asked before each, and what is left is there at the next call.
+    pub fn fresh_pkgmemos_until(&self, stop: &dyn Fn() -> bool, put: &mut dyn FnMut(&str, &[u8])) {
+        let Some(l) = self
+            .g
             .loads
             .as_ref()
-            .map(|l| l.changed(|k| !crate::pkgrec::is_node_key(k)))
-            .unwrap_or_default()
+            .filter(|l| l.memo_source.get().is_some())
+        else {
+            return;
+        };
+        let fresh = l.memos.take_fresh();
+        let Some(base) = l.memos.base.get().filter(|_| !fresh.is_empty()) else {
+            return;
+        };
+        let mut left = false;
+        for (_, n, src) in &self.nodes {
+            if fresh.binary_search(&n.raw()).is_err() {
+                continue;
+            }
+            left = left || stop();
+            if left {
+                l.memos.runs(n.raw());
+                continue;
+            }
+            let Some(key) = crate::pkgrec::load_key(src.text(&self.text)) else {
+                continue;
+            };
+            match crate::pkgmemo::make(&self.g.eng, &self.g.ops, &**base, *n) {
+                Ok(b) => put(&key, &l.memo_joined(&key, &b)),
+                Err(e) => {
+                    if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
+                        eprintln!("pkgmemo: load {} {key}: not kept: {e}", n.raw());
+                    }
+                }
+            }
+        }
     }
 
     /// The document nodes' records ([`Options::noderec`]): those of the
@@ -8887,6 +8979,7 @@ impl Build {
     /// document.
     #[must_use]
     pub fn export_noderec(&self) -> Vec<u8> {
+        self.merge_due();
         let Some(l) = &self.g.loads else {
             return self.opts.noderec.clone();
         };
@@ -8962,6 +9055,20 @@ impl Build {
                     .is_some_and(|i| i.state == phitex_defuse::NodeState::Inert)
             })
             .count() as u64;
+        if crate::exec::obs_flag!("PHITEX_MEMO_CHECK")
+            && let Some(l) = &self.g.loads
+            && let Some(base) = l.memos.base.get()
+        {
+            for x in l.memos.check(&self.g.eng, &self.g.ops, &**base) {
+                eprintln!("{x}");
+            }
+        }
+        if crate::exec::obs_flag!("PHITEX_PKG_TRACE")
+            && let Some(l) = &self.g.loads
+        {
+            let (yes, no) = l.memos.counts();
+            eprintln!("pkgmemo: {yes} loads applied, {no} not");
+        }
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             let fresh = self.fresh_records(|_, k| !crate::pkgrec::is_node_key(k));
             for (_, n, src) in &self.nodes {
@@ -9034,6 +9141,7 @@ impl Build {
             );
         }
         if let Some(l) = &self.g.loads {
+            (stats.pkg_applied, stats.pkg_not_applied) = l.memos.counts();
             stats.pkg_recorded = l.given[0].load(std::sync::atomic::Ordering::Relaxed);
             stats.pkg_optimistic = l.given[1].load(std::sync::atomic::Ordering::Relaxed);
             stats.node_recorded = l.given[2].load(std::sync::atomic::Ordering::Relaxed);

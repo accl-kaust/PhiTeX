@@ -1032,11 +1032,12 @@ impl Run<'_, '_> {
         let Some(used) = self.cx.read(fire_used_field(v, at))? else {
             return Ok(());
         };
-        let buckets = list_of(v, list_of(v, used)[0]);
+        let used = list_of(v, used);
+        let (buckets, load) = (list_of(v, used[0]), used.len() > 2);
         // (the run read `f` across this candidate)
         let used_here = |f: ValueId| {
             let k = i64::from(k);
-            list_of(v, buckets[super::fire_used_bucket(v, f)])
+            list_of(v, buckets[super::fire_used_bucket(v, f, load)])
                 .as_chunks::<3>()
                 .0
                 .iter()

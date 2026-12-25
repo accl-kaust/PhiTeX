@@ -2161,6 +2161,14 @@ impl Session {
                         as phitex_tex::PkgrecSource,
                 )
             }),
+            // (and their runs kept whole, applied where they stand)
+            pkgmemo_source: self.pkgrec_key().and_then(|n| {
+                let store = self.store.clone()?;
+                Some(
+                    Arc::new(move |key: &str| store.get(Key::Format(&n, &pkgmemo_name(key))))
+                        as phitex_tex::PkgrecSource,
+                )
+            }),
             // (the document nodes' records: the document's own)
             noderec: self
                 .noderec_kept()
@@ -3363,6 +3371,7 @@ impl Session {
         self.records_dirty = false;
         if let Some(b) = &self.build {
             self.store_pkgrec(b);
+            phitex_tex::timeline::lap("session: the loads' records stored");
             self.store_noderec(b);
         }
     }
@@ -3374,13 +3383,30 @@ impl Session {
             return;
         };
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
-        for (k, recs) in b.changed_pkgrecs() {
+        let recs = b.changed_pkgrecs();
+        phitex_tex::timeline::lap("session: the loads' records made");
+        for (k, recs) in recs {
             let h = tex::Fnv::new().add(&recs).0;
             if last.1.get(&k) != Some(&h) {
                 c.put(Key::Format(&n, &pkgrec_name(&k)), &recs);
                 last.1.insert(k, h);
             }
         }
+    }
+
+    /// The runs of the package loads the build ran, stored whole
+    /// ([`Build::fresh_pkgmemos`]): a later build of the document applies
+    /// them. Made of what the loads left, 0.2 s for a large class: only
+    /// once the build has been told of, off every wait (with the
+    /// persisted graph's save, or as a session ends). `stop` is asked
+    /// between two loads: the rest at the next call.
+    pub fn flush_runs(&self, stop: &dyn Fn() -> bool) {
+        let (Some(b), Some(c), Some(n)) = (&self.build, &self.store, self.pkgrec_key()) else {
+            return;
+        };
+        b.fresh_pkgmemos_until(stop, &mut |k, runs| {
+            c.put(Key::Format(&n, &pkgmemo_name(k)), runs);
+        });
     }
 
     fn store_noderec(&self, b: &Build) {
@@ -4197,6 +4223,12 @@ fn wnames_of(b: &[u8]) -> Vec<String> {
 /// own loads' records only).
 fn pkgrec_name(key: &str) -> String {
     format!("pkgrecs/{:016x}", tex::Fnv::new().add(key.as_bytes()).0)
+}
+
+/// The name a package load's kept runs are stored under beside the format
+/// ([`phitex_tex::Build::fresh_pkgmemos`]).
+fn pkgmemo_name(key: &str) -> String {
+    format!("pkgmemo/{:016x}", tex::Fnv::new().add(key.as_bytes()).0)
 }
 
 /// `the main file byte N` in `s`, the engine's place in the main text

@@ -274,36 +274,31 @@ const VALUE_MAX: usize = 64 << 10;
 
 /// The entry a recorded run contributes to `pkgrecs`: `[node, files,
 /// writes, reads, flags, values, key]`, files `[name, hash]` (hash 0:
-/// absent), flags 1 no scope, 2 no sibling taken, values `[name,
-/// global, value]`, key its [`node_key`].
+/// absent), flags 1 no scope, 2 no sibling taken, values `name, global,
+/// value` one after another, key its [`node_key`]. Names are fields'
+/// own values: a load defines thousands, on its build's wait.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn entry(
     v: &Values,
     node: u64,
     key: &str,
     files: &[(String, u64)],
-    writes: &[String],
-    reads: &[String],
+    writes: Vec<ValueId>,
+    reads: Vec<ValueId>,
     flags: i64,
-    values: &[(String, bool, ValueId)],
+    values: Vec<ValueId>,
 ) -> ValueId {
     let fs = files
         .iter()
         .map(|(n, h)| v.list(vec![v.str(n), crate::val::int_id(v, h.cast_signed())]))
         .collect();
-    let strs = |xs: &[String]| v.list(xs.iter().map(|x| v.str(x)).collect());
     v.list(vec![
         crate::val::int_id(v, node.cast_signed()),
         v.list(fs),
-        strs(writes),
-        strs(reads),
+        v.list(writes),
+        v.list(reads),
         v.int(flags),
-        v.list(
-            values
-                .iter()
-                .map(|(n, g, x)| v.list(vec![v.str(n), v.int(i64::from(*g)), *x]))
-                .collect(),
-        ),
+        v.list(values),
         v.str(key),
     ])
 }
@@ -339,14 +334,13 @@ pub(crate) fn decode_entry(v: &Values, e: ValueId) -> Option<(u64, String, Rec)>
         .get(5)
         .map(|&l| {
             list_of(v, l)
-                .into_iter()
-                .filter_map(|e| {
-                    let ys = list_of(v, e);
-                    let b = crate::api::tree_bytes(v, *ys.get(2)?);
-                    if node_rec && b.len() > VALUE_MAX {
-                        return None;
-                    }
-                    Some((str_of(v, *ys.first()?), int_of(v, *ys.get(1)?) != 0, b))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|&[n, g, x]| {
+                    let b = crate::api::tree_bytes(v, x);
+                    (!node_rec || b.len() <= VALUE_MAX)
+                        .then(|| (str_of(v, n), int_of(v, g) != 0, b))
                 })
                 .collect()
         })
@@ -388,9 +382,18 @@ pub(crate) struct LoadHints {
     pub predict: bool,
     /// The predictions given this build, by load key (loads' only).
     pub predicted: Mutex<FxHashMap<String, RecValues>>,
+    /// The loads' runs kept whole, applied where they hold
+    /// ([`crate::pkgmemo`]).
+    pub memos: crate::pkgmemo::Memos,
+    /// Where they are asked ([`crate::Options::pkgmemo_source`]; none: none
+    /// applied, none made).
+    pub memo_source: std::sync::OnceLock<crate::api::PkgrecSource>,
     /// Loads given a record, given the optimistic hint, document nodes
     /// given a record (counts).
     pub given: [std::sync::atomic::AtomicU64; 3],
+    /// The build has one thread: no reader runs before the load it reads,
+    /// nothing is predicted of one with kept runs.
+    pub alone: std::sync::atomic::AtomicBool,
 }
 
 impl LoadHints {
@@ -411,7 +414,10 @@ impl LoadHints {
             optimistic,
             predict,
             predicted: Mutex::new(FxHashMap::default()),
+            memos: crate::pkgmemo::Memos::default(),
+            memo_source: std::sync::OnceLock::new(),
             given: Default::default(),
+            alone: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -440,6 +446,17 @@ impl LoadHints {
         self.recs.locked().insert(key.to_owned(), r.clone());
         drop(asked);
         Some(r)
+    }
+
+    /// The runs kept of load `key` ([`crate::pkgmemo`]).
+    pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Memo>> {
+        self.memos.of(key, self.memo_source.get())
+    }
+
+    /// `fresh`, a run of load `key`, as the bytes to keep with those kept.
+    pub(crate) fn memo_joined(&self, key: &str, fresh: &[u8]) -> Vec<u8> {
+        let old = self.memo_source.get().and_then(|s| s(key));
+        crate::pkgmemo::joined(fresh, old.as_deref())
     }
 
     /// The record under `key` when it matches the files as they are now.
@@ -522,6 +539,15 @@ impl LoadHints {
     pub(crate) fn hint_for(&self, v: &Values, text: &str) -> Option<String> {
         let k = node_key(text);
         let node = is_node_key(&k);
+        // (a load whose runs are kept needs no record: it is most likely
+        // applied from one, and predicted from it; its runs read here,
+        // where the nodes' arguments are made on the pool, not on the chain
+        // of the loads. Its record's files were each read and hashed, its
+        // values decoded, to no use: 0.25 s of acmart's 0.8 s preamble)
+        if !node && !self.memos(&k).is_empty() {
+            self.given[1].fetch_add(1, Ordering::Relaxed);
+            return self.optimistic.then(crate::hints::optimistic_hint);
+        }
         let rec = self.rec(&k);
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             match &rec {
@@ -627,16 +653,20 @@ impl LoadHints {
         }
     }
 
-    /// The records [`Self::merge`] changed whose key `keep` keeps, each
-    /// by its key as the bytes of it alone ([`serialise`]).
+    /// The records [`Self::merge`] changed since this was last asked whose
+    /// key `keep` keeps, each by its key as the bytes of it alone
+    /// ([`serialise`]). (Taken: given again at every asking, an edit in
+    /// which one small load ran wrote out and hashed the class's record
+    /// too, 40 ms of a 65 ms edit.)
     pub(crate) fn changed(&self, keep: impl Fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
-        let mut keys: Vec<String> = self
-            .changed
-            .locked()
-            .iter()
-            .filter(|k| keep(k))
-            .cloned()
-            .collect();
+        let mut keys: Vec<String> = Vec::new();
+        self.changed.locked().retain(|k| {
+            let take = keep(k);
+            if take {
+                keys.push(k.clone());
+            }
+            !take
+        });
         keys.sort();
         let r = self.recs.locked();
         keys.into_iter()

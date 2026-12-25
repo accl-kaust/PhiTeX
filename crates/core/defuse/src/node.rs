@@ -134,7 +134,7 @@ pub(crate) struct Node {
     /// (`commit::first_hole`), each with the scope depth of the definition
     /// walked from: walked on from it when it commits, is taken or is
     /// removed.
-    pub(crate) stopped: Mx<Vec<(Field, u16)>>,
+    pub(crate) stopped: Mx<Stopped>,
     /// Runs that met it as the first node before them that has not
     /// committed (`Ctx::hole_before`), with their serial then: asked
     /// again when it commits, is taken, is removed or moves.
@@ -472,7 +472,7 @@ impl Node {
             commit_seq: AtomicU32::new(0),
             woke_merged: AtomicBool::new(false),
             stale: AtomicBool::new(false),
-            stopped: Mx::new(Vec::new()),
+            stopped: Mx::new(Stopped::default()),
             waiters: Mx::new(Vec::new()),
             pullers: Mx::new(Vec::new()),
             bounded: Mx::new(Vec::new()),
@@ -1150,4 +1150,48 @@ pub(crate) struct Product {
     pub(crate) text: (OpId, Arc<[ValueId]>),
     /// `Ctx::told_outside`.
     pub(crate) told: bool,
+}
+
+/// The fields whose walks stopped at a node ([`Node::stopped`]), in the
+/// order they came, each once, with the least scope depth walked from.
+#[derive(Default)]
+pub(crate) struct Stopped {
+    fields: Vec<(Field, u16)>,
+    /// Each field's place in `fields`, once they are many: a class's load
+    /// defines some 18,000 fields, each filed with the next node, and
+    /// looked for in the list one by one they took a fifth of acmart's
+    /// preamble.
+    at: Option<Box<crate::FxHashMap<Field, usize>>>,
+}
+
+/// The fields a list is searched for one by one ([`Stopped`]).
+pub(crate) const FEW: usize = 32;
+
+impl Stopped {
+    pub(crate) fn add(&mut self, f: Field, level: u16) {
+        let i = match &mut self.at {
+            Some(m) => *m.entry(f).or_insert(self.fields.len()),
+            None => self.fields.iter().position(|x| x.0 == f).unwrap_or(self.fields.len()),
+        };
+        if let Some(x) = self.fields.get_mut(i) {
+            x.1 = x.1.min(level);
+            return;
+        }
+        self.fields.push((f, level));
+        if self.at.is_none() && self.fields.len() > FEW {
+            self.at = Some(Box::new(
+                self.fields.iter().enumerate().map(|(i, x)| (x.0, i)).collect(),
+            ));
+        }
+    }
+
+    /// The fields, taken from the list.
+    pub(crate) fn take(&mut self) -> Vec<(Field, u16)> {
+        self.at = None;
+        std::mem::take(&mut self.fields)
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, (Field, u16)> {
+        self.fields.iter()
+    }
 }

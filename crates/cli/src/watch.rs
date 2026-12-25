@@ -2577,6 +2577,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         // (the persisted graph, `graph`, docs/spec-persisted-graph.md
         // step 3: saved as the watch ends, its build quiet)
         let _ = s.save_graph();
+        s.flush_runs(&|| false);
         modern::graph_notes(s, o, ui);
         if let Some(u) = &s.updates()
             && let Err(e) = session::compact(u)
@@ -2730,7 +2731,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         });
         // (the records the build changed, stored as it settles: a no-op
         // unless a load changed them)
+        phitex_tex::timeline::lap("watch: the build's thread ended");
         s.flush_records();
+        phitex_tex::timeline::lap("watch: the records stored");
         // (the persisted graph's load at the first build, or why not)
         modern::graph_notes(s, o, ui);
         // (an edit the build took while it ran: timed from it)
@@ -3708,6 +3711,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                     at_wait.store(true, Ordering::Relaxed);
                     let t0 = Instant::now();
                     let _ = s.save_graph_until(&stop);
+                    if came.borrow().is_none() {
+                        s.flush_runs(&stop);
+                    }
                     at_wait.store(false, Ordering::Relaxed);
                     busy.borrow_mut().did("the graph saved", t0);
                     // (given up: due again, from now)

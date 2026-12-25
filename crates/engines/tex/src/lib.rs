@@ -60,6 +60,7 @@ mod parbreak;
 mod pdfout;
 mod pdfprim;
 mod pic;
+mod pkgmemo;
 mod pkgrec;
 mod prims;
 mod print;

@@ -4215,13 +4215,7 @@ fn first_hole(eng: &Engine, inner: &Inner, op: OpId, from: Pos, to: Option<Pos>)
 /// goes on from it here.
 fn stop_at(eng: &Engine, w: Option<&Worker>, h: NodeId, f: Field, level: u16, st: &mut CommitStats) {
     let n = eng.node(h);
-    {
-        let mut s = n.stopped.lock();
-        match s.iter_mut().find(|x| x.0 == f) {
-            Some(x) => x.1 = x.1.min(level),
-            None => s.push((f, level)),
-        }
-    }
+    n.stopped.lock().add(f, level);
     if !n.is_hole() {
         walk_stopped(eng, w, n, n.pos_hint(), n.seg_hint(), &[], st);
     }
@@ -4240,17 +4234,31 @@ fn walk_stopped(
     st: &mut CommitStats,
 ) {
     wake_waiters(eng, w, node, st);
-    let fs = std::mem::take(&mut *node.stopped.lock());
+    let fs = node.stopped.lock().take();
+    // (each field's least depth of its own, where both lists are long:
+    // looked for once a field, not once a pair)
+    let own: Option<crate::FxHashMap<Field, u16>> = (fs.len() > crate::node::FEW && defined.len() > crate::node::FEW)
+        .then(|| {
+            let mut m = crate::FxHashMap::default();
+            for &(f, k) in defined {
+                m.entry(f).and_modify(|x: &mut u16| *x = k.min(*x)).or_insert(k);
+            }
+            m
+        });
+    let hides = |f: Field, level: u16| match &own {
+        Some(m) => m.get(&f).is_some_and(|&k| k <= level),
+        None => defined.iter().any(|&(g, k)| g == f && k <= level),
+    };
     for (f, level) in fs {
         if walk_trace(eng, f) {
             elog!(
                 "walk-trace: stopped walks at node {} go on from {} (level {level}; its own: {})",
                 node.id.raw(),
                 pos.0,
-                defined.iter().any(|&(g, k)| g == f && k <= level)
+                hides(f, level)
             );
         }
-        if !defined.iter().any(|&(g, k)| g == f && k <= level) {
+        if !hides(f, level) {
             reask_from(eng, w, f, pos, seg, Some(node.id), None, level, st);
         }
     }
@@ -6470,7 +6478,7 @@ fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, mut left: Left,
     reask_stops(eng, w, left.stops, m.id, st);
     if left.hole {
         wake_waiters(eng, w, m, st);
-        let fs = std::mem::take(&mut *m.stopped.lock());
+        let fs = m.stopped.lock().take();
         for (f, level) in fs {
             reask_from(eng, w, f, left.pos, left.seg, None, Some(m.op()), level, st);
         }
