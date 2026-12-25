@@ -413,6 +413,14 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
     }
 }
 
+/// Whether this process writes or reads a file of starts (a measure's): its
+/// values name others for every build (`Values::name_across`), dearer to make,
+/// and it saves and loads no graph (`phitex_live::graph::env`).
+pub(crate) fn across() -> bool {
+    crate::exec::env_str!("PHITEX_STARTS_OUT").is_some()
+        || crate::exec::env_str!("PHITEX_STARTS_IN").is_some()
+}
+
 /// The key the values read back are under, among the starts'.
 const FINALS: u64 = 0x6669_6e61_6c73;
 /// And the ids of the placed nodes, one field of that name.

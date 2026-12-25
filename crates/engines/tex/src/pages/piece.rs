@@ -546,28 +546,20 @@ impl Run<'_, '_> {
             );
         }
         let int = |k: u32| v.int(i64::from(k));
-        // (each field's digest once: its bucket and its place there, the
-        // same in every build)
-        let mut buckets: Vec<Vec<(u64, super::Stretches<'_>)>> =
-            vec![Vec::new(); super::FIRE_USED_BUCKETS];
-        // (sorted by field: each field's stretches one after another)
-        for of in ranges.chunk_by(|x, y| x.0 == y.0) {
-            let h = v.digest(of[0].0);
-            buckets[super::fire_used_bucket(h)].push((h, of));
+        let mut buckets: Vec<Vec<ValueId>> = vec![Vec::new(); super::FIRE_USED_BUCKETS];
+        if v.names_across() {
+            // (in an order every build has: a field's id is a build's own)
+            let mut named: Vec<_> = ranges.into_iter().map(|x| (v.name(x.0), x)).collect();
+            named.sort_by_key(|x| x.0);
+            for (h, (f, a, b)) in named {
+                buckets[super::fire_used_bucket(h)].extend([f, int(a), int(b)]);
+            }
+        } else {
+            for (f, a, b) in ranges {
+                buckets[super::fire_used_bucket(v.name(f))].extend([f, int(a), int(b)]);
+            }
         }
-        let buckets = buckets
-            .into_iter()
-            .map(|mut fs| {
-                if fs.len() > 1 {
-                    fs.sort_unstable_by_key(|x| x.0);
-                }
-                let flat = fs
-                    .iter()
-                    .flat_map(|x| x.1)
-                    .flat_map(|&(f, a, b)| [f, int(a), int(b)]);
-                v.list(flat.collect())
-            })
-            .collect();
+        let buckets = buckets.into_iter().map(|ys| v.list(ys)).collect();
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());
         self.cx.define_with(
             super::fire_used_field(v, node),

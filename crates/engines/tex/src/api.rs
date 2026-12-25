@@ -3585,6 +3585,9 @@ impl Graph {
         memory_limit: Option<u64>,
     ) -> Graph {
         let eng = Engine::new();
+        if crate::seeds::across() {
+            eng.values().name_across();
+        }
         // (`PHITEX_COLLECT_MB`: the value store collected when its payload
         // passes it, `phitex_defuse::Limits::collect_at_bytes`; default
         // 1024, 0 never: without a collection every rerun's values stay

@@ -59,19 +59,16 @@ pub(crate) const FIRE_USED: &str = "pages:used";
 /// The lists of [`FIRE_USED`]'s first part.
 pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 
-/// A field's stretches across candidates: `(field, first k, last k)`.
-pub(crate) type Stretches<'a> = &'a [(ValueId, u32, u32)];
-
-/// The list of [`FIRE_USED`]'s first part that holds the field whose name's
-/// digest (`Values::digest`) is `h`: the same in every build, as a start holds
-/// the lists another build made (`crate::seeds`).
+/// The list of [`FIRE_USED`]'s first part that holds the field named `h`
+/// (`Values::name`: a graph loaded, `crate::api::Build::load`, holds the lists
+/// its runs make again).
 pub(crate) fn fire_used_bucket(h: u64) -> usize {
     usize::try_from(h.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56).unwrap_or(0)
 }
 
 /// The path of the list that holds field `f`'s stretches in [`FIRE_USED`].
 pub(crate) fn fire_used_path(cx: &Ctx<'_>, f: ValueId) -> phitex_defuse::PathId {
-    let b = u32::try_from(fire_used_bucket(cx.values().digest(f))).unwrap_or(0);
+    let b = u32::try_from(fire_used_bucket(cx.values().name(f))).unwrap_or(0);
     cx.path(&[phitex_defuse::Step::Index(0), phitex_defuse::Step::Index(b)])
 }
 
@@ -102,10 +99,10 @@ pub(crate) fn fire_conflict_field(v: &Values, piece: NodeId, k: u32) -> Field {
 /// running before that definition.
 pub(crate) const FIRE_LEFT: &str = "pages:left";
 
-/// [`FIRE_LEFT`]' field of `f` in `piece`: `f` by its name's digest, the
-/// same in every build.
+/// [`FIRE_LEFT`]' field of `f` in `piece`: `f` by its name
+/// (`Values::name`).
 pub(crate) fn fire_left_field(v: &Values, piece: NodeId, f: Field) -> Field {
-    v.field(&format!("{FIRE_LEFT}:{}:{}", piece.raw(), v.digest(f.0)))
+    v.field(&format!("{FIRE_LEFT}:{}:{}", piece.raw(), v.name(f.0)))
 }
 
 /// The page of a fired page, as its finisher reads it:

@@ -1404,11 +1404,11 @@ pub(crate) fn sealed_of(v: &Values, l: ValueId) -> Option<Sealed> {
 
 /// The hash of a box's head (its value's words before its list), in 56
 /// bits (an integer kept in its value's id, never interned). Of the
-/// words' content (`Values::digest`), the same in every build: a graph
-/// loaded matches a sealed line made before the save with the line made
-/// again after it, and a start's with the line's.
+/// words' names (`Values::name`): a graph loaded into another store
+/// (`crate::api::Build::load`) matches a sealed line made before the save
+/// with the line made again after it.
 pub(crate) fn head_hash(v: &Values, head: &[ValueId]) -> i64 {
-    let words: Vec<u64> = head.iter().map(|&x| v.digest(x)).collect();
+    let words: Vec<u64> = head.iter().map(|&x| v.name(x)).collect();
     i64::try_from(phitex_defuse::hash_words(0x7365_616c_6564_0001, &words) >> 8).unwrap_or(0)
 }
 
