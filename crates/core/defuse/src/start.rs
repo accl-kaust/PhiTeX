@@ -529,16 +529,22 @@ fn final_before(eng: &Engine, n: &Node) -> bool {
 /// meanwhile, a page's finisher whose start was right ran on a mark the
 /// finisher before it had yet to define, and those after it on what that run
 /// left (sample-sigconf: finishers 389, 408, 435, 443 again up to six times).
-fn put_back(eng: &Engine, n: &Arc<Node>) {
+fn put_back(eng: &Engine, n: &Arc<Node>) -> bool {
     let _one = n.start.lock();
     // (woken since: it runs, on the line)
     if n.state() != State::Clean {
-        return;
+        return false;
     }
     n.on_start.store(true, Ordering::SeqCst);
+    // (here, under its lock and before it is listed. Cleared by `verify`
+    // after, it took back the flag of the check another worker had made of it
+    // since, the node was never asked, and a wrong start stood: 1 loop in 11
+    // of `a_wrong_start_runs_no_reader_with_a_right_one_again`, mc 104079)
+    n.start_checked.store(false, Ordering::SeqCst);
     let mut early = eng.front.early.lock();
     early.push(n.id);
     eng.front.early_n.store(early.len(), Ordering::SeqCst);
+    true
 }
 
 /// Asks the first of the nodes put back again, where every node before it is
@@ -584,11 +590,11 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
         return;
     }
     let stands = verify_reads(eng, w, n);
-    if stands.is_none() {
-        put_back(eng, n);
+    // (unsettled until here, `unsettled`. One put back is another's to take
+    // off its start at once: its flag is not touched here after)
+    if stands.is_some() || !put_back(eng, n) {
+        n.start_checked.store(false, Ordering::SeqCst);
     }
-    // (unsettled until here, `unsettled`)
-    n.start_checked.store(false, Ordering::SeqCst);
     if stands == Some(true) {
         eng.front.stood.fetch_add(1, Ordering::Relaxed);
     }
