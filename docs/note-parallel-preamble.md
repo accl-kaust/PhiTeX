@@ -72,6 +72,55 @@ load whose record holds and compares what it left with the record.
 - A record is of a place: the load's node and the first text after it. Another
   document shares none of them today (below).
 
+Clean builds, seconds, acclnode04 [57901] at `b2de0288e`; "preamble": the
+document with an empty body, one page, the process's start and end in it:
+
+| | base -j1 | new -j1 | base -j8 | new -j8 | base -j16 | new -j16 |
+|---|---|---|---|---|---|---|
+| acmart sample, preamble | 1.256 | 0.620 (0.49x) | 1.281 | 0.585 (0.46x) | 1.275 | 0.621 |
+| acmart sample, whole | 3.575 | 2.915 | 3.002 | 2.398 (0.80x) | 3.136 | 2.479 |
+| Grail, preamble | 4.016 | 1.994 (0.50x) | 3.953 | 2.227 (0.56x) | 3.894 | 2.277 |
+| Grail, whole | 18.972 | 16.698 | 15.484 | 13.698 (0.88x) | 15.606 | 13.654 |
+| amsldoc, preamble | 0.480 | 0.327 (0.68x) | 0.542 | 0.363 (0.67x) | 0.568 | 0.365 |
+| amsldoc, whole | 2.218 | 2.060 | 2.635 | 2.479 (0.94x) | 2.929 | 2.659 |
+
+With no records on either side (base, new):
+
+| | -j1 | -j8 | -j16 |
+|---|---|---|---|
+| acmart, preamble | 1.254, 1.205 | 1.272, 1.219 | 1.270, 1.236 |
+| acmart, whole | 3.566, 3.534 | 2.971, 3.020 | 3.171, 3.087 |
+| Grail, preamble | 3.972, 3.852 | 3.928, 3.959 | 3.918, 3.955 |
+| Grail, whole | 18.918, 18.804 | 15.659, 15.225 | 15.666, 15.080 |
+| amsldoc, preamble | 0.475, 0.485 | 0.516, 0.523 | 0.566, 0.561 |
+| amsldoc, whole | 2.207, 2.210 | 2.678, 2.679 | 2.885, 2.796 |
+
+Level but for amsldoc's preamble at -j1, 10 ms (2 %) slower, the ranges just
+touching. para4000, no load in it, is level [57845, at `d9b21729b`]. One PDF
+a document in every column at every thread count.
+
+The bar (acmart's preamble at most 0.5x at -j8, never slower at -j1) is met;
+"no slower without records" but for those 10 ms.
+
+Exactness: over the 69 documents of the research corpus, pdfLaTeX and
+XeLaTeX, every PDF at -j1 and -j8 is the one built without records, and in
+the checked builds each of the 358 loads whose record held left the same when
+run [57916]. The whole gate is green [57903-57915]. (That the PDFs are right
+is not enough: the first check found lists ordered by a store's ids in the
+kept runs, every PDF right.)
+
+174 of the corpus's 262 loads are applied. The others say why:
+
+| loads | why not |
+|---|---|
+| 52 | the run placed a `resume`: it was cut where a page fires. `article`, `IEEEtran`, `llncs`, `beamer`, `memoir` and others run `\onecolumn`, a `\clearpage`, near their end |
+| 27 | no run of its own: the load before it took it |
+| 7 | a fold of the vertical list from a node (`tikz`, `newtx`, `chemformula`) |
+
+A document meets none of another's: a record is of the load's node and of the
+text after it. In one cache one after another, no load of the corpus was
+applied from another document's record.
+
 What bounds what is left: acmart's class is 23,000 reads checked and 17,700
 definitions and 5,500 PDF commands left again. Grail's class is 110,000 reads,
 0.3 s, most of them answered by the format's own value, which is decoded only
@@ -79,7 +128,8 @@ to be compared.
 
 ## What the work found besides
 
-- **A PDF left stale (in 1.0.5's code, fixed, `f302d68c0`).** An edit
+- **A PDF left stale (fixed, `f302d68c0`; the same code is in v1.0.4, v1.0.5,
+  main and dev, read there, not run).** An edit
   undone puts a node's record before its last back with no run
   (`Ctx::prior_run_stands`). The PDF commands it names had been pruned as
   named by nothing, the link then gave no file and said nothing: the PDF on
@@ -96,3 +146,29 @@ to be compared.
   contributed): loads were cut there and their records were of the part
   before (amsldoc's class 285 of 800 definitions, hyperref 535 of 6,700).
 
+## Next
+
+1. Keep a run that ended at a cut: its `resume`'s placement and the
+   continuation it carries, in the record. 52 of the 88 loads not applied, and
+   the classes most documents use. (Not cutting them instead was tried: a page
+   does fire there, and gudoc's PDF came out wrong, floats2col ran twice
+   [57824].)
+2. Records for any document: the node's number and the text after the load out
+   of the record's key, its own node's id translated where a value holds it.
+   Only then do records shipped ahead, with the format or in Shelf, serve a
+   first build: made by building each class and common package once for a
+   format, looked up by the load's text and its files' hashes as here, and
+   checked read by read like any other. Not built.
+3. A read answered by the format's own value checked by nothing on the line
+   defining it, not by decoding the value (the engine's read of a
+   definition's place, which must then also answer to a change of the
+   environment): most of Grail's 0.3 s.
+4. `\begin{document}` as a load: about 25 ms on acmart. Not done.
+5. For edits, shorter chains, not threads: Grail's end-of-document rest and
+   its output file written whole; then the runs on guesses at -j2 and up,
+   which make edits slower than at -j1.
+
+Not measured: the time of an edit with these changes (the gate's edit
+histories and kinds are right, their times not compared), and the persisted
+graph's sweep. Not made: records by the wasm core and the editors' sessions,
+or by a build that keeps no graph.
