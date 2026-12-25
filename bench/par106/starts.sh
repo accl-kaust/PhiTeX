@@ -47,7 +47,7 @@ for i in $(seq $REPS); do for d in $DOCS; do for j in $JS; do
   one $d $j rel starts - PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/starts-$d
   for k in "${!vs[@]}"; do one $d $j rel "v$k" - PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/starts-$d ${vs[$k]}; done
 done; done; done
-[ -z "${LOGS:-}" ] || for d in $DOCS; do one $d 8 po log $d-j8 PHITEX_STANDS_TRACE=1 PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/starts-$d PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1; done
+[ -z "${LOGS:-}" ] || for d in $DOCS; do one $d 8 po log $d-j8 PHITEX_END_CHECK=1 PHITEX_STANDS_TRACE=1 PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/starts-$d PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1; done
 say; say "medians of the builds' walls, s"
 awk '$1=="rel" && $5=="wall"{k=$3" "$4" "$2; v[k]=v[k]""; if($9!=0){f[k]++; next} v[k]=v[k]" "$6} END{for(k in v){n=split(v[k],x," "); asort(x); print k, x[int((n+1)/2)], "min", x[1], "max", x[n], "n", n, "failed", f[k]+0}}' "$S" | sort | tee -a "$S"
 exit $bad
