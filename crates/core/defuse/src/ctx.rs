@@ -2548,7 +2548,15 @@ impl<'a> Ctx<'a> {
         let epochs: Vec<u64> = p
             .reads
             .iter()
-            .map(|rd| rd.kind().field().map_or(u64::MAX, |f| eng.field_epoch(f)))
+            // (none for what its start answers: the line has yet to be asked,
+            // `start::verify`)
+            .map(|rd| {
+                let start = self.start.as_ref().is_some_and(|s| s.answers(self.me, &rd));
+                rd.kind()
+                    .field()
+                    .filter(|_| !start)
+                    .map_or(u64::MAX, |f| eng.field_epoch(f))
+            })
             .collect();
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);

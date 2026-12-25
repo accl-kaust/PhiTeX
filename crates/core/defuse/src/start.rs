@@ -231,11 +231,17 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     if !n.on_start.load(Ordering::Relaxed) {
         return;
     }
-    // (before `on_start` is cleared: at no moment does it look settled)
-    n.start_checked.store(true, Ordering::SeqCst);
-    if !n.on_start.swap(false, Ordering::SeqCst) {
-        n.start_checked.store(false, Ordering::SeqCst);
-        return;
+    {
+        // (one takes it off, under the lock: a second that came between
+        // the two stores took back the first's `start_checked`, and the
+        // node stood unasked on a wrong start)
+        let _one = n.start.lock();
+        if !n.on_start.load(Ordering::SeqCst) {
+            return;
+        }
+        // (before `on_start` is cleared: at no moment does it look settled)
+        n.start_checked.store(true, Ordering::SeqCst);
+        n.on_start.store(false, Ordering::SeqCst);
     }
     // (looked at after `on_start` is cleared: a run of it begun since reads
     // the line)
@@ -325,7 +331,9 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
 /// Moves the front past every node committed from where it stands, each
 /// checked as it is passed, to the first that is not or that the settling
 /// layer has not passed; called as a run ends, and as the layer's frontier
-/// moves. One worker at a time moves it; one that comes meanwhile leaves
+/// moves, by a worker that holds a count of the outstanding nodes: a quiet
+/// point while it walks would write out a node it has taken off its start
+/// and not queued yet. One worker at a time moves it; one that comes meanwhile leaves
 /// word and goes on.
 pub(crate) fn advance(eng: &Engine, w: Option<&Worker>) {
     let fr = &eng.front;

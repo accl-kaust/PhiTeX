@@ -3435,10 +3435,19 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             }
             w.last_commit.store(n.raw(), Ordering::Relaxed);
             w.last_done.store(done, Ordering::Relaxed);
+            // (the front moves once the run has ended, and no quiet point
+            // comes before it has: a count of its own, `start::advance`)
+            let front = eng.front.on.load(Ordering::Acquire);
+            if front {
+                pool.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+            }
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);
             }
-            crate::start::advance(eng, Some(w));
+            if front {
+                crate::start::advance(eng, Some(w));
+                pool.shared.done_one();
+            }
             Ok(())
         }
     }
@@ -3459,8 +3468,9 @@ fn keep_for_front(eng: &Engine, pool: &Pool, w: &Worker, node: &Arc<Node>) {
             break;
         }
     }
-    pool.shared.done_one();
+    // (before its count goes, `start::advance`)
     crate::start::advance(eng, Some(w));
+    pool.shared.done_one();
 }
 
 /// A node whose run a failure stopped (a limit, a panic), `Dirty` again on
