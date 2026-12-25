@@ -298,7 +298,15 @@ of three (amsldoc's heading and definition from job 57764, the rest from
 "PhiTeX made no output file for the 44 pages shipped: the pages' writers ran
 before every page had finished": the old PDF stays, or a wrong one is on
 disk after the edit is taken back, and the next process starts failed from
-the saved cache. @@BUG@@
+the saved cache. It is not this branch's:
+`bench/hindsight/lostpdf.sh` gives the same counts in every try on `par106`
+(0226d23e8), on `dev` (bfcca171a), on the
+released **v1.0.5** and here: a -j1 session on a new cache is
+fine (0 of 19 builds failed), a -j8 session going on from its cache fails 9
+of 19 builds and has a wrong PDF on disk after 7 of its taken-back edits, a
+-j16 session after that starts failed (13 of 19). A -j16 session on
+a new cache failed none of 31 builds in three tries, so it seems to need a
+session that goes on from a saved cache. The cause was not looked for.
 
 ## 6. Where the model is optimistic
 
@@ -330,7 +338,10 @@ the saved cache. @@BUG@@
 - All ten documents' PDFs have one md5 in the warm, dumped and traced builds
   of a job. November's `hindsight.py` on the same dumps gives the same -j8
   ideal: para4000 345 / 346 ms, amsldoc 819 / 819, acm 1167 / 1167.
-- @@CHECK@@
+- fmt and clippy are clean with and without observe (57793). The tests of
+  `phitex-defuse` and `phitex-tex`: 660 pass, 1 fails
+  (`latex_pictures_pending_while_their_paragraph_runs_ask_it_once`), the
+  same one as on `par106` (57781); one lint fix came after that run.
 
 ## 8. What the early version had wrong
 
