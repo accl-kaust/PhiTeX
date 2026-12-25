@@ -1,8 +1,9 @@
 #!/bin/bash
-# mutant-relocate.sh: defuse's relocate tests here, and with `covers` as it was
-# (the range that begins at the node before the old place left out): red there.
+# mutant-relocate.sh: two tests of lost re-asks here, and with the code as it was
+# (`covers`: the range that begins at the node before the old place left out;
+# `Ranges::sweep`: a reader asked twice whether it lives): red there.
 export CARGO_TARGET_DIR=$w/t-rel; R=$PWD
-t() { cargo test -q --release -p phitex-defuse relocate 2>&1 | grep -aE "test result: .* [1-9][0-9]* passed|FAILED|fill"; }
+t() { for x in relocate a_reader_that_dies_during; do cargo test -q --release -p phitex-defuse $x 2>&1; done | grep -aE "test result: .* [1-9][0-9]* passed|FAILED|fill|2\^20"; }
 echo "== with the fix"; t
-s=$w/src-mut; rm -rf "$s"; mkdir -p "$s"; git archive HEAD | tar -x -C "$s"; ln -s "$R/upstream" "$s/upstream"; cd "$s"
-sed -i 's/if at < from || (at == from \&\& left.is_none())/if at <= from/' crates/core/defuse/src/commit.rs; echo "== without ($(grep -c 'if at <= from' crates/core/defuse/src/commit.rs) changed)"; t
+s=$w/src-mut; rm -rf "$s"; mkdir -p "$s"; git archive HEAD | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"; cd "$s"
+sed -i 's/if at < from || (at == from \&\& left.is_none())/if at <= from/' crates/core/defuse/src/commit.rs; sed -i 's/m.retain(|k, _| at.contains_key(&k.1));/m.retain(|_, (_, r)| live(r));/' crates/core/defuse/src/index.rs; echo "== without ($(grep -c 'if at <= from' crates/core/defuse/src/commit.rs) and $(grep -c 'retain(|_, (_, r)| live(r))' crates/core/defuse/src/index.rs) changed)"; t
