@@ -257,6 +257,9 @@ impl GuideCx<'_> {
     ) {
         let at = self.say(defs.iter().copied());
         let over = over.into_iter().collect();
+        if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+            elog!("place: {}", self.eng.values().render(key));
+        }
         self.trail.places.write().insert(key, (at, Arc::new(over)));
     }
 
@@ -340,6 +343,17 @@ pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
         };
         let Some((at, over)) = t.places.read().get(&key).cloned() else {
             eng.guide.astray.fetch_add(1, Ordering::Relaxed);
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                let i = eng.node(n);
+                elog!(
+                    "astray: node {} ({}) parent {:?} guide {} at {}",
+                    n.raw(),
+                    eng.op(i.op()).name(),
+                    i.parent.map(NodeId::raw),
+                    eng.guide.state.load(Ordering::Relaxed),
+                    eng.values().render(key)
+                );
+            }
             return None;
         };
         eng.guide.placed.fetch_add(1, Ordering::Relaxed);
