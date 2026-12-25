@@ -469,7 +469,7 @@ impl Run<'_, '_> {
         // no command)
         self.exps += 1;
         if self.sk
-            && self.cmds + self.exps - self.sk_since > crate::skelrun::BUDGET
+            && self.cmds + self.exps - self.sk_since > crate::skelrun::budget()
             && let Err(h) = self.skel_give_up()
         {
             return self.raise(h);

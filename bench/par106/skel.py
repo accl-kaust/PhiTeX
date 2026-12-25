@@ -7,7 +7,6 @@ T = {0: [], 1: []}; K = {}; Cn = {0: [], 1: []}
 for l in open(sys.argv[1], errors='replace'):
     f = l.rstrip('\n').split('\t')
     if l.startswith('# '): print('  ', l.rstrip()[:600])
-    if f[0] == 'W' and (f[4].startswith(('wpoint:', 'pdf:lastlink')) or 'sym\\u{2}' in f[7]): f[5] = 'named'
     if f[0] == 'P': pre += int(f[2])
     elif f[0] == 'N': N[int(f[1])][int(f[2])] = f[3:]
     elif f[0] == 'W': W[int(f[1])][int(f[2])].append(f[4:])

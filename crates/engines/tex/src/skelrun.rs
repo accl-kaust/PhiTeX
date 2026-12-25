@@ -322,7 +322,17 @@ pub(crate) fn place_of_frames(v: &phitex_defuse::Values, frames: ValueId) -> Opt
 
 /// The commands and expansions a run of the skeleton does at most: one on
 /// a state gone wrong may loop where TeX's does not.
-pub(crate) const BUDGET: u64 = 3_000_000;
+const BUDGET: u64 = 3_000_000;
+
+/// [`BUDGET`], or `PHITEX_SKEL_BUDGET`.
+pub(crate) fn budget() -> u64 {
+    static B: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        crate::exec::env_str!("PHITEX_SKEL_BUDGET")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(BUDGET)
+    })
+}
 
 impl Run<'_, '_> {
     /// The run went past its budget ([`BUDGET`]).

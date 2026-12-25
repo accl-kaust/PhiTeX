@@ -492,7 +492,13 @@ impl<'a> Whole<'a> {
                     continue;
                 }
                 bad += 1;
-                let by = r.by.and_then(|b| eng.node_info(b)).map_or("none", |i| i.op);
+                // (the same but for counters' values the truth names as
+                // symbols of the piece that set them)
+                let by = if same_symbols(eng, ops, r.whole, x) {
+                    "named"
+                } else {
+                    r.by.and_then(|b| eng.node_info(b)).map_or("none", |i| i.op)
+                };
                 let _ = writeln!(
                     o,
                     "W\t1\t{i}\t{}\t{}\t{by}\t{}\t{}\t{}",
@@ -533,6 +539,38 @@ impl<'a> Whole<'a> {
         PROF_ON.set(false);
         profile_out(1, all, o);
     }
+}
+
+/// Whether `a` is `b` once the symbols in it (`crate::defer`) are digits.
+fn same_symbols(eng: &Engine, ops: &Ops, a: Option<ValueId>, b: Option<ValueId>) -> bool {
+    fn flat(eng: &Engine, ops: &Ops, x: ValueId, out: &mut Vec<ValueId>, syms: &mut bool) {
+        let v = eng.values();
+        let xs = crate::val::list_of(v, x);
+        if !xs.is_empty() {
+            for y in xs {
+                flat(eng, ops, y, out, syms);
+            }
+            return;
+        }
+        let named = v.with_str(x, |s| s.contains(crate::defer::SYM_PREFIX)) == Some(true);
+        if named && let Some(s) = crate::defer::reg_sym(ops, crate::val::Tok::decode(v, x)) {
+            *syms = true;
+            let text = crate::defer::resolve_marked_eng(eng, &crate::defer::wsym_mark(s));
+            out.extend(
+                text.chars()
+                    .map(|c| crate::val::Tok::ch(12, u32::from(c)).encode(v)),
+            );
+            return;
+        }
+        out.push(x);
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    let (mut p, mut q, mut syms) = (Vec::new(), Vec::new(), false);
+    flat(eng, ops, a, &mut p, &mut syms);
+    flat(eng, ops, b, &mut q, &mut false);
+    syms && p == q
 }
 
 /// Whether a read of `x` gives what a read of nothing defined gives: 0, no
