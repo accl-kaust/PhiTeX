@@ -110,3 +110,50 @@ again only where it gives back something else.
 
 **Mergeless.** No lock beyond a node's and a list's; no thread of its own; no
 commit order. What advances in text order is the cursor.
+
+## 4. Results (2026-12-25)
+
+Starts are on only where a client gives them (`PHITEX_STARTS_IN`, a measure).
+Nothing makes them on a first build yet.
+
+**Clean builds on the starts, claims, node ids and loop-back values of a
+finished build**, each a new process; medians of the whole build's wall, s.
+"Own -j1" is the same build on the same file at one thread, which uses only
+its loop-back values (one pass fewer): the fairer base.
+
+| document | plain -j1 | plain -j8 | own -j1 | starts -j8 | of plain -j1 | of own -j1 | starts -j16 |
+|---|---|---|---|---|---|---|---|
+| amsldoc (accl 57827, n=7) | 1.533 | 1.755 | 1.350 | 0.722 | 0.47 | 0.53 | 0.681 |
+| amsldoc (mc 104002, n=5) | 2.463 | 2.803 | 2.157 | 1.048 | 0.43 | 0.49 | 1.304 |
+| acm (accl 57827) | 2.368 | 1.869 | 1.625 | 1.206 | 0.51 | 0.74 | 1.263 |
+| acm (mc 104002) | 3.805 | 3.140 | 2.551 | 1.887 | 0.50 | 0.74 | 1.914 |
+| para4000 (accl 57827) | 1.613 | 0.623 | 1.726 | 0.616 | 0.38 | 0.36 | 0.546 |
+| para4000 (mc 104002) | 2.636 | 0.940 | 2.813 | 0.890 | 0.34 | 0.32 | 0.779 |
+| Grail (accl 57827) | 12.118 | 9.713 | 8.857 | 6.700 | 0.55 | 0.76 | 6.608 |
+
+57827 is the code before the last fix below (the pass), 104002 the code after
+it. Every PDF a build wrote is the plain -j1's, byte for byte.
+
+**What is left on the critical path.** acm: one run of the preamble, 607 of
+1009 ms. Grail: the same, 1.31 of 6.2 s, then pictures, two of the longest of
+them run twice, and 3.0 s with one worker at work. amsldoc: two long runs of
+about 100 ms and the page layer's chain. The starts are not all right: about
+125 of amsldoc's 1237, 65 of acm's 575, 420 of para4000's 5400 and 260 of
+Grail's 1200 are refuted, more than a perfect predictor would have. Why is not
+known.
+
+**With no start** (accl 57794, against `bfcca171a`, alternating, n=7, 168 PDFs
+all identical), s, base then new: amsldoc -j1 2.562 2.550, -j8 2.727 2.744,
+-j16 2.781 2.810; acm -j8 3.169 3.228, -j16 3.244 3.303; para4000 -j8 1.029
+1.034; Grail -j1 21.462 21.456, -j8 16.570 16.458, -j16 16.250 16.184. None
+apart by more than 2%, less than their spread. Edits of amsldoc at -j8 (accl
+57796, n=32), ms: a letter 9.0 8.5, a line broken again 21.7 21.0, a label
+101.6 104.2.
+
+**Found on the way, on `dev` too.** A run that waits for the committed frontier
+(`Ctx::wait_settled`: `\write18`, a tool's node) was given passes at the
+frontier while a long run past it was the only one at work, stopped there
+again and took the next: 66 001 tries in 200 ms at -j2 on `bfcca171a`
+(`settled::a_run_waiting_for_the_committed_frontier_is_not_let_go_with_a_pass`,
+mc 103999). Past 1 048 576 tries the build fails. Fixed here
+(`Node::held_settled`).

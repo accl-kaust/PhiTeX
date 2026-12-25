@@ -2823,6 +2823,12 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         pool.shared.done_one();
         return Ok(());
     }
+    // (this run asks the line for all it reads: no check of its start is due.
+    // Its check's entry may be the one taken here, and the other, its wake's,
+    // go with the park it was let go from: left set, a page's finisher stayed
+    // unsettled for good, and a long run waiting for it was let go and parked
+    // again at every quiet point, for ever; Grail at -j16, 4 builds in 50)
+    node.start_checked.store(false, Ordering::SeqCst);
     release_yielders(eng, w, node);
     // (one expected to be claimed does not run: `start::begin`. Left
     // `Running` until it is listed; taken meanwhile, it ends inert)
