@@ -141,13 +141,13 @@ about 100 ms and the page layer's chain. The starts are not all right: about
 Grail's 1185 are refuted at -j8. A perfect predictor would have none, and why
 these are is not known.
 
-**With no start** (accl 57794, against `bfcca171a`, alternating, n=7, 168 PDFs
-all identical), s, base then new: amsldoc -j1 2.562 2.550, -j8 2.727 2.744,
--j16 2.781 2.810; acm -j8 3.169 3.228, -j16 3.244 3.303; para4000 -j8 1.029
-1.034; Grail -j1 21.462 21.456, -j8 16.570 16.458, -j16 16.250 16.184. None
-apart by more than 2%, less than their spread. Edits of amsldoc at -j8 (accl
-57796, n=32), ms: a letter 9.0 8.5, a line broken again 21.7 21.0, a label
-101.6 104.2.
+**With no start** (accl 57924, against `bfcca171a`, alternating, n=5, 120 PDFs
+all identical), s, base then new: amsldoc -j1 1.519 1.521, -j8 1.745 1.689,
+-j16 1.797 1.796; acm 2.314 2.329, 1.870 1.834, 1.967 1.976; para4000 1.595
+1.622, 0.631 0.623, 0.594 0.594; Grail 11.620 11.741, 9.394 9.547, 9.415 9.411.
+None apart by more than 2%, each pair's ranges overlapping; -j1 is the slower by
+0.1 to 1.7% in all four. Edits of amsldoc at -j8 (accl 57925, n=32), ms: a
+letter 10.5 9.9, a line broken again 24.8 24.1, a label 110.3 106.3.
 
 **Found on the way, on `dev` too.** A run that waits for the committed frontier
 (`Ctx::wait_settled`: `\write18`, a tool's node) was given passes at the
@@ -170,3 +170,8 @@ mc 103999). Past 1 048 576 tries the build fails. Fixed here
   park, and the node stayed unsettled for good: Grail at -j16 hung, 4 builds in
   50 (accl 57862). A run that begins now has no check due (`sched::work`), and a
   debug build asserts at each quiet point that no node is left so.
+
+Looped on the final code, no build failed and no PDF was wrong: Grail at -j16
+120 builds (accl 57919), amsldoc, acm and para4000 at -j16 200 each (mc 104014).
+Not looped on it: -j8. The defuse suite: release 3 times (mc 104015), `start`,
+`settled` and `settle` in a debug build 8 times (mc 104013).
