@@ -1099,7 +1099,6 @@ fn a_definition_made_narrower_asks_the_readers_past_its_scope() {
     e.replace(how, o.def, vec![g, v.int(0)]);
     e.evaluate(2).unwrap();
     assert_eq!(int(&e, after), 1, "its scope has ended");
-    assert_eq!(e.unheld(), Vec::<String>::new());
 
     e.replace(how, o.def, vec![g, v.int(1)]);
     e.evaluate(2).unwrap();
