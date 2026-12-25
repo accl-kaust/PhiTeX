@@ -2424,6 +2424,23 @@ impl Engine {
             .collect()
     }
 
+    /// What the records the live nodes' last commits replaced contributed
+    /// to `f`: a run takes such a record again where every read of it gives
+    /// what it gave (`Ctx::prior_run_stands`), and these are on the line
+    /// again, no operation having run. A client that drops what no
+    /// contribution names keeps what these name too.
+    pub fn may_be_contributed_again(&self, f: Field) -> Vec<ValueId> {
+        (0..self.nodes.len())
+            .filter_map(|i| self.nodes.get(i))
+            .filter(|n| n.state() != State::Gone)
+            .flat_map(|n| {
+                n.prior.lock().as_ref().map_or_else(Vec::new, |r| {
+                    r.contribs.iter().filter(|c| c.0 == f).map(|c| c.1).collect()
+                })
+            })
+            .collect()
+    }
+
     pub fn live_nodes(&self) -> usize {
         (0..self.nodes.len())
             .filter(|&i| self.nodes.get(i).is_some_and(|n| n.state() != State::Gone))

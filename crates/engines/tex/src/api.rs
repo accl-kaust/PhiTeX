@@ -4537,7 +4537,10 @@ impl Graph {
                 if let Some(line) = now.filter(|_| now != self.xpages_pruned) {
                     self.xpages_pruned = now;
                     let line: Vec<ValueId> = crate::val::CatMemo::default().walk(v, line, Some);
-                    crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
+                    crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds, || {
+                        self.eng
+                            .may_be_contributed_again(v.field(crate::pdfout::XPAGES))
+                    });
                     crate::pdfout::prune_pieces(v, &line);
                 }
                 crate::timeline::lap("engine: the PDF commands pruned");
