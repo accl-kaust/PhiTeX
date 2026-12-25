@@ -358,6 +358,7 @@ impl<'a> Whole<'a> {
                             .first()
                             .and_then(|&a| crate::skelrun::place_of_frames(v, a)),
                         scopes(n),
+                        0,
                     );
                 }
                 let place = || {
@@ -380,7 +381,8 @@ impl<'a> Whole<'a> {
                     Some((crate::skelrun::place_of(v, d.value)?, own))
                 };
                 let p = place();
-                Expect::Rest(p.map(|p| p.0), scopes(n) + p.map_or(0, |p| p.1))
+                let own = p.map_or(0, |p| p.1);
+                Expect::Rest(p.map(|p| p.0), scopes(n) + own, own)
             })
             .collect();
         Whole {

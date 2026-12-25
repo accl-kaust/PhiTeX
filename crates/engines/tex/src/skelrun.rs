@@ -163,8 +163,28 @@ const EFFECTS: [&str; 16] = [
 /// line being read, and that line's file and place there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Place {
-    toks: usize,
-    line: Option<(ValueId, usize)>,
+    pub toks: usize,
+    line: Next,
+}
+
+/// What of the input's lines comes after the tokens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Next {
+    End,
+    /// A line's file and place there.
+    Line(ValueId, usize),
+    /// A file's lines: its name and, where known, the characters read.
+    File(ValueId, Option<usize>),
+}
+
+impl Next {
+    fn is(self, o: Next) -> bool {
+        match (self, o) {
+            (Next::Line(n, p), Next::File(m, Some(q))) => n == m && p == q,
+            (Next::File(n, _), Next::File(m, _)) => n == m,
+            _ => self == o,
+        }
+    }
 }
 
 thread_local! {
@@ -192,24 +212,35 @@ pub(crate) fn place_of_frames(v: &phitex_defuse::Values, frames: ValueId) -> Opt
     let mut toks = 0;
     for f in crate::val::list_of(v, frames) {
         let zs = crate::val::list_of(v, f);
-        if zs
-            .first()
-            .is_some_and(|&t| v.with_str(t, |s| s == "t") == Some(true))
-        {
+        let is = |c: &str| {
+            zs.first()
+                .is_some_and(|&t| v.with_str(t, |s| s == c) == Some(true))
+        };
+        if is("t") {
             toks += zs
                 .get(1)
                 .map_or(0, |&t| crate::val::toks_of(v, Some(t)).len());
             continue;
         }
-        return Some(Place {
-            toks,
-            line: zs
-                .get(5)
-                .zip(zs.get(6))
-                .map(|(&n, &p)| (n, usize::try_from(int_of(v, p)).unwrap_or(0))),
-        });
+        if is("c") {
+            continue;
+        }
+        let line = if is("s") {
+            match (zs.get(5), zs.get(6)) {
+                (Some(&n), Some(&p)) => Next::Line(n, usize::try_from(int_of(v, p)).unwrap_or(0)),
+                _ => return None,
+            }
+        } else if is("f") {
+            Next::File(*zs.get(3)?, None)
+        } else {
+            Next::File(*zs.get(1)?, None)
+        };
+        return Some(Place { toks, line });
     }
-    Some(Place { toks, line: None })
+    Some(Place {
+        toks,
+        line: Next::End,
+    })
 }
 
 /// The commands and expansions a run of the skeleton does at most: one on
@@ -237,18 +268,28 @@ impl Run<'_, '_> {
 
     /// Whether the input stands at `p`.
     pub(crate) fn skel_at(&self, p: Place) -> bool {
+        let line_at = |s: &crate::input::Line| {
+            s.origin
+                .map(|o| Next::Line(o.0, o.1 + s.loc.min(s.buf.len())))
+        };
+        let file_at =
+            |f: &crate::run::FileRest| Next::File(f.name, (!f.lazy()).then(|| f.pos_chars()));
         let mut toks = 0;
         for l in self.input.levels.iter().rev() {
             match l.kind {
-                kind::TOKS => toks += self.input.arena.get(l.rest()).len(),
+                kind::TOKS => toks += (l.b - l.a) as usize,
                 kind::LINE => {
                     let s = self.input.line(*l);
                     if s.has_more() {
-                        return toks == p.toks
-                            && p.line == s.origin.map(|o| (o.0, o.1 + s.loc.min(s.buf.len())));
+                        return toks == p.toks && line_at(s).is_some_and(|x| p.line.is(x));
                     }
                 }
-                _ => return false,
+                _ => {
+                    let f = self.input.file(*l);
+                    if f.has_lines() {
+                        return toks == p.toks && p.line.is(file_at(f));
+                    }
+                }
             }
             if toks > p.toks {
                 return false;
@@ -258,14 +299,17 @@ impl Run<'_, '_> {
             match s {
                 crate::input::Seg::Toks(t, _) => toks += t.len(),
                 crate::input::Seg::Line(s) if s.has_more() => {
-                    return toks == p.toks
-                        && p.line == s.origin.map(|o| (o.0, o.1 + s.loc.min(s.buf.len())));
+                    return toks == p.toks && line_at(s).is_some_and(|x| p.line.is(x));
                 }
                 crate::input::Seg::Line(_) => {}
-                _ => return false,
+                crate::input::Seg::File(f) if f.has_lines() => {
+                    return toks == p.toks && p.line.is(file_at(f));
+                }
+                crate::input::Seg::File(_) => {}
+                crate::input::Seg::Chunk(..) => return false,
             }
         }
-        toks == p.toks && p.line.is_none()
+        toks == p.toks && p.line == Next::End
     }
 
     /// Whether what is typeset here is not part of the state: no box being

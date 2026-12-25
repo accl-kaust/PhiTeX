@@ -28,8 +28,8 @@ pub(crate) enum Expect {
     /// With its text.
     Text,
     /// Where the piece before it ended: the rest of its input, that many
-    /// groups open.
-    Rest(Option<Place>, usize),
+    /// groups open, the last so many the piece's own.
+    Rest(Option<Place>, usize, usize),
 }
 
 /// The state where a piece begins.
@@ -118,6 +118,9 @@ impl Run<'_, '_> {
                 }
                 self.begin_command();
                 let open = self.nest.len();
+                if self.skel_line_due() {
+                    self.skel_rest();
+                }
                 self.command()?;
                 self.mark.active = false;
                 if self.rd.claim_rest {
@@ -197,6 +200,17 @@ impl Run<'_, '_> {
         }
     }
 
+    /// Whether the next piece may begin at any place in a line.
+    fn skel_line_due(&self) -> bool {
+        self.feed.as_ref().is_some_and(
+            |f| matches!(f.expect.get(f.due), Some(Expect::Rest(Some(p), ..)) if p.toks == 0),
+        ) && self
+            .input
+            .levels
+            .last()
+            .is_none_or(|l| l.kind != kind::TOKS || l.a >= l.b)
+    }
+
     /// Whether the next piece's text was read into and it has not begun.
     pub(crate) fn skel_pulled(&self) -> bool {
         self.feed.as_ref().is_some_and(|f| f.pending.is_some())
@@ -207,7 +221,7 @@ impl Run<'_, '_> {
     /// this input.
     pub(crate) fn skel_rest(&mut self) {
         while let Some(f) = self.feed.as_ref()
-            && let Some(&Expect::Rest(Some(p), groups)) = f.expect.get(f.due)
+            && let Some(&Expect::Rest(Some(p), groups, _)) = f.expect.get(f.due)
             && self.nest.iter().filter(|l| l.group != 0).count() == groups
             && self.skel_at(p)
         {
@@ -224,12 +238,6 @@ impl Run<'_, '_> {
             return;
         };
         f.due = at + 1;
-        let groups = self
-            .nest
-            .iter()
-            .filter(|l| l.group != 0)
-            .map(|l| l.group)
-            .collect();
         let v = self.v;
         // (what changed: each location written since, its value now)
         let written = self.st.take_written(!self.sk_watch.is_empty());
@@ -238,12 +246,33 @@ impl Run<'_, '_> {
             let x = self.st.id_of(l, v);
             delta.push((self.loc_field(l), x));
         }
+        // (its own groups' bindings are its own: it reads those outside)
+        let own = match f.expect.get(at) {
+            Some(&Expect::Rest(_, _, k)) => k,
+            _ => 0,
+        };
+        let below = (own > 0)
+            .then(|| {
+                self.nest
+                    .iter()
+                    .filter(|l| l.group != 0)
+                    .nth_back(own - 1)
+                    .map(|l| l.save_base)
+            })
+            .flatten();
         let values = f
             .want
             .as_ref()
             .and_then(|w| w.get(at))
-            .map(|fs| fs.iter().map(|&g| self.skel_value(&f, g)).collect())
+            .map(|fs| fs.iter().map(|&g| self.skel_value(&f, g, below)).collect())
             .unwrap_or_default();
+        let mut groups: Vec<i64> = self
+            .nest
+            .iter()
+            .filter(|l| l.group != 0)
+            .map(|l| l.group)
+            .collect();
+        groups.truncate(groups.len() - own.min(groups.len()));
         f.out.push(Boundary {
             at,
             values,
@@ -255,13 +284,16 @@ impl Run<'_, '_> {
     }
 
     /// Field `g` as it stands here, not recorded as read.
-    fn skel_value(&mut self, f: &Feed, g: Field) -> Option<ValueId> {
+    fn skel_value(&mut self, f: &Feed, g: Field, below: Option<usize>) -> Option<ValueId> {
         let v = self.v;
         if let Some(x) = tail_value(v, &f.tail, g) {
             return x;
         }
         let l = self.loc_of(g);
         if self.st.load_state(l) != 0 {
+            if let Some(x) = below.and_then(|b| self.st.saved_value(l, b, v)) {
+                return x;
+            }
             return self.st.id_of(l, v);
         }
         self.cx.read(g).ok().flatten()

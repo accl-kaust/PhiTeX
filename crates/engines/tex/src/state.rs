@@ -2413,6 +2413,17 @@ impl State {
         self.wlog_k = 1;
     }
 
+    /// The value of `loc` outside the groups whose saves begin at `base`,
+    /// where one of them bound it (`None`: the value in force).
+    pub(crate) fn saved_value(&self, loc: Loc, base: usize, v: &Values) -> Option<Option<ValueId>> {
+        let s = self.save.get(base..)?.iter().find(|s| s.loc == loc)?;
+        if self.slot_ref(loc)?.ginert > s.at {
+            return None;
+        }
+        // (not read before it was bound: the engine's)
+        (s.prev.flags & LOADED != 0 || s.prev.kind != K_ABSENT).then(|| self.encode(&s.prev, v))
+    }
+
     /// The locations written since the last call, each once; `keep`: a
     /// mark ([`State::write_mark`]) before it is still used.
     pub(crate) fn take_written(&mut self, keep: bool) -> Vec<Loc> {
