@@ -424,3 +424,138 @@ fn given_loop_back_values_are_checked() {
         }
     }
 }
+
+/// `[i, f, n]`: outputs the value of `f` right after node `n`'s own
+/// definitions and which node made it, and how deep in scopes it stands.
+#[derive(Default)]
+struct After(AtomicU64);
+
+impl Operation for After {
+    fn name(&self) -> &'static str {
+        "after"
+    }
+
+    fn text(&self) -> bool {
+        true
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let (f, n) = (Field(cx.args()[1]), cx.args()[2]);
+        let n = NodeId::from_raw(cx.values().as_int(n).unwrap_or(0).cast_unsigned());
+        let depth = i64::from(cx.depth()?);
+        let (x, by) = match cx.read_at(f, At::AfterOwn(n))? {
+            FieldAt::Def(x, by) => (x, by),
+            FieldAt::Unset | FieldAt::Gone => (cx.values().int(0), None),
+        };
+        let v = cx.values();
+        let by = v.int(by.map_or(-1, |b| b.raw().cast_signed()));
+        Ok(v.list(vec![x, by, v.int(depth)]))
+    }
+}
+
+/// A start says what reaches another node, value and definer: right, its
+/// reader runs once; wrong in either, it is caught. How deep a reader
+/// stands in scopes it never says.
+#[test]
+fn a_start_at_another_node_is_checked() {
+    for n in THREADS {
+        for (value, definer) in [(true, true), (false, true), (true, false)] {
+            let t = text(11, 0, 1, 0);
+            let after = Arc::new(After::default());
+            let id = t.eng.register(after.clone());
+            let u = t.eng.new_unit();
+            let v = t.eng.values();
+            let f = v.field("at");
+            let first = t.eng.push(u, t.id, vec![v.int(1), v.int(200_000), f.0]);
+            let second = t.eng.push(u, t.id, vec![v.int(2), v.int(200_000), f.0]);
+            let mut made = 1;
+            for j in 0..200_000 {
+                made = mix(made, j);
+            }
+            let made = (made >> 1).cast_signed();
+            let r = t.eng.push(u, id, vec![v.int(3), f.0, v.int(first.raw().cast_signed())]);
+            let said = if value { made } else { 7 };
+            let by = if definer { first } else { second };
+            let p = move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+                let v = e.values();
+                (op == id).then(|| {
+                    let depth = (v.field("\u{0}depth"), Some(v.int(9)));
+                    Arc::new(Start::new([depth]).with_at([(v.field("at"), first, true, (Some(v.int(said)), Some(by)))]))
+                })
+            };
+            t.eng.set_starts(Box::new(p), Vec::new());
+            t.eng.evaluate(n).expect("evaluates");
+            let want = v.list(vec![v.int(made), v.int(first.raw().cast_signed()), v.int(0)]);
+            let what = format!("value {value} definer {definer} -j{n}");
+            assert_eq!(t.eng.output(r), Some(want), "{what}");
+            if value && definer {
+                assert_eq!(after.0.load(Ordering::SeqCst), 1, "{what}");
+            }
+            assert!(t.eng.check_invariants().is_empty(), "{what}");
+        }
+    }
+}
+
+/// `[i, f, g]`: reads `f` of the line and `g` of the environment, then asks
+/// whether a node before it not run yet may define either.
+#[derive(Default)]
+struct Asks {
+    held: AtomicU64,
+}
+
+impl Operation for Asks {
+    fn name(&self) -> &'static str {
+        "asks"
+    }
+
+    fn text(&self) -> bool {
+        true
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let (f, g) = (Field(cx.args()[1]), Field(cx.args()[2]));
+        let x = cx.read(f)?.unwrap_or(ValueId::UNIT);
+        cx.env(g)?;
+        cx.depth()?;
+        if let Some(h) = cx.hole_before_defining(&[f, g])? {
+            self.held.fetch_add(1, Ordering::SeqCst);
+            return Err(cx.wait_for_hole(h, true));
+        }
+        Ok(x)
+    }
+}
+
+/// A run whose start holds all it read of the line waits for no node
+/// before it, whatever it read of the environment.
+#[test]
+fn a_run_on_its_start_is_held_by_nothing_it_was_given() {
+    for n in &THREADS[1..] {
+        for given in [true, false] {
+            let t = text(13, 0, 1, 0);
+            let asks = Arc::new(Asks::default());
+            let id = t.eng.register(asks.clone());
+            let u = t.eng.new_unit();
+            let v = t.eng.values();
+            let (f, g) = (v.field("f"), v.field("g"));
+            t.eng.set_environment([(g, v.int(5))]);
+            let slow = t.eng.push(u, t.id, vec![v.int(1), v.int(2_000_000), f.0]);
+            let r = t.eng.push(u, id, vec![v.int(2), f.0, g.0]);
+            let mut made = 1;
+            for j in 0..2_000_000 {
+                made = mix(made, j);
+            }
+            let made = (made >> 1).cast_signed();
+            let p = move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+                let v = e.values();
+                (given && op == id).then(|| Arc::new(Start::new([(v.field("f"), Some(v.int(made)))])))
+            };
+            t.eng.set_starts(Box::new(p), Vec::new());
+            t.eng.evaluate(*n).expect("evaluates");
+            assert_eq!(t.eng.output(r), t.eng.output(slow), "given {given} -j{n}");
+            if given {
+                assert_eq!(asks.held.load(Ordering::SeqCst), 0, "-j{n}");
+            }
+        }
+    }
+}

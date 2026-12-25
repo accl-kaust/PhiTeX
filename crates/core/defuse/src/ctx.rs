@@ -2102,11 +2102,34 @@ impl<'a> Ctx<'a> {
     /// not recorded.
     pub fn hole_before_defining(&mut self, fields: &[Field]) -> Result<Option<NodeId>, Stop> {
         self.check()?;
-        let line: Vec<Field> = fields.iter().copied().filter(|&f| !self.starts_with(f)).collect();
-        if line.is_empty() && !fields.is_empty() {
-            return Ok(None);
-        }
-        let fields = &line[..];
+        // (on its start, a run has of the text before it what the start says;
+        // left to ask about is what it read of the line all the same, none
+        // of it the environment's or the last pass's, which no node before
+        // me defines, nor the scope depth, which a definition is not. An
+        // `\\input` reads the file's name and size in the environment: held
+        // for those, Grail's chapters waited 2 s for the text before them
+        // with all they read of it given)
+        let line: Vec<Field>;
+        let fields = if let Some(s) = self.start.as_ref() {
+            let of_line: Vec<Field> = self
+                .product
+                .reads
+                .iter()
+                .filter(|rd| !s.answers(self.eng, self.me, rd))
+                .filter_map(|rd| match rd.kind() {
+                    ReadKind::Field { at: Anchor::Final, .. } => None,
+                    ReadKind::Field { f, .. } if *f != self.eng.depth_field => Some(*f),
+                    _ => None,
+                })
+                .collect();
+            line = fields.iter().copied().filter(|f| of_line.contains(f)).collect();
+            if line.is_empty() {
+                return Ok(None);
+            }
+            &line[..]
+        } else {
+            fields
+        };
         let (h, first) = read::on_one_layout(self.eng, || read::hole_before_defining(self.eng, self.me, fields));
         if h.is_some() {
             self.record(ReadKind::Hole, PathId::WHOLE, read::hole_value(self.eng, first));
