@@ -969,6 +969,31 @@ impl Engine {
                 ));
             }
         }
+        // (and the relations: each is filed as the value its input gives,
+        // which the walk of a change before it puts right)
+        for sid in self.order.all() {
+            let rels: Vec<_> = {
+                let inner = self.seg(sid).inner.read();
+                (inner.defs.iter())
+                    .flat_map(|(&f, m)| m.iter().filter_map(move |(_, d)| Some((f, d.by, d.rel?, d.value))))
+                    .collect()
+            };
+            for (f, by, c, filed) in rels {
+                let now = crate::commit::rel_value_at(self, f, by, c);
+                if now != filed && self.node(by).state() == State::Clean {
+                    out.push(format!(
+                        "node {} ({}) start {} runs {}: relation on {} filed {} now {}",
+                        by.raw(),
+                        self.op(self.node(by).op()).name(),
+                        self.node(by).start.lock().is_some(),
+                        self.node(by).runs.load(Ordering::Relaxed),
+                        v.render(f.0),
+                        show(Some(filed)),
+                        show(Some(now)),
+                    ));
+                }
+            }
+        }
         out
     }
 }
