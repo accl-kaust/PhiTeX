@@ -47,6 +47,9 @@ impl Operation for Mix {
                 assert!(h % 2 == 1, "a value no run of the line gives");
                 loop {
                     cx.tick(1)?;
+                    // (as a TeX run does: every worker on a guess that goes
+                    // round, none runs the text that would answer it)
+                    cx.yield_to_prefix()?;
                     std::thread::yield_now();
                 }
             }
@@ -125,11 +128,7 @@ fn give(t: &Text, tb: Table) {
     t.eng.set_starts(Box::new(move |e: &Engine, _, op, args: &[ValueId]| {
         let v: &Values = e.values();
         let i = usize::try_from(v.as_int(args[0])?).ok()?;
-        (op == id).then(|| {
-            Arc::new(Start::new(
-                tb[i].iter().map(|(f, x)| (v.field(f), x.map(|x| v.int(x)))),
-            ))
-        })
+        (op == id).then(|| Arc::new(Start::new(tb[i].iter().map(|(f, x)| (v.field(f), x.map(|x| v.int(x)))))))
     }));
 }
 
@@ -144,7 +143,11 @@ fn a_right_start_never_runs_its_reader_again() {
             give(&t, tb.clone());
             t.eng.evaluate(n).expect("evaluates");
             assert_eq!(outs(&t), want, "seed {seed} -j{n}");
-            assert_eq!(t.op.runs.load(Ordering::SeqCst), 400, "seed {seed} -j{n}: a run made again");
+            assert_eq!(
+                t.op.runs.load(Ordering::SeqCst),
+                400,
+                "seed {seed} -j{n}: a run made again"
+            );
             let (used, stood, refuted) = t.eng.starts_checked();
             assert_eq!((used, refuted), (stood, 0), "seed {seed} -j{n}");
             assert!(t.eng.check_invariants().is_empty(), "seed {seed} -j{n}");
