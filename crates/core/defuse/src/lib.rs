@@ -87,6 +87,7 @@ mod read;
 mod reads;
 mod sched;
 mod segment;
+mod start;
 mod table;
 mod values;
 
@@ -128,6 +129,7 @@ pub fn end_threads() {
 pub fn start_threads(n: usize) {
     crew::start(n);
 }
+pub use start::{Start, StartProvider};
 pub use values::{
     Collected, Field, FxHashMap, FxHashSet, FxHasher, HashBytes, SeqNode, Value, ValueId, Values, hash_bytes,
     hash_words,

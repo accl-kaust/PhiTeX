@@ -2770,6 +2770,10 @@ fn perfect_build(eng: &Engine, threads: usize) -> Result<Report, phitex_defuse::
             ms(t.lock_wait_ns),
             r.runs_by_op
         );
+        let (used, stood, refuted) = eng.starts_checked();
+        if used > 0 {
+            eprintln!("perfect {i}: starts used {used}, confirmed {stood}, refuted {refuted}");
+        }
         last = Some(r);
     }
     Ok(last.expect("at least one evaluation"))

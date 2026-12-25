@@ -1612,7 +1612,9 @@ fn unsettled_before_where(eng: &Engine, me: &Node, mut counts: impl FnMut(&Node)
                 let n = eng.node(*id);
                 if *id != me.id
                     && n.unit == me.unit
-                    && matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                    // (one on its start has not been checked)
+                    && (matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                        || (n.state() == State::Clean && n.on_start.load(Ordering::Acquire)))
                     && !eng.op(n.op()).final_only()
                     && !n.held_panic.load(Ordering::Acquire)
                     && counts(n)

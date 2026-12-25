@@ -233,6 +233,8 @@ pub struct Engine {
     /// The evaluation runs every node anew on what the last one left
     /// ([`Engine::rerun_all`]): no node's first run rests on its record.
     pub(crate) anew: AtomicBool,
+    /// The nodes on predicted start states ([`crate::start`]).
+    pub(crate) front: crate::start::Front,
     /// Its text is not held at the settling layer's frontier
     /// (`PHITEX_ANEW_HOLD=1`, a measure: it is).
     pub(crate) anew_free: AtomicBool,
@@ -520,6 +522,7 @@ impl Engine {
             rerun_holds: std::sync::atomic::AtomicBool::new(false),
             created_movers: std::sync::atomic::AtomicBool::new(false),
             anew: AtomicBool::new(false),
+            front: crate::start::Front::new(),
             anew_free: AtomicBool::new(false),
             collect_mark: AtomicU64::new(0),
             frontier_by: AtomicU64::new(0),
@@ -1378,10 +1381,71 @@ impl Engine {
                 },
             ));
         }
+        // (`PHITEX_ANEW_STARTS=1`: each text node on the state it started
+        // from, checked once, `crate::start`)
+        if std::env::var_os("PHITEX_ANEW_STARTS").is_some() {
+            for i in 0..self.nodes.len() {
+                if let Some(n) = self.nodes.get(i).filter(|n| n.state() == State::Dirty) {
+                    *n.start.lock() = self.start_of(n).map(Arc::new);
+                }
+            }
+            self.front.on.store(true, Ordering::Release);
+        }
         self.anew.store(true, Ordering::Release);
         self.anew_free
             .store(std::env::var_os("PHITEX_ANEW_HOLD").is_none(), Ordering::Release);
         k
+    }
+
+    /// The state `n` started from, as its last run read it: each field it
+    /// read where what reaches it is read, with the value there now. None
+    /// for a node of the settling layer or run only at quiet points, whose
+    /// runs are given none.
+    pub(crate) fn start_of(&self, n: &Node) -> Option<crate::start::Start> {
+        let op = self.op(n.op());
+        if op.settles_at_quiet() || op.final_only() {
+            return None;
+        }
+        let r = n.run_record()?;
+        let mut m: FxHashMap<Field, Option<ValueId>> = FxHashMap::default();
+        for rd in r.reads.iter() {
+            let crate::node::ReadKind::Field { f, at } = *rd.kind() else {
+                continue;
+            };
+            let at = match at {
+                crate::node::Anchor::Me => n.id,
+                crate::node::Anchor::Before(p) if n.parent == Some(p) => p,
+                _ => continue,
+            };
+            if m.contains_key(&f) {
+                continue;
+            }
+            if f == self.depth_field {
+                m.insert(f, rd.seen());
+            } else if let Some(x) = read::reaching_at(self, f, at, false) {
+                m.insert(f, x.value);
+            }
+        }
+        Some(crate::start::Start::new(m))
+    }
+
+    /// Gives the text's nodes the states they start from
+    /// ([`crate::Start`], docs/spec-settled-checks.md): `p` is asked at each
+    /// node's first run of the next evaluation, and dropped at its end.
+    pub fn set_starts(&self, p: Box<crate::start::StartProvider>) {
+        *self.front.given.write() = Some(Arc::from(p));
+        self.front.on.store(true, Ordering::Release);
+    }
+
+    /// The runs made on a start, those the line confirmed and those it did
+    /// not, since the last look.
+    pub fn starts_checked(&self) -> (u64, u64, u64) {
+        let f = &self.front;
+        (
+            f.used.swap(0, Ordering::Relaxed),
+            f.stood.swap(0, Ordering::Relaxed),
+            f.refuted.swap(0, Ordering::Relaxed),
+        )
     }
 
     /// The nodes `n`'s last run placed, in order (tests).
@@ -2008,6 +2072,7 @@ impl Engine {
         }
         let workers = all;
         self.anew.store(false, Ordering::Release);
+        crate::start::end(self);
         self.anew_free.store(false, Ordering::Release);
         if stale_audit_on() {
             for line in self.stale_audit() {
@@ -2318,6 +2383,12 @@ impl Engine {
             n.text.read().iter().for_each(|&x| keep(x));
             if let Some(r) = n.last.lock().as_ref() {
                 r.roots(keep);
+            }
+            if let Some(s) = n.start.lock().as_ref() {
+                for (f, x) in s.iter() {
+                    keep(f.0);
+                    x.into_iter().for_each(&mut *keep);
+                }
             }
             // (and the record the last commit replaced, which a run takes
             // again where every read of it gives what it gave,

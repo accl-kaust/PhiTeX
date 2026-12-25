@@ -1383,6 +1383,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     let mut room: Option<Made> = None;
     let mut plan = plan_reads(eng, node, &reads, serial, file_all, rec.state.is_some());
     let next_ends = std::mem::take(&mut plan.next_ends);
+    // (the start the run read from, whose answers are the line's to check
+    // once, `start::check`; looked at again once `committing` is set)
+    let mut start = crate::start::of(node);
     let mut refuted = plan.refuted.take();
     let mut read_fields: Vec<Field> = plan.here.iter().map(|x| x.0).collect();
     read_fields.sort_unstable();
@@ -1852,6 +1855,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // reads anchored here
         node.commits.fetch_add(1, Ordering::AcqRel);
         node.committing.store(true, Ordering::SeqCst);
+        if !node.on_start.load(Ordering::SeqCst) {
+            start = None;
+        }
         file_here_reads(eng, seg, &mut inner, node.id, &mut plan.here, &mut plan.other, &mut ix);
         lap.lap("readers");
         // the walks, as far as this segment goes
@@ -1905,7 +1911,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // scopes after the lock: an answer may lie past a close)
         let plain = !read::scoped(eng);
         for (i, r) in reads.iter().enumerate() {
-            if r.filed() && !file_all {
+            if (r.filed() && !file_all) || start.as_ref().is_some_and(|s| s.answers(node, r)) {
                 continue;
             }
             let (kind, path) = r.kind_path();
@@ -2299,6 +2305,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // them)
     if frontier.is_some() {
         crate::sched::release_frontier(eng, ww);
+        crate::start::advance(eng, ww);
     }
     // (a run ahead of the frontier in: the speculation window grows by a
     // place, and the runs it held within the width now are let go)
@@ -2394,6 +2401,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let mut follow_at = None;
         unchecked.into_iter().find(|&i| {
             let r = &reads[i];
+            if start.as_ref().is_some_and(|s| s.answers(node, r)) {
+                return false;
+            }
             if let ReadKind::Placed { i: j, guess: true } = *r.kind()
                 && waited
                     .iter()
@@ -2535,7 +2545,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         if rests(i) {
             let mut memo = read::FoldMemo::new();
             for (j, r) in reads.iter().enumerate() {
-                if !rests(j) || j == i || stale {
+                if !rests(j) || j == i || stale || start.as_ref().is_some_and(|s| s.answers(node, r)) {
                     continue;
                 }
                 // (as the check above: a field no change has counted

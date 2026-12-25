@@ -1646,6 +1646,12 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     continue;
                 }
             }
+            // (the nodes still on their starts, checked: none is written
+            // out on a prediction)
+            crate::start::check_all(eng, w);
+            if pool.outstanding() > 0 {
+                continue;
+            }
             #[cfg(debug_assertions)]
             assert!(
                 crate::commit::OWED.lock().as_ref().is_none_or(|m| m.is_empty()),
@@ -1957,6 +1963,9 @@ pub(crate) fn requeue(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
 /// commit has checked (`Node::committing`), it is marked as `mark_dirty`
 /// marks it.
 pub(crate) fn mark_stale(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
+    if crate::start::defers(n, &wake) {
+        return false;
+    }
     if asked_before(eng, n, &wake) {
         return false;
     }
@@ -2102,6 +2111,9 @@ fn asked_before(eng: &Engine, n: &Node, wake: &Wake) -> bool {
 /// reads return `Stop` from now, its commit goes through, and it is queued
 /// after. Returns whether it was newly marked.
 pub(crate) fn mark_dirty(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
+    if crate::start::defers(n, &wake) {
+        return false;
+    }
     if asked_before(eng, n, &wake) {
         return false;
     }
@@ -2957,10 +2969,19 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     };
     let version = eng.version.load(Ordering::Acquire);
     node.held_panic.store(false, Ordering::Release);
+    crate::start::begin(eng, pool.shared.n, node, first);
     let mut cx = Ctx::new(eng, Some(w), node);
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     let retries0 = crate::read::retries();
     let stands = cx.last_run_stands();
+    if node.start_checked.swap(false, Ordering::AcqRel) {
+        let c = if stands.is_some() {
+            &eng.front.stood
+        } else {
+            &eng.front.refuted
+        };
+        c.fetch_add(1, Ordering::Relaxed);
+    }
     // (a long run, or one not known: a thief may take the node its
     // queue holds first, `Ready::steal`)
     let long = pool.shared.n > 1 && (first || last_ns >= offer_ns());
@@ -3213,6 +3234,15 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
     }
     match r {
+        // (a run that panicked, or was stuck, on its start: it runs again
+        // on the line)
+        Err(_) | Ok(Err(_)) if (r.is_err() || cx.stuck.is_some()) && node.on_start.swap(false, Ordering::SeqCst) => {
+            drop(cx);
+            eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+            Worker::add(&w.stale_panics, 1);
+            end_run(eng, pool, w, node, State::Dirty);
+            Ok(())
+        }
         // (a run that read what has moved since, or one re-asked or taken
         // meanwhile, panicked on inputs no longer current: run again)
         Err(_)
@@ -3381,6 +3411,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);
             }
+            crate::start::advance(eng, Some(w));
             Ok(())
         }
     }

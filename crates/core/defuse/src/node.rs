@@ -305,6 +305,12 @@ pub(crate) struct Node {
     /// settle (`sched::hold_for`). A node of a chain, or one that never ran,
     /// is listed in `Engine::movers`.
     pub(crate) moves: AtomicBool,
+    /// The state it is given to start from ([`crate::Start`]), and whether
+    /// what it read of it is not checked against the line yet
+    /// ([`crate::start`]); `start_checked`: its next run is that check.
+    pub(crate) start: Mx<Option<Arc<crate::start::Start>>>,
+    pub(crate) on_start: AtomicBool,
+    pub(crate) start_checked: AtomicBool,
     /// Its text was replaced, or it was asked to run again, by the client
     /// (`Engine::replace`, `Engine::refresh_where`) and it has not
     /// committed since: what it defines now is not known, so a reader its
@@ -433,6 +439,9 @@ impl Node {
             full_ns: AtomicU64::new(0),
             refuted: AtomicBool::new(false),
             moves: AtomicBool::new(false),
+            start: Mx::new(None),
+            on_start: AtomicBool::new(false),
+            start_checked: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),
