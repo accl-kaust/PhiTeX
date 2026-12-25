@@ -160,7 +160,7 @@ them (lines' owners, `pages:used`, a sealed line's head, now by content,
 `Values::name_across`); a read made at another node, which the start did not
 say; a finisher's whole read log taken for its reads; a check made before the
 text above was final, now asked again once it is (`start::ask_again`); a file's
-`\\input` held up by environment reads made at a start; and an export that lacked
+`\input` held up by environment reads made at a start; and an export that lacked
 what a run read through a replayed load.
 
 **With no start** (accl 58417, acclnode13, against dev `551aa3f15`, alternating,
@@ -169,4 +169,37 @@ n=9, 216 PDFs identical), s, base then new, at -j1: acm 1.903 1.896, amsldoc
 0.9%. At -j8 and -j16 none by more than 1.8%. Edits of amsldoc (accl 58409, n=32),
 ms: a letter 7.5 7.3, a line broken again 18.2 17.3, a label 88.9 87.3.
 
-@@DEFECTS@@
+**What bounds acm.** On an earlier commit (accl 58063) one run of its preamble
+took 621 ms, the link 77, the last page's finisher 50 and the process itself
+about 85. What is left past those is the page loop's chain of finishers.
+
+**Defects found by looping whole builds**, each fixed at its root with a test
+that fails without the fix (`bench/par106/mutant-relocate.sh`), but the first,
+which has the loops of `tests/start.rs`. The last five are in code `dev` has too:
+
+- a node put back on its start was unflagged after its lock, not under it, and a
+  wrong start stood (`da2332b57`);
+- a contributor moved from just after the node a range begins at did not ask the
+  range's reader (`0576604d1`);
+- `Ranges::sweep` asked twice whether a reader lives and could drop it from one of
+  its two orders only: changes missed the field's readers from then on
+  (`bb79fd49b`);
+- a walk that stopped at a node not committed yet went on from where the node was
+  moved to, not from where it had stopped (`45eb08bf0`, `4006bba15`,
+  `ab259c57b`): LaTeX's "Float(s) lost", Grail at -j8, 1 build in 300;
+- a relation's input was searched for on no one layout of the line
+  (`rel_value_at`): the segment the index named split before it was looked into,
+  and the search went on past the definition. A counter was stepped from an
+  earlier section's value: appendix A.3 numbered A.2, Grail at -j16, 1 build in
+  200, exit 0, every read holding.
+
+`PHITEX_END_CHECK=1` asks every read, and now every relation, again at the end of
+a build on starts. The relations were added for the last of these: no read showed
+it.
+
+**Not fixed here.** A forward walk (`reask_from`) notes no layout either: a
+rebalance that moves a relation from the next segment into the one the walk has
+just left would hide it. Found by reading, never seen in a build.
+
+@@LOOPS@@
+
