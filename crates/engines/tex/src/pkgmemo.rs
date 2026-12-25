@@ -54,7 +54,7 @@ const VARIANTS: usize = 4;
 /// latest (acmart's class is 12.7 MB, amsmath 0.3).
 const VARIANTS_BYTES: usize = 16 << 20;
 
-const MAGIC: &[u8; 8] = b"phipkm02";
+const MAGIC: &[u8; 8] = b"phipkm03";
 
 /// The contributions a load's record may hold: each is the engine's alone,
 /// or its client table's part is in the record.
@@ -115,6 +115,8 @@ pub(crate) struct Memo {
     /// ([`crate::pkgrec::load_key`]) drops blanks and comments, and the
     /// host names what it keeps by a hash of the key.
     text: u64,
+    /// The run used where in its file its text is ([`text_digest`]).
+    placed: bool,
     claim: usize,
     effect: Effect,
     /// The rest it was cut before ([`make`]): its flags and its cut's
@@ -139,11 +141,69 @@ struct Command {
     nodes: Vec<Option<u32>>,
 }
 
+/// The digest of a node's text `fs`, a list of frames. A line's frame says
+/// at which byte of its file it starts, an argument like its text: with it,
+/// a definition added above a load, or a longer title, made its record one
+/// of another text. It is in the digest where the record's run used it
+/// (`placed`: [`crate::pkgrec::entry_placed`], [`frames_left`]); else only
+/// whether it is the file's first byte, where a line XeTeX reads may have a
+/// byte order mark.
+fn text_digest(v: &Values, fs: ValueId, placed: bool) -> u64 {
+    if placed {
+        return digest(v, fs);
+    }
+    let words: Vec<u64> = list_of(v, fs)
+        .into_iter()
+        .map(|f| {
+            let xs = list_of(v, f);
+            if is_line(v, &xs) {
+                phitex_defuse::hash_words(0x6c69_6e65, &line_words(v, &xs))
+            } else {
+                digest(v, f)
+            }
+        })
+        .collect();
+    phitex_defuse::hash_words(0x7465_7874, &words)
+}
+
+/// Whether frame `xs` is a line's (`["s", text, state, end character,
+/// flags, file, byte, ...]`).
+fn is_line(v: &Values, xs: &[ValueId]) -> bool {
+    xs.first()
+        .is_some_and(|&k| v.with_str(k, |k| k == "s") == Some(true))
+}
+
+/// A line's frame's parts, its place in its file only as whether it is the
+/// first byte.
+fn line_words(v: &Values, xs: &[ValueId]) -> Vec<u64> {
+    xs.iter()
+        .enumerate()
+        .map(|(i, &x)| match i {
+            6 => u64::from(int_of(v, x) == 0),
+            _ => digest(v, x),
+        })
+        .collect()
+}
+
+/// Whether continuation `cont` leaves the rest a line of the document's, its
+/// place in the file with it.
+fn frames_left(v: &Values, cont: ValueId) -> bool {
+    let frames = list_of(v, cont).first().map(|&f| list_of(v, f));
+    frames.unwrap_or_default().into_iter().any(|f| {
+        let xs = list_of(v, f);
+        is_line(v, &xs)
+            && xs
+                .get(5)
+                .is_some_and(|&n| v.with_str(n, |n| n == crate::api::DOC_NAME) == Some(true))
+    })
+}
+
 /// A sibling by its node and the text it runs (its frames and whether it
 /// is the document's), not its hint, which a record gives.
-fn sibling_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
-    let d = |i: usize| args.get(i).map_or(0, |&x| digest(v, x));
-    phitex_defuse::hash_words(0x7369_626c, &[n, d(0), d(1)])
+fn sibling_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
+    let text = args.first().map_or(0, |&x| text_digest(v, x, placed));
+    let kind = args.get(1).map_or(0, |&x| digest(v, x));
+    phitex_defuse::hash_words(0x7369_626c, &[n, text, kind])
 }
 
 /// The ids given a load and the slices after it, one block a load.
@@ -201,8 +261,8 @@ pub(crate) fn names<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> Vec<us
 /// class's name, `\\usepackage` too, and gives the line back,
 /// `Run::give_back_peeked`: the token is read, put back and found the
 /// same, the line at the same place after it, or the line is taken.)
-fn looked_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
-    let whole = || sibling_key(v, n, args);
+fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
+    let whole = || sibling_key(v, n, args, placed);
     let Some(first) = args
         .first()
         .and_then(|&a| list_of(v, a).first().map(|&f| list_of(v, f)))
@@ -216,10 +276,18 @@ fn looked_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
         return whole();
     }
     let text = str_of(v, text);
+    let after = |f: &[ValueId]| -> Vec<u64> {
+        let ws = if placed {
+            f.iter().map(|&x| digest(v, x)).collect()
+        } else {
+            line_words(v, f)
+        };
+        ws[2..].to_vec()
+    };
     // (a blank line: `\par`, whatever the lines after it)
     if text.trim_matches([' ', '\t']).is_empty() {
         let mut words = vec![n, 0];
-        words.extend(first[2..].iter().map(|&x| digest(v, x)));
+        words.extend(after(&first));
         words.push(args.get(1).map_or(0, |&x| digest(v, x)));
         return phitex_defuse::hash_words(0x626c_6e6b, &words);
     }
@@ -240,7 +308,7 @@ fn looked_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
         phitex_defuse::hash_bytes(0x6c6f_6f6b, &name.as_bytes()[..k]),
         end,
     ];
-    words.extend(first[2..].iter().map(|&x| digest(v, x)));
+    words.extend(after(&first));
     words.push(args.get(1).map_or(0, |&x| digest(v, x)));
     phitex_defuse::hash_words(0x6c6f_6f6b, &words)
 }
@@ -287,7 +355,23 @@ pub(crate) fn make(
         return Err("no effect".to_owned());
     }
     let args = eng.node_info(n).map(|i| i.args).ok_or("no node")?;
-    let text = sibling_key(v, n.raw(), &args);
+    // (whether the run used where in the file its text is: its record's
+    // entry says so; no entry, it may have)
+    let placed = t
+        .contribs
+        .iter()
+        .filter(|&&(f, _)| name(f) == "pkgrecs")
+        .flat_map(|&(_, x)| v.seq_to_vec(x))
+        .find(|&e| crate::pkgrec::entry_head(v, e).is_some_and(|(id, _)| id == n.raw()))
+        .is_none_or(|e| crate::pkgrec::entry_placed(v, e))
+        || rest.is_some_and(|(_, k)| {
+            let pid = v.int(n.raw().cast_signed());
+            let f = crate::pages::cont_field(v, pid, u32::try_from(k).unwrap_or(0));
+            t.defs.iter().any(|&(g, _, x, _)| {
+                g == f && list_of(v, x).first().is_none_or(|&c| frames_left(v, c))
+            })
+        });
+    let text = sibling_key(v, n.raw(), &args, placed);
     let mut w = Writer::default();
     let alias = |x: ValueId| phitex_defuse::alias_of(v, x).is_some();
     // the reads
@@ -317,9 +401,9 @@ pub(crate) fn make(
                             return Err(format!("a sibling that is {op:?}"));
                         }
                         Some(if i < t.claim {
-                            sibling_key(v, id, &args)
+                            sibling_key(v, id, &args, placed)
                         } else {
-                            looked_key(v, id, &args)
+                            looked_key(v, id, &args, placed)
                         })
                     }
                 };
@@ -453,6 +537,7 @@ pub(crate) fn make(
         made,
         node: n.raw(),
         text,
+        placed,
         claim: t.claim,
         effect: t.effect,
         rest,
@@ -611,9 +696,10 @@ pub(crate) fn apply(
     memos: &[Arc<Memo>],
 ) -> Result<Applied, Stop> {
     let mut last = None;
-    let text = sibling_key(cx.values(), cx.node().raw(), cx.args());
+    let texts = [false, true].map(|p| sibling_key(cx.values(), cx.node().raw(), cx.args(), p));
     let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
     for m in memos {
+        let text = texts[usize::from(m.placed)];
         if m.node != cx.node().raw() || m.text != text {
             // (observe: what else would refuse it here)
             if why {
@@ -728,7 +814,7 @@ impl Memo {
                         op == o.exec
                             && cx
                                 .followed(s.i)
-                                .is_some_and(|n| s.key == Some(key(v, n.raw(), &args)))
+                                .is_some_and(|n| s.key == Some(key(v, n.raw(), &args, self.placed)))
                     }
                 }
             };
@@ -981,6 +1067,7 @@ impl Memo {
         let mut e = Out(&mut o);
         e.u(self.node);
         e.u(self.text);
+        e.u(u64::from(self.placed));
         e.n(self.claim);
         let (k, b) = match self.effect {
             Effect::None | Effect::Pending => (0, phitex_defuse::Brackets::default()),
@@ -1102,6 +1189,7 @@ impl Memo {
         let mut d = In(rest);
         let node = d.u()?;
         let text = d.u()?;
+        let placed = d.u()? != 0;
         let claim = d.n()?;
         let k = d.u()?;
         let b = phitex_defuse::Brackets {
@@ -1222,6 +1310,7 @@ impl Memo {
             made,
             node,
             text,
+            placed,
             claim,
             effect,
             rest,
@@ -1431,7 +1520,7 @@ pub(crate) fn predicted(
 ) -> Option<Vec<(Field, ValueId)>> {
     let m = memos
         .iter()
-        .find(|m| m.text == sibling_key(v, m.node, args))?;
+        .find(|m| m.text == sibling_key(v, m.node, args, m.placed))?;
     Some(m.predicted(v))
 }
 
@@ -1566,7 +1655,7 @@ mod tests {
         let v = eng.values();
         let key = |n: u64, text: &str| {
             let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
-            looked_key(v, n, &[v.list(vec![seg]), v.int(1)])
+            looked_key(v, n, &[v.list(vec![seg]), v.int(1)], true)
         };
         let k = key(3, "\\title{One}\n");
         assert_eq!(k, key(3, "\\title{Two, longer}\nmore\n"));
@@ -1579,6 +1668,22 @@ mod tests {
         ] {
             assert_ne!(k, key(n, other), "{n} {other}");
         }
+        // (its place in the file, where the run did not use it)
+        let at = |at: i64, placed: bool| {
+            let seg = v.list(vec![
+                v.str("s"),
+                v.str("% c"),
+                v.int(2),
+                v.int(-2),
+                v.int(3),
+                v.str("f"),
+                v.int(at),
+            ]);
+            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed)
+        };
+        assert_eq!(at(10, false), at(20, false));
+        assert_ne!(at(10, true), at(20, true));
+        assert_ne!(at(0, false), at(20, false));
         assert_ne!(key(3, "\\a@b\n"), key(3, "\\a@c\n"));
         assert_ne!(key(3, "% one\n"), key(3, "% two\n"));
     }

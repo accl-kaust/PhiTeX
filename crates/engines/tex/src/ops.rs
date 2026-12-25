@@ -801,6 +801,13 @@ pub(crate) fn readback_output(
         }
         let id = crate::api::wdef_id(key, &k);
         let name = crate::api::wdef_field(&id).to_owned();
+        // (an error the file's end gives, `[messages, 1]`, is no
+        // definition: the reading run gives it again, `Run::read_back`. Taken
+        // for one, it was told in no document whose `\\begin{document}` is
+        // a run of its own, any with a package)
+        if name.starts_with("rberr:") {
+            return Ok(refused(v, &name));
+        }
         if !rb_answers(&name) {
             return Ok(refused(v, &name));
         }

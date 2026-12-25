@@ -914,6 +914,9 @@ pub(crate) struct Run<'c, 'a> {
     /// What was read of the sibling a cut left this rest of a load
     /// ([`Run::take_peeked`]), for a cut of its own to leave on.
     pub peeked: Option<ValueId>,
+    /// The run used where in its file a line of its text is, a byte of it
+    /// ([`crate::input::Line::origin`]), in a diagnostic's place.
+    pub at_used: std::cell::Cell<bool>,
     /// Per pulled sibling: whether a box of the run's own was open when
     /// it was pulled (a figure's float: one node, like a picture).
     pub pull_box: Vec<bool>,
@@ -1495,6 +1498,7 @@ impl<'c, 'a> Run<'c, 'a> {
             pull_lev: None,
             pull_orig: Vec::new(),
             peeked: None,
+            at_used: std::cell::Cell::new(false),
             pull_box: Vec::new(),
             pic_on: false,
             pic_stop: false,
@@ -5812,6 +5816,9 @@ impl<'c, 'a> Run<'c, 'a> {
                 // piece's lines, whose place moves with that piece, not
                 // with the running node's, [`crate::input::Line::owner`])
                 let owner = s.owner.map(|o| o.0);
+                if s.owner.is_some() {
+                    self.at_used.set(true);
+                }
                 match (s.origin, s.chunk) {
                     (Some((n, a, u)), _) => (n, i64::try_from(a).unwrap_or(0), u, seg, loc, owner),
                     (None, Some((id, k))) => (
@@ -8038,7 +8045,9 @@ impl<'c, 'a> Run<'c, 'a> {
         // record's hint leaves that claim to the run, as the first
         // build did, so the graph does not depend on the record's
         // presence)
-        let flags = i64::from(self.effect == Effect::None) | (i64::from(self.pulled == 0) << 1);
+        let flags = i64::from(self.effect == Effect::None)
+            | (i64::from(self.pulled == 0) << 1)
+            | (i64::from(self.at_used.get()) << 2);
         let node = self.cx.node().raw();
         // (the values published: a later build's prediction of this
         // load's outputs, `crate::pkgrec::LoadHints::prediction`)

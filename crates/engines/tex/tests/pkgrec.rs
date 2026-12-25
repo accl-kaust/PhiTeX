@@ -857,4 +857,39 @@ fn a_kept_load_serves_another_document() {
     };
     assert_eq!(go("first", &doc("1pt first ")), 0);
     assert_eq!(go("second", &doc("2pt another text ")), 1);
+    // (more text above it: its number among the loads is the same, the byte
+    // it starts at is not)
+    let above = doc("2pt x ").replace(
+        "\\usepackage{pn}",
+        "\\def\\za{1}\n\\def\\zb{22}\n\n\\usepackage{pn}",
+    );
+    assert_eq!(go("third", &above), 1);
+}
+
+/// A load that gives an error on its own line in the document names the
+/// place: its kept run serves no document where the line is elsewhere.
+#[test]
+fn a_kept_load_that_names_its_place_stays_there() {
+    let d = dir("place", &[("pe.sty", "\\def\\ee{E}\n")]);
+    // (the error after the file has ended, on the document's line)
+    let def = "\\def\\usepackage#1{\\input #1.sty \\relax\\nosuchcommand}\n";
+    let doc = |above: &str| {
+        format!("{def}{above}\\usepackage{{pe}}\n\nWords \\ee, enough of them.\n\n\\bye\n")
+    };
+    let kept = Kept::default();
+    let mut places = Vec::new();
+    for above in ["\\def\\a{1}\n", "\\def\\a{1}\n\\def\\bcd{2}\n\n"] {
+        let b = build_kept(&d, &doc(above), &kept, 1, Speculation::Off);
+        let fresh = common::build(
+            opts(&d, Speculation::Off, Vec::new()),
+            Some(&common::plain()),
+            &doc(above),
+        );
+        same("place", &b.output().0, &fresh.output().0);
+        let told = |b: &Build| format!("{:?}", b.diagnostics());
+        assert!(told(&fresh).contains("Undefined control sequence"));
+        assert_eq!(told(&b), told(&fresh));
+        places.push(told(&b));
+    }
+    assert_ne!(places[0], places[1]);
 }

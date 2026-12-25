@@ -11,4 +11,6 @@ for v in base new; do for k in plain package; do
   rm -rf "$w/d"; mkdir "$w/d"; sed "$([ $k = package ] && echo '1a\\\\usepackage{verbatim}')" "$1" > "$w/d/wopen.tex"
   for j in 1 8; do echo "== $v $k j$j" >> "$S"; (cd "$w/d"; PHITEX_GRAPH=0 PHITEX_CACHE_DIR=$w/c-$v PHITEX_AUX_TRACE=1 "$w/n-$v/phitex" build --exact-pdf -j $j wopen.tex 2>&1 | tee "$r/$v-$k-j$j.txt" | grep -a "^error\|rror" | cut -c1-160 >> "$S"; md5sum < wopen.pdf >> "$S"; rm -f wopen.aux wopen-a.aux); done
 done; done
+# (pdflatex's own, its third run)
+for k in plain package; do rm -rf "$w/d"; mkdir "$w/d"; sed "$([ $k = package ] && echo '1a\\\\usepackage{verbatim}')" "$1" > "$w/d/wopen.tex"; (cd "$w/d"; for i in 1 2 3; do pdflatex -interaction=nonstopmode wopen.tex > out.txt 2>&1; done; echo "== pdflatex $k" >> "$S"; grep -a "File ended" out.txt >> "$S"); done
 exit 0
