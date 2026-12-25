@@ -2,6 +2,8 @@
 # startloop.sh: N clean builds of each of DOCS on its starts at -j J, for each
 # variant of ENVS ("A=1;B=2", "-" for none), every PDF's md5 against the build
 # with no start; the log and the engine's reports of those that failed are kept.
+# Every build is asked at its end for reads that hold no more (PHITEX_END_CHECK),
+# and a wrong PDF is kept. PAR=n: n builds at a time.
 # LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
@@ -23,11 +25,21 @@ for d in $DOCS; do
   b $d 8; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; want=$m5; say "$d j1 md5 $want exit $e"
   IFS=';' read -ra vs <<< "$ENVS"
   for v in "${vs[@]}"; do x=$v; [ "$v" = - ] && x=A=1; f=0 q=0 runs=""
-    for i in $(seq $N); do b $d $J PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/starts-$d $x
-      runs="$runs $(sed -n 's/^starts:.*nodes, \([0-9]*\) runs.*/\1/p' "$w/wd/err.txt" | head -1)"
-      [ $e = 0 ] || { f=$((f+1)); k=$r/$d-${v//[^A-Za-z0-9]/_}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp -r "$w/cc/reports" "$k/" 2>/dev/null; continue; }
-      [ "$m5" = "$want" ] || { q=$((q+1)); say "WRONG $d $v build $i md5 $m5"; }
-    done
+    one() {  # SLOT: every PAR-th build, each with a folder of its own
+      local w0=$w i; mkdir -p "$w0/s$1"
+      for i in $(seq $1 ${PAR:-1} $N); do (
+        w=$w0/s$1; ln -sfn "$w0/b" "$w/b"; ln -sfn "$w0/c-$d" "$w/c-$d"; cp -aL "$w0/c-$d" "$w/cc.new"
+        rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; mv "$w/cc.new" "$w/cc"; m=$(main_of $d); rm -f "$w/wd/${m%.tex}.pdf"
+        (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc PHITEX_END_CHECK=1 PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w0/starts-$d $x timeout ${LIMIT:-60} "$w/b/phitex" build -v --exact-pdf --no-synctex -j $J $m > out.txt 2> err.txt); e=$?
+        m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10); n=$(sed -n 's/^starts:.*nodes, \([0-9]*\) runs.*/\1/p' "$w/wd/err.txt" | head -1); c=$(grep -ac "^end-check" "$w/wd/err.txt")
+        echo "$i $e $m5 ${n:-0} $c" >> "$w0/res.txt"
+        if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
+          k=$r/$d-j$J-${v//[^A-Za-z0-9]/_}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null
+          say "BAD $d j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
+        fi); done
+    }
+    rm -f "$w/res.txt"; for k in $(seq ${PAR:-1}); do one $k & done; wait
+    f=$(awk '$2!=0' "$w/res.txt" | wc -l) q=$(awk -v m="$want" '$2==0 && ($3!=m || $5!=0)' "$w/res.txt" | wc -l) runs=$(awk '{print $4}' "$w/res.txt")
     [ $f = 0 ] && [ $q = 0 ] || bad=1
     say "$d j$J [$v] $N builds: $f failed, $q wrong; runs min/median/max $(echo $runs | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{print a[1], a[int((NR+1)/2)], a[NR]}')"
   done
