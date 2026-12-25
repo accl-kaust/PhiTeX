@@ -1305,6 +1305,9 @@ struct Rule {
     pics: bool,
     groups: bool,
     macros: Option<HashSet<String>>,
+    /// A value wrong this many pieces ago is right again (the skeleton
+    /// goes on from settled values).
+    near: usize,
 }
 
 fn main() {
@@ -1518,7 +1521,8 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             }
         }
     }
-    let inline: Vec<(usize, usize)> = maths.iter().copied().filter(|&(o, c)| !(s.src[o] != NONE && s.name(s.src[o] as usize).contains("dollar")) && !(o..=c).any(|i| matches!(s.kind[i], 32 | 48))).collect();
+    let within: HashSet<u32> = s.toks.iter().filter(|(_, v)| matches!(v.trim_end(), "begin" | "label" | "footnote" | "tag")).map(|(&k, _)| k).collect();
+    let inline: Vec<(usize, usize)> = maths.iter().copied().filter(|&(o, c)| !(s.src[o] != NONE && s.name(s.src[o] as usize).contains("dollar")) && !(o..=c).any(|i| matches!(s.kind[i], 32 | 48) || CALLS.contains(&s.kind[i]) && within.contains(&s.tok[i]))).collect();
     let mut cat: HashMap<&str, [i64; 4]> = HashMap::new();
     for (r, body, _) in &rng {
         for i in r.clone().filter(|_| *body) {
@@ -1601,19 +1605,28 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     }
     let table: Option<HashSet<String>> = rules.map(|p| std::fs::read_to_string(p).unwrap_or_default().lines().map(|l| l.split('\t').next().unwrap().to_owned()).collect());
     let mut sets: Vec<(&str, Rule)> = Vec::new();
-    let none = || Rule { para: false, inline: false, publish: true, lines: false, chars: false, math: false, boxes: false, pics: false, groups: false, macros: None };
+    let none = || Rule { para: false, inline: false, publish: true, lines: false, chars: false, math: false, boxes: false, pics: false, groups: false, macros: None, near: usize::MAX };
     sets.push(("0: nothing but the publication", none()));
     sets.push(("P: paragraphs' characters and breaking", Rule { para: true, ..none() }));
-    sets.push(("I: inline formulas", Rule { inline: true, ..none() }));
+    sets.push(("I: inline formulas with no environment, label or note in them", Rule { inline: true, ..none() }));
     sets.push(("all formulas", Rule { math: true, ..none() }));
     sets.push(("all characters and list work", Rule { lines: true, chars: true, ..none() }));
     sets.push(("boxes", Rule { boxes: true, ..none() }));
     sets.push(("G: pictures", Rule { pics: true, ..none() }));
     sets.push(("brace groups of the source", Rule { groups: true, ..none() }));
     sets.push(("H: P + I + G", Rule { para: true, inline: true, pics: true, ..none() }));
+    sets.push(("H, settled values 64 pieces on", Rule { para: true, inline: true, pics: true, near: 64, ..none() }));
+    sets.push(("H, settled values 16 pieces on", Rule { para: true, inline: true, pics: true, near: 16, ..none() }));
     if let Some(t) = &table {
+        sets.push(("H + macro table, settled values 64 pieces on", Rule { para: true, inline: true, pics: true, macros: Some(t.clone()), near: 64, ..none() }));
+        sets.push(("H + macro table, settled values 16 pieces on", Rule { para: true, inline: true, pics: true, macros: Some(t.clone()), near: 16, ..none() }));
         sets.push(("macro table alone", Rule { macros: Some(t.clone()), ..none() }));
         sets.push(("H + macro table", Rule { para: true, inline: true, pics: true, macros: Some(t.clone()), ..none() }));
+    }
+    let mut piece = vec![0u32; s.n + s.untraced.len()];
+    for (k, id) in s.order.iter().enumerate() {
+        let t = &s.tr[id];
+        piece[t.base..t.base + t.n].fill(k as u32);
     }
     let btot = tb.1;
     for (name, r) in &sets {
@@ -1665,7 +1678,9 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             }
         }
         // what comes out wrong: a step skipped, or needing one that is
+        // (each step's piece, in the text's order)
         let mut bad = vec![false; s.n + s.untraced.len()];
+        let far = |i: usize, d: usize| piece[i].saturating_sub(piece[d]) as usize > r.near;
         for i in 0..s.n {
             // (its nested steps come after it in number and before it in
             // effect: looked at here by their own marks)
@@ -1674,10 +1689,10 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             if s.fu[i] || matches!(s.kind[i], 251 | 252) {
                 continue;
             }
-            let mut x = skip[i] || s.deps(i).iter().any(|&d| bad[d as usize] && (d as usize) < i);
+            let mut x = skip[i] || s.deps(i).iter().any(|&d| bad[d as usize] && (d as usize) < i && !far(i, d as usize));
             if !x && !ahead(s.kind[i]) {
                 for j in i + 1..s.inside(i) {
-                    if s.kind[j] != PACK && !s.fu[j] && s.par[j] as usize == i && (skip[j] || s.deps(j).iter().any(|&d| (d as usize) < i && bad[d as usize])) {
+                    if s.kind[j] != PACK && !s.fu[j] && s.par[j] as usize == i && (skip[j] || s.deps(j).iter().any(|&d| (d as usize) < i && bad[d as usize] && !far(i, d as usize))) {
                         x = true;
                         break;
                     }
@@ -1701,7 +1716,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             let mut ok = true;
             while at < breads.len() && breads[at].0 == *id {
                 let sd = seed(&breads[at..=at]);
-                if sd.iter().any(|&d| bad[d as usize]) {
+                if sd.iter().any(|&d| bad[d as usize] && !far(rg.start, d as usize)) {
                     ok = false;
                     *wrong.entry(breads[at].1).or_default() += 1;
                     // (one skipped step behind it)
@@ -1751,7 +1766,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         let mut bv: Vec<_> = blame.into_iter().collect();
         bv.sort_by_key(|x| Reverse(x.1.0));
         println!("     behind the wrong reads: {}", bv.iter().take(10).map(|(f, c)| format!("{f} x{}", c.0)).collect::<Vec<_>>().join(", "));
-        if name.starts_with('H') || name.starts_with('P') || name.starts_with('I') || name.contains("table") {
+        if r.near == usize::MAX && name.starts_with('H') || name.starts_with('P') || name.starts_with('I') || name.contains("table") {
             for (_, c) in bv.iter().take(5) {
                 println!("       {}", c.1);
             }
