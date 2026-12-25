@@ -644,7 +644,10 @@ fn build_kept(d: &Path, doc: &str, kept: &Kept, threads: usize, spec: Speculatio
         ..opts(d, spec, Vec::new())
     };
     let b = common::build(o, Some(&common::plain()), doc);
-    kept.lock().unwrap().extend(b.fresh_pkgmemos());
+    // (asked before the lock: the source, asked for the runs kept before,
+    // takes it)
+    let fresh = b.fresh_pkgmemos();
+    kept.lock().unwrap().extend(fresh);
     b
 }
 
