@@ -109,7 +109,7 @@ fn with<X: Default>(f: impl FnOnce(&mut Tr) -> X) -> X {
     if !on() {
         return X::default();
     }
-    T.with(|t| t.borrow_mut().last_mut().map(|t| f(t)).unwrap_or_default())
+    T.with(|t| t.borrow_mut().last_mut().map(f).unwrap_or_default())
 }
 
 impl Tr {
