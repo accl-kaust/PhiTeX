@@ -7950,24 +7950,6 @@ impl<'c, 'a> Run<'c, 'a> {
         n
     }
 
-    /// Whether the run is a package load still in its own text (a file of
-    /// its own still read, or no text after it taken but blanks): one
-    /// node, not cut. Gone on into the text after it (a conditional it
-    /// stands in, a macro its class left open), it is a piece of the
-    /// document like another, cut where one is. (`\documentclass` looks
-    /// at the line after it for its date before it reads the class: that
-    /// line is given back at the load's end, taken only to look.)
-    pub(crate) fn load_alone(&mut self) -> bool {
-        self.rec_load
-            && (self.pulled == 0
-                || self
-                    .input
-                    .levels
-                    .iter()
-                    .any(|l| l.kind == crate::input::kind::FILE)
-                || self.pulled_only_blanks())
-    }
-
     /// Whether every sibling the run took is blank text or comment lines
     /// (a line's end left as a node of its own, a template's comment after
     /// its class): the run is still its load's alone.
