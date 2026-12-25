@@ -100,6 +100,8 @@ def option(ls):
 
 
 KINDS = [("letter", letter), ("word", word), ("sentence", sentence), ("paragraph", paragraph), ("heading", heading), ("cite", cite), ("definition", definition), ("option", option)]
+if os.environ.get("KINDS"):
+    KINDS = [k for k in KINDS if k[0] in os.environ["KINDS"].split()]
 
 
 class Watch:
