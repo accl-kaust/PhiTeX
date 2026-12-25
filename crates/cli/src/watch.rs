@@ -2731,7 +2731,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         });
         // (the records the build changed, stored as it settles: a no-op
         // unless a load changed them)
+        phitex_tex::timeline::lap("watch: the build's thread ended");
         s.flush_records();
+        phitex_tex::timeline::lap("watch: the records stored");
         // (the persisted graph's load at the first build, or why not)
         modern::graph_notes(s, o, ui);
         // (an edit the build took while it ran: timed from it)

@@ -7592,7 +7592,10 @@ impl Build {
         if !ran.is_empty()
             && let Some(l) = &self.g.loads
         {
-            l.merge(self.fresh_records(|n, _| ran.contains(&n)));
+            let fresh = self.fresh_records(|n, _| ran.contains(&n));
+            crate::timeline::lap("engine: the loads' records decoded");
+            l.merge(fresh);
+            crate::timeline::lap("engine: the loads' records merged");
         }
     }
 

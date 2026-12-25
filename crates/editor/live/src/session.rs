@@ -3371,6 +3371,7 @@ impl Session {
         self.records_dirty = false;
         if let Some(b) = &self.build {
             self.store_pkgrec(b);
+            phitex_tex::timeline::lap("session: the loads' records stored");
             self.store_noderec(b);
         }
     }
@@ -3382,7 +3383,9 @@ impl Session {
             return;
         };
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
-        for (k, recs) in b.changed_pkgrecs() {
+        let recs = b.changed_pkgrecs();
+        phitex_tex::timeline::lap("session: the loads' records made");
+        for (k, recs) in recs {
             let h = tex::Fnv::new().add(&recs).0;
             if last.1.get(&k) != Some(&h) {
                 c.put(Key::Format(&n, &pkgrec_name(&k)), &recs);
