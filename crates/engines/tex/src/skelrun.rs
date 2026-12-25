@@ -946,6 +946,10 @@ impl Run<'_, '_> {
                 Some(_) if n > w.depth => return None,
                 _ => a,
             };
+            // (its tokens may be gone from the arena)
+            if to as usize > self.input.arena.len() || from > to as usize {
+                return None;
+            }
             (u32::try_from(from).ok()?..to)
                 .map(|j| {
                     let t = self.input.arena.at(j);
