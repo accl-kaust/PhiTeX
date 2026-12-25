@@ -408,6 +408,39 @@ fn parts(b: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+/// Where `x` and `y` first differ, and how; none where they do not. (A
+/// read-time command's serial, `["cmd", key, serial, ..]`, is a handle
+/// each store makes its own.)
+fn first_difference(v: &Values, x: ValueId, y: ValueId) -> Option<String> {
+    if x == y {
+        return None;
+    }
+    let show = |x: ValueId| v.render(x).chars().take(160).collect::<String>();
+    let of = |x: ValueId| match &*v.get(x) {
+        phitex_defuse::Value::Seq(_) => v.seq_to_vec(x),
+        _ => list_of(v, x),
+    };
+    let (xs, ys) = (of(x), of(y));
+    if xs.is_empty() || ys.is_empty() {
+        return Some(format!("{} now {}", show(x), show(y)));
+    }
+    if xs.len() != ys.len() {
+        return Some(format!(
+            "{} elements now {}: {} now {}",
+            xs.len(),
+            ys.len(),
+            show(x),
+            show(y)
+        ));
+    }
+    let cmd = xs[0] == v.str("cmd");
+    xs.into_iter()
+        .zip(ys)
+        .enumerate()
+        .filter(|&(i, _)| !(cmd && i == 2))
+        .find_map(|(i, (x, y))| Some(format!("{i}.{}", first_difference(v, x, y)?)))
+}
+
 /// The records of one load from the bytes [`joined`] gave.
 pub(crate) fn read(b: &[u8]) -> Vec<Arc<Memo>> {
     parts(b)
@@ -682,14 +715,13 @@ impl Memo {
             kept(pairs(self, &self.contribs)),
             kept(pairs(now, &now.contribs)),
         );
-        if let Some((x, y)) = a.iter().zip(&b).find(|(x, y)| x != y) {
-            return Some(format!(
-                "contribution {} {}, now {} {}",
-                show(x.0),
-                show(x.1),
-                show(y.0),
-                show(y.1)
-            ));
+        for (x, y) in a.iter().zip(&b) {
+            if x.0 != y.0 {
+                return Some(format!("contribution to {}, now {}", show(x.0), show(y.0)));
+            }
+            if let Some(d) = first_difference(v, x.1, y.1) {
+                return Some(format!("contribution to {}: {d}", show(x.0)));
+            }
         }
         if a.len() != b.len() {
             return Some(format!("{} contributions, now {}", a.len(), b.len()));

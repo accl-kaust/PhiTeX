@@ -8,12 +8,13 @@ cores=$(lscpu -p=CPU,CORE,SOCKET | grep -v '^#' | awk -F, -v al="$(taskset -pc $
   BEGIN { n = split(al, p, ","); for (i = 1; i <= n; i++) { m = split(p[i], q, "-"); for (c = q[1]; c <= (m > 1 ? q[2] : q[1]); c++) ok[c] = 1 } }
   ok[$1] && !seen[$2 "/" $3]++ { printf "%s%s", s, $1; s = "," }')
 D=$w/docs; mkdir -p "$D"
-main_of() { case $1 in acm) echo sample-sigconf.tex ;; *) echo $1.tex ;; esac; }
+main_of() { case $1 in acm) echo sample-sigconf.tex ;; cover) echo course.tex ;; *) echo $1.tex ;; esac; }
 doc() {
   case $1 in
     amsldoc) cp -r bench/amsldoc "$D/" ;;
     acm) cp -r ci/research/acmart "$D/acm" ;;
     para4000) mkdir -p "$D/para4000"; cp bench/para4000.tex bench/macros.tex "$D/para4000/" ;;
+    cover) cp -r "$w/course" "$D/cover" ;;
     *) for s in "$w"/bin/*/docs/$1; do [ -d "$s" ] && cp -a "$s" "$D/$1"; done ;;
   esac
 }

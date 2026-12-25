@@ -1410,9 +1410,10 @@ impl Run<'_, '_> {
                 b.len()
             );
         }
-        // (by field, then by the stretch's first candidate: one list
-        // whatever order the run met them in)
-        stretches.sort_unstable_by_key(|x| (x.0.raw(), x.3));
+        // (by the field's name, then by the stretch's first candidate: one
+        // list whatever order the run met them in, and in whatever store,
+        // `crate::pkgmemo`)
+        stretches.sort_by_cached_key(|x| (v.digest(x.0), x.3));
         // (one list of the stretches in a row, five values each: no list
         // made per stretch)
         // (and the stretches without their values, five values each, the
