@@ -2244,6 +2244,28 @@ fn visible_before(eng: &Engine, f: Field, target: &[u64], lo: Pos) -> Reaching {
         let Some(s) = last_def_before(eng, f, lo) else {
             break env_reaching(eng, f);
         };
+        if crate::commit::ftrace(eng, f) {
+            let lacks: Vec<u32> = eng
+                .order
+                .all()
+                .into_iter()
+                .filter(|&x| {
+                    let g = eng.seg(x);
+                    let i = g.inner.read();
+                    i.defs.get(&f).is_some_and(|m| !m.is_empty()) && !eng.defs.holds(f, g.lo, g.id)
+                })
+                .map(|x| x.0)
+                .collect();
+            elog!(
+                "ftrace: search {} before {} memo {} meets seg {} lo {} index-lacks {lacks:?} t {}",
+                eng.values().as_str(f.0).unwrap_or_default(),
+                lo.0,
+                t.is_some(),
+                s.0,
+                eng.seg(s).lo.0,
+                eng.now_ns()
+            );
+        }
         if t.is_some() {
             passed.push(lo);
         }
@@ -2254,6 +2276,15 @@ fn visible_before(eng: &Engine, f: Field, target: &[u64], lo: Pos) -> Reaching {
             let ls = survivors(eng, seg, &inner, f, &start);
             if let Some(d) = ls.iter().rev().find(|x| visible(target, x.1)).map(|x| x.0) {
                 break Reaching::of(&d);
+            }
+            if crate::commit::ftrace(eng, f) {
+                elog!(
+                    "ftrace: search-past {} seg {} start {start:?} target {target:?} survivors {:?} t {}",
+                    eng.values().as_str(f.0).unwrap_or_default(),
+                    seg.id.0,
+                    ls.iter().map(|x| (x.0.by.raw(), x.0.depth, x.1)).collect::<Vec<_>>(),
+                    eng.now_ns()
+                );
             }
         }
         lo = seg.lo;
@@ -2332,6 +2363,23 @@ fn survivors(eng: &Engine, seg: &Segment, inner: &Inner, f: Field, start: &Arc<[
         && e.0 == w
         && *e.1 == **start
     {
+        if crate::commit::ftrace(eng, f) {
+            let mut end = start.to_vec();
+            for (_, (n, b)) in inner.brackets.iter() {
+                close(&mut end, b);
+                open(&mut end, *n, b);
+            }
+            let all = levels(&eng.values, inner, f, start, None, false);
+            let now = all.iter().filter(|x| visible(&end, x.2)).count();
+            elog!(
+                "ftrace: surv-kept {} seg {} writes {w} kept {} now {now} of {} t {}",
+                eng.values().as_str(f.0).unwrap_or_default(),
+                seg.id.0,
+                e.2.len(),
+                all.len(),
+                eng.now_ns()
+            );
+        }
         return e.2.clone();
     }
     let mut end = start.to_vec();
