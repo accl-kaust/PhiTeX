@@ -5055,6 +5055,7 @@ impl Graph {
                         !(s.starts_with("pages:")
                             || s.starts_with("cont:")
                             || s.starts_with("pic:")
+                            || s.starts_with("outer:")
                             || s == "count:0"
                             || s == "deadcycles")
                     })

@@ -341,9 +341,16 @@ impl Run<'_, '_> {
         let written = self.st.take_written(!self.sk_watch.is_empty());
         let mut delta = Vec::with_capacity(written.len());
         for &l in &written {
+            let g = self.loc_field(l);
+            // (a group's close gave back what the run never read: as it
+            // stood before the text)
+            let x = if self.st.load_state(l) == 0 {
+                self.cx.read(g).ok().flatten()
+            } else {
+                self.st.id_of(l, v)
+            };
             // (cleared: what a field never defined reads as)
-            let x = self.st.id_of(l, v).filter(|&x| x != ValueId::UNIT);
-            delta.push((self.loc_field(l), x));
+            delta.push((g, x.filter(|&x| x != ValueId::UNIT)));
         }
         if f.tell.is_some() {
             self.skel_kept(&f, &mut delta);
