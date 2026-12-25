@@ -709,13 +709,14 @@ fn a_kept_load_is_applied_only_where_it_stands() {
         .unwrap();
         go("pa changed", &base, 0);
         go("pa changed, again", &base, 2);
-        // (and back: the run kept before still stands)
+        // (and back: of runs that differ in the load's own files the last is
+        // kept, so pa runs; pb's before, on that \\aa, still stands)
         std::fs::write(
             d.join("pa.sty"),
             "\\def\\aa{A}\\newcount\\pacnt \\pacnt=3\n",
         )
         .unwrap();
-        go("pa as it was", &base, 2);
+        go("pa as it was", &base, 1);
         // the same key, other text: blanks in an option are the option's
         go("an option", &doc("pa", "[a b]{pb}"), 1);
         go("an option of the same key", &doc("pa", "[ab]{pb}"), 1);
