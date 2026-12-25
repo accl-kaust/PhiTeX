@@ -1,12 +1,13 @@
 #!/bin/bash
 # startloop.sh: N clean builds of each of DOCS on its starts at -j J, for each
 # variant of ENVS ("A=1;B=2", "-" for none), every PDF's md5 against the build
-# with no start; the engine's reports of those that failed are kept.
+# with no start; the log and the engine's reports of those that failed are kept.
+# LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
 say() { echo "$*" | tee -a "$S"; }
-CARGO_TARGET_DIR=$w/t-rel cargo build -q --release -p phitex-cli > "$r/build.txt" 2>&1 || { tail -30 "$r/build.txt"; exit 1; }
-rm -rf "$w/b" "$w"/c-* "$w/docs"; mkdir -p "$w/b"; cp "$w/t-rel/release/phitex" "$w/b/phitex"
+CARGO_TARGET_DIR=$w/t-${LOGS:+po}rel cargo build -q --release -p phitex-cli ${LOGS:+--features phitex-tex/profile,phitex-tex/observe} > "$r/build.txt" 2>&1 || { tail -30 "$r/build.txt"; exit 1; }
+rm -rf "$w/b" "$w"/c-* "$w/docs"; mkdir -p "$w/b"; cp "$w/t-${LOGS:+po}rel/release/phitex" "$w/b/phitex"
 D=$w/docs; mkdir -p "$D"/{amsldoc,para4000,acm}
 cp -r bench/amsldoc/. "$D/amsldoc/"; [ -f "$D/amsldoc/amsldoc.tex" ] || cp "$(find "$(kpsewhich -var-value TEXMFDIST)" -name amsldoc.tex | head -1)" "$D/amsldoc/"
 cp bench/para4000.tex bench/macros.tex "$D/para4000/" 2>/dev/null; cp -r ci/research/acmart/. "$D/acm/"
@@ -23,7 +24,7 @@ for d in $DOCS; do
   for v in "${vs[@]}"; do x=$v; [ "$v" = - ] && x=A=1; f=0 q=0 runs=""
     for i in $(seq $N); do b $d $J PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/starts-$d $x
       runs="$runs $(sed -n 's/^starts:.*nodes, \([0-9]*\) runs.*/\1/p' "$w/wd/err.txt" | head -1)"
-      [ $e = 0 ] || { f=$((f+1)); k=$r/$d-${v//[^A-Za-z0-9]/_}-$i; mkdir -p "$k"; cp "$w/wd/err.txt" "$k/"; cp -r "$w/cc/reports" "$k/" 2>/dev/null; continue; }
+      [ $e = 0 ] || { f=$((f+1)); k=$r/$d-${v//[^A-Za-z0-9]/_}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp -r "$w/cc/reports" "$k/" 2>/dev/null; continue; }
       [ "$m5" = "$want" ] || { q=$((q+1)); say "WRONG $d $v build $i md5 $m5"; }
     done
     [ $f = 0 ] && [ $q = 0 ] || bad=1

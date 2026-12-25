@@ -316,6 +316,9 @@ pub(crate) struct Node {
     /// queued nowhere, to be claimed (`start::begin`).
     pub(crate) start_asked: AtomicBool,
     pub(crate) start_kept: AtomicBool,
+    /// A guess it went on where starts are given was wrong in this
+    /// evaluation (`Ctx::guess_missed`).
+    pub(crate) guess_missed: AtomicBool,
     /// Its text was replaced, or it was asked to run again, by the client
     /// (`Engine::replace`, `Engine::refresh_where`) and it has not
     /// committed since: what it defines now is not known, so a reader its
@@ -446,6 +449,7 @@ impl Node {
             start_checked: AtomicBool::new(false),
             start_asked: AtomicBool::new(false),
             start_kept: AtomicBool::new(false),
+            guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),

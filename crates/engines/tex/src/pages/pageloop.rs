@@ -1142,11 +1142,14 @@ impl Run<'_, '_> {
         // them ran the finishers again with each wave of the text)
         // (nor does the fold wait where the text is on predicted states: its
         // runs rest on no routine, and the guess is checked as they are,
-        // docs/spec-settled-checks.md. Whatever the count of those that held:
-        // amsldoc at -j8 0.99 s, 1.32 s by the count, mc 103974.
+        // docs/spec-settled-checks.md. Until this rest's guess was wrong
+        // once, `Ctx::may_guess`: taken again after each miss, the rests and
+        // their finishers woke each other up to 338 times each in a Grail
+        // build.
         // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
+        let given = self.cx.may_guess() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
         let trusted = beside
-            && ((self.cx.starts_given() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT"))
+            && (given
                 || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
@@ -1160,6 +1163,9 @@ impl Run<'_, '_> {
                 // counted held or missed)
                 if let Some(o) = page_out_parts(v, x).filter(|o| o.1 == r.page) {
                     self.ops.give_back_guesses[usize::from(o.0 != r.guess)].fetch_add(1, ordering);
+                    if o.0 != r.guess {
+                        self.cx.guess_missed();
+                    }
                 }
                 page_out_parts(v, x)
                     .filter(|o| o.1 == r.page || (beside && o.0 == r.guess))

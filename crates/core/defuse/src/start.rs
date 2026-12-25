@@ -486,6 +486,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_checked.store(false, Ordering::Release);
             n.start_asked.store(false, Ordering::Release);
             n.start_kept.store(false, Ordering::Release);
+            n.guess_missed.store(false, Ordering::Release);
         }
     }
 }
