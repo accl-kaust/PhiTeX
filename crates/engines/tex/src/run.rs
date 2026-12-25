@@ -852,6 +852,9 @@ pub(crate) struct Run<'c, 'a> {
     /// Where the skeleton's run is to end with a continuation
     /// ([`crate::skelrun::Place`]).
     pub sk_cut: Option<crate::skelrun::Place>,
+    /// The body's texts, for the one run over all of it
+    /// ([`crate::skelall`]).
+    pub feed: Option<Box<crate::skelall::Feed>>,
     /// Macro expansions so far: told the engine every 4096 as its work
     /// (`Ctx::tick`), as the commands are.
     pub exps: u64,
@@ -1480,6 +1483,7 @@ impl<'c, 'a> Run<'c, 'a> {
             sk: crate::skeleton::on(),
             sk_watch: Vec::new(),
             sk_cut: crate::skelrun::target(),
+            feed: None,
             exps: 0,
             tok_work: 0,
             command_call: false,
@@ -1947,6 +1951,11 @@ impl<'c, 'a> Run<'c, 'a> {
     /// An engine read of field `f` outside the state table (by name): a
     /// record's cell from its record.
     pub(crate) fn eng_read(&mut self, f: Field) -> Result<Option<ValueId>, phitex_defuse::Stop> {
+        if self.feed.is_some()
+            && let Some(x) = self.skel_tail(f)
+        {
+            return Ok(x);
+        }
         let r = self.cx.read(f);
         if r.is_err() {
             note_stop(self.op_name(), f);

@@ -397,6 +397,8 @@ struct Slot {
     /// The candidates gone past when the binding in force was last read
     /// ([`State::note_read`]): reads between two of them count once.
     read_at: std::cell::Cell<u32>,
+    /// The part of the write log ([`State::log_writes`]) it is in.
+    wlog: u32,
 }
 
 impl Default for Slot {
@@ -418,6 +420,7 @@ impl Default for Slot {
             def_gid: 0,
             cand_noted: 0,
             read_at: std::cell::Cell::new(0),
+            wlog: 0,
         }
     }
 }
@@ -578,6 +581,12 @@ pub(crate) struct State {
     /// one of them sets `taint_read`.
     tainted: Vec<Loc>,
     taint_read: std::cell::Cell<bool>,
+    /// The locations written ([`State::log_writes`]), each once a part:
+    /// a part ends at [`State::write_mark`]; where the boundary's begin.
+    wlog: Vec<Loc>,
+    wlog_on: bool,
+    wlog_k: u32,
+    wlog_from: usize,
 }
 
 /// What [`State::rollback`] puts back: each slot and metas entry as it
@@ -690,6 +699,10 @@ impl Clone for State {
             undo: None,
             tainted: self.tainted.clone(),
             taint_read: self.taint_read.clone(),
+            wlog: Vec::new(),
+            wlog_on: false,
+            wlog_k: 0,
+            wlog_from: 0,
         }
     }
 }
@@ -833,6 +846,10 @@ impl State {
             undo: None,
             tainted: Vec::new(),
             taint_read: std::cell::Cell::new(false),
+            wlog: Vec::new(),
+            wlog_on: false,
+            wlog_k: 0,
+            wlog_from: 0,
         }
     }
 
@@ -869,7 +886,7 @@ impl State {
     /// [`State::rollback`]. Called between commands
     /// (`Run::command`), where no entry is held outside the table.
     pub(crate) fn compact_macros(&mut self) {
-        if self.macros.len() < self.macros_at || self.undo.is_some() {
+        if self.macros.len() < self.macros_at || self.undo.is_some() || self.wlog_on {
             return;
         }
         let mut new = vec![u32::MAX; self.macros.len()];
@@ -1267,6 +1284,14 @@ impl State {
     /// A change of `loc` may come: the generations it bumps.
     #[inline]
     fn changing(&mut self, loc: Loc) {
+        if self.wlog_on {
+            let k = self.wlog_k;
+            let s = self.slot(loc);
+            if s.wlog != k {
+                s.wlog = k;
+                self.wlog.push(loc);
+            }
+        }
         self.any_gen = new_cat_gen();
         if (loc as usize).wrapping_sub(crate::fields::FONT0)
             < crate::fields::FONTS * crate::fields::FONT_W
@@ -2380,6 +2405,52 @@ impl State {
             self.defined.len(),
             self.stamp,
         )
+    }
+
+    /// Keeps the locations written ([`State::take_written`]).
+    pub(crate) fn log_writes(&mut self) {
+        self.wlog_on = true;
+        self.wlog_k = 1;
+    }
+
+    /// The locations written since the last call, each once; `keep`: a
+    /// mark ([`State::write_mark`]) before it is still used.
+    pub(crate) fn take_written(&mut self, keep: bool) -> Vec<Loc> {
+        let mut out = self.wlog[self.wlog_from.min(self.wlog.len())..].to_vec();
+        out.sort_unstable();
+        out.dedup();
+        if keep {
+            self.wlog_from = self.wlog.len();
+        } else {
+            self.wlog.clear();
+            self.wlog_from = 0;
+        }
+        self.wlog_k = self.wlog_k.wrapping_add(1).max(1);
+        out
+    }
+
+    /// A mark in the writes' log for [`State::written_since`].
+    pub(crate) fn write_mark(&mut self) -> usize {
+        self.wlog_k = self.wlog_k.wrapping_add(1).max(1);
+        self.wlog.len()
+    }
+
+    /// The locations whose binding in force was made after stamp `since`
+    /// (the log's mark then `mark`), with whether it is local: one made in
+    /// a group closed since is gone (§282).
+    pub(crate) fn written_since(&self, mark: usize, since: u64) -> Vec<(Loc, bool)> {
+        let mut out: Vec<Loc> = self.wlog.get(mark..).unwrap_or_default().to_vec();
+        out.sort_unstable();
+        out.dedup();
+        out.into_iter()
+            .filter_map(|l| {
+                let s = self.slot_ref(l)?;
+                let m = self
+                    .metas
+                    .get(usize::try_from(s.meta).ok()?.checked_sub(1)?)?;
+                (m.ldef_stamp > since).then_some((l, m.ldef_local))
+            })
+            .collect()
     }
 
     /// The clock.

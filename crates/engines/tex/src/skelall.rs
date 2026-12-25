@@ -1,0 +1,351 @@
+//! The skeleton as one run over the document's whole body
+//! (docs/spec-skeleton.md part A): the pieces' texts read one after another
+//! into one state table, no piece's state loaded, published or carried to
+//! the next. Where a piece begins ([`Expect`]) the state is what that piece
+//! is predicted to read, and what changed since the piece before is given
+//! ([`Boundary::delta`]).
+
+use std::rc::Rc;
+
+use phitex_defuse::{Field, FxHashMap, ValueId};
+
+use crate::build::{MAIN_LAST, MAIN_PD, MAIN_SF, MAIN_SINCE, MainTail};
+use crate::input::kind;
+use crate::run::{Halt, R, Run};
+use crate::skelrun::Place;
+
+/// A text piece the document was cut into, in order.
+pub(crate) struct Source {
+    pub node: u64,
+    pub args: Vec<ValueId>,
+    /// Its place among the pieces that run ([`Feed::expect`]), if it does.
+    pub at: Option<usize>,
+}
+
+/// Where a piece that runs begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Expect {
+    /// With its text.
+    Text,
+    /// Where the piece before it ended: the rest of its input.
+    Rest(Option<Place>),
+}
+
+/// The state where a piece begins.
+#[derive(Default)]
+pub(crate) struct Boundary {
+    pub at: usize,
+    /// The values of the fields asked for ([`Feed::want`]).
+    pub values: Vec<Option<ValueId>>,
+    /// The groups open, outermost first.
+    pub groups: Vec<i64>,
+    /// What changed since the boundary before.
+    pub delta: Vec<(Field, Option<ValueId>)>,
+    /// When, from the run's start.
+    pub ns: u64,
+}
+
+/// The skeleton's input and what it gives.
+pub(crate) struct Feed {
+    pub texts: Vec<Source>,
+    pub next: usize,
+    pub expect: Rc<Vec<Expect>>,
+    /// The first piece not begun yet.
+    pub due: usize,
+    /// A piece whose text was read into while a command scanned.
+    pending: Option<usize>,
+    /// For the report: the fields each piece read.
+    pub want: Option<Rc<Vec<Vec<Field>>>>,
+    pub out: Vec<Boundary>,
+    /// The main list as it stands.
+    tail: MainTail,
+    t0: std::time::Instant,
+}
+
+impl Feed {
+    pub(crate) fn new(
+        texts: Vec<Source>,
+        expect: Rc<Vec<Expect>>,
+        want: Option<Rc<Vec<Vec<Field>>>>,
+    ) -> Feed {
+        Feed {
+            texts,
+            next: 0,
+            expect,
+            due: 0,
+            pending: None,
+            want,
+            out: Vec::new(),
+            tail: MainTail::START,
+            t0: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Run<'_, '_> {
+    /// The body run from its first piece to its end.
+    pub(crate) fn skel_all(&mut self) -> R<()> {
+        self.top = true;
+        self.doc = true;
+        let v = self.v;
+        // (the main list as the text before left it)
+        let (last, since, _) = MainTail::of_last(
+            v,
+            self.cx.read(v.field(MAIN_LAST))?,
+            self.cx.read(v.field(MAIN_SINCE))?,
+        );
+        let int = |x: Option<ValueId>, d: i32| {
+            x.map_or(d, |x| i32::try_from(crate::val::int_of(v, x)).unwrap_or(d))
+        };
+        let pd = int(self.cx.read(v.field(MAIN_PD))?, MainTail::START.pd);
+        let sf = int(self.cx.read(v.field(MAIN_SF))?, 1000);
+        if let Some(f) = self.feed.as_mut() {
+            f.tail = MainTail {
+                last,
+                since,
+                sf,
+                pd,
+            };
+        }
+        loop {
+            while self.has_input() {
+                if self.input.arena.len() > self.input.compact_at.max(crate::input::ARENA_COMPACT) {
+                    self.input.compact();
+                }
+                if self.feed.as_ref().is_some_and(|f| f.pending.is_some()) {
+                    self.skel_pending();
+                }
+                self.begin_command();
+                self.rd.group_closed = false;
+                self.command()?;
+                self.mark.active = false;
+                if self.rd.claim_rest {
+                    return Ok(());
+                }
+                if self.rd.group_closed {
+                    self.skel_rest();
+                }
+            }
+            self.csname_force()?;
+            self.skel_rest();
+            if !self.skel_pull(true)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The next piece's text put after the input; `bare`: nothing of the
+    /// input is left.
+    pub(crate) fn skel_pull(&mut self, bare: bool) -> R<bool> {
+        let Some(f) = self.feed.as_mut() else {
+            return Ok(false);
+        };
+        let Some(s) = f.texts.get(f.next) else {
+            self.muts += 1;
+            self.rd.eof = true;
+            self.doc_ended = true;
+            return Ok(false);
+        };
+        let (node, args, at) = (s.node, s.args.clone(), s.at);
+        f.next += 1;
+        if let Some(at) = at {
+            // (the pieces before it not met: passed)
+            f.due = f.due.max(at);
+            f.pending = Some(at);
+        }
+        let args = self.resolve_units(&args)?;
+        let mut segs = crate::run::decode_segs(self.v, &args);
+        if let Some(st) = self.cut_state.take()
+            && let Some(crate::input::Seg::Line(l)) = segs.first_mut()
+            && !l.starts
+        {
+            l.state = st;
+        }
+        crate::run::own_lines(&mut segs, crate::run::lines_owner(self.v, node, &args));
+        self.input.append_text(segs);
+        if bare {
+            self.skel_boundary_pending();
+        }
+        Ok(true)
+    }
+
+    /// A command begins after one that read into the next piece's text:
+    /// the piece begins here where at most a token of it was looked at.
+    fn skel_pending(&mut self) {
+        let left = self
+            .input
+            .levels
+            .iter()
+            .filter(|l| match l.kind {
+                kind::TOKS => l.a < l.b,
+                kind::LINE => self.input.line(**l).has_more(),
+                _ => true,
+            })
+            .count();
+        if left <= 2 {
+            self.skel_boundary_pending();
+        } else if let Some(f) = self.feed.as_mut() {
+            f.pending = None;
+        }
+    }
+
+    fn skel_boundary_pending(&mut self) {
+        if let Some(at) = self.feed.as_mut().and_then(|f| f.pending.take()) {
+            self.skel_boundary(at);
+        }
+    }
+
+    /// Where a piece may have ended (a candidate, a group's close, the
+    /// text's end): the next piece begins here where it is the rest of
+    /// this input.
+    pub(crate) fn skel_rest(&mut self) {
+        while let Some(f) = self.feed.as_ref()
+            && let Some(Expect::Rest(Some(p))) = f.expect.get(f.due)
+            && self.skel_at(*p)
+        {
+            let at = f.due;
+            self.skel_boundary(at);
+        }
+    }
+
+    /// Piece `at` begins here.
+    fn skel_boundary(&mut self, at: usize) {
+        self.skel_fold();
+        let Some(mut f) = self.feed.take() else {
+            return;
+        };
+        f.due = at + 1;
+        let groups = self
+            .nest
+            .iter()
+            .filter(|l| l.group != 0)
+            .map(|l| l.group)
+            .collect();
+        let v = self.v;
+        // (what changed: each location written since, its value now)
+        let written = self.st.take_written(!self.sk_watch.is_empty());
+        let mut delta = Vec::with_capacity(written.len());
+        for &l in &written {
+            let x = self.st.id_of(l, v);
+            delta.push((self.loc_field(l), x));
+        }
+        let values = f
+            .want
+            .as_ref()
+            .and_then(|w| w.get(at))
+            .map(|fs| fs.iter().map(|&g| self.skel_value(&f, g)).collect())
+            .unwrap_or_default();
+        f.out.push(Boundary {
+            at,
+            values,
+            groups,
+            delta,
+            ns: u64::try_from(f.t0.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        });
+        self.feed = Some(f);
+    }
+
+    /// Field `g` as it stands here, not recorded as read.
+    fn skel_value(&mut self, f: &Feed, g: Field) -> Option<ValueId> {
+        let v = self.v;
+        if let Some(x) = tail_value(v, &f.tail, g) {
+            return x;
+        }
+        let l = self.loc_of(g);
+        if self.st.load_state(l) != 0 {
+            return self.st.id_of(l, v);
+        }
+        self.cx.read(g).ok().flatten()
+    }
+
+    /// The main list's end, for a read of it (`vlist:*`).
+    pub(crate) fn skel_tail(&self, g: Field) -> Option<Option<ValueId>> {
+        tail_value(self.v, &self.feed.as_ref()?.tail, g)
+    }
+
+    /// A page-builder candidate: the main list's items folded into its end,
+    /// and a piece that begins here.
+    pub(crate) fn skel_candidate(&mut self) -> R<()> {
+        if !self.at_outer()? {
+            return Ok(());
+        }
+        let v = self.v;
+        self.ins_pending.clear();
+        self.st.take_page_params();
+        // (the builder takes what was contributed)
+        let m = v.list(vec![v.int(crate::nodes::T_BUILD_PAGE), v.int(0)]);
+        self.contribute("items", v.seq_unit(v.list(vec![v.int(0), m])));
+        self.skel_rest();
+        self.skel_fold();
+        Ok(())
+    }
+
+    /// The run's contributions so far let go, the main list's end kept.
+    fn skel_fold(&mut self) {
+        if self.contribs.is_empty() {
+            return;
+        }
+        let raw = self.own_outer_items();
+        if let Some(f) = self.feed.as_mut() {
+            f.tail = f.tail.after(self.v, &raw);
+        }
+        self.contribs.clear();
+        self.kids.clear();
+        self.line_fonts.clear();
+    }
+}
+
+fn tail_value(v: &phitex_defuse::Values, t: &MainTail, g: Field) -> Option<Option<ValueId>> {
+    thread_local! {
+        static NAMES: std::cell::RefCell<FxHashMap<u64, [Field; 4]>> = std::cell::RefCell::default();
+    }
+    let [last, since, pd, sf] = NAMES.with_borrow_mut(|n| {
+        *n.entry(v.instance())
+            .or_insert_with(|| [MAIN_LAST, MAIN_SINCE, MAIN_PD, MAIN_SF].map(|x| v.field(x)))
+    });
+    if g == last {
+        Some(Some(t.last_value()))
+    } else if g == since {
+        Some(Some(t.since_value(v)))
+    } else if g == pd {
+        Some(Some(v.int(i64::from(t.pd))))
+    } else if g == sf {
+        Some(Some(v.int(i64::from(t.sf))))
+    } else {
+        None
+    }
+}
+
+/// The skeleton over `feed`, in the context of the body's first piece:
+/// what it gave, and why it stopped early if it did.
+pub(crate) fn run(
+    cx: &mut phitex_defuse::Ctx<'_>,
+    ops: &crate::run::Ops,
+    feed: Feed,
+) -> (Vec<Boundary>, u64, Option<String>) {
+    let t0 = std::time::Instant::now();
+    let mut r = Run::new(cx, ops);
+    r.sk = true;
+    r.st.log_writes();
+    r.feed = Some(Box::new(feed));
+    let res = r.skel_all();
+    let ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let why = match res {
+        Ok(()) => None,
+        Err(h) => Some(format!(
+            "{} at {}: {}",
+            match h {
+                Halt::Stop(_) => "stop",
+                Halt::Starve => "starve",
+                Halt::Hole => "hole",
+                Halt::Fatal => "fatal",
+                Halt::Cut => "cut",
+                Halt::Recut(_) => "recut",
+            },
+            r.where_now(),
+            r.trace_context().chars().take(300).collect::<String>()
+        )),
+    };
+    let out = r.feed.take().map(|f| f.out).unwrap_or_default();
+    (out, ns, why)
+}

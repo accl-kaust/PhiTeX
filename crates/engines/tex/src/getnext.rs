@@ -978,6 +978,9 @@ impl Run<'_, '_> {
         if self.rd.eof || self.rd.no_pull || self.fin.is_some() {
             return Ok(false);
         }
+        if self.feed.is_some() {
+            return self.skel_pull(false);
+        }
         match self.cx.following(self.pulled) {
             Some((op, args)) if op == self.ops.exec => {
                 // (a read-on is serial, TeX's chain: it reads on a prefix
@@ -1635,7 +1638,7 @@ impl Run<'_, '_> {
     /// close and the text after it, its view still holding the group's
     /// local bindings: a no-op `\let` made in the group outlived it.
     pub(crate) fn stops_at_doc_file(&self) -> bool {
-        self.doc && self.nest.is_empty()
+        self.doc && self.nest.is_empty() && self.feed.is_none()
     }
 
     /// Whether the next input left is a document file's lines (what

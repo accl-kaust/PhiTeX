@@ -6,6 +6,7 @@ pre = 0; N = {0: {}, 1: {}}; W = {0: C.defaultdict(list), 1: C.defaultdict(list)
 T = {0: [], 1: []}; K = {}; Cn = {0: [], 1: []}
 for l in open(sys.argv[1], errors='replace'):
     f = l.rstrip('\n').split('\t')
+    if l.startswith('# '): print('  ', l.rstrip()[:600])
     if f[0] == 'P': pre += int(f[2])
     elif f[0] == 'N': N[int(f[1])][int(f[2])] = f[3:]
     elif f[0] == 'W': W[int(f[1])][int(f[2])].append(f[4:])
@@ -33,7 +34,7 @@ for at in (0, 1):
     for i in range(n):
         for k in {(w[0], w[1]) for w in W[at][i]}: c[k] += 1; tm[k] += base[i]
         for w in W[at][i]: ex.setdefault((w[0], w[1]), (N[at][i][0], w[2], w[3], w[4]))
-    for k, x in sorted(c.items(), key=lambda x: -tm[x[0]])[:TOP]:
+    for k, x in sorted(c.items(), key=lambda x: -tm[x[0]])[:TOP if at else 5]:
         e = ex[k]; print(f"    {x:5d} pieces {100*tm[k]/tot:5.1f}%  {k[0]} by {k[1]}  e.g. node {e[0]} by {e[1]}: [{e[2][:60]}] got [{e[3][:60]}]")
     for i in bad[:8]: print("    not ended:", i, N[at][i][:9])
     if at in K: print("  kinds [commands load chars break math end] ns:", K[at])

@@ -121,6 +121,9 @@ impl Run<'_, '_> {
     /// box appended and `\everypar` put on the input; or of a display's
     /// start (§1145), its math level pushed and `\everydisplay` on the input.
     pub(crate) fn finish_candidate_at(&mut self, newgraf: bool) -> R<()> {
+        if self.feed.is_some() {
+            return self.skel_candidate();
+        }
         if !self.at_outer()? {
             return Ok(());
         }

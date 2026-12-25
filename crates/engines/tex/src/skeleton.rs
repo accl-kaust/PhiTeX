@@ -15,6 +15,7 @@ use phitex_defuse::skel::{Lookup, Out};
 use phitex_defuse::{Engine, Field, FxHashMap, Locality, NodeId, ValueId};
 
 use crate::run::Ops;
+use crate::skelall::{Boundary, Expect, Feed, Source};
 
 /// The state the skeleton's runs leave, past the piece it began at: each
 /// field's bindings, innermost last, each at the scope it was made in.
@@ -209,18 +210,6 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
         .unwrap_or(3);
     // (the build's own runs made again, faithful: their times on this
     // thread, and the check that the harness itself moves nothing)
-    let show = |x: Option<ValueId>| {
-        x.map_or_else(
-            || "none".to_owned(),
-            |x| {
-                v.render(x)
-                    .chars()
-                    .take(110)
-                    .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
-                    .collect()
-            },
-        )
-    };
     let truth: Vec<_> = ns.iter().map(|&n| eng.skel_reads(n)).collect();
     let mut seeds: Vec<(Field, ValueId)> = Vec::new();
     for r in truth.iter().flatten() {
@@ -236,7 +225,12 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
     }
     let _ = writeln!(o, "# read back {}", seeds.len());
     let mut times: [Vec<Vec<u64>>; 2] = [Vec::new(), Vec::new()];
+    let whole = Whole::new(eng, ns, &all);
     for on in [false, true] {
+        if on {
+            whole.report(eng, ops, &seeds, &truth, reps, &mut o, &mut times[1]);
+            continue;
+        }
         for rep in 0..reps {
             let mut w = String::new();
             let at = usize::from(on);
@@ -263,8 +257,8 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
                             n.raw(),
                             crate::val::field_name(v, r.f),
                             r.by.map_or(-1, |b| i64::try_from(b.raw()).unwrap_or(-1)),
-                            show(r.seen),
-                            show(x)
+                            show(v, r.seen),
+                            show(v, x)
                         );
                     }
                     let _ = writeln!(w, "R\t{at}\t{i}\t{}\t{good}\t{bad}", n.raw());
@@ -278,7 +272,7 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
                     let text = info
                         .as_ref()
                         .and_then(|i| i.args.first().copied())
-                        .map_or_else(String::new, |a| show(Some(a)));
+                        .map_or_else(String::new, |a| show(v, Some(a)));
                     let _ = writeln!(
                         o,
                         "N\t{at}\t{i}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{text}",
@@ -317,6 +311,227 @@ thread_local! {
 #[inline]
 pub(crate) fn on() -> bool {
     cfg!(any(feature = "observe", feature = "skel")) && SKIP.get()
+}
+
+/// The body as one run's input ([`crate::skelall`]).
+struct Whole<'a> {
+    ns: &'a [NodeId],
+    texts: Vec<(u64, Vec<ValueId>, Option<usize>)>,
+    expect: Rc<Vec<Expect>>,
+}
+
+impl<'a> Whole<'a> {
+    fn new(eng: &Engine, ns: &'a [NodeId], all: &[NodeId]) -> Whole<'a> {
+        let v = eng.values();
+        let at: FxHashMap<u64, usize> = ns.iter().enumerate().map(|(i, n)| (n.raw(), i)).collect();
+        let _ = all;
+        let mut texts = Vec::new();
+        let mut on = false;
+        for u in eng.skel_units() {
+            for n in eng.order(u) {
+                on |= Some(&n) == ns.first();
+                let Some(i) = eng.node_info(n) else { continue };
+                // (the document's own cut: claimed ones too)
+                if on && i.op == "exec" && i.parent.is_none() {
+                    texts.push((n.raw(), i.args, at.get(&n.raw()).copied()));
+                }
+            }
+        }
+        let expect = ns
+            .iter()
+            .map(|&n| {
+                let Some(i) = eng.node_info(n) else {
+                    return Expect::Text;
+                };
+                if i.op == "exec" {
+                    if i.parent.is_none() {
+                        return Expect::Text;
+                    }
+                    return Expect::Rest(
+                        i.args
+                            .first()
+                            .and_then(|&a| crate::skelrun::place_of_frames(v, a)),
+                    );
+                }
+                let place = || {
+                    let f = crate::pages::cont_field(
+                        v,
+                        *i.args.get(1)?,
+                        u32::try_from(crate::val::int_of(v, *i.args.get(2)?)).ok()?,
+                    );
+                    let r = eng.skel_record(i.parent?)?;
+                    let d = r.defs.iter().find(|d| d.f == f)?;
+                    crate::skelrun::place_of(v, d.value)
+                };
+                Expect::Rest(place())
+            })
+            .collect();
+        Whole {
+            ns,
+            texts,
+            expect: Rc::new(expect),
+        }
+    }
+
+    /// The skeleton over it, once.
+    fn run(
+        &self,
+        eng: &Engine,
+        ops: &Ops,
+        seeds: &[(Field, ValueId)],
+        want: Option<Rc<Vec<Vec<Field>>>>,
+    ) -> (Vec<Boundary>, u64, Option<String>) {
+        let g = Rc::new(Shared(RefCell::default()));
+        for (f, x) in seeds {
+            g.0.borrow_mut().put(*f, 0, *x);
+        }
+        crate::skelrun::forget();
+        let texts = self
+            .texts
+            .iter()
+            .map(|(n, a, at)| Source {
+                node: *n,
+                args: a.clone(),
+                at: *at,
+            })
+            .collect();
+        let feed = Feed::new(texts, self.expect.clone(), want);
+        eng.skel_with(self.ns[0], g, || {
+            eng.skel_ctx(self.ns[0], |cx| crate::skelall::run(cx, ops, feed))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &self,
+        eng: &Engine,
+        ops: &Ops,
+        seeds: &[(Field, ValueId)],
+        truth: &[Vec<phitex_defuse::skel::Read>],
+        reps: usize,
+        o: &mut String,
+        times: &mut Vec<Vec<u64>>,
+    ) {
+        use std::fmt::Write as _;
+        let v = eng.values();
+        let want: Vec<Vec<Field>> = truth
+            .iter()
+            .map(|rs| rs.iter().map(|r| r.f).collect())
+            .collect();
+        let (bs, _, why) = self.run(eng, ops, seeds, Some(Rc::new(want)));
+        if let Some(w) = why {
+            let _ = writeln!(o, "# skeleton stopped: {w}");
+            eprintln!("skeleton: stopped: {w}");
+        }
+        let by_at: FxHashMap<usize, &Boundary> = bs.iter().map(|b| (b.at, b)).collect();
+        let kind = v.field(crate::run::SCOPE_KIND);
+        for (i, &n) in self.ns.iter().enumerate() {
+            let info = eng.node_info(n);
+            let text = info
+                .as_ref()
+                .and_then(|i| i.args.first().copied())
+                .map_or_else(String::new, |a| show(v, Some(a)));
+            let b = by_at.get(&i);
+            let _ = writeln!(
+                o,
+                "N\t1\t{i}\t{}\t{}\t{}\t{}\ttrue\ttrue\t{}\t{text}",
+                n.raw(),
+                info.map_or("", |i| i.op),
+                eng.skel_record(n).map_or(0, |r| r.ns),
+                b.is_some(),
+                if b.is_some() { "" } else { "not met" },
+            );
+            let Some(b) = b else {
+                let _ = writeln!(o, "W\t1\t{i}\t{}\tnot:met\texec\t-1\t\t", n.raw());
+                continue;
+            };
+            let mut bad = 0;
+            for (r, &x) in truth[i].iter().zip(&b.values) {
+                if !r.here {
+                    continue;
+                }
+                let x = eng.skel_plain(x);
+                let count = |y: Option<ValueId>| y.or_else(|| Some(v.int(0)));
+                let name = || crate::val::field_name(v, r.f);
+                let ok = x == r.whole
+                    || eng.skel_through(x, r.path) == r.seen
+                    || (r.f == kind && kinds(v, r.whole) == b.groups)
+                    || (name().starts_with("count:") && count(x) == count(r.whole))
+                    // (a continuation: the rest of the same input, the
+                    // state it carries the skeleton's own)
+                    || name().starts_with("cont:");
+                if ok {
+                    continue;
+                }
+                bad += 1;
+                let by = r.by.and_then(|b| eng.node_info(b)).map_or("none", |i| i.op);
+                let _ = writeln!(
+                    o,
+                    "W\t1\t{i}\t{}\t{}\t{by}\t{}\t{}\t{}",
+                    n.raw(),
+                    name(),
+                    r.by.map_or(-1, |b| i64::try_from(b.raw()).unwrap_or(-1)),
+                    show(v, r.whole),
+                    show(v, x)
+                );
+            }
+            let _ = writeln!(o, "R\t1\t{i}\t{}\t{}\t{bad}", n.raw(), truth[i].len() - bad);
+        }
+        for l in crate::skelrun::learned(v) {
+            let _ = writeln!(o, "{l}");
+        }
+        for _ in 0..reps {
+            let (bs, all, _) = self.run(eng, ops, seeds, None);
+            let mut ts = vec![0u64; self.ns.len()];
+            for (k, b) in bs.iter().enumerate() {
+                let end = bs.get(k + 1).map_or(all, |c| c.ns);
+                ts[b.at] = end.saturating_sub(b.ns);
+            }
+            // (its beginning, the first piece's)
+            if let (Some(t), Some(b)) = (ts.first_mut(), bs.first()) {
+                *t += b.ns;
+            }
+            let _ = writeln!(
+                o,
+                "# whole {all} boundaries {} delta {}",
+                bs.len(),
+                bs.iter().map(|b| b.delta.len()).sum::<usize>()
+            );
+            times.push(ts);
+        }
+        PROF.set(Prof::default());
+        PROF_ON.set(true);
+        let (_, all, _) = self.run(eng, ops, seeds, None);
+        PROF_ON.set(false);
+        profile_out(1, all, o);
+    }
+}
+
+/// The groups open where a scope's kind is `k`, outermost first.
+fn kinds(v: &phitex_defuse::Values, k: Option<ValueId>) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut k = k;
+    while let Some(x) = k {
+        let xs = crate::val::list_of(v, x);
+        let Some(&g) = xs.first() else { break };
+        out.push(crate::val::int_of(v, g));
+        k = xs.get(5).copied().filter(|&p| p != ValueId::UNIT);
+    }
+    out.reverse();
+    out
+}
+
+fn show(v: &phitex_defuse::Values, x: Option<ValueId>) -> String {
+    x.map_or_else(
+        || "none".to_owned(),
+        |x| {
+            v.render(x)
+                .chars()
+                .take(110)
+                .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
+                .collect()
+        },
+    )
 }
 
 fn pass_on<T>(on: bool, f: impl FnOnce() -> T) -> T {
@@ -473,7 +688,6 @@ impl crate::run::Run<'_, '_> {
 
 /// One pass measured: a line a kind of work and a line a construct.
 fn profile(eng: &Engine, ns_: &[NodeId], seeds: &[(Field, ValueId)], at: usize, o: &mut String) {
-    use std::fmt::Write as _;
     PROF.set(Prof::default());
     PROF_ON.set(true);
     let outs = pass(eng, ns_, seeds, |_, _| {
@@ -484,13 +698,13 @@ fn profile(eng: &Engine, ns_: &[NodeId], seeds: &[(Field, ValueId)], at: usize, 
         });
     });
     PROF_ON.set(false);
+    profile_out(at, outs.iter().map(|x| x.ns).sum(), o);
+}
+
+fn profile_out(at: usize, all: u64, o: &mut String) {
+    use std::fmt::Write as _;
     let p = PROF.take();
-    let _ = writeln!(
-        o,
-        "K\t{at}\t{:?}\t{}",
-        p.kinds,
-        outs.iter().map(|x| x.ns).sum::<u64>()
-    );
+    let _ = writeln!(o, "K\t{at}\t{:?}\t{}", p.kinds, all);
     let mut by: Vec<_> = p.by.into_iter().collect();
     by.sort_by_key(|x| std::cmp::Reverse(x.1.1));
     for ((n, place), (k, t, first, cmds)) in by {

@@ -690,7 +690,7 @@ impl Run<'_, '_> {
             });
             // (a count that is a lower bound, `MainTail::since_at_least`:
             // the deletion may reach past the last item)
-            let last = if kind_only && !deletes {
+            let last = if kind_only && !deletes && self.feed.is_none() {
                 self.cx.read_path(
                     v.field(MAIN_LAST),
                     phitex_defuse::PathId::of_proj(self.ops.tail_proj),
@@ -700,7 +700,7 @@ impl Run<'_, '_> {
             };
             let since = self.eng_read(v.field(MAIN_SINCE))?;
             let (last, since, at_least) = MainTail::of_last(v, last, since);
-            if deletes && (since > 1 || at_least) {
+            if deletes && (since > 1 || at_least) && self.feed.is_none() {
                 let all = self.cx.fold(f, None, None)?;
                 fold_entries(v, 0, &v.seq_to_vec(all), &mut st, &mut out);
                 // (this run's own items are in `all` only once it ends:

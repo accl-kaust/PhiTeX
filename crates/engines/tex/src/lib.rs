@@ -68,6 +68,7 @@ mod run;
 mod scan;
 mod shell;
 mod showbox;
+mod skelall;
 mod skeleton;
 mod skelrun;
 mod state;

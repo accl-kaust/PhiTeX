@@ -102,6 +102,8 @@ pub struct Read {
     pub seen: Option<ValueId>,
     /// Its aliases followed.
     pub plain: Option<ValueId>,
+    /// The field as it stands there, aliases followed, no path applied.
+    pub whole: Option<ValueId>,
     /// Looked for at the node's own place (else before another node, or
     /// at an end).
     pub here: bool,
@@ -170,6 +172,26 @@ impl Engine {
         out
     }
 
+    /// `f` run in node `n`'s context, its reads answered by the state
+    /// [`Engine::skel_with`] gives.
+    pub fn skel_ctx<T>(&self, n: NodeId, f: impl FnOnce(&mut crate::ctx::Ctx<'_>) -> T) -> T {
+        f(&mut crate::ctx::Ctx::new(self, None, self.node(n)))
+    }
+
+    /// Value `x` of a field seen through `p`.
+    #[must_use]
+    pub fn skel_through(&self, x: Option<ValueId>, p: PathId) -> Option<ValueId> {
+        crate::read::through(
+            self,
+            Reaching {
+                value: x,
+                by: None,
+                provisional: false,
+            },
+            p,
+        )
+    }
+
     fn skel_rel(&self, f: Field, r: Rel) -> ValueId {
         let input = answer(self, f).and_then(|r| r.value);
         crate::read::rel_value(self, f, input, r)
@@ -206,8 +228,10 @@ impl Engine {
                 Anchor::AfterOwn(a) => (false, reaching_at(self, f, a, true)),
                 Anchor::End(_) | Anchor::Final => (false, None),
             };
+            let whole = crate::read::through_aliases(self, by.and_then(|b| b.value));
             out.push(Read {
                 f,
+                whole,
                 path: r.path(),
                 seen: r.seen(),
                 plain: crate::read::through_aliases(self, r.seen()),

@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use phitex_defuse::{Field, FxHashMap, FxHashSet, Locality, ValueId};
+use phitex_defuse::{Field, FxHashMap, FxHashSet, ValueId};
 
 use crate::input::{kind, ty};
 use crate::run::{R, Run};
@@ -131,7 +131,8 @@ pub(crate) struct Watch {
     nest: usize,
     conds: usize,
     stamp: u64,
-    gids: u32,
+    /// Where the writes' log was.
+    mark: usize,
     /// Where its arguments are read from: the level's index, its kind,
     /// what it stands on (a line's index, a list's end) and its place there.
     from: Option<(usize, u8, u32, usize)>,
@@ -183,8 +184,13 @@ pub(crate) fn set_target(p: Option<Place>) {
 pub(crate) fn place_of(v: &phitex_defuse::Values, cont: ValueId) -> Option<Place> {
     let xs = crate::val::list_of(v, cont);
     let ys = crate::val::list_of(v, *xs.first()?);
+    place_of_frames(v, *ys.first()?)
+}
+
+/// The place a list of frames begins at.
+pub(crate) fn place_of_frames(v: &phitex_defuse::Values, frames: ValueId) -> Option<Place> {
     let mut toks = 0;
-    for f in crate::val::list_of(v, *ys.first()?) {
+    for f in crate::val::list_of(v, frames) {
         let zs = crate::val::list_of(v, f);
         if zs
             .first()
@@ -225,9 +231,11 @@ impl Run<'_, '_> {
 
     /// Whether the input stands where the run is to be cut.
     pub(crate) fn skel_at_cut(&self) -> bool {
-        let Some(p) = self.sk_cut else {
-            return false;
-        };
+        self.sk_cut.is_some_and(|p| self.skel_at(p))
+    }
+
+    /// Whether the input stands at `p`.
+    pub(crate) fn skel_at(&self, p: Place) -> bool {
         let mut toks = 0;
         for l in self.input.levels.iter().rev() {
             match l.kind {
@@ -564,7 +572,7 @@ impl Run<'_, '_> {
             nest: self.nest.len(),
             conds: self.conds.len(),
             stamp: self.st.stamp(),
-            gids: self.st.gid_mark(),
+            mark: self.st.write_mark(),
             from,
             before,
         });
@@ -624,13 +632,14 @@ impl Run<'_, '_> {
             return Ok(());
         }
         let shape = self.skel_shape(&w, peeked);
-        let defs = self.st.defined_since_in_order(v, w.stamp, w.gids);
+        let defs = self.st.written_since(w.mark, w.stamp);
         let mut fields = Vec::with_capacity(defs.len());
         let mut left: FxHashMap<Field, Leaves> = FxHashMap::default();
-        for (loc, x, l) in defs {
+        for (loc, local) in defs {
+            let x = self.st.id_of(loc, v);
             let f = self.loc_field(loc);
             fields.push(f);
-            let global = l == Locality::Global;
+            let global = !local;
             match w.before.iter().find(|b| b.0 == f) {
                 Some(&(_, y)) if x == y => {}
                 Some(&(_, y)) => {
