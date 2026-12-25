@@ -7,6 +7,7 @@ mod alias;
 mod before_placer;
 mod block_heads;
 mod chains;
+mod claim_stood;
 mod claims;
 mod collect;
 mod collect_review;
