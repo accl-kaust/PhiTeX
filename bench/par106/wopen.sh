@@ -1,0 +1,14 @@
+#!/bin/bash
+# wopen.sh FILE: the errors told of FILE (latex_write_file_ended's document),
+# as it is and with a package loaded before its body, by the base (BASE_REV)
+# and by this tree.
+set -u
+S=$r/summary.txt; export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 LC_ALL=C.UTF-8 NO_COLOR=1
+git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-f972e3420}
+b() { (cd "$1" && CARGO_TARGET_DIR=$w/t-$2 cargo build -q --profile fastdev -p phitex-cli > "$r/b-$2.txt" 2>&1; cp "$w/t-$2/fastdev/phitex" "$w/phitex-$2"); }
+b . new & b "$w/baset" base & wait
+for v in base new; do for k in plain package; do
+  rm -rf "$w/d"; mkdir "$w/d"; sed "$([ $k = package ] && echo '1a\\\\usepackage{verbatim}')" "$1" > "$w/d/wopen.tex"
+  for j in 1 8; do echo "== $v $k j$j" >> "$S"; (cd "$w/d"; PHITEX_GRAPH=0 PHITEX_CACHE_DIR=$w/c-$v "$w/phitex-$v" build --exact-pdf -j $j wopen.tex 2>&1 | grep -a "File ended\|rror" | cut -c1-160 >> "$S"; md5sum < wopen.pdf >> "$S"; rm -f wopen.aux wopen-a.aux); done
+done; done
+exit 0
