@@ -180,9 +180,9 @@ impl Run<'_, '_> {
         // definitions, hyperref 535 of 6 700, the rest a node nothing
         // recorded)
         if !self.doc
-            || self.rec_load
             || !(op == self.ops.exec || op == self.ops.resume)
             || self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX
+            || self.load_alone()
         {
             return Ok(false);
         }
@@ -286,11 +286,12 @@ impl Run<'_, '_> {
     }
 
     /// Why the run may not end here with a continuation, if it may not.
-    fn text_cut_refusal(&self) -> Option<&'static str> {
+    fn text_cut_refusal(&mut self) -> Option<&'static str> {
         let op = self.cx.op();
+        let alone = self.load_alone();
         let checks: [(bool, &'static str); 7] = [
             (
-                !(op == self.ops.exec || op == self.ops.resume) || !self.doc || self.rec_load,
+                !(op == self.ops.exec || op == self.ops.resume) || !self.doc || alone,
                 "not a document's piece, or a package load",
             ),
             (

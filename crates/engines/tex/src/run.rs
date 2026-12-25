@@ -7950,6 +7950,15 @@ impl<'c, 'a> Run<'c, 'a> {
         n
     }
 
+    /// Whether the run is a package load still in its own text (its file's,
+    /// blanks after it): one node, not cut. Gone on into the text after it
+    /// (a conditional it stands in, a macro its class left open), it is a
+    /// piece of the document like another, cut where one is, and a page
+    /// that fires inside it asks it to end there.
+    pub(crate) fn load_alone(&mut self) -> bool {
+        self.rec_load && (self.pulled == 0 || self.pulled_only_blanks())
+    }
+
     /// Whether every sibling the run took is blank text or comment lines
     /// (a line's end left as a node of its own, a template's comment after
     /// its class): the run is still its load's alone.

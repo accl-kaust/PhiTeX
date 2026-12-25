@@ -206,7 +206,7 @@ impl Run<'_, '_> {
         // fires there. Cut at the first, a class's load was the few
         // definitions before it and the rest a node nothing recorded)
         let cuttable = fresh
-            && ((!self.rec_load && (can || forced_par || span_ok) && !self.rest_blank()?)
+            && ((!self.load_alone() && (can || forced_par || span_ok) && !self.rest_blank()?)
                 || ((restartable || open_cut || par_cut || forced_par) && self.stop_at == Some(k)));
         self.cand_marks.push(CandMark {
             k,
@@ -554,16 +554,16 @@ impl Run<'_, '_> {
         let int = |k: u32| v.int(i64::from(k));
         let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
         for (f, a, b) in ranges {
-            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f)];
+            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f, self.rec_load)];
             ys.push(f);
             ys.push(int(a));
             ys.push(int(b));
         }
-        // (each list by its fields' names, not by their ids' order, which
-        // is the store's: the value is what the run did, whatever build
-        // made it)
+        // (a package load's lists by their fields' names, not by their ids'
+        // order, which is the store's: the value is what the run did,
+        // whatever build made it)
         for ys in &mut buckets {
-            if ys.len() > 3 {
+            if self.rec_load && ys.len() > 3 {
                 let mut es: Vec<(u64, [ValueId; 3])> = ys
                     .as_chunks::<3>()
                     .0
@@ -578,7 +578,11 @@ impl Run<'_, '_> {
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());
         self.cx.define_with(
             super::fire_used_field(v, node),
-            v.list(vec![v.list(buckets), passed]),
+            v.list(if self.rec_load {
+                vec![v.list(buckets), passed, int(1)]
+            } else {
+                vec![v.list(buckets), passed]
+            }),
             Locality::Global,
         );
     }
@@ -1410,10 +1414,14 @@ impl Run<'_, '_> {
                 b.len()
             );
         }
-        // (by the field's name, then by the stretch's first candidate: one
-        // list whatever order the run met them in, and in whatever store,
-        // `crate::pkgmemo`)
-        stretches.sort_by_cached_key(|x| (v.digest(x.0), x.3));
+        // (by field, then by the stretch's first candidate: one list
+        // whatever order the run met them in; a package load's by the
+        // field's name, one list in whatever store, `crate::pkgmemo`)
+        if self.rec_load {
+            stretches.sort_by_cached_key(|x| (v.digest(x.0), x.3));
+        } else {
+            stretches.sort_unstable_by_key(|x| (x.0.raw(), x.3));
+        }
         // (one list of the stretches in a row, five values each: no list
         // made per stretch)
         // (and the stretches without their values, five values each, the
