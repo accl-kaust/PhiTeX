@@ -26,6 +26,12 @@ type Line = Vec<(u32, Option<ValueId>)>;
 /// What a node reads otherwise than the trail has it at its place.
 pub(crate) type Over = FxHashMap<Field, Option<ValueId>>;
 
+/// The client's key of the place where a node placed on the way begins.
+type PlaceKey = Box<dyn Fn(&Engine, NodeId) -> Option<ValueId> + Send + Sync>;
+
+/// Whether what the guide says of a field is used.
+type MayTell = Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>;
+
 /// What a guide has said: each field's value from piece to piece. Written
 /// by the guide alone, read by every worker; a piece's part of it does not
 /// change once the piece is given out.
@@ -44,11 +50,11 @@ pub(crate) struct Trail {
     /// the place, with what is otherwise for them there.
     places: Lock<FxHashMap<ValueId, (u32, Arc<Over>)>>,
     /// The key of the place where a node placed on the way begins.
-    key: Box<dyn Fn(&Engine, NodeId) -> Option<ValueId> + Send + Sync>,
+    key: PlaceKey,
     /// The pieces it came to that it says one before them takes.
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
-    may: Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>,
+    may: MayTell,
 }
 
 impl Trail {
@@ -368,13 +374,7 @@ impl Engine {
     /// through `pieces` (their nodes, in order, the first where it begins)
     /// ahead of their runs. `may`: whether what it says of a field is to be
     /// used; no field a run's brackets rest on. `key`: a name for where a node placed on the way begins.
-    pub fn set_guide(
-        &self,
-        pieces: &[NodeId],
-        may: Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>,
-        key: Box<dyn Fn(&Engine, NodeId) -> Option<ValueId> + Send + Sync>,
-        run: Box<GuideRun>,
-    ) {
+    pub fn set_guide(&self, pieces: &[NodeId], may: MayTell, key: PlaceKey, run: Box<GuideRun>) {
         let Some(&base) = pieces.first() else { return };
         let g = &self.guide;
         let at = (0u32..).zip(pieces).map(|(k, &n)| (n, k)).collect();
