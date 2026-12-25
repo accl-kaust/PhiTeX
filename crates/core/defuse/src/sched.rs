@@ -2387,6 +2387,9 @@ pub(crate) fn wake_redundant(eng: &Engine, n: &Node, c: &Cause) -> bool {
     n.state() == State::Dirty && !eng.op(n.op()).settles_at_quiet() && keeps_woke(eng, n.woke.lock().as_ref(), c)
 }
 
+/// `stall_dump` has told: a run at work tells where it is (`Ctx::tick`).
+pub(crate) static STALLED: AtomicBool = AtomicBool::new(false);
+
 /// (`PHITEX_STALL_SECS=n`, profile) No run has ended for `n` seconds
 /// while this worker was idle with nodes outstanding: the evaluation is
 /// stuck (every worker idle: a count not released, a wake lost; some
@@ -2423,6 +2426,7 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
     if DONE.swap(true, Ordering::Relaxed) {
         return;
     }
+    STALLED.store(true, Ordering::Relaxed);
     let mut out = format!(
         "stall: {} outstanding, {idle} of {spawned} workers idle, no run ended for {secs} s; nodes not clean:\n",
         shared.outstanding.load(Ordering::SeqCst)
@@ -2466,10 +2470,13 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
             }
             let op = eng.ops.get(n.op().0 as usize).map_or("?", |o| o.name());
             out.push_str(&format!(
-                "  node {} {op} {st:?} pos {:?} committing {}\n",
+                "  node {} {op} {st:?} pos {:?} committing {} on_start {} asked {} stale {}\n",
                 nid.raw(),
                 pos.0,
-                n.committing.load(Ordering::Acquire)
+                n.committing.load(Ordering::Acquire),
+                n.on_start.load(Ordering::Acquire),
+                n.asked.load(Ordering::Acquire),
+                n.stale.load(Ordering::Acquire)
             ));
         }
     }

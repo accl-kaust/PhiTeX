@@ -2852,12 +2852,62 @@ impl<'a> Ctx<'a> {
             Worker::add(&w.ticks, 1);
         }
         self.ticks += 1;
+        if crate::obs::enabled() && crate::sched::STALLED.load(std::sync::atomic::Ordering::Relaxed) {
+            self.tell_stall();
+        }
         if self.ticks >= LONG_RUN_TICKS
             && (self.ticks.is_power_of_two() || self.me.stale.load(std::sync::atomic::Ordering::Acquire))
         {
             self.recheck()?;
         }
         Ok(())
+    }
+
+    /// (`PHITEX_STALL_SECS`, profile) What a run at work when nothing else
+    /// moved is at, a few times: its reads so far, which of them do not
+    /// hold, where it stands.
+    #[cold]
+    fn tell_stall(&self) {
+        static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3 {
+            return;
+        }
+        let v = &self.eng.values;
+        let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(160).collect());
+        let mut memo = crate::read::FoldMemo::new();
+        let mut out = format!(
+            "stalled: node {} ticks {} start {} on_start {} reads {} woken by {:?}\n",
+            self.me.id.raw(),
+            self.ticks,
+            self.start.is_some(),
+            self.me.on_start.load(std::sync::atomic::Ordering::SeqCst),
+            self.product.reads.len(),
+            self.woke,
+        );
+        let mut n = 0;
+        for rd in &self.product.reads {
+            if n < 40 && !read::holds(self.eng, self.me, rd, &mut memo) {
+                n += 1;
+                out.push_str(&format!(
+                    "  moved: {} {:?} epoch {} seen {} now {}\n",
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    *rd.kind(),
+                    rd.epoch,
+                    show(rd.seen()),
+                    show(read::answer(self.eng, self.me, rd.kind(), rd.path())),
+                ));
+            }
+        }
+        for rd in self.product.reads.iter().rev().take(12) {
+            out.push_str(&format!(
+                "  last: {} {:?} seen {}\n",
+                rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                *rd.kind(),
+                show(rd.seen())
+            ));
+        }
+        out.push_str(&format!("  {}\n", read::scopes_told(self.eng, self.me.id)));
+        eprint!("{out}{}", std::backtrace::Backtrace::force_capture());
     }
 
     /// [`Ctx::tick`]'s look at the reads: the run marked dirty (for the
