@@ -47,7 +47,7 @@ for i in $(seq $REPS); do for d in $DOCS; do for j in $JS; do
   one $d $j rel plain - PHITEX_PERFECT=$N
   for k in "${!vs[@]}"; do one $d $j rel "v$k" - PHITEX_PERFECT=$N ${vs[$k]}; done
 done; done; done
-[ -z "${LOGS:-}" ] || for d in $DOCS; do for j in 1 8; do one $d $j po log $d-j$j PHITEX_PERFECT=1 PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1; done; done
+[ -z "${LOGS:-}" ] || for d in $DOCS; do for j in ${LOGJS:-1 8}; do one $d $j po log $d-j$j ${LOGENV:-} PHITEX_PERFECT=1 PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1; done; done
 say; say "medians of the perfect evaluations' walls, ms"
 awk '$3=="perfect"{split($0,a,"wall "); split(a[2],b," "); k=$1" "$2" "$5; v[k]=v[k]" "b[1]} END{for(k in v){n=split(v[k],x," "); asort(x); print k, x[int((n+1)/2)], "min", x[1], "max", x[n], "n", n}}' "$S" | sort | tee -a "$S"
 exit $bad
