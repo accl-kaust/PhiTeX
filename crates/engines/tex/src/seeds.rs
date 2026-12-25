@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use phitex_defuse::{Brackets, Field, FxHashMap, Locality, Seed, Value, ValueId, Values};
+use phitex_defuse::{Brackets, Field, FxHashMap, Locality, Seed, Start, Value, ValueId, Values};
 
 const MAGIC: &[u8; 8] = b"PXSEED02";
 const NONE: u32 = u32::MAX;
@@ -268,6 +268,16 @@ impl Index {
         })
     }
 
+    /// The start under key `k`, its values made in `v`.
+    pub(crate) fn start(&self, v: &Values, k: u64) -> Option<Start> {
+        let s = self.seed(v, k)?;
+        Some(Start::new(
+            s.defs
+                .into_iter()
+                .map(|(f, x, l)| (f, (l == Locality::Local).then_some(x))),
+        ))
+    }
+
     /// Value `i` of the table made in `v`.
     fn value(&self, v: &Values, i: u32, memo: &mut FxHashMap<u32, ValueId>) -> Option<ValueId> {
         if let Some(&x) = memo.get(&i) {
@@ -333,6 +343,45 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
             v.seq_concat(seq_of(v, a), seq_of(v, b))
         }
     }
+}
+
+/// Each node's start state as bytes (docs/spec-settled-checks.md §1, a
+/// measure): the seeds' encoding, the start's fields as definitions, a
+/// field with no value one of locality 1.
+pub(crate) fn encode_starts(v: &Values, starts: &[(u64, Start)]) -> Vec<u8> {
+    let xs: Vec<(u64, Seed)> = starts
+        .iter()
+        .map(|(k, s)| {
+            let defs = s
+                .iter()
+                .filter(|&(f, x)| start_carries(v, f, x))
+                .map(|(f, x)| match x {
+                    Some(x) => (f, x, Locality::Local),
+                    None => (f, ValueId::UNIT, Locality::Global),
+                })
+                .collect();
+            (
+                *k,
+                Seed {
+                    defs,
+                    brackets: None,
+                    output: None,
+                },
+            )
+        })
+        .collect();
+    encode(v, &xs)
+}
+
+/// Whether a start of another build names nothing of this one's graph: not
+/// an alias, nor a field of the page layer's or of a cut, whose values hold
+/// nodes' ids (`PHITEX_STARTS_ALL=1`: those too).
+fn start_carries(v: &Values, f: Field, x: Option<ValueId>) -> bool {
+    if x.is_some_and(|x| phitex_defuse::alias_of(v, x).is_some()) {
+        return false;
+    }
+    v.with_str(f.0, |s| !UNSEEDED.iter().any(|p| s.starts_with(p)))
+        .unwrap_or(true)
 }
 
 /// A locality as a byte: 0 local, 1 global, 2 the scope the node opens

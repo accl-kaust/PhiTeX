@@ -4562,6 +4562,25 @@ impl Graph {
                 self.eng.set_seeds(None);
                 // (`PHITEX_SEEDS_OUT=<file>`, a measure: the seeds this
                 // build leaves, docs/spec-settled-checks.md §1)
+                if let Ok(r) = &r
+                    && crate::exec::env_flag!("PHITEX_STARTS_REPORT")
+                {
+                    let (used, stood, refuted) = self.eng.starts_checked();
+                    eprintln!(
+                        "starts: used {used}, confirmed {stood}, refuted {refuted}; {} nodes, {} runs, {:.1} ms",
+                        r.nodes_run,
+                        r.runs,
+                        std::time::Duration::from_nanos(r.times.wall_ns).as_secs_f64() * 1e3
+                    );
+                }
+                if r.is_ok()
+                    && let Some(p) = crate::exec::env_str!("PHITEX_STARTS_OUT")
+                {
+                    let b = crate::seeds::encode_starts(self.eng.values(), &self.eng.starts_out());
+                    if let Err(e) = std::fs::write(p, b) {
+                        eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
+                    }
+                }
                 if r.is_ok()
                     && let Some(p) = crate::exec::env_str!("PHITEX_SEEDS_OUT")
                 {
@@ -7364,6 +7383,17 @@ impl Build {
         {
             g.eng
                 .set_seeds(Some(Box::new(move |v: &Values, k: u64| ix.seed(v, k))));
+        }
+        // (`PHITEX_STARTS_IN=<file>`, a measure: the states an earlier
+        // build's nodes started from, each checked once)
+        if doc
+            && let Some(ix) = crate::exec::env_str!("PHITEX_STARTS_IN")
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(crate::seeds::index)
+        {
+            g.eng.set_starts(Box::new(move |e, _, op, args| {
+                ix.start(e.values(), e.seed_key(op, args)).map(Arc::new)
+            }));
         }
         g.eng.set_unseeded(
             crate::seeds::UNSEEDED

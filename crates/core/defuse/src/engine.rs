@@ -1429,6 +1429,28 @@ impl Engine {
         Some(crate::start::Start::new(m))
     }
 
+    /// The start state of each live node its last run read
+    /// ([`Engine::start_of`]), by its key across builds
+    /// ([`Engine::seed_key`]); none for a key two nodes share with
+    /// differing starts.
+    pub fn starts_out(&self) -> Vec<(u64, crate::start::Start)> {
+        let mut by: FxHashMap<u64, Option<crate::start::Start>> = FxHashMap::default();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i).filter(|n| n.state() == State::Clean) else {
+                continue;
+            };
+            let Some(s) = self.start_of(n) else { continue };
+            by.entry(self.seed_key(n.op(), &n.args()))
+                .and_modify(|e| {
+                    if e.as_ref() != Some(&s) {
+                        *e = None;
+                    }
+                })
+                .or_insert(Some(s));
+        }
+        by.into_iter().filter_map(|(k, s)| Some((k, s?))).collect()
+    }
+
     /// Gives the text's nodes the states they start from
     /// ([`crate::Start`], docs/spec-settled-checks.md): `p` is asked at each
     /// node's first run of the next evaluation, and dropped at its end.
