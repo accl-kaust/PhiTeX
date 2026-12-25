@@ -12884,7 +12884,9 @@ var Batch = class {
   /**
    * The queued edits as the core takes them (UTF-16): one change, the text
    * before the first made the text after the last (their differing middle;
-   * one edit as it is), null when none is queued or they undo each other.
+   * one edit as it is), null when none is queued or they leave the text as
+   * it was (they undo each other, or one replaces a character by itself:
+   * issue #86).
    * Never one request each: the core builds what it holds when it steps, and
    * a host that awaits each request's answer before the next (the Overleaf
    * extension's port to its offscreen core) had the core hold one at a
@@ -12893,7 +12895,7 @@ var Batch = class {
    */
   take() {
     const first = this.befores[0];
-    const one = this.edits.length === 1 ? this.edits[0] : first === void 0 ? null : diff(first, this.text);
+    const one = first === void 0 || first === this.text ? null : this.edits.length === 1 ? this.edits[0] : diff(first, this.text);
     this.edits = [];
     this.befores = [];
     return one && { start: one.from, end: one.to, text: one.text };

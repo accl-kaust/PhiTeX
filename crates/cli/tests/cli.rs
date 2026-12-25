@@ -1928,6 +1928,63 @@ fn watch_editor_buffer() {
     );
 }
 
+/// `phitex watch` tells the end (`settled`) of an edit that leaves the
+/// text as it was (a character replaced by itself, the whole file as it
+/// is), which it does not build, and builds the edit after it: the
+/// wasm core's contract too (issue #86, `phitex-live`'s
+/// `an_edit_that_changes_nothing_is_told_its_end`).
+#[test]
+fn watch_tells_the_end_of_an_edit_that_changes_nothing() {
+    let _one = one();
+    let dir = scratch("watch-nothing-changed");
+    let doc = "\\hbox{abc}\n\\bye\n";
+    std::fs::write(dir.join("d.tex"), doc).expect("the document");
+    let mut child = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args(["watch", "--json", "--engine", "pdftex", "d.tex"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("phitex watch runs");
+    let stdout = child.stdout.take().expect("its output");
+    let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+    let mut seen = Vec::new();
+    let url = until(&mut lines, "event", &"viewer".into(), &mut seen)["url"]
+        .as_str()
+        .expect("the viewer's url")
+        .to_owned();
+    until(&mut lines, "build", &1.into(), &mut seen);
+    let at = doc.find('}').expect("the brace");
+    let edit = |id: u64, s: usize, e: usize, t: &str| {
+        serde_json::json!({
+            "id": id, "op": "edit", "file": "d.tex", "start": s, "end": e, "text": t,
+        })
+    };
+    let mut v = Viewer::connect(&url);
+    for (what, op) in [
+        ("a character by itself", edit(1, at, at + 1, "}")),
+        ("the whole file", edit(2, 0, doc.len(), doc)),
+    ] {
+        assert_eq!(v.ask(&op)["json"]["queued"], true, "{what}");
+        // (no `ms`: no build's end)
+        v.until_within(Duration::from_secs(20), |e| {
+            e["event"] == "settled" && e.get("ms").is_none()
+        });
+    }
+    v.ask(&edit(3, at, at, "d"));
+    let ev = until(&mut lines, "build", &2.into(), &mut seen);
+    assert_eq!(ev["ok"], true, "{ev}");
+    assert!(
+        ev["why"].as_str().is_some_and(|w| w.contains("(editor)")),
+        "the second build is the edit's: {ev}"
+    );
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(b"q\n");
+    }
+    let _ = child.wait();
+}
+
 /// `s` as a JSON string.
 fn json_string(s: &str) -> String {
     let mut o = String::from("\"");
