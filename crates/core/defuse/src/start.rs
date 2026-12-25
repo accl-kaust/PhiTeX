@@ -561,6 +561,13 @@ pub(crate) fn end(eng: &Engine) {
     if !eng.front.on.swap(false, Ordering::AcqRel) {
         return;
     }
+    // (`PHITEX_END_CHECK=1`, a check: every read of every clean node asked
+    // again, `crate::Engine::unheld`)
+    if std::env::var_os("PHITEX_END_CHECK").is_some() {
+        for l in eng.unheld() {
+            eprintln!("end-check: {l}");
+        }
+    }
     eng.guide.clear();
     eng.front.at.store(0, Ordering::Release);
     eng.front.began.lock().clear();
@@ -586,5 +593,40 @@ pub(crate) fn end(eng: &Engine) {
             n.start_again.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
+    }
+}
+
+impl Engine {
+    /// The reads of clean nodes that do not hold, a line each: none after an
+    /// evaluation.
+    #[must_use]
+    pub fn unheld(&self) -> Vec<String> {
+        let v = self.values();
+        let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(120).collect());
+        let mut out = Vec::new();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            let Some(r) = n.run_record().filter(|_| n.state() == State::Clean) else {
+                continue;
+            };
+            let mut memo = crate::read::FoldMemo::new();
+            for rd in r.reads.iter() {
+                if crate::read::holds(self, n, &rd, &mut memo) {
+                    continue;
+                }
+                out.push(format!(
+                    "node {} ({}) start {} runs {}: {} {:?} seen {} now {}",
+                    n.id.raw(),
+                    self.op(n.op()).name(),
+                    n.start.lock().is_some(),
+                    n.runs.load(Ordering::Relaxed),
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    *rd.kind(),
+                    show(rd.seen()),
+                    show(crate::read::answer(self, n, rd.kind(), rd.path())),
+                ));
+            }
+        }
+        out
     }
 }
