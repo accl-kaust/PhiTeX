@@ -1,7 +1,7 @@
 #!/bin/bash
 # feed.sh: clean builds alternating on one node's local disk: BASE's binary,
 # this tree's (new), this tree's with the skeleton's predictions (feed:
-# PHITEX_GUIDE=1). KINDS, DOCS, JS, REPS; ENVS="A=1;B=2" adds feed variants;
+# PHITEX_GUIDE=1). KINDS, DOCS, JS, REPS; ENVS="A=1,B=2" adds feed variants;
 # LOGS=1 one run log a document at -j8 (an observe build, not timed).
 set -u
 R=$PWD; O=$r/log; mkdir -p "$O"; S=$r/summary.txt; BASE=${BASE:-0226d23e8}
@@ -38,7 +38,7 @@ one() {  # DOC J BIN KIND LOG [env...]
 }
 bins=new; case " $KINDS " in *" base "*) bins="base new" ;; esac; [ -z "${LOGS:-}" ] || bins="$bins po"
 for d in $DOCS; do for b in $bins; do one $d 8 $b warm -; done; done
-IFS=';' read -ra vs <<< "$ENVS"
+IFS=';,' read -ra vs <<< "$ENVS"
 for i in $(seq $REPS); do for d in $DOCS; do for j in $JS; do
   ks=$KINDS; [ $((i % 2)) = 0 ] && ks=$(echo $KINDS | tr ' ' '\n' | tac | tr '\n' ' ')
   for k in $ks; do case $k in base) one $d $j base base - ;; new) one $d $j new new - ;; feed) one $d $j new feed - PHITEX_GUIDE=1 ;; esac; done

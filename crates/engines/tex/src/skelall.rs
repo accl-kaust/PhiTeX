@@ -715,6 +715,13 @@ pub(crate) fn place_key(
     Box::new(move |eng, n| {
         let v = eng.values();
         let i = eng.node_info(n)?;
+        // (`PHITEX_GUIDE_ONLY=pieces`: no start for one placed on the way;
+        // `=text`: none for a picture, a measure)
+        match crate::exec::env_str!("PHITEX_GUIDE_ONLY").as_deref() {
+            Some("pieces") => return None,
+            Some("text") if i.op == "pic" => return None,
+            _ => {}
+        }
         let p = match i.op {
             // (a picture reads what its parent does, `crate::pic`)
             "pic" => return Some(phitex_defuse::PlaceOf::Parent),
