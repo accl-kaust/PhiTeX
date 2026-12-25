@@ -9,7 +9,8 @@ For each class, A is built in a cache that holds the format alone, then B,
 never built there, of another name in another folder: the class and its
 options the same, the packages after it, the text and the title its own, two
 packages the two share (LAYOUT=same: all packages the same; LAYOUT=comments:
-that, with comment lines and blank ones before and between them). `count` takes an observe build (PHITEX_MEMO_WHY) and
+that, with comment lines and blank ones before and between them;
+LAYOUT=defs: that, with more definitions between two of them). `count` takes an observe build (PHITEX_MEMO_WHY) and
 also compares B's PDF with one built in a cache without A, and what each load
 applied left with what its run leaves (PHITEX_MEMO_CHECK).
 """
@@ -51,6 +52,9 @@ LAYOUT = os.environ.get("LAYOUT", "other")
 
 def doc(cls, which):
     t = lines(cls, which)
+    if LAYOUT == "defs":
+        k = max(i for i, l in enumerate(t[:3]) if l[:5] in (r"\docu", r"\usep"))
+        t[k + 1 : k + 1] = [r"\newcommand{\my%s}{%s}" % (c, c) for c in ("a" if which == "a" else "bcdefg")]
     if which == "a" or LAYOUT != "comments":
         return "\n".join(t)
     k = t.index(r"\begin{document}")
