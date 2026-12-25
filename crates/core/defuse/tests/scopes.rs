@@ -1049,3 +1049,60 @@ fn a_change_of_brackets_asks_only_the_readers_whose_scopes_can_move() {
     );
     assert!(e.check_invariants().is_empty());
 }
+
+/// `[f, v, g]`: opens one scope and defines f = v, everywhere after it
+/// where g is 1, else in the scope it opens.
+struct DefAsTold;
+
+impl Operation for DefAsTold {
+    fn name(&self) -> &'static str {
+        "def_as_told"
+    }
+
+    fn effect(&self, _: &[ValueId], _: &Values) -> Effect {
+        Effect::Open
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let g = cx.read(Field(a[2]))?.and_then(|x| cx.values().as_int(x));
+        let at = if g == Some(1) {
+            Locality::Global
+        } else {
+            Locality::Scope
+        };
+        cx.define_with(Field(a[0]), a[1], at);
+        Ok(a[1])
+    }
+}
+
+/// A definition that comes to be made in a narrower scope than before, its
+/// node's brackets the same: the readers past the scope's end saw the one
+/// before, whatever is defined at the new one's depth in between.
+#[test]
+fn a_definition_made_narrower_asks_the_readers_past_its_scope() {
+    let (e, o) = engine();
+    let told = e.register(Arc::new(DefAsTold));
+    let v = e.values();
+    let (x, g) = (v.field("x").0, v.field("g").0);
+    let u = e.new_unit();
+    e.push(u, o.def, vec![x, v.int(1)]);
+    let how = e.push(u, o.def, vec![g, v.int(1)]);
+    e.push(u, told, vec![x, v.int(2), g]);
+    e.push(u, o.close, vec![]);
+    e.push(u, o.def_inside, vec![x, v.int(3)]);
+    e.push(u, o.close, vec![]);
+    let after = e.push(u, o.get, vec![x]);
+    e.evaluate(2).unwrap();
+    assert_eq!(int(&e, after), 2, "defined everywhere after it");
+
+    e.replace(how, o.def, vec![g, v.int(0)]);
+    e.evaluate(2).unwrap();
+    assert_eq!(int(&e, after), 1, "its scope has ended");
+    assert_eq!(e.unheld(), Vec::<String>::new());
+
+    e.replace(how, o.def, vec![g, v.int(1)]);
+    e.evaluate(2).unwrap();
+    assert_eq!(int(&e, after), 2);
+    assert!(e.check_invariants().is_empty());
+}

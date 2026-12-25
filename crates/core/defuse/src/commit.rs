@@ -444,6 +444,11 @@ struct Filed {
     multi: bool,
 }
 
+/// The order of the depths definitions are filed at, the widest first.
+fn outer(d: u16) -> u32 {
+    if d == GLOBAL { 0 } else { u32::from(d) + 1 }
+}
+
 /// `defs` (deduplicated) at their depths under `b`, one per field: the
 /// last at each depth, outermost first in a multi value (a global one
 /// outermost of all); a relation is never one of several.
@@ -465,7 +470,6 @@ fn filed_defs(v: &Values, defs: &[DefRec], b: &Brackets) -> Vec<Filed> {
         e.2.retain(|x| x.0 != depth);
         e.2.push((depth, d.value));
     }
-    let outer = |d: u16| if d == GLOBAL { 0 } else { u32::from(d) + 1 };
     ps.into_iter()
         .map(|(f, rel, mut xs)| {
             if let [(depth, value)] = xs[..] {
@@ -1357,6 +1361,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     let np = p.placements.len();
     let mut deferred: Vec<Deferred> = Vec::with_capacity(np);
     let mut replaced: Vec<(NodeId, Field, ValueId, u16)> = Vec::with_capacity(filed.len());
+    let mut widened: Vec<(Field, u16)> = Vec::new();
     let mut removed_kept: Vec<NodeId> = Vec::with_capacity(np);
     // (with their labels as each was read once, and their order before:
     // `sort_by_label`'s, sorted in place)
@@ -1497,6 +1502,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             &mut st,
             &mut replaced,
             &mut changed_defs,
+            &mut widened,
             &mut rels,
             &mut ix,
         );
@@ -1507,7 +1513,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             if let Some(m) = inner.defs.get_mut(&f)
                 && m.get(&pos).is_some_and(|e| e.by == node.id)
             {
-                m.remove(&pos);
+                widened.extend(m.remove(&pos).map(|e| (f, e.depth)));
                 withdrew = true;
                 changed_defs.push(f);
                 if m.is_empty() {
@@ -1516,6 +1522,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                     ix.defs_remove.push(f);
                 }
             }
+        }
+        if !widened.is_empty() {
+            node.widened.lock().append(&mut widened);
         }
         lap.lap("defs");
         // contributions
@@ -2693,6 +2702,7 @@ fn file_defs(
     st: &mut CommitStats,
     replaced: &mut Vec<(NodeId, Field, ValueId, u16)>,
     changed: &mut Vec<Field>,
+    widened: &mut Vec<(Field, u16)>,
     rels: &mut Vec<(Field, Rel)>,
     ix: &mut IndexOps,
 ) {
@@ -2721,6 +2731,9 @@ fn file_defs(
                 // run agrees, `Engine::judge_predictions`)
                 if e.provisional {
                     replaced.push((by, d.f, e.value, e.depth));
+                }
+                if outer(e.depth) < outer(depth) {
+                    widened.push((d.f, e.depth));
                 }
                 *e = Def {
                     depth,
@@ -2967,6 +2980,7 @@ pub(crate) fn file_record_products(
         &mut st,
         &mut replaced,
         &mut changed,
+        &mut Vec::new(),
         &mut rels,
         &mut ix,
     );
@@ -3826,7 +3840,21 @@ pub(crate) fn reask(
     by: NodeId,
     st: &mut CommitStats,
 ) {
-    let level = def_level(eng, f, by);
+    // (what `by` had filed there before, seen past the end of the scope it is
+    // filed in now: the walk goes as far as that was seen. A definition
+    // predicted at the top level and made by the run in the scope its text
+    // opens was walked within that scope alone, and the readers after it
+    // kept the predicted one: amsldoc's scope kinds, 1 build in 300 at -j8)
+    let wide: Vec<u16> = {
+        let mut x = eng.node(by).widened.lock();
+        let wide = x.iter().filter(|x| x.0 == f).map(|x| x.1).collect();
+        x.retain(|x| x.0 != f);
+        wide
+    };
+    let level = wide
+        .into_iter()
+        .map(|d| level_filed_at(eng, by, d))
+        .fold(def_level(eng, f, by), u16::min);
     reask_from(eng, w, f, from, seg, Some(by), Some(eng.node(by).op()), level, st);
 }
 
@@ -3857,6 +3885,34 @@ pub(crate) fn def_level(eng: &Engine, f: Field, by: NodeId) -> u16 {
             .map(|x| u16::try_from(x.2.0).unwrap_or(u16::MAX))
             .min()
             .unwrap_or(0);
+    }
+}
+
+/// The scope depth a definition of `by`'s filed at `depth` has where it
+/// stands now ([`def_level`]).
+fn level_filed_at(eng: &Engine, by: NodeId, depth: u16) -> u16 {
+    if depth == GLOBAL || !read::scoped(eng) {
+        return 0;
+    }
+    let Some(n) = eng.placed_node(by) else {
+        return 0;
+    };
+    loop {
+        if n.state() == State::Gone {
+            return 0;
+        }
+        let seg = eng.seg(n.seg_hint());
+        let start = read::chain_start(eng, seg);
+        let inner = seg.inner.read();
+        let p = n.pos_hint();
+        if inner.nodes.get(&p) != Some(&by) {
+            continue;
+        }
+        let b = inner.brackets.get(&p).map(|x| x.1).unwrap_or_default();
+        let closed = read::chain_at(&inner, &start, p, b.before || (depth > 0 && b.opens > 0), false).len();
+        return u16::try_from(closed)
+            .unwrap_or(u16::MAX)
+            .saturating_add(depth.min(u16::from(b.opens)));
     }
 }
 

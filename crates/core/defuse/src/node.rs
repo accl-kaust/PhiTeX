@@ -217,6 +217,11 @@ pub(crate) struct Node {
     /// next commit, of whatever kind, or its removal walks them
     /// (`commit::flush_unwalked`), against what each reader read.
     pub(crate) unwalked: Mx<Vec<Field>>,
+    /// The definitions it had filed in a wider scope than the one that took
+    /// its place, or that went, by the depth they were filed at, until the
+    /// walk of their field goes (`commit::reask`): as far as the wider was
+    /// seen.
+    pub(crate) widened: Mx<Vec<(Field, u16)>>,
     /// The fields a walk under way goes from the node's label for (a
     /// commit's after its lock, `commit::flush_unwalked`'s), each with that
     /// walk's token (`commit::Walking`), dropped once it is done. A
@@ -411,6 +416,7 @@ impl Node {
             frontier_pass: AtomicBool::new(false),
             held_settled: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
+            widened: Mx::new(Vec::new()),
             walking: Mx::new(Vec::new()),
             transient: AtomicBool::new(false),
             run_start: AtomicU64::new(0),
