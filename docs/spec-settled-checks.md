@@ -136,64 +136,37 @@ commit order. What advances in text order is the cursor.
 ## 4. Results (2026-12-25)
 
 Starts are on only where a client gives them (`PHITEX_STARTS_IN`, a measure).
-Nothing makes them on a first build yet.
 
-**Clean builds on the starts, claims, node ids and loop-back values of a
-finished build**, each a new process; medians of the whole build's wall, s.
-"Own -j1" is the same build on the same file at one thread, which uses only
-its loop-back values (one pass fewer): the fairer base.
+**Clean builds on the starts of a finished build**, each a new process, the
+packages' kept loads on disk in every column; medians of the whole build's wall,
+s (accl 58418, acclnode13, n=7, 188 PDFs, each the plain -j1's byte for byte).
+"Own -j1" is the same build on the same file at one thread.
 
-| document (accl 57921, n=7) | plain -j1 | plain -j8 | own -j1 | starts -j8 | of plain -j1 | of own -j1 | starts -j16 |
+| document | plain -j1 | plain -j8 | plain -j16 | own -j1 | starts -j8 | starts -j16 | -j8 of own -j1 |
 |---|---|---|---|---|---|---|---|
-| amsldoc | 1.518 | 1.740 | 1.329 | 0.718 | 0.47 | 0.54 | 0.683 |
-| acm | 2.312 | 1.885 | 1.596 | 1.153 | 0.50 | 0.72 | 1.208 |
-| para4000 | 1.610 | 0.614 | 1.724 | 0.614 | 0.38 | 0.36 | 0.536 |
-| Grail | 11.722 | 9.493 | 8.492 | 6.539 | 0.56 | 0.77 | 6.314 |
+| amsldoc | 1.416 | 1.571 | 1.689 | 1.235 | 0.620 | 0.589 | 0.50 |
+| acm | 1.914 | 1.393 | 1.538 | 1.176 | 0.710 | 0.713 | 0.60 |
+| para4000 | 1.614 | 0.619 | 0.598 | 1.719 | 0.572 | 0.511 | 0.33 |
+| Grail | 10.376 | 8.212 | 8.160 | 7.149 | 3.481 | 3.578 | 0.49 |
 
-All 176 PDFs are the plain -j1's, byte for byte. (On mc, 104002, n=5, before the
-last fix: amsldoc 0.43 and 0.49, acm 0.50 and 0.74, para4000 0.34 and 0.32.)
-So the bar of 0.5 is met by amsldoc against a plain -j1 and missed against its
-own; by acm only just, and only against a plain -j1; not by Grail.
+The bar was 0.5 of the own -j1 for Grail and acm at -j8, and -j16 faster than
+-j8 wherever work is left. Grail meets the first, acm does not. At -j16 amsldoc
+and para4000 are faster, acm is the same and Grail 3% slower.
 
-**What is left on the critical path** (57827's logs). acm: one run of the
-preamble, 607 of 1009 ms. Grail: the same, 1.31 of 6.2 s, then pictures, two of
-the longest run twice, and 3.0 s with one worker at work. amsldoc: two runs of
-about 100 ms and the page layer's chain. The starts are not all right: about
-120 of amsldoc's 1235, 65 of acm's 573, 420 of para4000's 5380 and 262 of
-Grail's 1185 are refuted at -j8. A perfect predictor would have none, and why
-these are is not known.
+**Refuted starts at -j8**, one traced build of each: Grail 259 before, 17 now;
+amsldoc about 120, 9; acm 64, 14; para4000 422, 0. The causes, each fixed where
+the start or the check was made: values holding ids of the process that made
+them (lines' owners, `pages:used`, a sealed line's head, now by content,
+`Values::name_across`); a read made at another node, which the start did not
+say; a finisher's whole read log taken for its reads; a check made before the
+text above was final, now asked again once it is (`start::ask_again`); a file's
+`\\input` held up by environment reads made at a start; and an export that lacked
+what a run read through a replayed load.
 
-**With no start** (accl 57924, against `bfcca171a`, alternating, n=5, 120 PDFs
-all identical), s, base then new: amsldoc -j1 1.519 1.521, -j8 1.745 1.689,
--j16 1.797 1.796; acm 2.314 2.329, 1.870 1.834, 1.967 1.976; para4000 1.595
-1.622, 0.631 0.623, 0.594 0.594; Grail 11.620 11.741, 9.394 9.547, 9.415 9.411.
-None apart by more than 2%, each pair's ranges overlapping; -j1 is the slower by
-0.1 to 1.7% in all four. Edits of amsldoc at -j8 (accl 57925, n=32), ms: a
-letter 10.5 9.9, a line broken again 24.8 24.1, a label 110.3 106.3.
+**With no start** (accl 58417, acclnode13, against dev `551aa3f15`, alternating,
+n=9, 216 PDFs identical), s, base then new, at -j1: acm 1.903 1.896, amsldoc
+1.411 1.423, Grail 10.298 10.281, para4000 1.613 1.616: none slower by more than
+0.9%. At -j8 and -j16 none by more than 1.8%. Edits of amsldoc (accl 58409, n=32),
+ms: a letter 7.5 7.3, a line broken again 18.2 17.3, a label 88.9 87.3.
 
-**Found on the way, on `dev` too.** A run that waits for the committed frontier
-(`Ctx::wait_settled`: `\write18`, a tool's node) was given passes at the
-frontier while a long run past it was the only one at work, stopped there
-again and took the next: 66 001 tries in 200 ms at -j2 on `bfcca171a`
-(`settled::a_run_waiting_for_the_committed_frontier_is_not_let_go_with_a_pass`,
-mc 103999). Past 1 048 576 tries the build fails. Fixed here
-(`Node::held_settled`).
-
-**Defects of the starts found by looping whole builds**, each fixed at its root
-(the defuse tests alone met only the first two):
-
-- a wrong start stood near the text's end (§3, Races);
-- a run going round on its start, begun as the front came to it, was never
-  told (`start::begin`): 2 loops of `tests/start.rs` in 60;
-- the page loop's guess was made again after every miss, and rests and
-  finishers woke each other up to 338 times each: now until a node's guess was
-  wrong once (`Ctx::may_guess`);
-- the check's queue entry could be taken as a run and the wake's go with a
-  park, and the node stayed unsettled for good: Grail at -j16 hung, 4 builds in
-  50 (accl 57862). A run that begins now has no check due (`sched::work`), and a
-  debug build asserts at each quiet point that no node is left so.
-
-Looped on the final code, no build failed and no PDF was wrong: Grail at -j16
-120 builds (accl 57919), amsldoc, acm and para4000 at -j16 200 each (mc 104014).
-Not looped on it: -j8. The defuse suite: release 3 times (mc 104015), `start`,
-`settled` and `settle` in a debug build 8 times (mc 104013).
+@@DEFECTS@@
