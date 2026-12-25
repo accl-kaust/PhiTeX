@@ -823,9 +823,11 @@ fn a_kept_load_serves_another_document() {
             "\\let\\was\\jobname \\edef\\stack{{a}{\\was}{b}}\\def\\pop#1#2#3{\\def\\was{#2}}\\expandafter\\pop\\stack \\def\\nn{N}\n",
         )],
     );
-    // (the loader looks at the line after it, as `\@ifnextchar` does)
-    let def = "\\def\\usepackage#1{\\def\\name{#1}\\futurelet\\next\\up}\\def\\up{\\ifx\\next[\\message{date}\\fi\\input \\name.sty }\n";
-    let doc = |rest: &str| format!("{def}\\usepackage{{pn}}%\n\\hskip {rest}\\nn\\ \\was\n\\bye\n");
+    // (the loader looks past the line's end at the next line's first token,
+    // as `\@ifnextchar` does)
+    let def = "\\def\\usepackage#1{\\def\\name{#1}\\look}\\def\\look{\\futurelet\\next\\up}\\def\\:{\\let\\sptok= }\\:  %\n\\def\\:{\\eat}\\expandafter\\def\\: {\\look}\\def\\load{\\input \\name.sty }\n\\def\\up{\\ifx\\next\\sptok\\let\\go\\eat\\else\\let\\go\\load\\fi\\go}\n";
+    let doc =
+        |rest: &str| format!("{def}\\usepackage{{pn}}\n\\hskip {rest}\\nn\\ \\was\n\n\\bye\n");
     let kept = Kept::default();
     let go = |job: &str, text: &str| {
         let k = kept.clone();
