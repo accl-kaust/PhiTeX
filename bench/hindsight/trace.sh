@@ -41,6 +41,8 @@ doc() {
     # (what each loop-back pass re-asked: pass, own, field, readers; the values stay in the job)
     grep -a '^L' "$out/dag" | awk -F'\t' '{f=$5; gsub(/"/,"",f); k=$2" own"$3" "f; c[k]++; if(!(k in s)) s[k]=substr($7,1,110)" => "substr($8,1,160)} END{for(k in c) print c[k], k, "|", s[k]}' | sort -k2,2n -k1,1nr | head -150 > "$O/$d-passes.txt"
     grep -a '^H' "$out/dag" | awk -F'\t' '{k="pass "$13" "$3; n[k]++; t[k]+=$5} END{for(k in n) printf "%s: %d runs %.0f ms\n", k, n[k], t[k]/1e6}' | sort > "$O/$d-hist.txt"
+    # (the longest reruns: whether their products moved: definitions, contributions, output)
+    grep -a '^H' "$out/dag" | awk -F'\t' '$9 != "-" && $5 > 2e7 {printf "%s %s pass %s %.0f ms woken by %s %s; products the same %s %s\n", $3, $2, $13, $5/1e6, $6, $7, $9, $12}' | sort -t' ' -k5,5nr | head -40 > "$O/$d-reruns.txt"
     ls -la "$out" | awk -v d="$d" 'NR>3{print d, $9, $5}' | tee -a "$S"
   fi
   [ -x "$w/b/oracle" ] && timeout 1500 "$w/b/oracle" "$out" ${ORACLE:-} --learn "$out/macros.tsv" 2> "$O/$d.err" | tee "$out/report.txt" > "$O/$d.txt"

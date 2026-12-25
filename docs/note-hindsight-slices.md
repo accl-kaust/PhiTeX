@@ -126,14 +126,15 @@ runs on its critical path that the next pass redid: 4920 ms, 64 runs):
 | 1866 | one picture | `\MT@font@list` changed |
 | 1356 | one picture | the font macro of the 8 pt bold text font changed |
 | 486 | one text piece | a write stream's contributions (`wstreams`) |
-| 447 | the bibliography's piece, three passes | `\if@newlist`, a citation, a label |
-| 206 | the piece after it, two passes | acro's list of pages |
+| 447 | one continuation, three passes | `\if@newlist`, then a citation, then a label |
+| 206 | another, two passes | acro's list of pages |
 | the rest | 57 runs | citations (`\b@...`), page items, `.out` |
 
 So **3.2 of the 4.9 s are two pictures run again because the list of fonts
-used so far changed** when the citations' text came in, though neither
-draws anything else: first-use fields read as state. Making them relations
-(append if absent) removes it without predicting any `.aux` value. In the
+used so far changed** once the `.aux` was read back: first-use fields read
+as state. Making them relations (append if absent) should remove it without
+predicting any `.aux` value, if the pictures come out the same (being
+checked; in November the first did and the second's output differed). In the
 -j1 build the same two are 1034 and 784 ms.
 
 amsldoc's 690 ms on its path (199 runs): 407 ms follow the contents file
