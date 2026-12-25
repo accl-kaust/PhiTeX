@@ -21,6 +21,12 @@ for d in $DOCS; do
     rm -rf "$w/wd-e"; cp -rL "$src" "$w/wd-e"
     say "== $d release"; PHITEX_CACHE_DIR=$w/cache-rel taskset -c "$cores" python3 bench/hindsight/edits.py "$w/b/rel/phitex" "$w/wd-e" $m $j ${REPS:-3} 2>&1 | tee -a "$S"
   done
+  if [ $d = amsldoc ]; then
+    for j in 1 8 16; do
+      rm -rf "$w/wd-e"; cp -rL "$src" "$w/wd-e"
+      say "== $d release, text after the end"; TAIL=1 PHITEX_CACHE_DIR=$w/cache-rel taskset -c "$cores" python3 bench/hindsight/edits.py "$w/b/rel/phitex" "$w/wd-e" $m $j 10 2>&1 | tee -a "$S"
+    done
+  fi
   rm -rf "$w/wd-e" "$w/edits/$d"; mkdir -p "$w/edits/$d"; cp -rL "$src" "$w/wd-e"
   say "== $d observe, dumped"
   PHITEX_HINDSIGHT=$w/edits/$d/dag PHITEX_CACHE_DIR=$w/cache-obs taskset -c "$cores" python3 bench/hindsight/edits.py "$w/b/obs/phitex" "$w/wd-e" $m 1 1 "$w/edits/$d/dag" 2>&1 | tee -a "$S"
