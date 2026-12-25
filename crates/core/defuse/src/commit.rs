@@ -930,7 +930,7 @@ fn file_bounds(eng: &Engine, f: Field, k: RangeKey, r: &RangeReader) -> bool {
 }
 
 /// Whether a range reader's range covers `by`'s label (`at` where `by`
-/// is off the line, or where `fixed`: its old label, `relocate`), on one
+/// is off the line; with `left`, its old place, `relocate`), on one
 /// layout (`read::on_one_layout`): the labels of
 /// `by` and of the range's ends taken under their segments' locks, and
 /// taken again if one of those segments moved meanwhile. (Labels taken
@@ -938,16 +938,21 @@ fn file_bounds(eng: &Engine, f: Field, k: RangeKey, r: &RangeReader) -> bool {
 /// label with a new one: a contribution before a reader's end taken for
 /// one after it, the reader never re-asked; linkif's \pdflastlink read
 /// with no page's objects before it, issue #5.)
-fn covers(eng: &Engine, r: &RangeReader, by: NodeId, at: Pos, fixed: bool) -> bool {
+fn covers(eng: &Engine, r: &RangeReader, by: NodeId, at: Pos, left: Option<&Left>) -> bool {
     let label = |n: NodeId| read::pos_of(eng, n).unwrap_or_else(|| eng.node(n).pos_hint());
     read::on_one_layout(eng, || {
-        let at = if fixed { at } else { read::pos_of(eng, by).unwrap_or(at) };
+        let at = left.map_or_else(|| read::pos_of(eng, by).unwrap_or(at), |l| old_place(eng, l).0);
         let me = eng.node(r.node);
         let from = match r.from {
             Some(n) => label(n),
             None => read::unit_start(eng, me),
         };
-        if at <= from {
+        // (an old place is told by the node before it where its segment was
+        // relabelled since: a range from just after that node holds it. Taken
+        // for one before the range, the reader was never asked: amsldoc's
+        // index at -j8, a page's finisher moved from between two rests, the
+        // second kept what it had contributed there, 7 builds in 3000)
+        if at < from || (at == from && left.is_none()) {
             return false;
         }
         match r.to {
@@ -4632,21 +4637,14 @@ pub(crate) fn reask_ranges(
     st: &mut CommitStats,
 ) {
     let at = read::pos_of(eng, by).unwrap_or(at);
-    reask_ranges_in(eng, w, f, (at, by), false, stops, st);
+    reask_ranges_in(eng, w, f, (at, by), None, stops, st);
 }
 
-/// `reask_ranges` at label `at` whatever `by`'s label is now (its old
-/// one, `relocate`).
-fn reask_ranges_at(
-    eng: &Engine,
-    w: Option<&Worker>,
-    f: Field,
-    at: Pos,
-    by: NodeId,
-    stops: &[(Field, RangeKey, RangeReader)],
-    st: &mut CommitStats,
-) {
-    reask_ranges_in(eng, w, f, (at, by), true, stops, st);
+/// `reask_ranges` at the place `by` was lifted from (`left`), whatever its
+/// label is now (`relocate`).
+fn reask_ranges_at(eng: &Engine, w: Option<&Worker>, f: Field, left: &Left, by: NodeId, st: &mut CommitStats) {
+    let at = old_place(eng, left).0;
+    reask_ranges_in(eng, w, f, (at, by), Some(left), &left.stops, st);
 }
 
 /// The range readers holding `at` (the index's spans are segments',
@@ -4663,7 +4661,7 @@ fn reask_ranges_in(
     w: Option<&Worker>,
     f: Field,
     (at, by): (Pos, NodeId),
-    fixed: bool,
+    left: Option<&Left>,
     stops: &[(Field, RangeKey, RangeReader)],
     st: &mut CommitStats,
 ) {
@@ -4678,9 +4676,10 @@ fn reask_ranges_in(
     let mut starts: Vec<Option<NodeId>> = Vec::new();
     if walk_trace(eng, f) {
         elog!(
-            "walk-trace: ranges at {} by {} fixed {fixed}: [{}]",
+            "walk-trace: ranges at {} by {} fixed {}: [{}]",
             at.0,
             by.raw(),
+            left.is_some(),
             readers
                 .iter()
                 .map(|(k, r)| format!(
@@ -4692,7 +4691,7 @@ fn reask_ranges_in(
                     r.incl,
                     live(eng, r.node, r.serial),
                     stops.iter().any(|s| s.0 == f && s.1 == *k),
-                    covers(eng, r, by, at, fixed)
+                    covers(eng, r, by, at, left)
                 ))
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -4702,7 +4701,7 @@ fn reask_ranges_in(
         if stops.iter().any(|s| s.0 == f && s.1 == k) {
             continue;
         }
-        if covers(eng, &r, by, at, fixed) {
+        if covers(eng, &r, by, at, left) {
             asked += 1;
             if crate::obs::enabled() && !starts.contains(&r.from) {
                 starts.push(r.from);
@@ -6518,7 +6517,7 @@ pub(crate) fn relocate(
 /// anchored at it there (filed again where it landed), those after its
 /// brackets, definitions and contributions there, the `next`s and ranges
 /// it bounded, the walks that stopped at it while it had not committed.
-fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, mut left: Left, st: &mut CommitStats) {
+fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, left: Left, st: &mut CommitStats) {
     let (pos, seg) = old_place(eng, &left);
     for &f in &left.defs {
         if walk_trace(eng, f) {
@@ -6533,7 +6532,6 @@ fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, mut left: Left,
             );
         }
     }
-    (left.pos, left.seg) = (pos, seg);
     {
         let _memo = read::WalkMemo::new();
         for (f, r) in &left.readers {
@@ -6541,23 +6539,23 @@ fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, mut left: Left,
         }
     }
     if let Some(old) = left.brackets {
-        reask_after_effect_at(eng, w, m, left.pos, old, Brackets::default(), st);
+        reask_after_effect_at(eng, w, m, pos, old, Brackets::default(), st);
     }
     for &f in &left.defs {
-        reask_from(eng, w, f, left.pos, left.seg, None, Some(m.op()), 0, st);
+        reask_from(eng, w, f, pos, seg, None, Some(m.op()), 0, st);
     }
     for &f in left.unwalked.iter().filter(|f| !left.defs.contains(f)) {
-        reask_from(eng, w, f, left.pos, left.seg, None, Some(m.op()), 0, st);
+        reask_from(eng, w, f, pos, seg, None, Some(m.op()), 0, st);
     }
     for &f in &left.contribs {
-        reask_ranges_at(eng, w, f, left.pos, m.id, &left.stops, st);
+        reask_ranges_at(eng, w, f, &left, m.id, st);
     }
     reask_stops(eng, w, left.stops, m.id, st);
     if left.hole {
         wake_waiters(eng, w, m, st);
         let fs = m.stopped.lock().take();
         for (f, level) in fs {
-            reask_from(eng, w, f, left.pos, left.seg, None, Some(m.op()), level, st);
+            reask_from(eng, w, f, pos, seg, None, Some(m.op()), level, st);
         }
     }
 }
@@ -8937,7 +8935,7 @@ mod tests {
             let at = crate::read::pos_of(&e, by).expect("on the line");
             for r in &readers[m..] {
                 asks += 1;
-                if !super::covers(&e, r, by, at, false) {
+                if !super::covers(&e, r, by, at, None) {
                     missed += 1;
                 }
                 let _ = crate::read::answer(&e, e.node(r.node), &ReadKind::Hole, crate::api::PathId::WHOLE);

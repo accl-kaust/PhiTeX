@@ -705,3 +705,73 @@ fn a_node_its_placer_moved_while_another_move_listed_it_stays_where_its_placer_p
     assert!(e.before(c, y), "Y after C, where Q placed it: {:?} {rep:?}", e.order(u));
     assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
 }
+
+/// `[key]`: contributes key to `k`.
+struct Adds;
+
+impl Operation for Adds {
+    fn name(&self) -> &'static str {
+        "adds"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let x = cx.values().seq_unit(cx.args()[0]);
+        cx.contribute(cx.values().field("k"), x);
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[from]`: outputs how many contributions to `k` stand after node `from`
+/// before itself.
+struct Counts;
+
+impl Operation for Counts {
+    fn name(&self) -> &'static str {
+        "counts"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let v = cx.values();
+        let from = NodeId::from_raw(v.as_int(cx.args()[0]).unwrap_or(0).unsigned_abs());
+        let x = cx.fold(v.field("k"), Some(from), None)?;
+        let n = cx.values().seq_to_vec(x).len();
+        Ok(cx.values().int(i64::try_from(n).unwrap_or(-1)))
+    }
+}
+
+/// A contributor moved away from just after the node a range begins at: the
+/// range's reader is asked again, also where the move relabelled the segment
+/// (the room after the new place used up), so that the old place is known by
+/// the node before it alone, the one the range begins after.
+#[test]
+fn a_contributor_moved_from_just_after_a_ranges_start_asks_its_reader() {
+    for fill in 0..80 {
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let adds = e.register(Arc::new(Adds));
+        let counts = e.register(Arc::new(Counts));
+        let placer = e.register(Arc::new(Placer {
+            runs: AtomicU64::new(0),
+            mark: std::sync::Mutex::new(Some(adds)),
+        }));
+        let v = e.values();
+        let raw = |n: NodeId| v.int(i64::try_from(n.raw()).unwrap());
+        let u = e.new_unit();
+        let p = e.push(u, placer, vec![v.int(0), v.int(7)]);
+        let a = e.push(u, def, vec![v.field("a").0, v.int(1)]);
+        let r = e.push(u, counts, vec![raw(a)]);
+        let b = e.push(u, def, vec![v.field("b").0, v.int(2)]);
+        e.replace(p, placer, vec![raw(a), v.int(7)]);
+        e.evaluate(2).unwrap();
+        assert_eq!(e.output(r), Some(v.int(1)), "fill {fill}");
+        for i in 0..fill {
+            e.insert_after(b, def, vec![v.field(&format!("f{i}")).0, v.int(i)]);
+        }
+        e.evaluate(2).unwrap();
+        e.replace(p, placer, vec![raw(b), v.int(7)]);
+        e.evaluate(2).unwrap();
+        assert_eq!(e.output(r), Some(v.int(0)), "fill {fill}");
+        assert_eq!(e.unheld(), Vec::<String>::new(), "fill {fill}");
+        assert!(e.check_invariants().is_empty(), "fill {fill}");
+    }
+}
