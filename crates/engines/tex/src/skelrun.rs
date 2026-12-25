@@ -78,6 +78,8 @@ struct Learned {
     skip: FxHashSet<Tok>,
     /// Whether a name is a document's (letters alone).
     names: FxHashMap<Tok, bool>,
+    /// The fonts `\\verb` was run in.
+    verb: FxHashSet<i64>,
     /// The fields a piece read that a piece before it defined.
     live: FxHashSet<Field>,
 }
@@ -680,15 +682,19 @@ impl Run<'_, '_> {
         if place == 4 {
             return Ok(false);
         }
-        if t.as_cs().is_some_and(|n| n.name() == "verb") {
-            return self.skel_verb(place);
-        }
         let font = if place == 1 {
             0
         } else {
             self.cint(crate::fields::cell::FONT)?
         };
         let key = (t, place, font);
+        if t.as_cs().is_some_and(|n| n.name() == "verb") {
+            // (once as written in each font: the font it takes)
+            if place == 1 || !LEARNED.with_borrow_mut(|l| l.verb.insert(font)) {
+                return self.skel_verb(place);
+            }
+            return Ok(false);
+        }
         let know = LEARNED.with_borrow(|l| l.know.get(&key).cloned());
         if matches!(know, None | Some(Know::Learning { .. })) && !self.skel_source_level() {
             return Ok(false);
