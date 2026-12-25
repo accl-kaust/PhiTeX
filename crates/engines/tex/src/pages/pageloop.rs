@@ -1140,8 +1140,12 @@ impl Run<'_, '_> {
         // last while the text's float macros read and extend the lists
         // it handed back: floats2col's guesses held, and the fold on
         // them ran the finishers again with each wave of the text)
-        let trusted =
-            beside && self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole();
+        // (nor does the fold wait where the text is on predicted states: its
+        // runs rest on no routine, and the guess is checked as they are,
+        // docs/spec-settled-checks.md)
+        let trusted = beside
+            && ((self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole())
+                || self.cx.starts_given());
         self.rest_begun_at = Some(p.node);
         let gave = match out {
             // (its finisher, the definer of the give-back, whether or not
@@ -1179,7 +1183,10 @@ impl Run<'_, '_> {
         // give-back of the page before, the finisher's give-back ran the
         // page step again whatever it was: census_plain's 112 page steps
         // run again for 66 pages)
-        if gave.is_some() && self.rest_on_guess && self.ops.spec_window.load(ordering) {
+        if gave.is_some()
+            && self.rest_on_guess
+            && (self.ops.spec_window.load(ordering) || self.cx.starts_given())
+        {
             let f = r.key.field(v, PAGE_OUT);
             let x = crate::pages::page_out_value(v, r.key.piece, r.key.nth, r.guess, r.page);
             self.cx.read_at_as(f, At::End(self.cx.unit()), Some(x));

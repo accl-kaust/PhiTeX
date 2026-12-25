@@ -441,6 +441,13 @@ impl<'a> Ctx<'a> {
         &self.args
     }
 
+    /// Whether this evaluation's nodes are given the states they start from
+    /// ([`crate::Engine::set_starts`]).
+    #[must_use]
+    pub fn starts_given(&self) -> bool {
+        self.eng.front.on.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Whether my start answers a read of `f`.
     fn starts_with(&self, f: Field) -> bool {
         self.start.as_ref().is_some_and(|s| s.get(f).is_some())
