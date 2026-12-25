@@ -613,6 +613,13 @@ pub(crate) fn claims_breaches(eng: &Engine) -> Vec<String> {
         let Some(end) = n.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) else {
             continue;
         };
+        // (what it holds, a run of it that committed claimed)
+        if n.run_record().is_some_and(|r| r.claim == 0) {
+            out.push(format!(
+                "claimer {:?} holds siblings to {end:?}, its record claims none",
+                n.id
+            ));
+        }
         let all = n.claim_all.load(Ordering::Acquire);
         let mut ps = read::SiblingParents::of(n);
         let mut cur = Some(n.seg_hint());
@@ -2186,7 +2193,11 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             }
         }
     }
-    if p.claim > 0 || last.as_ref().is_some_and(|r| r.claim > 0) {
+    // (or what no record says: a run takes its siblings as it claims
+    // (`Ctx::claim`), and one stopped after that leaves them held with
+    // nothing committed. The run after it takes a record that stands, and
+    // the claim is that record's again)
+    if p.claim > 0 || last.as_ref().is_some_and(|r| r.claim > 0) || node.claim_end.load(Ordering::Acquire) != 0 {
         // (the claim the record keeps, of the rest or of siblings, as its
         // count says: a run that published nothing new (`Ctx::unchanged`)
         // keeps its last run's claim, and the flag its own run's walk
@@ -3329,6 +3340,16 @@ pub(crate) fn commit_stood(
     // (the fields a commit before it left unwalked: this run stands on
     // what that one filed, and they are walked now)
     flush_unwalked(eng, ww, node, &mut st);
+    // (its claim is the record's again, whatever a run stopped since then
+    // took or gave back: a run claims before it commits, `Ctx::claim`.
+    // amsldoc's `\hypersetup`, run on a predicted definition, took the
+    // text up to the next blank line, `\begin{document}` in it, and was
+    // stopped; its record before that stood, of no claim, and the text was
+    // never run: no PDF, 1 clean build in 25 at -j8)
+    if r.claim > 0 || r.claim_all || node.claim_end.load(Ordering::Acquire) != 0 {
+        node.claim_all.store(r.claim_all, Ordering::Release);
+        apply_claim(eng, ww, node, r.claim);
+    }
     if let Some(parent) = node.parent {
         wake_waiting(eng, ww, eng.node(parent), node.id, &mut st);
         settle_owed(eng, ww, eng.node(parent), node.id, &mut st);
