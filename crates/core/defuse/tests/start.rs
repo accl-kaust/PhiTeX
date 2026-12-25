@@ -21,6 +21,8 @@ fn mix(a: u64, b: u64) -> u64 {
 #[derive(Default)]
 struct Mix {
     runs: AtomicU64,
+    /// The nodes run, in the order their runs began.
+    ran: std::sync::Mutex<Vec<NodeId>>,
     /// Panics, and spins until stopped, on a value of none it is given.
     strict: std::sync::atomic::AtomicBool,
 }
@@ -36,6 +38,7 @@ impl Operation for Mix {
 
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         self.runs.fetch_add(1, Ordering::SeqCst);
+        self.ran.lock().expect("no run panics here").push(cx.node());
         let a = cx.args().to_vec();
         let int = |cx: &Ctx<'_>, x: ValueId| cx.values().as_int(x).unwrap_or(-1).cast_unsigned();
         let mut h = int(cx, a[0]);
