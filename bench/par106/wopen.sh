@@ -4,7 +4,7 @@
 # and by this tree.
 set -u
 S=$r/summary.txt; export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 LC_ALL=C.UTF-8 NO_COLOR=1
-git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-f972e3420}
+git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-d54b1d608}
 b() { (cd "$1" && CARGO_TARGET_DIR=$w/t-$2 cargo build -q --profile fastdev -p phitex-cli --features phitex-tex/observe > "$r/b-$2.txt" 2>&1; mkdir -p "$w/n-$2"; cp "$w/t-$2/fastdev/phitex" "$w/n-$2/phitex"); }
 b . new & b "$w/baset" base & wait
 for v in base new; do for k in plain package; do

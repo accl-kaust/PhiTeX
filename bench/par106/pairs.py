@@ -4,6 +4,8 @@ first's kept runs (crates/engines/tex/src/pkgmemo.rs) serves the second.
 
     pairs.py count BIN OUT         loads applied, what refuses the others
     pairs.py time BASE NEW OUT REPS CORES   B's first build, base against new
+    pairs.py fresh BASE NEW OUT    the nodes B's first build ran at each -j,
+                                   no graph loaded, and its PDF (profile builds)
 
 For each class, A is built in a cache that holds the format alone, then B,
 never built there, of another name in another folder: the class and its
@@ -48,6 +50,7 @@ if os.environ.get("CLASSES"):
 
 
 LAYOUT = os.environ.get("LAYOUT", "other")
+JS = [int(x) for x in os.environ.get("JS", "1 8 16").split()]
 
 
 def doc(cls, which):
@@ -193,22 +196,46 @@ def timed(base, new, out, reps, cores):
             build(bins[v], c, n, "a", env={"PHITEX_GRAPH": "sync"})
     for i in range(reps):
         for n in CLASSES:
-            for j in (1, 8):
+            for j in JS:
                 for v in ("base", "new") if i % 2 == 0 else ("new", "base"):
                     s, m, _ = build(bins[v], fresh(kept[v, n], f"{W}/c"), n, "b", j=j, cores=cores)
                     t[n, j, v].append(s)
                     md[n].add(m)
     for n in CLASSES:
         c = []
-        for j in (1, 8):
+        for j in JS:
             a, b = t[n, j, "base"], t[n, j, "new"]
             c.append(f"-j{j} base {st.median(a):.3f} ({min(a):.3f}-{max(a):.3f}) new {st.median(b):.3f} ({min(b):.3f}-{max(b):.3f}) {st.median(b) / st.median(a):.2f}x")
         print(f"{n:12s} {'   '.join(c)}   {'one PDF ' + str(md[n]) if len(md[n]) == 1 and None not in md[n] else 'PDFS DIFFER ' + str(md[n])}")
     json.dump({f"{n}/{j}/{v}": x for (n, j, v), x in t.items()}, open(f"{out}/pairs.json", "w"))
 
 
+def fresh_builds(base, new, out):
+    os.makedirs(out, exist_ok=True)
+    bins = {"base": base, "new": new}
+    fs = {v: formats(b, v) for v, b in bins.items()}
+    bad = 0
+    for n, (_, xe) in CLASSES.items():
+        c, md = [], set()
+        for v, b in bins.items():
+            kept = fresh(fs[v][xe], f"{W}/k-{v}")
+            build(b, kept, n, "a", env={"PHITEX_GRAPH": "sync"})
+            for j in JS:
+                _, m, e = build(b, fresh(kept, f"{W}/c"), n, "b", j=j, env={"PHITEX_GRAPH": "0", "PHITEX_TEX_TIME": "1", "PHITEX_ROUND_ACCT": "1"})
+                open(f"{out}/{n}-{v}-j{j}.err", "w").write(e)
+                k = [int(x) for x in re.findall(r"^acct: \d+ runs, (\d+) nodes run", e, re.M)]
+                md.add(m)
+                bad += not k or k[0] == 0
+                c.append(f"{v} -j{j} {'+'.join(map(str, k)) or 'NONE'}")
+        bad += len(md) != 1 or None in md
+        print(f"{n:12s} nodes run: {', '.join(c)}; PDF {' '.join(map(str, md))}")
+    print(f"fresh: {bad} bad")
+
+
 os.makedirs(W, exist_ok=True)
-if sys.argv[1] == "count":
+if sys.argv[1] == "fresh":
+    fresh_builds(sys.argv[2], sys.argv[3], sys.argv[4])
+elif sys.argv[1] == "count":
     count(sys.argv[2], sys.argv[3])
 else:
     timed(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6])

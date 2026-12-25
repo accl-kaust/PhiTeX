@@ -4,7 +4,7 @@
 # (exclusive), the largest differences.
 set -u
 S=$r/summary.txt; . bench/par106/common.sh; c=${1:-article}; export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 LC_ALL=C.UTF-8
-git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-f972e3420}
+git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-d54b1d608}
 b() { (cd "$1" && CARGO_TARGET_DIR=$w/t-$2 cargo build -q --profile fastdev -p phitex-cli > "$r/b-$2.txt" 2>&1; mkdir -p "$w/cb/$2"; cp "$w/t-$2/fastdev/phitex" "$w/cb/$2/phitex"); }
 b . new & b "$w/baset" base & wait
 for v in base new; do ( for d in a b; do mkdir -p "$w/$v-$d"; python3 - $c $d > "$w/$v-$d/$d.tex" <<'PY'
