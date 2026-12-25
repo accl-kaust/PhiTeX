@@ -2821,6 +2821,13 @@ impl<'a> Ctx<'a> {
     /// commit, as before.
     pub fn tick(&mut self, _n: u64) -> Result<(), Stop> {
         self.check()?;
+        if self.start.is_some() {
+            let told = self.me.start_told.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if told != 0 && crate::start::ask_at_work(self.eng, self.worker, self.me, &mut self.product.reads, told) {
+                self.start = None;
+                self.check()?;
+            }
+        }
         // (what waits behind a run gone long)
         if let Some(w) = self.worker {
             w.offer();

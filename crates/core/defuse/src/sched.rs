@@ -1498,6 +1498,11 @@ impl Pool {
             if released {
                 continue;
             }
+            crate::start::alone(
+                eng,
+                self.shared.at_work.iter().map(|s| s.load(Ordering::SeqCst)),
+                t_idle.elapsed(),
+            );
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
             }
@@ -3392,6 +3397,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
                 eng.note_settled(node, out, version);
             }
             if front {
+                crate::start::committed(eng, w, node);
                 crate::start::advance(eng, Some(w));
                 pool.shared.done_one();
             }

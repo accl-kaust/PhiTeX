@@ -319,6 +319,9 @@ pub(crate) struct Node {
     /// queued nowhere, to be claimed (`start::begin`).
     pub(crate) start_asked: AtomicBool,
     pub(crate) start_kept: AtomicBool,
+    /// A run of it at work on its start is asked for the line
+    /// (`start::ASK`, `start::HAND_OVER`; 0: not).
+    pub(crate) start_told: std::sync::atomic::AtomicU8,
     /// A guess it went on where starts are given was wrong in this
     /// evaluation (`Ctx::guess_missed`).
     pub(crate) guess_missed: AtomicBool,
@@ -453,6 +456,7 @@ impl Node {
             start_checked: AtomicBool::new(false),
             start_asked: AtomicBool::new(false),
             start_kept: AtomicBool::new(false),
+            start_told: std::sync::atomic::AtomicU8::new(0),
             guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),

@@ -61,6 +61,11 @@ impl Operation for Mix {
             h = mix(h, x.map_or(u64::MAX, |x| int(cx, x)));
         }
         for i in 0..int(cx, a[1]) {
+            // (as a TeX run every few thousand commands: where the front has
+            // come to it, it goes on, on the line)
+            if i % 1000 == 999 {
+                cx.tick(1)?;
+            }
             h = std::hint::black_box(mix(h, i));
         }
         let out = cx.values().int((h >> 1).cast_signed());
@@ -590,6 +595,38 @@ fn a_wrong_start_runs_no_reader_with_a_right_one_again() {
                 "seed {seed} -j{n}: {runs} runs, {wrong} wrong starts"
             );
             assert!(t.eng.check_invariants().is_empty(), "seed {seed} -j{n}");
+        }
+    }
+}
+
+/// A long run on a right start that the front comes to goes on: it is not
+/// thrown away, whenever the text before it is done.
+#[test]
+fn a_long_run_on_a_right_start_is_kept_when_the_front_comes() {
+    let build = || {
+        let t = text(17, 0, 1, 0);
+        let u = t.eng.new_unit();
+        let v = t.eng.values();
+        let f = |i: i64| v.field(&format!("f{i}")).0;
+        let mut nodes = vec![t.eng.push(u, t.id, vec![v.int(0), v.int(100_000), f(0)])];
+        for i in 1..12i64 {
+            nodes.push(
+                t.eng
+                    .push(u, t.id, vec![v.int(i), v.int(400_000 * (i % 4)), f(i), f(i - 1)]),
+            );
+        }
+        Text { nodes, ..t }
+    };
+    let first = build();
+    first.eng.evaluate(1).expect("evaluates");
+    let (want, tb) = (outs(&first), table(&first));
+    for n in THREADS {
+        for _ in 0..5 {
+            let t = build();
+            give(&t, tb.clone());
+            t.eng.evaluate(n).expect("evaluates");
+            assert_eq!(outs(&t), want, "-j{n}");
+            assert_eq!(t.op.runs.load(Ordering::SeqCst), 12, "-j{n}");
         }
     }
 }

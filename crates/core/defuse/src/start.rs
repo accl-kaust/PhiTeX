@@ -336,6 +336,17 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     if !n.on_start.load(Ordering::Relaxed) {
         return;
     }
+    // (a run at work is not thrown away for the front having come to it: it
+    // asks the line for what it has read, and goes on reading the line.
+    // Right starts lost their runs so, Grail's pictures up to 0.9 s each)
+    if w.is_some() && n.state() == State::Running {
+        n.start_told.store(HAND_OVER, Ordering::SeqCst);
+        if n.state() == State::Running {
+            // (its commit looks, `committed`)
+            return;
+        }
+        n.start_told.store(0, Ordering::SeqCst);
+    }
     {
         // (one takes it off, under the lock: a second that came between
         // the two stores took back the first's `start_checked`, and the
@@ -368,6 +379,88 @@ fn wake(eng: &Engine, field: Field) -> Wake {
         at_ns: eng.now_ns(),
     }
 }
+
+/// [`Node::start_told`]: the run asks the line for what it has read, and
+/// goes on, on its start still.
+pub(crate) const ASK: u8 = 1;
+/// The run asks the line for what it has read, and reads the line from there.
+pub(crate) const HAND_OVER: u8 = 2;
+
+/// `n`, on its start, has committed: checked now where it was told at work
+/// and ended before it looked.
+pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    if n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER {
+        check(eng, Some(w), n);
+    }
+}
+
+/// A run at work on its start, told to (`told`), asks the line for what it
+/// has read (`reads`): refuted, or handed over to the line, its reads those
+/// of any run from there (true).
+pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads: &mut [ReadRec], told: u8) -> bool {
+    let Some(s) = of(n) else { return true };
+    let mut memo = crate::read::FoldMemo::new();
+    let mut bad = None;
+    for rd in reads.iter_mut().filter(|rd| s.answers(eng, n, rd)) {
+        let Some(f) = rd.kind().field() else { continue };
+        // (the field's count before its value is compared: a change after is
+        // the commit's to see, as for a read of the line)
+        let e = eng.field_epoch(f);
+        if !crate::read::holds(eng, n, rd, &mut memo) {
+            bad = Some(f);
+            break;
+        }
+        if told == HAND_OVER {
+            rd.epoch = e;
+        }
+    }
+    if bad.is_none() && told != HAND_OVER {
+        return false;
+    }
+    {
+        let _one = n.start.lock();
+        n.on_start.store(false, Ordering::SeqCst);
+        eng.front.asking.lock().push(n.id);
+    }
+    if let Some(f) = bad {
+        eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+        crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
+    }
+    true
+}
+
+/// Nothing but runs on their starts is at work (`at_work`, raw ids plus one)
+/// and nothing else can begin, for `alone` now: the first of them on the line
+/// is told. It stands past the settling layer's frontier, where the front
+/// does not come, and the layer may be waiting for it: on a wrong start it
+/// may go round for ever. Asked, a right one goes on and loses nothing; one
+/// still alone after [`ENDLESS`] reads the line. (Only that a run ends rests
+/// on this, no result: a start may be checked at any time.)
+pub(crate) fn alone(eng: &Engine, at_work: impl Iterator<Item = u64>, alone: std::time::Duration) {
+    if !eng.front.on.load(Ordering::Acquire) || alone < ALONE {
+        return;
+    }
+    let mut first: Option<&Arc<Node>> = None;
+    for x in at_work.filter_map(|x| x.checked_sub(1)) {
+        let Some(n) = eng.placed_node(NodeId::from_raw(x)) else {
+            return;
+        };
+        if !n.on_start.load(Ordering::SeqCst) {
+            return;
+        }
+        if first.is_none_or(|m| n.pos_hint() < m.pos_hint()) {
+            first = Some(n);
+        }
+    }
+    if let Some(n) = first {
+        n.start_told
+            .fetch_max(if alone < ENDLESS { ASK } else { HAND_OVER }, Ordering::SeqCst);
+    }
+}
+
+/// How long a worker finds nothing to do before [`alone`] asks, and hands over.
+const ALONE: std::time::Duration = std::time::Duration::from_millis(20);
+const ENDLESS: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Whether every node before `n` is settled, of those taken off their
 /// starts: none of them is asked, on its start again or running again.
