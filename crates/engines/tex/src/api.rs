@@ -7302,6 +7302,8 @@ impl Build {
             if let Some(s) = &opts.pkgmemo_source {
                 let _ = l.memo_source.set(Arc::clone(s));
             }
+            l.alone
+                .store(g.threads <= 1, std::sync::atomic::Ordering::Relaxed);
         }
         // (the loads' predictions, asked by the engine per load node)
         g.ops

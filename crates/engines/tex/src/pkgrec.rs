@@ -397,6 +397,9 @@ pub(crate) struct LoadHints {
     /// Loads given a record, given the optimistic hint, document nodes
     /// given a record (counts).
     pub given: [std::sync::atomic::AtomicU64; 3],
+    /// The build has one thread: no reader runs before the load it reads,
+    /// nothing is predicted of one with kept runs.
+    pub alone: std::sync::atomic::AtomicBool,
 }
 
 impl LoadHints {
@@ -420,6 +423,7 @@ impl LoadHints {
             memos: crate::pkgmemo::Memos::default(),
             memo_source: std::sync::OnceLock::new(),
             given: Default::default(),
+            alone: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -541,10 +545,14 @@ impl LoadHints {
     pub(crate) fn hint_for(&self, v: &Values, text: &str) -> Option<String> {
         let k = node_key(text);
         let node = is_node_key(&k);
-        if !node {
-            // (its runs kept, read here, where the nodes' arguments are
-            // made on the pool, not on the chain of the loads)
-            let _ = self.memos(&k);
+        // (a load whose runs are kept needs no record: it is most likely
+        // applied from one, and predicted from it; its runs read here,
+        // where the nodes' arguments are made on the pool, not on the chain
+        // of the loads. Its record's files were each read and hashed, its
+        // values decoded, to no use: 0.25 s of acmart's 0.8 s preamble)
+        if !node && !self.memos(&k).is_empty() {
+            self.given[1].fetch_add(1, Ordering::Relaxed);
+            return self.optimistic.then(crate::hints::optimistic_hint);
         }
         let rec = self.rec(&k);
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {

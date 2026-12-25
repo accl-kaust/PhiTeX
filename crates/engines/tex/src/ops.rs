@@ -525,6 +525,15 @@ impl Operation for Exec {
             return None;
         }
         let key = crate::pkgrec::args_key(reg(&self.0), v, args)?;
+        if !crate::pkgrec::is_node_key(&key) {
+            let memos = loads.memos(&key);
+            if !memos.is_empty() {
+                if loads.alone.load(std::sync::atomic::Ordering::Relaxed) {
+                    return None;
+                }
+                return crate::pkgmemo::predicted(v, &memos, args);
+            }
+        }
         let p = loads.prediction_of(v, &key)?;
         Some(p.into_iter().map(|(n, _, x)| (v.field(&n), x)).collect())
     }

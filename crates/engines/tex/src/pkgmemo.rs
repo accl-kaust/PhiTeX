@@ -482,13 +482,27 @@ pub(crate) fn apply(
         if m.node != cx.node().raw() || m.text != text {
             continue;
         }
-        match m.holds(cx, o, base)? {
+        let t0 = std::time::Instant::now();
+        let held = m.holds(cx, o, base)?;
+        let t1 = t0.elapsed();
+        match held {
             Ok(()) if crate::exec::obs_flag!("PHITEX_MEMO_CHECK") => {
                 cx.begin_again(0);
                 return Ok(Applied::Check(Arc::clone(m)));
             }
             Ok(()) => {
                 if m.leave(cx, o) {
+                    if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
+                        crate::exec::later(format!(
+                            "pkgmemo: load {} applied: {} reads {:.1} ms; {} definitions, {} PDF commands {:.1} ms",
+                            m.node,
+                            m.reads.len(),
+                            t1.as_secs_f64() * 1e3,
+                            m.defs.len(),
+                            m.cmds.len(),
+                            t0.elapsed().saturating_sub(t1).as_secs_f64() * 1e3,
+                        ));
+                    }
                     return Ok(Applied::Yes);
                 }
             }
@@ -502,6 +516,19 @@ pub(crate) fn apply(
 impl Memo {
     fn field(&self, v: &Values, k: u32) -> Field {
         Field(self.table.value(v, k, &self.made))
+    }
+
+    /// What its load defines, by value, for readers after the load to run
+    /// on before it has been applied (the values its application leaves:
+    /// made once).
+    fn predicted(&self, v: &Values) -> Vec<(Field, ValueId)> {
+        self.defs
+            .iter()
+            .filter_map(|(f, _, d)| match d {
+                Def::Is(x) => Some((self.field(v, *f), self.table.value(v, *x, &self.made))),
+                Def::Add(_) | Def::Append(_) => None,
+            })
+            .collect()
     }
 
     /// The values made of it so far, for a collection.
@@ -1158,6 +1185,20 @@ impl Memos {
             })
             .collect()
     }
+}
+
+/// The definitions predicted of a load that has records: those of the one
+/// of its text, the latest. (Its place, its node, is not known where a node
+/// is made: a record of another place gives a guess as good.)
+pub(crate) fn predicted(
+    v: &Values,
+    memos: &[Arc<Memo>],
+    args: &[ValueId],
+) -> Option<Vec<(Field, ValueId)>> {
+    let m = memos
+        .iter()
+        .find(|m| m.text == sibling_key(v, m.node, args))?;
+    Some(m.predicted(v))
 }
 
 /// The load of `cx` applied from a record of it, if one holds
