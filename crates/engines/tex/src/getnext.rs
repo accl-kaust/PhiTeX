@@ -640,7 +640,9 @@ impl Run<'_, '_> {
                 // (a number scan's first token, [`Run::num_reads`]: what
                 // a macro's arguments are made of is read in full)
                 let nr = std::mem::replace(&mut self.num_reads, false);
+                let d = self.slice_begin();
                 self.macro_call();
+                crate::slice::end(d);
                 self.num_reads = nr;
                 if self.rd.halt.is_some() {
                     return;
@@ -688,7 +690,9 @@ impl Run<'_, '_> {
                     return Ok(());
                 }
                 let nr = std::mem::replace(&mut self.num_reads, false);
+                let d = self.slice_begin();
                 self.macro_call();
+                crate::slice::end(d);
                 self.num_reads = nr;
                 if self.rd.halt.is_some() {
                     return Ok(());
@@ -799,6 +803,7 @@ impl Run<'_, '_> {
                 }
                 kind::LINE => {
                     if let Some(t) = self.src_next()? {
+                        crate::slice::fetched(self.input.levels.len(), t);
                         return Ok(Some(t));
                     }
                     // (a line a node boundary cut: its continuation, the

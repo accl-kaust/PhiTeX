@@ -2369,6 +2369,8 @@ impl Run<'_, '_> {
             .iter()
             .map(|&c| i32::try_from(int_of(v, c)).unwrap_or(0))
             .collect();
+        let groups: Vec<bool> = self.nest.iter().map(|l| l.group != 0).collect();
+        crate::slice::carried(&groups, self.conds.len());
         let m = list_of(v, a(5));
         let n = |i: usize| m.get(i).map_or(0, |&y| int_of(v, y));
         self.next_lid = n(0);

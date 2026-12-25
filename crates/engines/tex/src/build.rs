@@ -69,6 +69,7 @@ impl Run<'_, '_> {
     /// The mode and current list (§211): the innermost level of the nest,
     /// or, with none open, the scope kind the node runs in.
     pub(crate) fn mode(&mut self) -> R<Mode> {
+        crate::slice::mode_read();
         if self.nest.is_empty() {
             return self.base_mode();
         }
@@ -106,6 +107,7 @@ impl Run<'_, '_> {
 
     /// [`Run::mode`]'s mode alone (§211's `mode`): no list or group read.
     pub(crate) fn mode_m(&mut self) -> R<i32> {
+        crate::slice::mode_read();
         if let Some(t) = self.nest.last() {
             return Ok(t.mode);
         }
@@ -508,6 +510,7 @@ impl Run<'_, '_> {
     /// on a list of this run's ([`crate::nest::Item`]), encoded for the
     /// engine's.
     pub(crate) fn append_node(&mut self, lid: i64, node: Node) {
+        crate::slice::appended(lid);
         if let Some(l) = self.level_of(lid) {
             l.list.push(crate::nest::Item::N(node));
             l.fold.since_bp += 1;
@@ -520,6 +523,7 @@ impl Run<'_, '_> {
     /// [`Self::append`] of several items: to a list of the engine's
     /// scope, one contribution holding them all (a paragraph's lines).
     pub(crate) fn append_many(&mut self, lid: i64, nodes: Vec<ValueId>) {
+        crate::slice::appended(lid);
         let v = self.v;
         if let Some(l) = self.level_of(lid) {
             for x in nodes {
@@ -557,6 +561,7 @@ impl Run<'_, '_> {
     }
 
     pub(crate) fn append(&mut self, lid: i64, node: ValueId) {
+        crate::slice::appended(lid);
         let v = self.v;
         if let Some(l) = self.level_of(lid) {
             fold_item(v, lid, node, &mut l.fold, &mut l.list);
@@ -603,6 +608,7 @@ impl Run<'_, '_> {
     /// The items of list `lid` as [`Self::list_items`] has them, a list
     /// of this run's with its native nodes as they are.
     pub(crate) fn list_own_items(&mut self, lid: i64) -> R<Vec<crate::nest::Item>> {
+        crate::slice::whole(lid, self.conds.len());
         if let Some(l) = self.level_of(lid) {
             return Ok(l.list.clone());
         }
@@ -616,6 +622,7 @@ impl Run<'_, '_> {
     /// reads that projection of [`MAIN_LAST`], so a piece after another
     /// paragraph's last line reads only that a box ends the list.
     pub(crate) fn list_last_kind(&mut self, lid: i64) -> R<(Option<ValueId>, usize)> {
+        crate::slice::last_read(lid, false);
         if lid != 0 || self.level_of(lid).is_some() {
             return self.list_last(lid);
         }
@@ -628,6 +635,7 @@ impl Run<'_, '_> {
     /// The last item of list `lid` and the count [`Self::list_items`]
     /// gives, without copying a local list.
     pub(crate) fn list_last(&mut self, lid: i64) -> R<(Option<ValueId>, usize)> {
+        crate::slice::last_read(lid, false);
         let v = self.v;
         let child_base = self.pic_child.as_ref().is_some_and(|p| p.lid == lid);
         if let Some(l) = self.level_of(lid) {
@@ -750,6 +758,7 @@ impl Run<'_, '_> {
     /// `\\prevdepth` (§679): the fold of list `md.vlid`'s boxes and
     /// transitions so far.
     pub(crate) fn prev_depth(&mut self, md: &Mode) -> R<i32> {
+        crate::slice::last_read(md.vlid, true);
         if let Some(l) = self.level_of(md.vlid) {
             return Ok(l.fold.pd);
         }
@@ -844,6 +853,7 @@ impl Run<'_, '_> {
 
     /// [`Run::space_factor`] of the list's items alone.
     fn space_factor_listed(&mut self, md: &Mode) -> R<i32> {
+        crate::slice::last_read(md.lid, true);
         if let Some(l) = self.level_of(md.lid) {
             return Ok(l.fold.sf);
         }
@@ -973,6 +983,7 @@ impl Run<'_, '_> {
     /// `\prevgraf` of the vertical list `md.vlid` (§1091, §1096): the
     /// level's, or the field `pg:<list>` of a list of the engine's scope.
     pub(crate) fn prev_graf(&mut self, md: &Mode) -> R<i32> {
+        crate::slice::last_read(md.vlid, true);
         if let Some(l) = self.level_of(md.vlid) {
             return Ok(i32::try_from(l.prev_graf).unwrap_or(0));
         }
@@ -990,6 +1001,7 @@ impl Run<'_, '_> {
 
     /// `normal_paragraph` (§1070).
     pub(crate) fn normal_paragraph(&mut self) -> R<()> {
+        crate::slice::whole_done();
         let v = self.v;
         if self.ipar(Par::looseness)? != 0 {
             self.set_par(Par::looseness, v.int(0), false);
@@ -2743,6 +2755,7 @@ impl Run<'_, '_> {
     /// after it, while the input lasts without claiming more.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn char_run(&mut self, md: &Mode, cancel: bool) -> R<()> {
+        crate::slice::appended(md.lid);
         let t0 = crate::prof::start();
         self.rd.chars_eff = SF_UNREAD;
         let r = self.char_run_(md, cancel);

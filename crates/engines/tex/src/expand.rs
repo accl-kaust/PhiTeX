@@ -65,8 +65,20 @@ impl Run<'_, '_> {
             self.expand_depth -= 1;
             return self.overflow_raise("expansion depth", EXPAND_DEPTH as usize);
         }
+        let d = self.slice_begin();
         self.expand_once();
+        crate::slice::end(d);
         self.expand_depth -= 1;
+    }
+
+    /// (observe) The expansion of the current token as a step
+    /// ([`crate::slice`]): the command loop's is its command's.
+    #[inline]
+    pub(crate) fn slice_begin(&mut self) -> usize {
+        if self.command_call || !crate::slice::on() {
+            return usize::MAX;
+        }
+        crate::slice::begin(self.cur.cmd, self.cur.tok, self.conds.len())
     }
 
     fn expand_once(&mut self) {
@@ -1372,6 +1384,7 @@ impl Run<'_, '_> {
                 self.ck()?;
             }
             self.muts += 1;
+            crate::slice::cond_closed(self.conds.len());
             self.conds.pop();
             self.if_codes.truncate(self.conds.len());
         }
@@ -1384,6 +1397,7 @@ impl Run<'_, '_> {
         self.muts += 1;
         self.conds.push(IF_CODE);
         let save = self.conds.len();
+        crate::slice::cond_begin(save);
         crate::etex::if_begin(self, self.cur.chr);
         let negate = self.cur.chr >= crate::etex::UNLESS_CODE;
         let this_if = self.cur.chr % crate::etex::UNLESS_CODE;
@@ -1514,6 +1528,7 @@ impl Run<'_, '_> {
                             n -= 1;
                         } else {
                             self.common_ending(save);
+                            crate::slice::cond_done(save);
                             return Ok(());
                         }
                     } else if self.cur.chr == FI_CODE {
@@ -1523,9 +1538,11 @@ impl Run<'_, '_> {
                     }
                 }
                 self.change_if_limit(OR_CODE, save);
+                crate::slice::cond_done(save);
                 return Ok(());
             }
         };
+        crate::slice::cond_done(save);
         if b != negate {
             self.change_if_limit(ELSE_CODE, save);
             return Ok(());

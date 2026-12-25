@@ -2452,7 +2452,12 @@ impl Engine {
     /// (docs/note-hindsight.md, `bench/hindsight.py`). Asked with the
     /// line quiet. `tag` names the evaluation.
     #[allow(clippy::too_many_lines)]
-    pub fn dag_dump(&self, w: &mut dyn std::io::Write, tag: &str) -> std::io::Result<()> {
+    pub fn dag_dump(
+        &self,
+        w: &mut dyn std::io::Write,
+        mut bin: Option<&mut dyn std::io::Write>,
+        tag: &str,
+    ) -> std::io::Result<()> {
         use crate::node::{Anchor, ReadKind};
         use crate::read::Reaching;
         let v = &self.values;
@@ -2534,10 +2539,15 @@ impl Engine {
                 let time = |k: &ReadKind, p: PathId| {
                     dag.as_ref()
                         .and_then(|d| d.reads.get(&(*k, p)).copied())
-                        .map_or(-1i64, |t| i64::try_from(t).unwrap_or(-1))
+                        .map_or((-1i64, u32::MAX), |(t, s)| (i64::try_from(t).unwrap_or(-1), s))
                 };
+                if let (Some(b), Some(tr)) = (bin.as_mut(), dag.as_ref().and_then(|d| d.trace.as_ref())) {
+                    b.write_all(&n.raw().to_le_bytes())?;
+                    b.write_all(&u64::try_from(tr.len()).unwrap_or(0).to_le_bytes())?;
+                    b.write_all(tr)?;
+                }
                 for r in rec.reads.iter() {
-                    let t = time(r.kind(), r.path());
+                    let (t, step) = time(r.kind(), r.path());
                     let path = r.path().0;
                     let seen = dg(r.seen());
                     match *r.kind() {
@@ -2582,12 +2592,12 @@ impl Engine {
                             }
                             writeln!(
                                 w,
-                                "R\t{t}\t{kind}\t{}\t{}\t{path}\t{seen:x}\t{chain}",
+                                "R\t{t}\t{kind}\t{}\t{}\t{path}\t{seen:x}\t{chain}\t{step}",
                                 name(f),
                                 id(reach.and_then(|x| x.by))
                             )?;
                         }
-                        ReadKind::Env { f } => writeln!(w, "R\t{t}\tenv\t{}\t-1\t{path}\t{seen:x}\t", name(f))?,
+                        ReadKind::Env { f } => writeln!(w, "R\t{t}\tenv\t{}\t-1\t{path}\t{seen:x}\t\t{step}", name(f))?,
                         ReadKind::Fold { f, from, to, incl } => writeln!(
                             w,
                             "F\t{t}\t{}\t{}\t{}\t{}\t{seen:x}",
@@ -2610,10 +2620,10 @@ impl Engine {
                     }
                 }
                 for d in &rec.defs {
-                    let t = dag
+                    let (t, step) = dag
                         .as_ref()
                         .and_then(|x| x.defs.get(&d.f).copied())
-                        .map_or(-1i64, |t| i64::try_from(t).unwrap_or(-1));
+                        .map_or((-1i64, u32::MAX), |(t, s)| (i64::try_from(t).unwrap_or(-1), s));
                     let mut through = String::new();
                     for &p in paths.get(&d.f).map_or(&[][..], Vec::as_slice) {
                         let x = crate::read::through(
@@ -2629,7 +2639,7 @@ impl Engine {
                     }
                     writeln!(
                         w,
-                        "D\t{t}\t{}\t{:?}\t{}\t{:x}\t{through}",
+                        "D\t{t}\t{}\t{:?}\t{}\t{:x}\t{through}\t{step}",
                         name(d.f),
                         d.loc,
                         u8::from(d.rel.is_some()),
@@ -2644,6 +2654,7 @@ impl Engine {
                 }
             }
         }
+        crate::obs::DAG_PASS.store(1, Ordering::Relaxed);
         for l in std::mem::take(&mut *crate::obs::DAG_HIST.lock()) {
             writeln!(w, "{l}")?;
         }

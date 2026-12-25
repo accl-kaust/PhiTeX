@@ -18,10 +18,29 @@ pub fn dag_on() -> bool {
     *F.get_or_init(|| cfg!(feature = "observe") && std::env::var_os("PHITEX_HINDSIGHT").is_some_and(|v| !v.is_empty()))
 }
 
+thread_local! {
+    /// (`PHITEX_SLICE`) The client's step the run on this thread is in.
+    static DAG_STEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// (`PHITEX_SLICE`) The client's run is in step `s`: its reads and
+/// definitions are noted as made there.
+pub fn set_dag_step(s: u32) {
+    DAG_STEP.with(|c| c.set(s));
+}
+
+pub(crate) fn dag_step() -> u32 {
+    DAG_STEP.with(std::cell::Cell::get)
+}
+
 /// (`PHITEX_HINDSIGHT`) Every commit of the evaluation, in order: the
 /// node, why it ran, its run time and whether its products are its last
 /// record's (`H` lines of [`crate::Engine::dag_dump`], which takes them).
 pub(crate) static DAG_HIST: Mx<Vec<String>> = Mx::new(Vec::new());
+
+/// (`PHITEX_HINDSIGHT`) The loop-back passes begun in this evaluation: the
+/// commits' (`H` lines) and the re-asks' (`L` lines).
+pub(crate) static DAG_PASS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A snapshot of the probes.
 #[derive(Clone, Debug, Default)]

@@ -723,6 +723,7 @@ impl Input {
         self.mark_pushed();
         let l = self.numbered(Level::toks(r, ty));
         self.levels.push(l);
+        crate::slice::pushed(self.levels.len(), false);
     }
 
     /// A token list's level numbered ([`Level::serial`]).
@@ -792,6 +793,7 @@ impl Input {
         l.nargs = nargs;
         let l = self.numbered(l);
         self.levels.push(l);
+        crate::slice::pushed(self.levels.len(), false);
     }
 
     /// A level is pushed at the top: the tokens put back at that index
@@ -865,7 +867,9 @@ impl Input {
         self.line_push.resize(self.lines.len(), 0);
         self.line_push[i] = self.pushes;
         self.mark_pushed();
+        let of_file = self.levels.last().is_some_and(|l| l.kind == kind::FILE);
         self.levels.push(Level::line(i));
+        crate::slice::pushed(self.levels.len(), of_file);
         i
     }
 
@@ -883,6 +887,7 @@ impl Input {
         self.file_push[i] = self.pushes;
         self.mark_pushed();
         self.levels.push(Level::file(i));
+        crate::slice::pushed(self.levels.len(), false);
         i
     }
 
@@ -945,6 +950,7 @@ impl Input {
         if l.kind == kind::TOKS && l.a < l.b {
             let t = self.arena.at(l.a);
             l.a += 1;
+            crate::slice::fetched(self.levels.len(), t);
             Some(t)
         } else {
             None
@@ -962,6 +968,7 @@ impl Input {
                 return None;
             }
             l.a += 1;
+            crate::slice::fetched(self.levels.len(), t);
             Some(t)
         } else {
             None
@@ -1002,6 +1009,7 @@ impl Input {
         let r = self.arena.alloc(&[t]);
         let l = self.numbered(Level::toks(r, ty::BACKED_UP));
         self.levels.push(l);
+        crate::slice::backed(self.levels.len(), t);
     }
 
     /// Reaches the next segment of the text: pushed as a level (a line,
@@ -1035,6 +1043,7 @@ impl Input {
             }
             Seg::Chunk(..) => debug_assert!(false, "a chunk reached before its lines were read"),
         }
+        crate::slice::based(self.levels.len().max(1), self.text_at - 1);
         true
     }
 

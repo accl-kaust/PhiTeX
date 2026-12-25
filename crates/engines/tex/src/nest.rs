@@ -234,6 +234,7 @@ impl Run<'_, '_> {
         if l.group != 0 {
             l.opener = self.input.toks_open();
         }
+        crate::slice::opened(self.nest.len(), l.group != 0, l.owns);
     }
 
     /// The innermost group of this run open now (a paragraph is not one).
@@ -248,6 +249,7 @@ impl Run<'_, '_> {
     pub(crate) fn pop_level(&mut self) -> Option<Level> {
         self.muts += 1;
         let l = self.nest.pop()?;
+        crate::slice::closed(self.nest.len(), l.owns);
         // (a paragraph is no group: its definitions are the level's below)
         if l.group != 0 {
             // (a brace group or a box opened and closed in one macro's
@@ -269,6 +271,9 @@ impl Run<'_, '_> {
         // `lrbox`)
         let toks: Vec<Tok> = l.ag.clone();
         self.back_toks(toks);
+        if l.owns {
+            crate::slice::whole(l.lid, self.conds.len());
+        }
         Some(l)
     }
 

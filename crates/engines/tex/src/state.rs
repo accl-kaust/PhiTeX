@@ -1080,6 +1080,7 @@ impl State {
     /// at ([`State::note_read_across`]).
     #[inline]
     pub(crate) fn note_read(&self, loc: Loc) {
+        crate::slice::read(loc);
         if let Some(s) = self.slot_ref(loc)
             && s.read_at.get() != self.past_n
         {
@@ -2075,6 +2076,11 @@ impl State {
             s.save_stamp = st;
         }
         s.e = stored(val);
+        crate::slice::write(
+            loc,
+            saved.is_some().then_some(self.save.len()),
+            !global && grp.is_some(),
+        );
         if let Some(x) = saved {
             self.save.push(x);
         }
@@ -2124,6 +2130,8 @@ impl State {
             let prev = self.slot(loc).e;
             self.note_cand(loc, 0, prev);
         }
+        crate::slice::read(loc);
+        crate::slice::write(loc, None, false);
         let loaded = self.is_loaded(loc);
         let cur = if loaded {
             Some(self.int_of(loc, v))
@@ -2283,6 +2291,7 @@ impl State {
         self.stamp += 1;
         let st = self.stamp;
         self.slot(loc).e = stored(val);
+        crate::slice::write(loc, None, false);
         if !base {
             self.defined.push(loc);
         }
@@ -2338,6 +2347,7 @@ impl State {
             if slot.ginert > s.at {
                 continue;
             }
+            crate::slice::restored(s.loc, self.save.len());
             self.changing(s.loc);
             if is_page_param(s.loc) {
                 self.pp_dirty = true;

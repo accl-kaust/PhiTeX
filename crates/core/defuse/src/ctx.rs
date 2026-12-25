@@ -197,12 +197,23 @@ impl<'a> Ctx<'a> {
     }
 
     /// (`PHITEX_HINDSIGHT`) The run's last write of `f` was made at `t`.
-    pub fn dag_def_time(&mut self, f: Field, t: std::time::Instant) {
+    /// `step`: in the client's step.
+    pub fn dag_def_time(&mut self, f: Field, t: std::time::Instant, step: Option<u32>) {
         if let (Some(t0), Some(d)) = (self.dag_t0, self.product.dag.as_mut()) {
             d.defs.insert(
                 f,
-                u64::try_from(t.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX),
+                (
+                    u64::try_from(t.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX),
+                    step.unwrap_or(u32::MAX),
+                ),
             );
+        }
+    }
+
+    /// (`PHITEX_SLICE`) The client's trace of this run.
+    pub fn dag_trace(&mut self, b: Option<Vec<u8>>) {
+        if let Some(d) = self.product.dag.as_mut() {
+            d.trace = b;
         }
     }
 
@@ -443,7 +454,7 @@ impl<'a> Ctx<'a> {
         let epoch = if kind.field().is_some() { self.ep } else { u64::MAX };
         if let (Some(t0), Some(d)) = (self.dag_t0, self.product.dag.as_mut()) {
             let t = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            d.reads.entry((kind, path)).or_insert(t);
+            d.reads.entry((kind, path)).or_insert((t, crate::obs::dag_step()));
         }
         self.product.reads.push(ReadRec::new(kind, path, seen, epoch));
     }

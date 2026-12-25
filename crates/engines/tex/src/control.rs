@@ -55,6 +55,7 @@ impl Run<'_, '_> {
     pub(crate) fn command(&mut self) -> R<()> {
         loop {
             phitex_pdf::phase::bump(23);
+            crate::slice::command(self.conds.len());
             self.st.compact_macros();
             // (spec-final §2.4: a run-local count and one branch; the
             // heartbeat's own work every `HB_BATCH` commands)
@@ -83,6 +84,7 @@ impl Run<'_, '_> {
             self.d_ok = false;
             self.cmd_fetch = false;
             self.rd.no_pull = false;
+            crate::slice::named(self.cur.cmd, self.cur.tok);
             // (the command loop's one check of the token path's halt)
             self.ck()?;
             if !got {
@@ -136,7 +138,9 @@ impl Run<'_, '_> {
                 crate::exec::obs_str!("PHITEX_SLOW_CMD").and_then(|x| x.parse::<u128>().ok());
             let t0 = slow.map(|_| (std::time::Instant::now(), self.cur.tok, self.cmds));
             let pending = self.csname_defer;
-            self.dispatch()?;
+            let r = self.dispatch();
+            crate::slice::command_end();
+            r?;
             if let (Some(ms), Some((t, tok, n))) = (slow, t0)
                 && t.elapsed().as_millis() >= ms
             {

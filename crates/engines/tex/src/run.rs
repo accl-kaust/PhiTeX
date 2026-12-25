@@ -818,6 +818,8 @@ pub(crate) struct Run<'c, 'a> {
     /// Encodings through the worker's cache at this run's values epoch
     /// while the run lives ([`crate::val::EpochScope`]).
     _scope: crate::val::EpochScope,
+    /// (observe) The run's trace ([`crate::slice`]).
+    _slice: crate::slice::Guard,
     pub cx: &'c mut Ctx<'a>,
     pub v: &'a Values,
     pub ops: &'c Ops,
@@ -1457,8 +1459,10 @@ impl<'c, 'a> Run<'c, 'a> {
             eprintln!("lb-run node {:x} op {op:?}", cx.node().raw());
         }
         let xe = ops.xe.get().is_some();
+        let _slice = crate::slice::begin_run(op == ops.resume);
         Run {
             xe,
+            _slice,
             _scope: crate::val::EpochScope::enter(v, cx.values_epoch()),
             cx,
             v,
@@ -6012,6 +6016,20 @@ impl<'c, 'a> Run<'c, 'a> {
             self.cur.chr = i32::try_from(tok.chr()).unwrap_or(0);
             return;
         }
+        if crate::slice::on() {
+            let was = crate::slice::quiet(
+                self.bare || self.in_skip || self.step_reads || self.outer_reads,
+            );
+            let r = self.set_cur_cs(tok);
+            if let Some(l) = crate::fields::mean_loc(tok).and_then(|l| Loc::try_from(l).ok()) {
+                crate::slice::read(l);
+            }
+            crate::slice::quiet(was);
+            if let Err(h) = r {
+                self.raise(h);
+            }
+            return;
+        }
         if let Err(h) = self.set_cur_cs(tok) {
             self.raise(h);
         }
@@ -7372,6 +7390,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// command made, then the input left), the claim and the scope effect.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn finish(mut self) -> ValueId {
+        crate::slice::fin();
         self.publish_cond_stack();
         // (a command node's, empty too: what its text declares,
         // `Exec::static_contribs`)
@@ -7534,10 +7553,18 @@ impl<'c, 'a> Run<'c, 'a> {
                     let loc = self.loc_of(f);
                     let t = crate::state::DAG_WRITES.with(|w| w.borrow().get(&loc).copied());
                     if let Some(t) = t {
-                        self.cx.dag_def_time(f, t);
+                        self.cx.dag_def_time(f, t, crate::slice::writer(loc));
                     }
                 }
                 crate::state::DAG_WRITES.with(|w| w.borrow_mut().clear());
+                if crate::slice::on() {
+                    let v = self.v;
+                    let b = crate::slice::take(|l| {
+                        let f = self.loc_field(l);
+                        Ok(crate::val::field_name(v, f))
+                    });
+                    self.cx.dag_trace(b);
+                }
             }
             for &(f, w, l) in &publication {
                 match w {

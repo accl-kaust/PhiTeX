@@ -2120,11 +2120,12 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             };
             let out_dg = v.digest(rec.output);
             crate::obs::DAG_HIST.lock().push(format!(
-                "H\t{}\t{}\t{serial}\t{run_ns}\t{kind}\t{field}\t{site}\t{}\t{}\t{out_dg:x}\t{parts}",
+                "H\t{}\t{}\t{serial}\t{run_ns}\t{kind}\t{field}\t{site}\t{}\t{}\t{out_dg:x}\t{parts}\t{}",
                 node.id.raw(),
                 eng.op(node.op()).name(),
                 same.map_or("-", |s| if s { "1" } else { "0" }),
                 eng.now_ns(),
+                crate::obs::DAG_PASS.load(Ordering::Relaxed),
             ));
         }
         // (`PHITEX_KREAD_KEYS=a|b|…` or `*`, with `PHITEX_REFUTE_LOG`: each
@@ -4244,6 +4245,31 @@ pub(crate) fn publish_finals(eng: &Engine, w: &Worker) -> (usize, bool) {
     }
     let ask = |own: bool| {
         let mut k = 0;
+        if crate::obs::dag_on() {
+            let v = eng.values();
+            let show = |x: Option<ValueId>| {
+                x.map_or_else(String::new, |x| {
+                    v.render(x)
+                        .chars()
+                        .take(600)
+                        .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
+                        .collect()
+                })
+            };
+            let pass = crate::obs::DAG_PASS.load(Ordering::Relaxed) + 1;
+            let mut h = crate::obs::DAG_HIST.lock();
+            for (f, last, r) in asks.iter().filter(|(_, l, r)| (l.by == Some(r.node())) == own) {
+                h.push(format!(
+                    "L\t{pass}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    u8::from(own),
+                    r.node().raw(),
+                    v.render(f.0).replace(['\t', '\n'], " "),
+                    r.path().0,
+                    show(r.seen()),
+                    show(through(eng, *last, r.path()))
+                ));
+            }
+        }
         for (f, last, r) in &asks {
             if (last.by == Some(r.node())) != own {
                 continue;
@@ -4274,6 +4300,9 @@ pub(crate) fn publish_finals(eng: &Engine, w: &Worker) -> (usize, bool) {
     }
     eng.ranges.pending(true);
     let k = ask(false);
+    if k > 0 {
+        crate::obs::DAG_PASS.fetch_add(1, Ordering::Relaxed);
+    }
     (k, k > 0)
 }
 

@@ -196,6 +196,7 @@ pub(crate) fn run_node(
     // fold places the continuation for the rest)
     if matches!(res, Ok(()) | Err(Halt::Cut)) {
         let tf = pp.and_then(|_| crate::prof::start());
+        crate::slice::fin();
         res = r.page_fold();
         crate::prof::add(crate::prof::FOLD, tf);
     }

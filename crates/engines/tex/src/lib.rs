@@ -68,6 +68,7 @@ mod run;
 mod scan;
 mod shell;
 mod showbox;
+mod slice;
 mod state;
 mod tcx;
 pub mod timeline;

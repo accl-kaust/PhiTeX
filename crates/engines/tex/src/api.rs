@@ -4571,7 +4571,25 @@ impl Graph {
                         r.wasted_ns,
                         self.threads
                     );
-                    let _ = self.eng.dag_dump(&mut w, &tag);
+                    let mut b = crate::slice::on().then(|| {
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(format!("{path}.slice"))
+                            .ok()
+                            .map(std::io::BufWriter::new)
+                    });
+                    let bin = b
+                        .as_mut()
+                        .and_then(Option::as_mut)
+                        .map(|b| b as &mut dyn std::io::Write);
+                    let _ = self.eng.dag_dump(&mut w, bin, &tag);
+                    if crate::slice::on()
+                        && let Ok(f) = std::fs::File::create(format!("{path}.names"))
+                    {
+                        let _ = crate::slice::write_names(&mut std::io::BufWriter::new(f));
+                    }
                     for (n, d) in &r.run_times {
                         let _ = writeln!(w, "T\t{}\t{}", n.raw(), d.as_nanos());
                     }

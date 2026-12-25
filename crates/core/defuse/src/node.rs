@@ -1158,9 +1158,11 @@ pub(crate) struct Product {
 /// its start.
 #[derive(Default)]
 pub(crate) struct DagRec {
-    pub(crate) reads: crate::values::FxHashMap<(ReadKind, PathId), u64>,
-    pub(crate) defs: crate::values::FxHashMap<Field, u64>,
+    pub(crate) reads: crate::values::FxHashMap<(ReadKind, PathId), (u64, u32)>,
+    pub(crate) defs: crate::values::FxHashMap<Field, (u64, u32)>,
     pub(crate) run_ns: u64,
     /// Why the run was asked for.
     pub(crate) woke: Option<Cause>,
+    /// (`PHITEX_SLICE`) The client's trace of the run.
+    pub(crate) trace: Option<Vec<u8>>,
 }
