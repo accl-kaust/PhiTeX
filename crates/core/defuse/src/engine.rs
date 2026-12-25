@@ -831,7 +831,8 @@ impl Engine {
 
     pub fn register_projection(&self, p: Projection) -> ProjId {
         let i = self.projections.push(p);
-        assert!(i < PROJ_PATHS, "too many projections");
+        // (the last is `read::SITE`)
+        assert!(i < PROJ_PATHS - 1, "too many projections");
         ProjId(u16::try_from(i).expect("projection ids"))
     }
 

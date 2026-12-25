@@ -409,7 +409,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
             elog!("start-diff: node {} {}", n.id.raw(), first_diff(eng, rd.seen(), now));
             eng.front.failed.lock().push(Failed {
                 node: n.id,
-                rd: rd.clone(),
+                rd,
                 at: eng.now_ns(),
                 now,
                 products: products(&r),
