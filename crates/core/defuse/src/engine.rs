@@ -230,6 +230,9 @@ pub struct Engine {
     pub(crate) holds_on: std::sync::atomic::AtomicBool,
     pub(crate) rerun_holds: std::sync::atomic::AtomicBool,
     pub(crate) created_movers: std::sync::atomic::AtomicBool,
+    /// The evaluation runs every node anew on what the last one left
+    /// ([`Engine::rerun_all`]): no node's first run rests on its record.
+    pub(crate) anew: AtomicBool,
     /// The payload past which the store is next collected, as the last
     /// collection left it (twice what stood after it): an evaluation goes
     /// on from it, or each would collect again what the last one kept.
@@ -506,6 +509,7 @@ impl Engine {
             holds_on: std::sync::atomic::AtomicBool::new(false),
             rerun_holds: std::sync::atomic::AtomicBool::new(false),
             created_movers: std::sync::atomic::AtomicBool::new(false),
+            anew: AtomicBool::new(false),
             collect_mark: AtomicU64::new(0),
             frontier_by: AtomicU64::new(0),
             frontier_gen: AtomicU64::new(0),
@@ -1328,6 +1332,35 @@ impl Engine {
         }
     }
 
+    /// Asks every live node to run again from nothing in the next
+    /// evaluation, its last record standing as its prediction: a clean
+    /// build of the same text with every prediction right, definitions,
+    /// contributions, placements, claims and the page layer alike
+    /// (docs/spec-settled-checks.md §1; a measure and the tests' perfect
+    /// predictor). Nothing about a run is kept but what others read of it:
+    /// a first run neither stands on its record nor goes on from its state.
+    pub fn rerun_all(&self) -> usize {
+        let mut k = 0;
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            if n.state() != State::Clean {
+                continue;
+            }
+            k += usize::from(mark_dirty(
+                self,
+                None,
+                n,
+                Wake {
+                    by: None,
+                    cause: Cause::Created { by: None },
+                    at_ns: self.now_ns(),
+                },
+            ));
+        }
+        self.anew.store(true, Ordering::Release);
+        k
+    }
+
     /// The nodes `n`'s last run placed, in order (tests).
     pub fn placed_by(&self, n: NodeId) -> Vec<NodeId> {
         self.node(n).record().map(|r| r.placed.clone()).unwrap_or_default()
@@ -1758,11 +1791,14 @@ impl Engine {
             // clean build too)
             let clean_holds = std::env::var_os("PHITEX_CLEAN_HOLDS");
             let ch = |v: &str| clean_holds.as_ref().is_some_and(|x| x == v);
-            self.holds_on.store(epoch > 1 || ch("1") || ch("3"), Ordering::Release);
+            // (a build anew is a clean one: no edit's holds)
+            let anew = self.anew.load(Ordering::Acquire);
+            let edit = epoch > 1 && !anew;
+            self.holds_on.store(edit || ch("1") || ch("3"), Ordering::Release);
             // (=3: the holds, but a node never run is no mover on a
             // clean build, only one whose commit moved a read of its
             // chain, `sched::note_move`)
-            self.created_movers.store(epoch > 1 || ch("1"), Ordering::Release);
+            self.created_movers.store(edit || ch("1"), Ordering::Release);
             // (=2: only a run again waits, for an open source it read
             // that moved a reader, `sched::hold_for`)
             self.rerun_holds
@@ -1842,6 +1878,7 @@ impl Engine {
             }
         }
         let workers = all;
+        self.anew.store(false, Ordering::Release);
         if stale_audit_on() {
             for line in self.stale_audit() {
                 eprintln!("defuse stale-audit: {line}");

@@ -2736,6 +2736,43 @@ fn print_accounting(
 }
 
 /// An evaluation's counters (`PHITEX_TEX_TIME`).
+/// (`PHITEX_PERFECT=n`, a measure) The document built again `n` times from
+/// nothing on perfect predictions, the build just made: every node runs
+/// once more, nothing it reads a guess ([`Engine::rerun_all`],
+/// docs/spec-settled-checks.md §1). A line an evaluation.
+fn perfect_build(eng: &Engine, threads: usize) -> Result<Report, phitex_defuse::EvalError> {
+    let times = crate::exec::env_str!("PHITEX_PERFECT")
+        .and_then(|x| x.parse::<usize>().ok())
+        .unwrap_or(1);
+    let mut last = None;
+    for i in 0..times.max(1) {
+        let asked = eng.rerun_all();
+        let r = eng.evaluate(threads)?;
+        let ms = |x: u64| std::time::Duration::from_nanos(x).as_secs_f64() * 1e3;
+        let t = &r.times;
+        eprintln!(
+            "perfect {i} -j{threads}: wall {:.1} ms; asked {asked}, {} nodes, {} runs, {} commits, {} waits, {} parks, passes {}; op {:.1} wasted {:.1} commit {:.1} max {:.1} re-ask {:.1} idle {:.1} lock wait {:.1} ms; runs {:?}",
+            ms(t.wall_ns),
+            r.nodes_run,
+            r.runs,
+            r.commits,
+            r.waits,
+            r.parks,
+            r.held_passes,
+            ms(t.op_ns),
+            ms(t.wasted_ns),
+            ms(t.commit_ns),
+            ms(t.commit_max_ns),
+            ms(t.reask_ns),
+            ms(t.idle_ns),
+            ms(t.lock_wait_ns),
+            r.runs_by_op
+        );
+        last = Some(r);
+    }
+    Ok(last.expect("at least one evaluation"))
+}
+
 fn print_round(eng: &Engine, t: std::time::Duration, r: &Report) {
     // (why nodes ran again, by kind: `Report::rerun_causes`)
     let mut causes = std::collections::BTreeMap::<&'static str, usize>::new();
@@ -4513,7 +4550,10 @@ impl Graph {
                         }
                     });
                 }
-                let r = self.eng.evaluate_absorbing(n, edits);
+                let mut r = self.eng.evaluate_absorbing(n, edits);
+                if r.is_ok() && crate::exec::env_flag!("PHITEX_PERFECT") {
+                    r = perfect_build(&self.eng, n);
+                }
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 r
             });

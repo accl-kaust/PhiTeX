@@ -125,7 +125,11 @@ impl<'a> Ctx<'a> {
     pub(crate) fn new(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>) -> Ctx<'a> {
         let args = me.args();
         let base = me.record();
-        let last = base.clone().filter(|r| !r.provisional);
+        // (a build anew: a node's first run of it knows nothing of the last
+        // one's, `Engine::rerun_all`)
+        let anew = eng.anew.load(std::sync::atomic::Ordering::Acquire)
+            && me.runs.load(std::sync::atomic::Ordering::Relaxed) <= 1;
+        let last = base.clone().filter(|r| !r.provisional && !anew);
         Ctx {
             eng,
             worker,
