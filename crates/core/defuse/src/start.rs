@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::api::{Cause, NodeId, OpId};
 use crate::engine::Engine;
 use crate::node::{Anchor, Node, ReadKind, ReadRec, State, Wake};
-use crate::order::Pos;
+use crate::order::SegId;
 use crate::sched::Worker;
 use crate::values::{Field, FxHashMap, ValueId};
 
@@ -220,26 +220,20 @@ pub(crate) fn advance(eng: &Engine, w: Option<&Worker>) {
 
 fn walk(eng: &Engine, w: Option<&Worker>) {
     let fr = &eng.front;
-    let at = fr.at.load(Ordering::Acquire);
-    let mut tail = at;
-    let (mut seg, mut from, mut ids) = match at.checked_sub(1).and_then(|i| eng.placed_node(NodeId::from_raw(i))) {
-        // (gone: from its last label on; a node passed over is checked at
-        // the quiet point)
-        Some(n) => {
-            let p = n.pos_hint();
-            let Some(s) = eng.seg_for_pos(p) else { return };
-            (s.id, p, vec![n.id])
-        }
-        None => {
-            let Some(s) = eng.order.first() else { return };
-            (s, Pos(0), Vec::new())
-        }
-    };
+    // (the last node looked at, looked at again: the rest of its segment
+    // after it, then the segments after)
+    let mut last = fr
+        .at
+        .load(Ordering::Acquire)
+        .checked_sub(1)
+        .and_then(|i| eng.placed_node(NodeId::from_raw(i)));
+    let mut ids: Vec<NodeId> = last.iter().map(|n| n.id).collect();
+    let mut seg = eng.order.first();
     loop {
         for &id in &ids {
             let n = eng.node(id);
+            last = Some(n);
             let op = eng.op(n.op());
-            tail = id.raw() + 1;
             if op.works_at_frontier() || op.final_only() {
                 continue;
             }
@@ -256,31 +250,39 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 return;
             }
         }
-        let s = eng.seg(seg);
-        let last = {
-            let inner = s.inner.read();
-            ids.clear();
-            ids.extend(inner.nodes.range((Excluded(from), Unbounded)).map(|(_, &x)| x));
-            inner
-                .nodes
-                .range((Excluded(from), Unbounded))
-                .next_back()
-                .map(|(&p, _)| p)
-        };
-        match last {
-            Some(p) => {
-                // (kept where a later look begins)
-                from = p;
-            }
-            None => {
-                let Some(next) = eng.order.next(seg, s.lo) else {
-                    fr.at.store(tail, Ordering::Release);
-                    return;
-                };
-                seg = next;
-                from = Pos(eng.seg(seg).lo.0.saturating_sub(1));
-            }
+        ids.clear();
+        if let Some(n) = last {
+            seg = Some(rest_of_segment(eng, n, &mut ids));
+        } else if let Some(s) = seg {
+            // (the line's first segment)
+            ids.extend(eng.seg(s).inner.read().nodes.values().copied());
         }
+        while ids.is_empty() {
+            let Some(next) = seg.and_then(|s| eng.order.next(s, eng.seg(s).lo)) else {
+                fr.at.store(last.map_or(0, |n| n.id.raw() + 1), Ordering::Release);
+                return;
+            };
+            ids.extend(eng.seg(next).inner.read().nodes.values().copied());
+            seg = Some(next);
+        }
+    }
+}
+
+/// The nodes after `n` in its segment, by where `n` stands under that
+/// segment's lock: a split or a rebalance moves the labels, and from a
+/// label read before it the nodes moved below would be passed unseen. A
+/// node gone: from its last label (what is passed over is checked at the
+/// quiet point).
+fn rest_of_segment(eng: &Engine, n: &Node, ids: &mut Vec<NodeId>) -> SegId {
+    loop {
+        let sid = n.seg_hint();
+        let inner = eng.seg(sid).inner.read();
+        let p = n.pos_hint();
+        if inner.nodes.get(&p) != Some(&n.id) && n.state() != State::Gone {
+            continue;
+        }
+        ids.extend(inner.nodes.range((Excluded(p), Unbounded)).map(|(_, &x)| x));
+        return sid;
     }
 }
 
