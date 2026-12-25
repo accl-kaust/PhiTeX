@@ -4,8 +4,8 @@
 # incrementally, then for each document a -j1 build with PHITEX_HINDSIGHT
 # (the def-use graph and the run times), another with PHITEX_SLICE too (the
 # steps), and bench/hindsight/oracle.rs over them. DOCS: the documents,
-# "name=main.tex" or "name=dir/main.tex" for one of TeX Live's (a directory
-# under texmf-dist/doc), or a name main_of knows. LIST=1: only shows what
+# "name=ci/research/dir/main.tex" (this repository's) or "name=latex/dir/main.tex"
+# (TeX Live's documentation), or a name main_of knows. LIST=1: only shows what
 # TeX Live has. KEEP: the dumps stay in $w/dumps/<doc>.
 set -u
 S=$r/summary.txt; O=$r/log; mkdir -p "$O" "$w/dumps" "$w/docs"
@@ -26,13 +26,13 @@ doc() {
     amsldoc) src=bench/amsldoc m=amsldoc.tex ;; para4000) src=$w/d-para m=para4000.tex; mkdir -p "$src"; cp bench/para4000.tex bench/macros.tex "$src/" 2>/dev/null ;;
     acm) src=ci/research/acmart m=sample-sigconf.tex ;; grail) src=$(ls -d "$w"/bin/*/docs/grail) m=grail.tex ;;
     cover) src=$w/course m=course.tex ;;
-    *) src=$DIST/doc/$(dirname "$m") m=$(basename "$m") ;;
+    *) case $m in ci/*) src=$(dirname "$m") ;; *) src=/usr/share/doc/texlive/$(dirname "$m") ;; esac; m=$(basename "$m") ;;
   esac
   if [ -z "${NODUMP:-}" ]; then
     mkdir -p "$out"; rm -f "$out"/*
     local k
     for k in warm dag slice; do
-      rm -rf "$wd"; cp -rL "$src" "$wd"; [ $k = warm ] || rm -rf "$c/docs"
+      rm -rf "$wd"; cp -rL "$src" "$wd"; [ $d != cover ] || rm -f "$wd"/ch[0-9]*.tex; [ $k = warm ] || rm -rf "$c/docs"
       (cd "$wd" && case $k in dag) export PHITEX_HINDSIGHT=$out/dag ;; slice) export PHITEX_HINDSIGHT=$out/tr PHITEX_SLICE=1 ;; esac
         PHITEX_CACHE_DIR=$c bash -c 'TIMEFORMAT="%R %U"; time timeout 1600 '"$w"'/b/obs/phitex build --exact-pdf --no-synctex -j 1 '"$m"' > out.txt 2> err.txt' 2> t.txt; echo $? > e.txt)
       say "$d $k exit $(cat "$wd/e.txt") wall/user $(tail -1 "$wd/t.txt") md5 $(md5sum < "$wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"
@@ -43,7 +43,7 @@ doc() {
     grep -a '^H' "$out/dag" | awk -F'\t' '{k="pass "$13" "$3; n[k]++; t[k]+=$5} END{for(k in n) printf "%s: %d runs %.0f ms\n", k, n[k], t[k]/1e6}' | sort > "$O/$d-hist.txt"
     ls -la "$out" | awk -v d="$d" 'NR>3{print d, $9, $5}' | tee -a "$S"
   fi
-  [ -x "$w/b/oracle" ] && timeout 1500 "$w/b/oracle" "$out" ${ORACLE:-} --learn "$out/macros.tsv" > "$O/$d.txt" 2> "$O/$d.err"
+  [ -x "$w/b/oracle" ] && timeout 1500 "$w/b/oracle" "$out" ${ORACLE:-} --learn "$out/macros.tsv" 2> "$O/$d.err" | tee "$out/report.txt" > "$O/$d.txt"
 }
 for d in $DOCS; do doc "$d" & [ -n "${PAR:-}" ] || wait; done; wait
 exit 0

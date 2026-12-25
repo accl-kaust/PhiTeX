@@ -54,6 +54,10 @@ struct Def {
     dg: u64,
 }
 struct Node {
+    /// The definers of its reads of each field, and the step that made
+    /// each of its definitions ([`index`]).
+    rby: HashMap<F, Vec<i64>>,
+    dst: HashMap<F, u32>,
     id: i64,
     op: String,
     unit: u32,
@@ -70,19 +74,34 @@ struct Hist {
     node: i64,
     op: String,
     run: i64,
-    same: bool,
     first: bool,
+    kind: String,
+    field: String,
+    site: i64,
+    at: i64,
+    pass: usize,
+}
+/// A read-back value that moved between two passes, and who read it.
+struct Moved {
+    pass: usize,
+    own: bool,
+    node: i64,
+    field: String,
+    seen: String,
+    now: String,
 }
 
-fn load(path: &str, nm: &mut Names) -> (Vec<Node>, Vec<Hist>) {
+fn load(path: &str, nm: &mut Names) -> (Vec<Node>, Vec<Hist>, Vec<Moved>) {
     let data = std::fs::read(path).unwrap_or_default();
     let mut nodes: Vec<Node> = Vec::new();
     let mut hist = Vec::new();
+    let mut moved = Vec::new();
     for line in data.split(|&c| c == b'\n') {
         let line = String::from_utf8_lossy(line);
         if line.starts_with("# eval") {
             nodes.clear();
             hist.clear();
+            moved.clear();
             continue;
         }
         let p: Vec<&str> = line.split('\t').collect();
@@ -90,6 +109,8 @@ fn load(path: &str, nm: &mut Names) -> (Vec<Node>, Vec<Hist>) {
         let hx = |k: usize| p.get(k).and_then(|x| u64::from_str_radix(x, 16).ok()).unwrap_or(0);
         match p[0] {
             "N" => nodes.push(Node {
+                rby: HashMap::new(),
+                dst: HashMap::new(),
                 id: i(1),
                 op: p[2].to_owned(),
                 unit: i(3) as u32,
@@ -131,11 +152,28 @@ fn load(path: &str, nm: &mut Names) -> (Vec<Node>, Vec<Hist>) {
                 let f = nm.id(unq(p[1]));
                 nodes.last_mut().unwrap().contribs.push(f);
             }
-            "H" => hist.push(Hist { node: i(1), op: p[2].to_owned(), run: i(4), same: p[8] == "1", first: p[8] == "-" }),
+            "H" => hist.push(Hist { node: i(1), op: p[2].to_owned(), run: i(4), first: p[8] == "-", kind: p[5].to_owned(), field: unq(p[6]).to_owned(), site: i(7), at: i(9), pass: i(12).max(1) as usize }),
+            "L" => moved.push(Moved { pass: i(1) as usize, own: i(2) == 1, node: i(3), field: unq(p[4]).to_owned(), seen: p.get(6).unwrap_or(&"").to_string(), now: p.get(7).unwrap_or(&"").to_string() }),
             _ => {}
         }
     }
-    (nodes, hist)
+    (nodes, hist, moved)
+}
+
+fn index(nodes: &mut [Node]) {
+    for n in nodes {
+        for r in &n.reads {
+            if matches!(r.kind, b'm' | b'b' | b'a') {
+                let e = n.rby.entry(r.f).or_default();
+                if !e.contains(&r.by) {
+                    e.push(r.by);
+                }
+            }
+        }
+        for d in &n.defs {
+            n.dst.insert(d.f, d.step);
+        }
+    }
 }
 
 fn ms(x: i64) -> f64 {
@@ -408,33 +446,61 @@ impl Graph {
             }
         }
     }
-    /// The reads predicted, in text order, so that every end is at most
-    /// `x`: a run that would end later has the reads it waits for longest
-    /// predicted, one after another.
-    fn cut_to(&mut self, x: i64) -> Option<Vec<(usize, usize)>> {
-        self.set(|_, _| false);
-        let mut out = Vec::new();
-        for _ in 0..100_000 {
-            let (_, end, st, _) = self.span();
-            // (the first in the text that ends too late and waited for a
-            // read that can be predicted)
-            let Some(n) = (0..self.n).find(|&n| end[n] > x && st[n].iter().any(|s| self.deps[n][s.0].can)) else {
-                return if end.iter().all(|&e| e <= x) { Some(out) } else { None };
-            };
-            // (all of that run's predictable waits, latest first, until it
-            // ends in time: reads of one definer together)
-            let mut ws: Vec<(usize, i64)> = st[n].iter().copied().filter(|s| self.deps[n][s.0].can).collect();
-            ws.sort_by_key(|s| -s.1);
-            let w = self.deps[n][ws[0].0].w;
-            for i in 0..self.deps[n].len() {
-                if self.deps[n][i].w == w && self.deps[n][i].can && !self.deps[n][i].free {
-                    self.deps[n][i].free = true;
-                    out.push((n, i));
+    /// One dependence a reader and definer, at its first read; a field's
+    /// only where all are.
+    fn compact(&self) -> Graph {
+        let text: Vec<bool> = self.op.iter().map(|o| is_text(o)).collect();
+        let deps = self
+            .deps
+            .iter()
+            .enumerate()
+            .map(|(n, d)| {
+                let mut at: HashMap<u32, usize> = HashMap::new();
+                let mut v: Vec<Dep> = Vec::new();
+                for x in d {
+                    match at.get(&x.w) {
+                        Some(&i) => v[i].can &= x.can,
+                        None => {
+                            at.insert(x.w, v.len());
+                            v.push(Dep { can: x.can && text[n] && text[x.w as usize], free: false, ..*x });
+                        }
+                    }
                 }
-            }
-        }
-        None
+                v
+            })
+            .collect();
+        Graph { n: self.n, t: self.t.clone(), op: self.op.clone(), id: self.id.clone(), unit: self.unit.clone(), text: Vec::new(), deps, prog: self.prog.clone(), pre: self.pre }
     }
+    /// The reads of the original that a set of the compact one's stands for.
+    fn whole(&self, c: &Graph, s: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        s.iter()
+            .flat_map(|&(n, i)| {
+                let w = c.deps[n][i].w;
+                (0..self.deps[n].len()).filter(move |&j| self.deps[n][j].w == w).map(move |j| (n, j))
+            })
+            .collect()
+    }
+    /// The reads predicted, in text order, so that every text run ends by
+    /// `x`: one that would end later has the values it waits for longest
+    /// predicted, one definer's after another's.
+    fn cut_to(&mut self, x: i64) -> Vec<(usize, usize)> {
+        for d in self.deps.iter_mut().flatten() {
+            d.free = false;
+        }
+        let mut out = Vec::new();
+        for _ in 0..200_000 {
+            let (_, end, st, _) = self.span();
+            let Some(n) = (0..self.n).find(|&n| end[n] > x && st[n].iter().any(|s| self.deps[n][s.0].can)) else { break };
+            let i = st[n].iter().filter(|s| self.deps[n][s.0].can).max_by_key(|s| s.1).unwrap().0;
+            self.deps[n][i].free = true;
+            out.push((n, i));
+        }
+        out
+    }
+}
+
+fn is_text(o: &str) -> bool {
+    matches!(o, "exec" | "resume" | "pic")
 }
 
 fn cls(f: &str) -> &'static str {
@@ -483,45 +549,34 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
     big.sort_by_key(|x| Reverse(x.0));
     println!("longest runs: {}", big.iter().take(6).map(|&(t, n)| format!("{} {:.0} ms", g.op[n], ms(t))).collect::<Vec<_>>().join(", "));
 
-    // the fewest predictions for a schedule within 10% of the ideal
+    // the fewest text start states for a schedule within 10% of the one with
+    // all of them known: every text run cut to end by x, for many x
+    let mut co = g.compact();
     let mut picked = Vec::new();
+    let (lo, hi) = (known[5] * 0.25, none[5]);
+    let steps = if quick { 14 } else { 40 };
+    let mut pts: Vec<(usize, usize, Vec<f64>, Vec<(usize, usize)>)> = Vec::new();
+    for q in 0..=steps {
+        let x = hi * (lo / hi).powf(f64::from(q) / f64::from(steps));
+        let c = co.cut_to((x * 1e6) as i64);
+        let r = co.row(&ps);
+        let w = g.whole(&co, &c);
+        let rd: HashSet<usize> = c.iter().map(|y| y.0).collect();
+        pts.push((rd.len(), w.len(), r, w));
+    }
     for (k, &p) in ps.iter().enumerate().skip(1) {
-        let ideal = all[k];
-        let mut best: Option<(Vec<(usize, usize)>, f64, i64)> = None;
-        for tight in [1.10, 1.0, 0.85, 0.7, 0.5, 0.35] {
-            let x = ((ideal * tight).max(all[5]) * 1e6 * 1.02) as i64;
-            let Some(s) = g.cut_to(x) else { continue };
-            let got = g.row(&[p])[0];
-            if got <= 1.10 * ideal {
-                best = Some((s, got, x));
-                break;
-            }
-        }
-        let Some((s, got, _)) = best else {
-            println!("-j{p}: no set of field predictions found within 10% of {ideal:.0} ms");
+        let best = pts.iter().filter(|x| x.2[k] <= 1.10 * known[k]).min_by_key(|x| x.0);
+        let Some((np, nr, r, w)) = best else {
+            println!("-j{p}: none within 10% of {:.0} ms", known[k]);
             continue;
         };
-        let rd: HashSet<usize> = s.iter().map(|x| x.0).collect();
-        let fs: HashSet<F> = s.iter().map(|&(n, i)| g.deps[n][i].f).collect();
-        println!("-j{p}: ideal {ideal:.0} ms; within 10% ({got:.0} ms) with {} reads of {} fields in {} pieces predicted", s.len(), fs.len(), rd.len());
+        let fs: HashSet<F> = w.iter().map(|&(n, i)| g.deps[n][i].f).collect();
+        println!("-j{p}: all text start states known {:.0} ms; within 10% ({:.0} ms) with {np} pieces' predicted ({nr} reads of {} fields) of {}", known[k], r[k], fs.len(), text.iter().filter(|&&t| t).count());
         if p == 8 {
-            picked = s;
+            picked.clone_from(w);
         }
     }
-    // what each further prediction buys: the least longest path with k
-    // pieces' waits predicted
-    print!("longest path by predicted pieces:");
-    let (lo, hi) = (all[5], none[5]);
-    let mut pts = Vec::new();
-    let steps = if quick { 8 } else { 16 };
-    for q in 0..=steps {
-        let x = lo * (hi / lo).powf(1.0 - f64::from(q) / f64::from(steps)) * 1.01;
-        if let Some(s) = g.cut_to((x * 1e6) as i64) {
-            let rd: HashSet<usize> = s.iter().map(|y| y.0).collect();
-            pts.push((rd.len(), s.len(), x));
-        }
-    }
-    println!("{}", pts.iter().map(|(a, b, x)| format!(" {x:.0} ms:{a}p/{b}r")).collect::<Vec<_>>().join(""));
+    println!("what more predicted pieces buy (pieces: -j2/-j4/-j8/-j16/inf ms): {}", pts.iter().map(|x| format!("{}: {}", x.0, x.2[1..].iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join("; "));
     // the predictions near -j8's ideal, ranked by what leaving one piece's out
     // costs, and by field
     g.set(|_, _| false);
@@ -534,7 +589,7 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
     rd.sort_unstable();
     rd.dedup();
     let mut rank = Vec::new();
-    for &n in &rd {
+    for &n in rd.iter().take(600) {
         let mine: Vec<usize> = picked.iter().filter(|x| x.0 == n).map(|x| x.1).collect();
         for &i in &mine {
             g.deps[n][i].free = false;
@@ -569,34 +624,34 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
     let mut cnt: HashMap<F, usize> = HashMap::new();
     for n in 0..g.n {
         for d in &g.deps[n] {
-            if d.can {
+            if d.can && text[n] && text[d.w as usize] {
                 *cnt.entry(d.f).or_default() += 1;
             }
         }
     }
     let mut fs: Vec<(usize, F)> = cnt.iter().map(|(&f, &c)| (c, f)).collect();
     fs.sort_unstable();
-    let target = [1.10 * all[3], 1.10 * all[5]];
+    let target = 1.10 * known[3];
     let ok = |g: &Graph| {
         let (l, end, _, _) = g.span();
-        if ms(l) > target[0] {
+        if ms(l) > target {
             return false;
         }
         let prio: Vec<i64> = (0..g.n).map(|n| end[n] - g.t[n]).collect();
-        ms(g.list(8, &prio)) <= target[0]
+        ms(g.list(8, &prio)) <= target
     };
     let mut need: HashSet<F> = fs.iter().map(|x| x.1).collect();
     let mut stack = vec![fs.iter().map(|x| x.1).collect::<Vec<F>>()];
     let mut tries = 0;
     while let Some(b) = stack.pop() {
-        if b.is_empty() || tries > if quick { 400 } else { 4000 } {
+        if b.is_empty() || tries > if quick { 150 } else { 1500 } {
             continue;
         }
         tries += 1;
         for f in &b {
             need.remove(f);
         }
-        g.set(|_, d| need.contains(&d.f));
+        g.set(|n, d| text[n] && text[d.w as usize] && need.contains(&d.f));
         if ok(g) {
             continue;
         }
@@ -608,10 +663,10 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
         }
     }
     let mut cost = Vec::new();
-    g.set(|_, d| need.contains(&d.f));
+    g.set(|n, d| text[n] && text[d.w as usize] && need.contains(&d.f));
     let base = g.span().0;
-    for &f in &need {
-        g.set(|_, d| need.contains(&d.f) && d.f != f);
+    for &f in need.iter().take(400) {
+        g.set(|n, d| text[n] && text[d.w as usize] && need.contains(&d.f) && d.f != f);
         cost.push((g.span().0 - base, f));
     }
     cost.sort_by_key(|x| Reverse(x.0));
@@ -623,11 +678,11 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
         cl.entry(cls(&nm.v[f as usize])).or_default().push(f);
     }
     let mut lost: Vec<(i64, &str, usize)> = Vec::new();
-    g.set(|_, _| true);
+    g.set(|n, d| text[n] && text[d.w as usize]);
     let b0 = g.span().0;
     for (c, v) in &cl {
         let v: HashSet<F> = v.iter().copied().collect();
-        g.set(|_, d| !v.contains(&d.f));
+        g.set(|n, d| text[n] && text[d.w as usize] && !v.contains(&d.f));
         lost.push((g.span().0 - b0, c, v.len()));
     }
     lost.sort_by_key(|x| Reverse(x.0));
@@ -635,6 +690,188 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
     g.set(|_, _| false);
     // (what is predicted for -j8, by field name and definer, for the slices)
     picked.iter().map(|&(n, i)| (g.id[g.deps[n][i].w as usize], nm.v[g.deps[n][i].f as usize].clone())).collect()
+}
+
+// ----------------------------------------------------- 1b. the loop-back
+
+/// What a value read back is, by the field a text run was asked again for:
+/// a page number, something the text alone decides, or both.
+fn value_class(f: &str, text: &str, pass: usize) -> &'static str {
+    let asks = ["pageref", "vref", "Vref"].iter().any(|x| text.contains(x));
+    if f.starts_with("cs:b@") || f.contains(".bbl") || f.contains("cite") || f.contains("cs:abx@") || f.contains("blx") {
+        "citation label / bibliography"
+    } else if f.contains("lastpage") || f.contains("abspage") || f.contains("LastPage") || f.contains("otpages") || f.contains("NumPages") {
+        "last page number"
+    } else if f.starts_with("cs:r@") {
+        if pass > 2 { "label's page moved" } else if asks { "label number and page" } else { "label number" }
+    } else if [".toc", ".lof", ".lot"].iter().any(|x| f.contains(x)) {
+        "contents lines (text and pages)"
+    } else if f.contains(".out") || f.contains("bookmark") {
+        "bookmarks (no page in them)"
+    } else {
+        "other"
+    }
+}
+fn of_text(c: &str) -> bool {
+    matches!(c, "citation label / bibliography" | "label number" | "bookmarks (no page in them)")
+}
+
+/// The schedule with the passes in: each pass's runs (a node's last in it)
+/// after the pass before, a pass's readers known only at its end.
+fn passes(nodes: &[Node], hist: &[Hist], moved: &[Moved]) {
+    let np = hist.iter().map(|h| h.pass).max().unwrap_or(1);
+    let byid: HashMap<i64, &Node> = nodes.iter().filter(|n| n.clean).map(|n| (n.id, n)).collect();
+    println!("-- 1b. the loop-back passes ({np}), after the -j1 build's commits");
+    let backs = |o: &str| matches!(o, "files" | "readback" | "toolnode" | "kick" | "mark");
+    let mut mv: HashMap<(usize, i64), Vec<&'static str>> = HashMap::new();
+    for m in moved.iter().filter(|m| !m.own) {
+        let t = byid.get(&m.node).map_or("", |n| n.text.as_str());
+        let c = value_class(&m.field, t, m.pass);
+        if c != "other" {
+            mv.entry((m.pass, m.node)).or_default().push(c);
+        }
+        let _ = (&m.seen, &m.now);
+    }
+    // each commit's root in its pass: the read-back values behind it
+    let mut order: Vec<usize> = (0..hist.len()).collect();
+    order.sort_by_key(|&i| hist[i].at);
+    let mut last: HashMap<i64, usize> = HashMap::new();
+    let mut root: HashMap<usize, HashSet<&'static str>> = HashMap::new();
+    let mut lost: HashMap<String, i64> = HashMap::new();
+    let mut runs: Vec<HashMap<i64, (i64, HashSet<&'static str>)>> = vec![HashMap::new(); np + 1];
+    let mut top: HashMap<(usize, String, String), (usize, i64)> = HashMap::new();
+    for &i in &order {
+        let h = &hist[i];
+        let up = last.get(&h.site).copied().filter(|&j| hist[j].pass == h.pass && j != i);
+        // (the edge from the files into the text: its field says what was
+        // read back; past it, the run that made this one run says)
+        let t = byid.get(&h.node).map_or("", |n| n.text.as_str());
+        let mut cs: HashSet<&'static str> = mv.get(&(h.pass, h.node)).cloned().unwrap_or_default().into_iter().collect();
+        if h.pass > 1 && !backs(&h.op) {
+            let from = up.map(|j| hist[j].op.as_str());
+            let c = value_class(&h.field, t, h.pass);
+            if cs.is_empty() && c != "other" {
+                cs.insert(c);
+            } else if cs.is_empty() && from.is_some_and(|o| !backs(o)) {
+                cs.clone_from(&root[&up.unwrap()]);
+            }
+            if cs.is_empty() {
+                *lost.entry(format!("{} {} <- {}", h.kind, h.field, from.unwrap_or("-"))).or_default() += h.run;
+                cs.insert("other");
+            }
+        }
+        root.insert(i, cs.clone());
+        last.insert(h.node, i);
+        let e = runs[h.pass].entry(h.node).or_default();
+        e.0 = h.run;
+        if backs(&h.op) {
+            e.1.insert("the files' own nodes");
+        }
+        e.1.extend(cs);
+        let mine = mv.get(&(h.pass, h.node));
+        if h.pass > 1 {
+            let why = if mine.is_some() { "read-back".to_owned() } else { format!("{} {}", h.kind, h.field) };
+            let tx = byid.get(&h.node).map_or("(gone)".to_owned(), |n| n.text.chars().take(48).collect());
+            let e = top.entry((h.pass, format!("{} {} {tx}", h.op, h.node), why)).or_default();
+            e.0 += 1;
+            e.1 += h.run;
+        }
+    }
+    for (p, r) in runs.iter().enumerate().skip(1) {
+        let mut by: HashMap<String, (usize, i64)> = HashMap::new();
+        for (n, (t, c)) in r {
+            let mut c: Vec<_> = c.iter().copied().collect();
+            c.sort_unstable();
+            let e = by.entry(if p == 1 { byid.get(n).map_or("gone", |x| x.op.as_str()).to_owned() } else { c.join(" + ") }).or_default();
+            e.0 += 1;
+            e.1 += t;
+        }
+        let mut by: Vec<_> = by.into_iter().collect();
+        by.sort_by_key(|x| Reverse(x.1.1));
+        println!("  pass {p}: {} nodes run, {:.0} ms (their last runs): {}", r.len(), ms(r.values().map(|x| x.0).sum()), by.iter().take(9).map(|(k, v)| format!("{k}: {} runs {:.0} ms", v.0, ms(v.1))).collect::<Vec<_>>().join("; "));
+    }
+    let mut tv: Vec<_> = top.into_iter().collect();
+    tv.sort_by_key(|x| Reverse(x.1.1));
+    println!("  the runs of the passes after the first, by node and what woke them:");
+    for ((p, n, w), (c, t)) in tv.iter().take(24) {
+        println!("    pass {p} {:7.1} ms x{c} {n} | {}", ms(*t), w.chars().take(70).collect::<String>());
+    }
+    let mut fv: HashMap<String, (usize, i64)> = HashMap::new();
+    for ((_, _, w), (c, t)) in &tv {
+        let e = fv.entry(w.clone()).or_default();
+        e.0 += c;
+        e.1 += t;
+    }
+    let mut fv: Vec<_> = fv.into_iter().collect();
+    fv.sort_by_key(|x| Reverse(x.1.1));
+    println!("  by what woke them: {}", fv.iter().take(14).map(|(w, (c, t))| format!("{} {:.0} ms/{c}", w.chars().take(50).collect::<String>(), ms(*t))).collect::<Vec<_>>().join(", "));
+
+    let mut lv: Vec<_> = lost.into_iter().collect();
+    lv.sort_by_key(|x| Reverse(x.1));
+    println!("  not put down to a value read back: {}", lv.iter().take(12).map(|(w, t)| format!("{w} {:.0} ms", ms(*t))).collect::<Vec<_>>().join(", "));
+    // the schedules: pass after pass
+    let ps = [1usize, 2, 4, 8, 16];
+    let mut full = graph(nodes, 0);
+    let text: Vec<bool> = full.op.iter().map(|o| matches!(o.as_str(), "exec" | "resume" | "pic")).collect();
+    let tt = full.t.clone();
+    let deps = full.deps.clone();
+    let hop = |c: &str| matches!(c, "other" | "the files' own nodes");
+    for (what, keep) in [
+        ("no read-back value predicted", 0u8),
+        ("those of the text predicted, the pages not", 1),
+        ("all predicted", 2),
+    ] {
+        for known in [false, true] {
+            let mut sum = vec![0f64; 6];
+            let mut per = Vec::new();
+            for p in 1..=np {
+                // (a node's run in the pass; with a value predicted it does
+                // not run again, its first run is its last, as long)
+                let in_p = |n: usize| -> i64 {
+                    let id = full.id[n];
+                    let again = |q: usize| runs[q].get(&id).filter(|x| q == 1 || !(keep == 2 && !x.1.iter().all(|c| hop(c))) && !(keep == 1 && x.1.iter().all(|c| of_text(c))));
+                    if p == 1 {
+                        // (the length its predicted reads give it)
+                        let l = (1..=np).rev().find_map(|q| runs[q].get(&id));
+                        match (keep, runs[1].get(&id)) {
+                            (0, x) => x.map_or(0, |x| x.0),
+                            (_, _) => l.map_or(tt[n], |x| x.0),
+                        }
+                    } else {
+                        again(p).map_or(0, |x| x.0)
+                    }
+                };
+                let t: Vec<i64> = (0..full.n).map(in_p).collect();
+                if t.iter().all(|&x| x == 0) {
+                    continue;
+                }
+                let mut d = deps.clone();
+                for n in 0..full.n {
+                    let l = if tt[n] > 0 { t[n] as f64 / tt[n] as f64 } else { 0.0 };
+                    d[n].retain(|x| t[n] > 0 && t[x.w as usize] > 0);
+                    for x in &mut d[n] {
+                        x.t = ((x.t as f64 * l) as i64).min(t[n]);
+                    }
+                }
+                let mut g = Graph { n: full.n, t: t.clone(), op: full.op.clone(), id: full.id.clone(), unit: full.unit.clone(), text: Vec::new(), deps: d, prog: full.prog.clone(), pre: full.pre };
+                for n in 0..g.n {
+                    if t[n] == 0 || g.prog[n].is_some_and(|(q, _)| t[q as usize] == 0) {
+                        g.prog[n] = None;
+                    }
+                }
+                if known {
+                    g.set(|n, d| text[n] && text[d.w as usize]);
+                }
+                let r = g.row(&ps);
+                per.push(format!("{:.0}", r[3]));
+                for (a, b) in sum.iter_mut().zip(&r) {
+                    *a += b;
+                }
+            }
+            println!("  {what}; text start states {}: {} (-j8 by pass: {})", if known { "known" } else { "waited for" }, ps.iter().map(|p| format!("-j{p}")).chain(["inf".into()]).zip(&sum).map(|(p, x)| format!("{p} {x:.0}")).collect::<Vec<_>>().join("  "), per.join(" + "));
+        }
+    }
+    full.t = tt;
 }
 
 // ------------------------------------------------------------- 2. the steps
@@ -749,16 +986,12 @@ fn steps(dir: &str, nodes: &[Node], nm: &mut Names) -> Steps {
         let tr = Tr { base, n, ext, writers, nest, conds, lev, mode, lists };
         s.tr.insert(nd.id, tr);
         s.order.push(nd.id);
-        // the reads by field: the definers
-        let mut by: HashMap<F, Vec<i64>> = HashMap::new();
-        for r in &nd.reads {
-            if matches!(r.kind, b'm' | b'b' | b'a') {
-                let e = by.entry(r.f).or_default();
-                if !e.contains(&r.by) {
-                    e.push(r.by);
-                }
-                if nd.op == "resume" && nm.v[r.f as usize].starts_with("cont:") && r.by >= 0 {
-                    cutter.insert(nd.id, r.by);
+        if nd.op == "resume" {
+            for (f, by) in &nd.rby {
+                if nm.v[*f as usize].starts_with("cont:")
+                    && let Some(&b) = by.iter().find(|&&b| b >= 0)
+                {
+                    cutter.insert(nd.id, b);
                 }
             }
         }
@@ -797,7 +1030,7 @@ fn steps(dir: &str, nodes: &[Node], nm: &mut Names) -> Steps {
         }
         fn defstep(s: &Steps, byid: &HashMap<i64, &Node>, nm: &Names, m: i64, f: F) -> u32 {
             let t = &s.tr[&m];
-            let st = byid[&m].defs.iter().rev().find(|d| d.f == f).map_or(NONE, |d| d.step);
+            let st = byid[&m].dst.get(&f).copied().unwrap_or(NONE);
             if (st as usize) < t.n {
                 return st;
             }
@@ -815,17 +1048,17 @@ fn steps(dir: &str, nodes: &[Node], nm: &mut Names) -> Steps {
         fn field(s: &Steps, byid: &HashMap<i64, &Node>, cutter: &HashMap<i64, i64>, nm: &Names, pseudo: &mut HashMap<i64, u32>, un: &mut Vec<i64>, m: i64, f: F, out: &mut Vec<u32>, depth: usize, ntot: usize) -> bool {
             let nd = byid[&m];
             let mut hit = false;
-            for r in nd.reads.iter().filter(|r| r.f == f && matches!(r.kind, b'm' | b'b' | b'a')) {
+            for &by in nd.rby.get(&f).map_or(&[][..], Vec::as_slice) {
                 hit = true;
-                if r.by < 0 || r.by == m {
+                if by < 0 || by == m {
                     continue;
                 }
-                if s.tr.contains_key(&r.by) {
-                    let d = defstep(s, byid, nm, r.by, f);
-                    chase(s, byid, cutter, nm, pseudo, un, r.by, d, false, out, depth + 1, ntot);
+                if s.tr.contains_key(&by) {
+                    let d = defstep(s, byid, nm, by, f);
+                    chase(s, byid, cutter, nm, pseudo, un, by, d, false, out, depth + 1, ntot);
                 } else {
-                    let k = *pseudo.entry(r.by).or_insert_with(|| {
-                        un.push(r.by);
+                    let k = *pseudo.entry(by).or_insert_with(|| {
+                        un.push(by);
                         (ntot + un.len() - 1) as u32
                     });
                     out.push(k);
@@ -842,7 +1075,7 @@ fn steps(dir: &str, nodes: &[Node], nm: &mut Names) -> Steps {
                 if let Some(&d) = t.writers.get(&f) {
                     return chase(s, byid, cutter, nm, pseudo, un, k, d, false, out, depth + 1, ntot);
                 }
-                if byid[&k].reads.iter().any(|r| r.f == f) {
+                if byid[&k].rby.contains_key(&f) {
                     return field(s, byid, cutter, nm, pseudo, un, k, f, out, depth + 1, ntot);
                 }
                 c = k;
@@ -999,12 +1232,13 @@ fn main() {
 
 fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<String>, quick: bool) {
     let mut nm = Names::default();
-    let (nodes, hist) = load(&format!("{dir}/dag"), &mut nm);
+    let (nodes, hist, moved) = load(&format!("{dir}/dag"), &mut nm);
     println!("== {dir}: {} commits, {:.0} ms of them first runs, {:.0} ms reruns", hist.len(), ms(hist.iter().filter(|h| h.first).map(|h| h.run).sum()), ms(hist.iter().filter(|h| !h.first).map(|h| h.run).sum()));
     let mut want = Vec::new();
     println!("-- 1. schedules (MODEL, ms; node times measured in an observe build at -j1)");
     let mut g = graph(&nodes, 0);
     want.extend(part1(&mut g, &nm, quick));
+    passes(&nodes, &hist, &moved);
     for us in commit.map_or(vec![10, 60], |x| vec![x.parse().unwrap_or(30)]) {
         let mut g = graph(&nodes, us * 1000);
         let text: Vec<bool> = g.op.iter().map(|o| matches!(o.as_str(), "exec" | "resume" | "pic")).collect();
@@ -1016,12 +1250,13 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         println!("with {us} us a node for commit and check: definers waited for {:?}; text start states known {:?}", r0.iter().map(|x| x.round()).collect::<Vec<_>>(), r1.iter().map(|x| x.round()).collect::<Vec<_>>());
     }
     drop(g);
-    let (tn, _) = load(&format!("{dir}/tr"), &mut nm);
+    let (mut tn, _, _) = load(&format!("{dir}/tr"), &mut nm);
+    index(&mut tn);
     let same = nodes.iter().zip(&tn).filter(|(a, b)| a.id == b.id && a.op == b.op).count();
+    eprintln!("part 1 done");
     println!("-- 2. slices (MODEL over a traced build: {} of {} nodes the same in both builds)", same, nodes.len());
     let s = steps(dir, &tn, &mut nm);
     let byid: HashMap<i64, &Node> = tn.iter().filter(|n| n.clean).map(|n| (n.id, n)).collect();
-    let is_text = |o: &str| matches!(o, "exec" | "resume" | "pic");
     let pre = tn.iter().find(|n| n.clean && n.text.contains("begin{document}")).map_or(0, |n| n.ord);
     // the text layer's steps, the preamble's and the body's
     let mut rng: Vec<(std::ops::Range<usize>, bool, i64)> = Vec::new();
@@ -1047,6 +1282,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         (c, t)
     };
     let (tp, tb) = (sum(&|_| true, false), sum(&|_| true, true));
+    println!("(the untraced build's text runs: {:.0} ms)", ms(nodes.iter().filter(|n| n.clean && is_text(&n.op)).map(|n| n.t).sum()));
     println!("steps {} in {} runs; text: preamble {} steps {:.0} ms, body {} steps {:.0} ms (clock {} ns a step taken off); dependences not resolved {} of {}", s.n, s.order.len(), tp.0, ms(tp.1), tb.0, ms(tb.1), s.over, s.unresolved[0], s.unresolved[1]);
     let share = |on: &[bool]| -> String {
         let (p, b) = (sum(&|i| on[i], false), sum(&|i| on[i], true));
@@ -1086,7 +1322,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         let mut v = Vec::new();
         for &(_, f, by) in rs {
             let t = &s.tr[&by];
-            let st = byid[&by].defs.iter().rev().find(|d| d.f == f).map_or(NONE, |d| d.step);
+            let st = byid[&by].dst.get(&f).copied().unwrap_or(NONE);
             let l0 = t.lists.get(&0);
             let fin = (0..t.n).rev().take(64).find(|&i| s.kind[t.base + i] == FIN).unwrap_or(t.n - 1) as u32;
             let d = if (st as usize) < t.n { st } else {
@@ -1212,11 +1448,21 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     for (r, body, _) in &rng {
         for i in r.clone().filter(|_| *body) {
             if CALLS.contains(&s.kind[i]) {
+                // (the time of a call inside another of the same macro is
+                // that one's)
+                let (mut j, mut k, mut again) = (i, 0, false);
+                while s.src[j] != NONE && (s.src[j] as usize) < j && k < 40 {
+                    j = s.src[j] as usize;
+                    again |= s.tok[j] == s.tok[i];
+                    k += 1;
+                }
                 let e = mac.entry(s.name(i)).or_default();
                 e[0] += 1;
                 e[1] += i64::from(bad[i]);
-                e[2] += sub[i];
-                e[3] += if bad[i] { 0 } else { sub[i] };
+                if !again {
+                    e[2] += sub[i];
+                    e[3] += if bad[i] { 0 } else { sub[i] };
+                }
             }
         }
     }
@@ -1312,6 +1558,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         let mut allp = 0i64;
         let (mut okr, mut n_ok, mut n_all) = (0usize, 0usize, 0usize);
         let mut wrong: HashMap<F, usize> = HashMap::new();
+        let mut blame: HashMap<String, usize> = HashMap::new();
         let mut at = 0;
         for (rg, body, id) in &rng {
             if !*body {
@@ -1326,6 +1573,27 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
                 if sd.iter().any(|&d| bad[d as usize]) {
                     ok = false;
                     *wrong.entry(breads[at].1).or_default() += 1;
+                    // (one skipped step behind it)
+                    let mut x = *sd.iter().find(|&&d| bad[d as usize]).unwrap() as usize;
+                    for _ in 0..100_000 {
+                        if skip[x] {
+                            break;
+                        }
+                        let kid = (x + 1..s.inside(x)).find(|&j| !ahead(s.kind[x]) && s.par[j] as usize == x && s.kind[j] != PACK && (skip[j] || s.deps(j).iter().any(|&d| (d as usize) < x && bad[d as usize])));
+                        match s.deps(x).iter().copied().find(|&d| (d as usize) < x && bad[d as usize]) {
+                            Some(d) => x = d as usize,
+                            None => match kid {
+                                Some(j) if skip[j] => x = j,
+                                Some(j) => match s.deps(j).iter().copied().find(|&d| (d as usize) < x && bad[d as usize]) {
+                                    Some(d) => x = d as usize,
+                                    None => break,
+                                },
+                                None => break,
+                            },
+                        }
+                    }
+                    let up = if s.src[x] == NONE { "source".to_owned() } else { format!("\\{}", s.name(s.src[x] as usize)) };
+                    *blame.entry(format!("{} \\{} in {up}", s.kind[x], s.name(x))).or_default() += 1;
                 } else {
                     okr += 1;
                 }
@@ -1342,6 +1610,9 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         println!("  rule {name}: time left {:.1}% ({:.0} ms); spans skipped {} of them needed {}; reads right {:.2}% of {}; pieces all right {}/{} holding {:.1}% of the time; wrong: {}",
             100.0 * left as f64 / btot.max(1) as f64, ms(left), spans.0, spans.1, 100.0 * okr as f64 / breads.len().max(1) as f64, breads.len(), n_ok, n_all, 100.0 * okp as f64 / allp.max(1) as f64,
             wv.iter().take(8).map(|(f, c)| format!("{} x{c}", nm.v[*f as usize])).collect::<Vec<_>>().join(", "));
+        let mut bv: Vec<_> = blame.into_iter().collect();
+        bv.sort_by_key(|x| Reverse(x.1));
+        println!("     behind the wrong reads: {}", bv.iter().take(10).map(|(f, c)| format!("{f} x{c}")).collect::<Vec<_>>().join(", "));
     }
 
     // ---------------------------------------------------------------- 4

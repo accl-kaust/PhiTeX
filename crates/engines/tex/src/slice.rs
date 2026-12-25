@@ -69,7 +69,9 @@ struct Tr {
     writer: FxHashMap<Loc, u32>,
     saves: Vec<u32>,
     lev: Vec<u32>,
-    nest: Vec<(u32, bool)>,
+    /// Each open level: the step that opened it, whether it is a group, and
+    /// the mode's step before it.
+    nest: Vec<(u32, bool, u32)>,
     conds: Vec<u32>,
     lists: FxHashMap<i64, Ls>,
     mode: u32,
@@ -253,7 +255,8 @@ pub(crate) fn carried(nest: &[bool], conds: usize) {
         t.nest.clear();
         for (i, &g) in nest.iter().enumerate() {
             let x = t.ext(X_NEST, u32::try_from(i).unwrap_or(0));
-            t.nest.push((x, g));
+            let m = t.mode;
+            t.nest.push((x, g, m));
         }
         t.conds.clear();
         for i in 0..conds {
@@ -357,7 +360,7 @@ pub(crate) fn write(loc: Loc, save: Option<usize>, local: bool) {
             t.saves.resize(i, NONE);
             t.saves.push(was);
         }
-        if local && let Some(&(g, _)) = t.nest.iter().rev().find(|x| x.1) {
+        if local && let Some(&(g, ..)) = t.nest.iter().rev().find(|x| x.1) {
             t.dep(g);
         }
     });
@@ -447,27 +450,29 @@ pub(crate) fn fetched(depth: usize, tok: Tok) {
 pub(crate) fn opened(at: usize, group: bool, mode: bool) {
     with(|t| {
         let c = t.command();
-        t.nest.resize(at, (NONE, false));
-        t.nest.push((c, group));
+        let m = t.mode;
+        t.nest.resize(at, (NONE, false, m));
+        t.nest.push((c, group, m));
         if mode {
             t.mode = c;
         }
     });
 }
 
-/// The level at `at` closed.
+/// The level at `at` closed: the mode is the one before it opened again, as
+/// a value its group restores (what stood inside does not decide it).
 pub(crate) fn closed(at: usize, mode: bool) {
     with(|t| {
         let c = t.command();
-        if let Some(&(o, _)) = t.nest.get(at) {
+        if let Some(&(o, _, m)) = t.nest.get(at) {
             if o != c {
                 t.close.push((o, c));
                 t.deps.push((c, o));
             }
             t.nest.truncate(at);
-        }
-        if mode {
-            t.mode = c;
+            if mode {
+                t.mode = m;
+            }
         }
     });
 }
