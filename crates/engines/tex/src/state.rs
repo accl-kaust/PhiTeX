@@ -2414,14 +2414,23 @@ impl State {
     }
 
     /// The value of `loc` outside the groups whose saves begin at `base`,
-    /// where one of them bound it (`None`: the value in force).
-    pub(crate) fn saved_value(&self, loc: Loc, base: usize, v: &Values) -> Option<Option<ValueId>> {
+    /// where one of them bound it (`None`: the value in force):
+    /// `Some(None)` where the run had not read it, the engine's.
+    #[allow(clippy::option_option)]
+    pub(crate) fn saved_value(
+        &self,
+        loc: Loc,
+        base: usize,
+        v: &Values,
+    ) -> Option<Option<Option<ValueId>>> {
         let s = self.save.get(base..)?.iter().find(|s| s.loc == loc)?;
         if self.slot_ref(loc)?.ginert > s.at {
             return None;
         }
-        // (not read before it was bound: the engine's)
-        (s.prev.flags & LOADED != 0 || s.prev.kind != K_ABSENT).then(|| self.encode(&s.prev, v))
+        Some(
+            (s.prev.flags & LOADED != 0 || s.prev.kind != K_ABSENT)
+                .then(|| self.encode(&s.prev, v)),
+        )
     }
 
     /// The locations written since the last call, each once; `keep`: a

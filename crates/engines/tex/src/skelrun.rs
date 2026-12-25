@@ -181,7 +181,9 @@ impl Next {
     fn is(self, o: Next) -> bool {
         match (self, o) {
             (Next::Line(n, p), Next::File(m, Some(q))) => n == m && p == q,
-            (Next::File(n, _), Next::File(m, _)) => n == m,
+            (Next::File(n, p), Next::File(m, q)) => {
+                n == m && (p.is_none() || q.is_none() || p == q)
+            }
             _ => self == o,
         }
     }
@@ -231,7 +233,9 @@ pub(crate) fn place_of_frames(v: &phitex_defuse::Values, frames: ValueId) -> Opt
                 _ => return None,
             }
         } else if is("f") {
-            Next::File(*zs.get(3)?, None)
+            let off = usize::try_from(int_of(v, *zs.get(2)?)).unwrap_or(0);
+            let f = crate::run::FileRest::new(v, *zs.get(1)?, off, *zs.get(3)?);
+            Next::File(f.name, Some(f.pos_chars()))
         } else {
             Next::File(*zs.get(1)?, None)
         };
@@ -268,6 +272,17 @@ impl Run<'_, '_> {
 
     /// Whether the input stands at `p`.
     pub(crate) fn skel_at(&self, p: Place) -> bool {
+        self.skel_place(p.toks)
+            .is_some_and(|h| h.toks == p.toks && p.line.is(h.line))
+    }
+
+    /// Where the input stands, for a trace.
+    pub(crate) fn skel_here(&self) -> Option<Place> {
+        self.skel_place(usize::MAX)
+    }
+
+    /// Where the input stands; `None` past `most` tokens.
+    fn skel_place(&self, most: usize) -> Option<Place> {
         let line_at = |s: &crate::input::Line| {
             s.origin
                 .map(|o| Next::Line(o.0, o.1 + s.loc.min(s.buf.len())))
@@ -281,35 +296,44 @@ impl Run<'_, '_> {
                 kind::LINE => {
                     let s = self.input.line(*l);
                     if s.has_more() {
-                        return toks == p.toks && line_at(s).is_some_and(|x| p.line.is(x));
+                        return line_at(s).map(|line| Place { toks, line });
                     }
                 }
                 _ => {
                     let f = self.input.file(*l);
                     if f.has_lines() {
-                        return toks == p.toks && p.line.is(file_at(f));
+                        return Some(Place {
+                            toks,
+                            line: file_at(f),
+                        });
                     }
                 }
             }
-            if toks > p.toks {
-                return false;
+            if toks > most {
+                return None;
             }
         }
         for s in self.input.text_rest() {
             match s {
                 crate::input::Seg::Toks(t, _) => toks += t.len(),
                 crate::input::Seg::Line(s) if s.has_more() => {
-                    return toks == p.toks && line_at(s).is_some_and(|x| p.line.is(x));
+                    return line_at(s).map(|line| Place { toks, line });
                 }
                 crate::input::Seg::Line(_) => {}
                 crate::input::Seg::File(f) if f.has_lines() => {
-                    return toks == p.toks && p.line.is(file_at(f));
+                    return Some(Place {
+                        toks,
+                        line: file_at(f),
+                    });
                 }
                 crate::input::Seg::File(_) => {}
-                crate::input::Seg::Chunk(..) => return false,
+                crate::input::Seg::Chunk(..) => return None,
             }
         }
-        toks == p.toks && p.line == Next::End
+        Some(Place {
+            toks,
+            line: Next::End,
+        })
     }
 
     /// Whether what is typeset here is not part of the state: no box being

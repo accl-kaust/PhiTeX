@@ -220,6 +220,20 @@ impl Run<'_, '_> {
     /// text's end): the next piece begins here where it is the rest of
     /// this input.
     pub(crate) fn skel_rest(&mut self) {
+        if crate::exec::env_flag!("PHITEX_SKEL_TRACE")
+            && let Some(f) = self.feed.as_ref()
+            && let Some(&Expect::Rest(Some(p), groups, own)) = f.expect.get(f.due)
+        {
+            eprintln!(
+                "skel-trace: due {} {p:?} groups {groups} own {own}; here {:?} groups {} lists {} conds {} | {}",
+                f.due,
+                self.skel_here(),
+                self.nest.iter().filter(|l| l.group != 0).count(),
+                self.nest.iter().filter(|l| l.owns).count(),
+                self.conds.len(),
+                self.trace_context().chars().take(200).collect::<String>()
+            );
+        }
         while let Some(f) = self.feed.as_ref()
             && let Some(&Expect::Rest(Some(p), groups, _)) = f.expect.get(f.due)
             && self.nest.iter().filter(|l| l.group != 0).count() == groups
@@ -292,7 +306,10 @@ impl Run<'_, '_> {
         let l = self.loc_of(g);
         if self.st.load_state(l) != 0 {
             if let Some(x) = below.and_then(|b| self.st.saved_value(l, b, v)) {
-                return x;
+                return match x {
+                    Some(x) => x,
+                    None => self.cx.read(g).ok().flatten(),
+                };
             }
             return self.st.id_of(l, v);
         }
