@@ -39,7 +39,7 @@ def build(c, cache, j, tag, check=False):
     job = Path(c["main"]).stem
     (d / f"{job}.pdf").unlink(missing_ok=True)
     shutil.rmtree(cache / "docs", ignore_errors=True)
-    env = dict(os.environ, **manuals.side_env(c["engine"], {"PHITEX_CACHE_DIR": str(cache), "NO_COLOR": "1", "PHITEX_PKG_TRACE": "1", "PHITEX_PKG_STATS": "1"}, phitex=True))
+    env = dict(os.environ, **manuals.side_env(c["engine"], {"PHITEX_CACHE_DIR": str(cache), "NO_COLOR": "1", "PHITEX_PKG_TRACE": "1", "PHITEX_PKG_STATS": "1", "PHITEX_GRAPH": "sync"}, phitex=True))
     if check:
         env["PHITEX_MEMO_CHECK"] = "1"
     flags = ["--exact-pdf", "--engine", c["engine"]]

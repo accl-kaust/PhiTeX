@@ -3389,9 +3389,21 @@ impl Session {
                 last.1.insert(k, h);
             }
         }
-        for (k, runs) in b.fresh_pkgmemos() {
-            c.put(Key::Format(&n, &pkgmemo_name(&k)), &runs);
-        }
+    }
+
+    /// The runs of the package loads the build ran, stored whole
+    /// ([`Build::fresh_pkgmemos`]): a later build of the document applies
+    /// them. Made of what the loads left, 0.2 s for a large class: only
+    /// once the build has been told of, off every wait (with the
+    /// persisted graph's save, or as a session ends). `stop` is asked
+    /// between two loads: the rest at the next call.
+    pub fn flush_runs(&self, stop: &dyn Fn() -> bool) {
+        let (Some(b), Some(c), Some(n)) = (&self.build, &self.store, self.pkgrec_key()) else {
+            return;
+        };
+        b.fresh_pkgmemos_until(stop, &mut |k, runs| {
+            c.put(Key::Format(&n, &pkgmemo_name(k)), runs);
+        });
     }
 
     fn store_noderec(&self, b: &Build) {

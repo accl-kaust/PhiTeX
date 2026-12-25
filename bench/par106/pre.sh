@@ -24,10 +24,11 @@ open(p,'w',encoding='latin-1').write(s[:i]+'\n\\begin{document}\nx\n\\end{docume
 PY
 }
 mof() { main_of ${1%0}; }
-warm() {  # DOC BIN: a cache with the format and the loads' records
+warm() {  # (PHITEX_GRAPH=sync: the kept runs written before the command returns)
+  # DOC BIN: a cache with the format and the loads' records
   local m; m=$(mof $1); rm -rf "$w/wd" "$w/c-$1-$2"
   for i in 1 2; do rm -rf "$w/wd" "$w/c-$1-$2/docs"; cp -a "$D/$1" "$w/wd"; rm -f "$w/wd/${m%.tex}.pdf"
-    (cd "$w/wd" && PHITEX_CACHE_DIR=$w/c-$1-$2 "$w/b/$2/phitex" build --exact-pdf --no-synctex -j 8 "$m" > "$O/warm-$1-$2.txt" 2>&1) || { say "FAILED warm $1 $2"; tail -5 "$O/warm-$1-$2.txt" >> "$S"; }
+    (cd "$w/wd" && PHITEX_GRAPH=sync PHITEX_CACHE_DIR=$w/c-$1-$2 "$w/b/$2/phitex" build --exact-pdf --no-synctex -j 8 "$m" > "$O/warm-$1-$2.txt" 2>&1) || { say "FAILED warm $1 $2"; tail -5 "$O/warm-$1-$2.txt" >> "$S"; }
   done; rm -rf "$w/c-$1-$2/docs"
 }
 one() {  # DOC J BIN CASE LOG

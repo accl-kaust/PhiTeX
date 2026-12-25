@@ -8900,31 +8900,41 @@ impl Build {
     /// (`crate::pkgmemo`). None without that source.
     #[must_use]
     pub fn fresh_pkgmemos(&self) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        self.fresh_pkgmemos_until(&|| false, &mut |k, b| out.push((k.to_owned(), b.to_vec())));
+        out
+    }
+
+    /// [`Build::fresh_pkgmemos`], each given to `put` as it is made; `stop`
+    /// is asked before each, and what is left is there at the next call.
+    pub fn fresh_pkgmemos_until(&self, stop: &dyn Fn() -> bool, put: &mut dyn FnMut(&str, &[u8])) {
         let Some(l) = self
             .g
             .loads
             .as_ref()
             .filter(|l| l.memo_source.get().is_some())
         else {
-            return Vec::new();
+            return;
         };
         let fresh = l.memos.take_fresh();
         let Some(base) = l.memos.base.get().filter(|_| !fresh.is_empty()) else {
-            return Vec::new();
+            return;
         };
-        let mut out = Vec::new();
+        let mut left = false;
         for (_, n, src) in &self.nodes {
             if fresh.binary_search(&n.raw()).is_err() {
+                continue;
+            }
+            left = left || stop();
+            if left {
+                l.memos.runs(n.raw());
                 continue;
             }
             let Some(key) = crate::pkgrec::load_key(src.text(&self.text)) else {
                 continue;
             };
             match crate::pkgmemo::make(&self.g.eng, &self.g.ops, &**base, *n) {
-                Ok(b) => {
-                    let b = l.memo_joined(&key, &b);
-                    out.push((key, b));
-                }
+                Ok(b) => put(&key, &l.memo_joined(&key, &b)),
                 Err(e) => {
                     if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
                         eprintln!("pkgmemo: load {} {key}: not kept: {e}", n.raw());
@@ -8932,7 +8942,6 @@ impl Build {
                 }
             }
         }
-        out
     }
 
     /// The document nodes' records ([`Options::noderec`]): those of the
