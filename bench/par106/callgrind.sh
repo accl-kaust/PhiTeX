@@ -11,7 +11,7 @@ D=$w/docs; rm -rf "$D"; mkdir -p "$D"/{amsldoc,para4000}; cp -r bench/amsldoc/. 
 cp bench/para4000.tex bench/macros.tex "$D/para4000/"
 for d in $DOCS; do for n in base new; do (
   x=$w/cg-$d-$n; rm -rf "$x"; cp -a "$D/$d" "$x"; cd "$x"; export PHITEX_CACHE_DIR=$x/cc; b=$w/t-cg-$n/release/phitex
-  $b build --exact-pdf --no-synctex -j 8 $d.tex > /dev/null 2>&1; rm -rf cc/docs $d.pdf
+  $b build --exact-pdf --no-synctex -j 8 $d.tex > /dev/null 2>&1; rm -rf cc/docs; mv cc "$x.cc"; cd "$w"; rm -rf "$x"; cp -a "$D/$d" "$x"; mv "$x.cc" "$x/cc"; cd "$x"
   valgrind --tool=callgrind --trace-children=yes --callgrind-out-file="$x/cg.%p" $b build --exact-pdf --no-synctex -j 1 $d.tex > "$r/$d-$n.log" 2>&1; echo "$d $n exit $?"
   # (the engine is a child of the command: the largest)
   callgrind_annotate --threshold=99.9 --tree=none --inclusive=no "$(ls -S "$x"/cg.* | head -1)" > "$r/$d-$n.txt" ) & done; done; wait
@@ -23,7 +23,9 @@ def load(p):
     for l in open(p,errors='replace'):
         x=re.match(r'\s*([\d,]+)\s*\(\s*[\d.]+%\)\s+(.*)',l)
         if x:
-            k=re.sub(r'^\S*/[^/\s]*?:(?=\S)','',x[2]); k=re.sub(r'\s*\[.*','',k); k=re.sub(r"::h[0-9a-f]{16}|'\d+",'',k)
+            k=x[2]
+            if k.startswith('=>'): continue
+            k=re.sub(r'^(\* )?\S*?\.(rs|c|h|S):','',k); k=re.sub(r'\s*\[.*','',k); k=re.sub(r"::h[0-9a-f]{16}|'\d+",'',k)
             m[k]=m.get(k,0)+int(x[1].replace(',',''))
     return m
 for d in sys.argv[2:]:
