@@ -3863,6 +3863,9 @@ pub(crate) fn exchanged(eng: &Engine) -> bool {
 /// raw id plus one, `Engine::frontier`): after it, which stands.
 pub(crate) fn past_frontier(eng: &Engine, node: &Node, fr: u64) -> bool {
     fr != 0
+        // (a build anew: every node the layer places stands already, and
+        // what it defines is predicted, `Engine::rerun_all`)
+        && !eng.anew_free.load(Ordering::Acquire)
         && eng
             .placed_node(NodeId::from_raw(fr - 1))
             .is_some_and(|x| x.state() != State::Gone && node.pos_hint() > x.pos_hint())

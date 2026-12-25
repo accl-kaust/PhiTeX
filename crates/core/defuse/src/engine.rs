@@ -233,6 +233,9 @@ pub struct Engine {
     /// The evaluation runs every node anew on what the last one left
     /// ([`Engine::rerun_all`]): no node's first run rests on its record.
     pub(crate) anew: AtomicBool,
+    /// Its text is not held at the settling layer's frontier
+    /// (`PHITEX_ANEW_HOLD=1`, a measure: it is).
+    pub(crate) anew_free: AtomicBool,
     /// The payload past which the store is next collected, as the last
     /// collection left it (twice what stood after it): an evaluation goes
     /// on from it, or each would collect again what the last one kept.
@@ -517,6 +520,7 @@ impl Engine {
             rerun_holds: std::sync::atomic::AtomicBool::new(false),
             created_movers: std::sync::atomic::AtomicBool::new(false),
             anew: AtomicBool::new(false),
+            anew_free: AtomicBool::new(false),
             collect_mark: AtomicU64::new(0),
             frontier_by: AtomicU64::new(0),
             frontier_gen: AtomicU64::new(0),
@@ -1368,6 +1372,8 @@ impl Engine {
             ));
         }
         self.anew.store(true, Ordering::Release);
+        self.anew_free
+            .store(std::env::var_os("PHITEX_ANEW_HOLD").is_none(), Ordering::Release);
         k
     }
 
@@ -1995,6 +2001,7 @@ impl Engine {
         }
         let workers = all;
         self.anew.store(false, Ordering::Release);
+        self.anew_free.store(false, Ordering::Release);
         if stale_audit_on() {
             for line in self.stale_audit() {
                 eprintln!("defuse stale-audit: {line}");
