@@ -1446,3 +1446,34 @@ pub(crate) fn load(
     }
     Ok(got)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::looked_key;
+    use phitex_defuse::Engine;
+
+    /// A line only looked at is another where its first token is, or may be
+    /// (a letter's code changed), and the same whatever follows that.
+    #[test]
+    fn a_line_looked_at_is_its_first_token() {
+        let eng = Engine::new();
+        let v = eng.values();
+        let key = |n: u64, text: &str| {
+            let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
+            looked_key(v, n, &[v.list(vec![seg]), v.int(1)])
+        };
+        let k = key(3, "\\title{One}\n");
+        assert_eq!(k, key(3, "\\title{Two, longer}\nmore\n"));
+        for (n, other) in [
+            (4, "\\title{One}\n"),
+            (3, "\\titlex{One}\n"),
+            (3, "\\title [One]\n"),
+            (3, "\\title@{One}\n"),
+            (3, "title{One}\n"),
+        ] {
+            assert_ne!(k, key(n, other), "{n} {other}");
+        }
+        assert_ne!(key(3, "\\a@b\n"), key(3, "\\a@c\n"));
+        assert_ne!(key(3, "% one\n"), key(3, "% two\n"));
+    }
+}

@@ -812,8 +812,8 @@ fn the_jobs_name_in_a_load_is_its_characters() {
     }
 }
 
-/// A load's kept run serves a document of another name, the next line
-/// another past its first word, where nothing looked at the name.
+/// A load's kept run serves a document of another name and text after it,
+/// where nothing looked at the name.
 #[test]
 fn a_kept_load_serves_another_document() {
     let d = dir(
@@ -823,11 +823,8 @@ fn a_kept_load_serves_another_document() {
             "\\let\\was\\jobname \\edef\\stack{{a}{\\was}{b}}\\def\\pop#1#2#3{\\def\\was{#2}}\\expandafter\\pop\\stack \\def\\nn{N}\n",
         )],
     );
-    // (the loader looks past the line's end at the next line's first token,
-    // as `\@ifnextchar` does)
-    let def = "\\def\\usepackage#1{\\def\\name{#1}\\look}\\def\\look{\\futurelet\\next\\up}\\def\\:{\\let\\sptok= }\\:  %\n\\def\\:{\\eat}\\expandafter\\def\\: {\\look}\\def\\load{\\input \\name.sty }\n\\def\\up{\\ifx\\next\\sptok\\let\\go\\eat\\else\\let\\go\\load\\fi\\go}\n";
     let doc =
-        |rest: &str| format!("{def}\\usepackage{{pn}}\n\\hskip {rest}\\nn\\ \\was\n\n\\bye\n");
+        |rest: &str| format!("{DEF}\\usepackage{{pn}}\n\\hskip {rest}\\nn\\ \\was\n\n\\bye\n");
     let kept = Kept::default();
     let go = |job: &str, text: &str| {
         let k = kept.clone();
@@ -852,6 +849,4 @@ fn a_kept_load_serves_another_document() {
     };
     assert_eq!(go("first", &doc("1pt first ")), 0);
     assert_eq!(go("second", &doc("2pt another text ")), 1);
-    // (another first word after it: what `\futurelet` took is another)
-    assert_eq!(go("third", &doc("2pt ").replace("\\hskip", "\\kern")), 0);
 }
