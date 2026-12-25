@@ -29,11 +29,14 @@ for s in "$w"/bin/*/docs/*/; do [ -d "$s" ] && mkdir -p "$D/$(basename "$s")" &&
 main_of() { case $1 in acm) echo sample-sigconf.tex ;; *) echo $1.tex ;; esac; }
 export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 PHITEX_TIME_LIMIT_SECS=600
 bad=0
+# (a build's worker keeps its loads' records and its graph after the command has
+# returned: waited for before the next, which it would slow)
+gone() { while pgrep -x phitex > /dev/null; do sleep 0.05; done; }
 one() {  # DOC J BIN TAG LOG [env...]
   local d=$1 j=$2 b=$3 tag=$4 log=$5 m; shift 5; m=$(main_of $d)
   rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; [ -d "$w/c-$d-$b" ] && cp -a "$w/c-$d-$b" "$w/cc"; rm -f "$w/wd/${m%.tex}.pdf"
   (cd "$w/wd" && TIMEFORMAT='%R %U' && time env PHITEX_CACHE_DIR=$w/cc "$@" timeout 650 taskset -c $cores "$w/b/$b/phitex" build --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt; echo $? > e.txt) 2> "$w/time.txt"
-  local e; e=$(cat "$w/wd/e.txt")
+  local e; e=$(cat "$w/wd/e.txt"); gone
   if [ "$tag" = warm ]; then rm -rf "$w/c-$d-$b"; cp -a "$w/cc" "$w/c-$d-$b"; rm -rf "$w/c-$d-$b/docs"; fi
   say "$b $tag $d j$j wall $(tail -1 "$w/time.txt") exit $e md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"
   grep -aE '^(starts|perfect [0-9])' "$w/wd/err.txt" | sed "s/^/$tag $d j$j /" | tee -a "$S"

@@ -29,11 +29,14 @@ cp bench/para4000.tex bench/macros.tex "$D/para4000/" 2>/dev/null; cp -r ci/rese
 for x in "$w"/bin/*/docs/*/; do [ -d "$x" ] && mkdir -p "$D/$(basename "$x")" && cp -a "$x." "$D/$(basename "$x")/"; done
 main_of() { case $1 in acm) echo sample-sigconf.tex ;; *) echo $1.tex ;; esac; }
 export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 PHITEX_TIME_LIMIT_SECS=600
+# (a build's worker keeps its loads' records and its graph after the command has
+# returned: waited for before the next, which it would slow)
+gone() { while pgrep -x phitex > /dev/null; do sleep 0.05; done; }
 one() {  # DOC J BIN TAG
   local d=$1 j=$2 b=$3 m e; m=$(main_of $d)
   rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; [ -d "$w/c-$d-$b" ] && [ $4 != warm ] && cp -a "$w/c-$d-$b" "$w/cc"; rm -f "$w/wd/${m%.tex}.pdf"
   (cd "$w/wd" && TIMEFORMAT='%R %U' && time env PHITEX_CACHE_DIR=$w/cc timeout 650 taskset -c $cores "$w/b/$b/phitex" build --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt; echo $? > e.txt) 2> "$w/time.txt"
-  e=$(cat "$w/wd/e.txt")
+  e=$(cat "$w/wd/e.txt"); gone
   [ $4 = warm ] && { rm -rf "$w/c-$d-$b"; cp -a "$w/cc" "$w/c-$d-$b"; rm -rf "$w/c-$d-$b/docs"; }
   say "$4 $b $d j$j wall $(tail -1 "$w/time.txt") exit $e md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"
 }
