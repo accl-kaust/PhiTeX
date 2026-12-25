@@ -3,7 +3,7 @@
 # variant of ENVS ("A=1;B=2", "-" for none), every PDF's md5 against the build
 # with no start; the log and the engine's reports of those that failed are kept.
 # Every build is asked at its end for reads that hold no more (PHITEX_END_CHECK),
-# and a wrong PDF is kept. PAR=n: n builds at a time.
+# and a wrong PDF is kept, with the right one. PAR=n: n builds at a time.
 # LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
@@ -22,7 +22,7 @@ b() {  # DOC J [env...]: leaves $e, $m5
   (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc "$@" timeout ${LIMIT:-60} "$w/b/phitex" build -v --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt); e=$?; m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)
 }
 for d in $DOCS; do
-  b $d 8; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; want=$m5; say "$d j1 md5 $want exit $e"
+  b $d 8; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; want=$m5; say "$d j1 md5 $want exit $e"; cp "$w/wd/$(basename "$(main_of $d)" .tex).pdf" "$r/$d-right.pdf"
   IFS=';' read -ra vs <<< "$ENVS"
   for v in "${vs[@]}"; do x=$v; [ "$v" = - ] && x=A=1; f=0 q=0 runs=""
     one() {  # SLOT: every PAR-th build, each with a folder of its own
