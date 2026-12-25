@@ -4556,6 +4556,9 @@ impl Graph {
                         }
                     });
                 }
+                if crate::exec::env_str!("PHITEX_STARTS_OUT").is_some() {
+                    self.eng.note_reads();
+                }
                 let mut r = self.eng.evaluate_absorbing(n, edits);
                 // (the seeds were the first evaluation's: from now on each
                 // node's last run is its own)

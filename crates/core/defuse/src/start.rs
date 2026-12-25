@@ -195,6 +195,10 @@ pub(crate) struct Front {
     pub(crate) used: AtomicU64,
     pub(crate) stood: AtomicU64,
     pub(crate) refuted: AtomicU64,
+    /// The fields each node's runs read, by where, while noted
+    /// ([`Engine::note_reads`]).
+    pub(crate) wide: AtomicBool,
+    pub(crate) ever: crate::lock::Mx<FxHashMap<NodeId, FxHashSet<(Field, Anchor)>>>,
     /// Who gives a node its start at its first run, if anyone.
     pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
     /// What the loop-back reads (`At::Final`) begin from, by field.
@@ -215,6 +219,21 @@ pub(crate) struct Front {
 pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
 
 impl Front {
+    /// `rec`, node `n`'s run in: its reads noted, where asked.
+    pub(crate) fn note_reads(&self, n: NodeId, rec: &crate::node::RunRecord) {
+        if !self.wide.load(Ordering::Relaxed) {
+            return;
+        }
+        self.ever
+            .lock()
+            .entry(n)
+            .or_default()
+            .extend(rec.reads.iter().filter_map(|rd| match *rd.kind() {
+                ReadKind::Field { f, at } => Some((f, at)),
+                _ => None,
+            }));
+    }
+
     /// At a quiet point: whether nothing has committed since the last.
     pub(crate) fn still(&self) -> bool {
         let n = self.commits.load(Ordering::Acquire) + 1;
@@ -233,6 +252,8 @@ impl Front {
             early_n: std::sync::atomic::AtomicUsize::new(0),
             stands: AtomicBool::new(false),
             decide: AtomicU64::new(0),
+            wide: AtomicBool::new(false),
+            ever: crate::lock::Mx::new(FxHashMap::default()),
             failed: crate::lock::Mx::new(Vec::new()),
             commits: AtomicU64::new(0),
             quiet_at: AtomicU64::new(0),
