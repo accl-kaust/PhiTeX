@@ -1892,9 +1892,13 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     if let (Some(m), Some(d), true) = (&main, &t.copy_pdf, r.out.errors.is_empty()) {
         copy_pdf(m, d, ui);
     }
-    // (the records the build changed, stored once it is done)
-    s.flush_records();
-    phitex_tex::timeline::lap("cli: the records stored");
+    // (the records the build changed, stored once it is done: by a worker
+    // of `build_detached` once it has said so, below)
+    let worker = std::env::var_os(GRAPH_DONE);
+    if worker.is_none() {
+        s.flush_records();
+        phitex_tex::timeline::lap("cli: the records stored");
+    }
     // (the persisted graph's load, or why not)
     graph_notes(&s, o, ui);
     // (observe, docs/spec-persisted-graph.md §9: an edit with nothing
@@ -1960,9 +1964,10 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     // step 3: saved after everything is said; a worker of `build_detached`
     // tells the process waiting for it first, holding the file so that
     // the next load waits for the save)
-    if let Some(done) = std::env::var_os(GRAPH_DONE) {
+    if let Some(done) = worker {
         let held = s.lock_graph();
         done_with(Path::new(&done), code);
+        s.flush_records();
         let _ = s.save_graph_locked();
         drop(held);
         s.flush_runs(&|| false);

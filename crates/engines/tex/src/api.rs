@@ -7121,6 +7121,9 @@ pub struct Build {
     /// the loads' records change (`crate::pkgrec`; a record is only a
     /// load's run's), so only then are they merged and stored.
     loads_ran: bool,
+    /// The recorded nodes that ran whose records are not merged yet
+    /// ([`Build::merge_due`]).
+    recs_due: std::sync::Mutex<phitex_defuse::FxHashSet<u64>>,
     /// Files changed ([`Build::stage_file`]) not evaluated yet: the next
     /// [`Build::absorb_pending`] evaluates them with the text sent, one
     /// evaluation (its stats the nodes both ran).
@@ -7414,6 +7417,7 @@ impl Build {
             settles: 0,
             serial: next_serial(),
             loads_ran: false,
+            recs_due: std::sync::Mutex::default(),
             staged: false,
             date_due: None,
             evaluated: false,
@@ -7562,7 +7566,20 @@ impl Build {
                 .collect();
         ran.extend(self.g.ops.pkg_log.locked().iter().map(|r| r.0));
         self.loads_ran = !ran.is_empty();
-        if self.loads_ran
+        self.recs_due
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(ran);
+    }
+
+    /// The records of the nodes that ran, merged with the rest: when they
+    /// are asked for (stored, saved, or an edit about to run on them), not
+    /// at the evaluation's end. A record holds every definition's value
+    /// written out, 40 ms for acmart's class, which the build that made it
+    /// does not need.
+    fn merge_due(&self) {
+        let ran = std::mem::take(&mut *self.recs_due.locked());
+        if !ran.is_empty()
             && let Some(l) = &self.g.loads
         {
             l.merge(self.fresh_records(|n, _| ran.contains(&n)));
@@ -7653,6 +7670,7 @@ impl Build {
         if self.nothing_to_settle() {
             return;
         }
+        self.merge_due();
         // (a loaded build's date, kept while nothing else changed: this
         // evaluation runs, so its date is now the job's)
         if let Some(job) = self.date_due.take() {
@@ -7848,6 +7866,7 @@ impl Build {
     /// The document changed to `text`: the nodes whose slices differ are
     /// replaced, inserted or removed, and the graph re-evaluated.
     pub fn edit(&mut self, text: &str) {
+        self.merge_due();
         let crs = crate::expand::cr_lines(text);
         let text = crs.as_deref().unwrap_or(text);
         let t0 = std::time::Instant::now();
@@ -8874,6 +8893,7 @@ impl Build {
     /// load ran). Kept machine-wide, beside the format.
     #[must_use]
     pub fn export_pkgrec(&self) -> Vec<u8> {
+        self.merge_due();
         match &self.g.loads {
             Some(l) => l.bytes_where(|k| !crate::pkgrec::is_node_key(k)),
             None => self.opts.pkgrec.clone(),
@@ -8886,6 +8906,7 @@ impl Build {
     /// gave them).
     #[must_use]
     pub fn changed_pkgrecs(&self) -> Vec<(String, Vec<u8>)> {
+        self.merge_due();
         let Some(l) = &self.g.loads else {
             return Vec::new();
         };
@@ -8950,6 +8971,7 @@ impl Build {
     /// document.
     #[must_use]
     pub fn export_noderec(&self) -> Vec<u8> {
+        self.merge_due();
         let Some(l) = &self.g.loads else {
             return self.opts.noderec.clone();
         };

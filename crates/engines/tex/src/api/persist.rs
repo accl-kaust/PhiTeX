@@ -531,6 +531,7 @@ impl Build {
     /// [`Build::save`] at the end.
     #[must_use]
     pub fn save_start(&self) -> Save {
+        self.merge_due();
         Save {
             part: SavePart::Client(0),
             j: 0,
@@ -1522,6 +1523,7 @@ impl Build {
             serial: super::next_serial(),
             incr,
             loads_ran,
+            recs_due: std::sync::Mutex::default(),
             staged: false,
             date_due: None,
             evaluated,
