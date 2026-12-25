@@ -27,8 +27,9 @@ pub(crate) struct Source {
 pub(crate) enum Expect {
     /// With its text.
     Text,
-    /// Where the piece before it ended: the rest of its input.
-    Rest(Option<Place>),
+    /// Where the piece before it ended: the rest of its input, that many
+    /// groups open.
+    Rest(Option<Place>, usize),
 }
 
 /// The state where a piece begins.
@@ -206,8 +207,9 @@ impl Run<'_, '_> {
     /// this input.
     pub(crate) fn skel_rest(&mut self) {
         while let Some(f) = self.feed.as_ref()
-            && let Some(Expect::Rest(Some(p))) = f.expect.get(f.due)
-            && self.skel_at(*p)
+            && let Some(&Expect::Rest(Some(p), groups)) = f.expect.get(f.due)
+            && self.nest.iter().filter(|l| l.group != 0).count() == groups
+            && self.skel_at(p)
         {
             let at = f.due;
             self.skel_boundary(at);

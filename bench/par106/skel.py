@@ -7,6 +7,7 @@ T = {0: [], 1: []}; K = {}; Cn = {0: [], 1: []}
 for l in open(sys.argv[1], errors='replace'):
     f = l.rstrip('\n').split('\t')
     if l.startswith('# '): print('  ', l.rstrip()[:600])
+    if f[0] == 'W' and (f[4].startswith(('wpoint:', 'pdf:lastlink')) or 'sym\\u{2}' in f[7]): f[5] = 'named'
     if f[0] == 'P': pre += int(f[2])
     elif f[0] == 'N': N[int(f[1])][int(f[2])] = f[3:]
     elif f[0] == 'W': W[int(f[1])][int(f[2])].append(f[4:])
@@ -22,12 +23,12 @@ for at in (0, 1):
     t = med(T[at]); name = 'faithful' if at == 0 else 'skeleton'
     bad = [i for i in range(n) if N[at][i][3] != 'true']
     a = [i for i in range(n) if not W[at][i]]
-    b = [i for i in range(n) if not any(w[1] in TEXT for w in W[at][i])]
+    b = [i for i in range(n) if not any(w[1] in TEXT or w[1] == 'named' for w in W[at][i])]
     sh = lambda xs: 100 * sum(base[i] for i in xs) / tot
     print(f"{name}: {sum(t)/1e6:.1f} ms = {100*sum(t)/tot:.1f}% of faithful, {100*sum(t)/rec:.1f}% of the build's kept; not ended {len(bad)}")
     print(f"  all reads right: {len(a)}/{n} pieces, {sh(a):.1f}% of time; those text defines right: {len(b)}/{n}, {sh(b):.1f}% of time")
-    cl = {'page': lambda w: w[1] not in TEXT, 'pd': lambda w: w[0] in ('vlist:pd', 'pg:0'), 'font': lambda w: w[0].split(':')[0] in ('fd', 'fdn', 'hc', 'sc', 'fontinfo', 'fcodes', 'fam') or w[0].startswith(('pdf:elink', 'pdf:fontexpand', 'cs:MT@font@list', 'cs:MT@file@list')) or re.match(r'cs:[A-Z][A-Z0-9]*[/+]', w[0]) is not None, 'cont': lambda w: w[0].startswith('cont:')}
-    for ex_ in (['page'], ['pd'], ['page', 'pd'], ['page', 'pd', 'font'], ['page', 'font'], ['page', 'pd', 'font', 'cont']):
+    cl = {'page': lambda w: w[1] not in TEXT and w[1] != 'named', 'named': lambda w: w[1] == 'named', 'pd': lambda w: w[0] in ('vlist:pd', 'pg:0'), 'font': lambda w: w[0].split(':')[0] in ('fd', 'fdn', 'hc', 'sc', 'fontinfo', 'fcodes', 'fam') or w[0].startswith(('pdf:elink', 'pdf:fontexpand', 'cs:MT@font@list', 'cs:MT@file@list')) or re.match(r'cs:[A-Z][A-Z0-9]*[/+]', w[0]) is not None, 'cont': lambda w: w[0].startswith('cont:')}
+    for ex_ in (['page'], ['pd'], ['page', 'pd'], ['page', 'pd', 'font'], ['page', 'font', 'named'], ['page', 'pd', 'font', 'named']):
         g = [i for i in range(n) if all(any(cl[k](w) for k in ex_) for w in W[at][i])]
         print(f"    right but for {'+'.join(ex_)}: {len(g)} pieces, {sh(g):.1f}% of time")
     c = C.Counter(); tm = C.Counter(); ex = {}

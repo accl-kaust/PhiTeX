@@ -339,6 +339,10 @@ impl<'a> Whole<'a> {
                 }
             }
         }
+        let base = ns.first().and_then(|&n| eng.skel_depth(n)).unwrap_or(0);
+        let scopes = |n: NodeId| {
+            usize::try_from(eng.skel_depth(n).unwrap_or(0).saturating_sub(base)).unwrap_or(0)
+        };
         let expect = ns
             .iter()
             .map(|&n| {
@@ -353,6 +357,7 @@ impl<'a> Whole<'a> {
                         i.args
                             .first()
                             .and_then(|&a| crate::skelrun::place_of_frames(v, a)),
+                        scopes(n),
                     );
                 }
                 let place = || {
@@ -363,9 +368,19 @@ impl<'a> Whole<'a> {
                     );
                     let r = eng.skel_record(i.parent?)?;
                     let d = r.defs.iter().find(|d| d.f == f)?;
-                    crate::skelrun::place_of(v, d.value)
+                    let own = crate::val::list_of(v, *crate::val::list_of(v, d.value).first()?);
+                    let own = crate::val::list_of(v, *own.get(1)?)
+                        .iter()
+                        .filter(|&&l| {
+                            crate::val::list_of(v, l)
+                                .get(1)
+                                .is_some_and(|&g| crate::val::int_of(v, g) != 0)
+                        })
+                        .count();
+                    Some((crate::skelrun::place_of(v, d.value)?, own))
                 };
-                Expect::Rest(place())
+                let p = place();
+                Expect::Rest(p.map(|p| p.0), scopes(n) + p.map_or(0, |p| p.1))
             })
             .collect();
         Whole {

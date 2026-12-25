@@ -815,6 +815,57 @@ impl Run<'_, '_> {
     /// The picture's body at the input's top: the `{name}` after the
     /// `\begin` just read, then `\end{name}` further on in the same
     /// token list, line, file or text.
+    /// The skeleton at a picture's `\begin`: its body left out, an empty box
+    /// in its place.
+    pub(crate) fn skel_pic(&mut self) -> R<bool> {
+        if self.cur.tok != begin_tok()
+            || !(crate::val::cmd::CALL..=crate::val::cmd::LONG_OUTER_CALL).contains(&self.cur.cmd)
+            || self.interp.is_some()
+            || self.in_skip
+        {
+            return Ok(false);
+        }
+        self.input.pop_spent();
+        let mut found = self.pic_find();
+        let mut pulls = 0;
+        while found.is_none() && pulls < 64 && self.skel_pic_reads_on() {
+            if !self.skel_pull(false)? {
+                break;
+            }
+            pulls += 1;
+            found = self.pic_find();
+        }
+        let Some(body) = found else {
+            return Ok(false);
+        };
+        self.muts += 1;
+        self.pic_skip(&body.skip);
+        let md = self.mode()?;
+        if md.m.abs() == 1 {
+            self.new_graf(&md, true)?;
+        }
+        let md = self.mode()?;
+        let b = crate::build::null_box(self.v, 0);
+        let b = if md.m.abs() == 203 {
+            crate::math::box_noad(self.v, b)
+        } else {
+            b
+        };
+        self.append(md.lid, b);
+        Ok(true)
+    }
+
+    /// Whether the input is a picture's `\begin{...}` whose end is not in
+    /// the text at hand.
+    fn skel_pic_reads_on(&self) -> bool {
+        self.input.levels.last().is_some_and(|l| {
+            l.kind == kind::LINE && {
+                let l = self.input.line(*l);
+                name_in_chars(&l.buf, l.loc).is_some()
+            }
+        })
+    }
+
     fn pic_find(&self) -> Option<Body> {
         let top = *self.input.levels.last()?;
         match top.kind {

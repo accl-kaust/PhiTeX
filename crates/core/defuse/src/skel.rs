@@ -272,6 +272,12 @@ impl Engine {
         })
     }
 
+    /// The scopes open where node `n` stands.
+    #[must_use]
+    pub fn skel_depth(&self, n: NodeId) -> Option<u32> {
+        crate::read::depth_of(self, n)
+    }
+
     /// Whether node `n` is on the line with a run of its own, claimed by
     /// none.
     #[must_use]
