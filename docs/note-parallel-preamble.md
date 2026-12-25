@@ -47,6 +47,10 @@ where pages move).
 
 ## The preamble: a load applied from its kept run
 
+This lowers build time at every -j. It is not scaling: work is left out, none
+is spread, and a build with it gains no more from cores than one without
+(Grail 10.30 s at -j1, 8.05 at -j8, 8.08 at -j16 [58203]).
+
 `pkg_predict` is on in the CLI since 2026-10-23 (`Session`; only the
 engine's own default is off: docs/scaling-2026-11.md says otherwise). It
 did nothing for acmart because the preamble is one load, so there is nothing
@@ -69,8 +73,7 @@ load whose record holds and compares what it left with the record.
   there are).
 - Kept beside the format, `FORMAT.pkgmemo/`, up to 4 a load within 16 MB
   (acmart's class 12.7 MB, amsmath 0.3).
-- A record is of a place: the load's node and the first text after it. Another
-  document shares none of them today (below).
+- A record serves any document in which its reads answer the same (below).
 
 Clean builds, seconds, acclnode04 [57901] at `b2de0288e`; "preamble": the
 document with an empty body, one page, the process's start and end in it:
@@ -109,22 +112,83 @@ run [57916]. The whole gate is green [57903-57915]. (That the PDFs are right
 is not enough: the first check found lists ordered by a store's ids in the
 kept runs, every PDF right.)
 
-174 of the corpus's 262 loads are applied. The others say why:
-
-| loads | why not |
-|---|---|
-| 52 | the run placed a `resume`: it was cut where a page fires. `article`, `IEEEtran`, `llncs`, `beamer`, `memoir` and others run `\onecolumn`, a `\clearpage`, near their end |
-| 27 | no run of its own: the load before it took it |
-| 7 | a fold of the vertical list from a node (`tikz`, `newtx`, `chemformula`) |
-
-A document meets none of another's: a record is of the load's node and of the
-text after it. In one cache one after another, no load of the corpus was
-applied from another document's record.
+Of the corpus's 262 loads 249 are applied in a second build of their
+document, at -j1 and -j8, and the 507 checked left the same when run [58129]
+(174 before a load cut where a page fires was kept). Not kept: 7, a fold of
+the vertical list from a node (`tikz`, `newtx`, `chemformula`), and 2 with no
+run of their own; the last 4 had no record to apply and were not looked into.
 
 What bounds what is left: acmart's class is 23,000 reads checked and 17,700
 definitions and 5,500 PDF commands left again. Grail's class is 110,000 reads,
 0.3 s, most of them answered by the format's own value, which is decoded only
 to be compared.
+
+## A record of one document in another
+
+What made a record one document's own, and what was done:
+
+| what | now |
+|---|---|
+| 52 loads, most classes among them, ended at a cut (`\onecolumn` near a class's end) and were not kept | the rest a run places is in its record, and placed again (`Memo::rest`) |
+| a class cut there had taken the line after it, only looked at for an optional argument | that line is left to the rest, with what was read of it (`Run::leave_peeked`, `take_peeked`) |
+| `\jobname`, read by every load (expl3 keeps it on its stack of files) | in a load, one token until its characters are looked at (`defer::job_symbol`); a load that does look depends on it |
+| the list of files the job writes | asked only whether the file opened is in it |
+| the load's node number, in what it leaves | nodes are named by load, not by line: the k-th load has the same id in every document (`Engine::push_named`, `pkgmemo::names`) |
+| the byte its text starts at | in the key only if the run used it (`Run::at_used`) |
+
+Nothing is translated or guessed: a record is applied where every read answers
+the same, as before.
+
+First build of document B after document A of the same class was built in the
+same cache (`pairs.sh`; short generated documents; dev `d54b1d608`, which has
+all of the above but this section, against `7ac7aa259`), as new/base at -j1,
+-j8, -j16; medians of 9; one PDF a document. Every one of these builds, repeated
+with the graph off, ran all its nodes (76 to 221) at each -j, and gave the same
+PDF [58198]:
+
+| class | same packages [58199] | more definitions between them [58200] | another package first [58201] | comments between them [58202] |
+|---|---|---|---|---|
+| article | 0.69 0.61 0.54 | 0.69 0.72 0.70 | 1.02 1.02 1.03 | 1.01 1.02 1.07 |
+| article, options | 0.69 0.65 0.58 | 0.69 0.72 0.71 | 1.02 1.02 1.03 | 1.00 1.02 1.04 |
+| acmart | 1.01 0.97 1.01 | 1.00 1.00 0.99 | 1.03 1.02 1.01 | 1.01 1.00 0.99 |
+| IEEEtran | 0.69 0.66 0.60 | 0.69 0.70 0.70 | 1.00 1.02 1.03 | 1.01 1.03 1.03 |
+| llncs | 0.70 0.57 0.63 | 0.71 0.72 0.76 | 1.02 1.06 1.04 | 1.00 1.04 1.04 |
+| beamer | 0.75 0.76 0.80 | 0.75 0.74 0.76 | 0.77 0.74 0.75 | 1.00 1.01 1.01 |
+| memoir | 0.64 0.60 0.58 | 0.63 0.65 0.64 | 0.84 0.86 0.87 | 1.00 1.02 1.02 |
+| elsarticle | 0.95 0.89 0.91 | 0.96 0.94 0.98 | 1.02 1.00 1.04 | 1.00 1.02 1.04 |
+| revtex4-2 | 0.74 0.65 0.65 | 0.77 0.74 0.75 | 1.02 1.05 1.04 | 1.00 1.01 1.02 |
+| article, XeLaTeX | 0.75 0.67 0.60 | 0.75 0.74 0.77 | 1.01 1.02 1.03 | 1.00 1.05 1.04 |
+| acmart, XeLaTeX | 1.01 0.99 1.00 | 1.00 1.00 1.01 | 1.05 1.04 1.04 | 1.01 1.01 1.01 |
+
+[58199] ran on a busy node, its -j8 and -j16 ranges wide.
+
+**Cores do not make these builds faster.** With the records, article takes
+0.226 s at -j1, 0.220 at -j8 and 0.222 at -j16 [58200]; acmart 1.010, 1.048
+and 1.047. That is so in the base too (0.327, 0.305, 0.317).
+
+Where the records mostly do not hold, a first build is level at -j1 (0.99x to
+1.01x) and slower at -j8 and -j16 by 0 to 3 % (article, llncs, revtex4-2 and
+the two XeLaTeX ones, another package first, medians of 25 [58290]). Small,
+the same way in nearly every row; where it goes was not found.
+
+What refuses the others:
+
+- A package loaded before. The load then finds other register numbers
+  (`\count10` to `\count21`), another `\@filelist` and other hooks: hyperref
+  after another package has some 100 such reads. Only the class's record holds
+  then, which is much of the work in beamer and memoir and little in article.
+- acmart: hyperxmp takes `\jobname` apart as the class loads. elsarticle:
+  `\@filelist` after the class. revtex4-2's class looks at `\jobname` too.
+- LaTeX's scratch macros: `\reserved@c` as the last `\newcommand` left it.
+- A comment or a blank line in the load's own slice, or taken after it. The
+  slice's text is in the key, as a run leaves its line's number in it in the
+  log and the line counts. One comment line above every load refuses all.
+
+In the research corpus, whose documents differ in more than one thing, a
+document built after the others is served little: 5 of its 262 loads [58129].
+Two documents of one template gain; two of one class need not. So records
+shipped with the format or in Shelf would serve the class and little more,
+until a load's registers are the same whatever came before it.
 
 ## What the work found besides
 
@@ -146,29 +210,35 @@ to be compared.
   contributed): loads were cut there and their records were of the part
   before (amsldoc's class 285 of 800 definitions, hyperref 535 of 6,700).
 
+- **An error lost.** A file read back that ends inside a command gives its
+  error at every read-back. Where `\begin{document}` is a run of its own, in any
+  document with a package, one was not told (`ReadBack` took it for a
+  definition). pdfTeX gives two there, dev one [58126]. Fixed; test
+  `latex_write_file_ended_after_a_package`.
+- **Every load's record written out after every edit in which some load ran**:
+  40 ms of Grail's `option` edit once its class ran uncut. Each is handed to
+  the store once.
+
+## Edits
+
+Not slower: dev `d54b1d608` against `7ac7aa259`, every kind of edit on amsldoc
+and Grail at -j1 and -j8, 9 sessions each, ranges overlapping [58204]. Step 1
+against the dev before it, the same [58061].
+
 ## Next
 
-1. Keep a run that ended at a cut: its `resume`'s placement and the
-   continuation it carries, in the record. 52 of the 88 loads not applied, and
-   the classes most documents use. (Not cutting them instead was tried: a page
-   does fire there, and gudoc's PDF came out wrong, floats2col ran twice
-   [57824].)
-2. Records for any document: the node's number and the text after the load out
-   of the record's key, its own node's id translated where a value holds it.
-   Only then do records shipped ahead, with the format or in Shelf, serve a
-   first build: made by building each class and common package once for a
-   format, looked up by the load's text and its files' hashes as here, and
-   checked read by read like any other. Not built.
+1. The slice of a load without the comments around it, so that a comment is
+   not its text: the cheapest gain left here.
+2. A load that finds its registers elsewhere: an allocation read as "the next
+   free one" and what it leaves given relative to it. Without it a package's
+   record serves only the documents with the same packages before it, shipped
+   or not.
 3. A read answered by the format's own value checked by nothing on the line
-   defining it, not by decoding the value (the engine's read of a
-   definition's place, which must then also answer to a change of the
-   environment): most of Grail's 0.3 s.
+   defining it, not by decoding the value: most of Grail's 0.3 s.
 4. `\begin{document}` as a load: about 25 ms on acmart. Not done.
 5. For edits, shorter chains, not threads: Grail's end-of-document rest and
    its output file written whole; then the runs on guesses at -j2 and up,
    which make edits slower than at -j1.
 
-Not measured: the time of an edit with these changes (the gate's edit
-histories and kinds are right, their times not compared), and the persisted
-graph's sweep. Not made: records by the wasm core and the editors' sessions,
-or by a build that keeps no graph.
+Not made: records by the wasm core and the editors' sessions, or by a build
+that keeps no graph.
