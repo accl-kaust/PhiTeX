@@ -848,21 +848,25 @@ impl<'a> Ctx<'a> {
         {
             return Err(stop());
         }
-        // (what my start says reaches there: asked of the line once, as what
-        // it says reaches me)
+        // (what my start says reaches there, and from which node: both asked
+        // of the line once, as what it says reaches me)
         if let Some(s) = self.start.as_ref()
-            && let Some((anchor, x)) = match at {
-                At::Before(n) => s
-                    .look_at(f, n, false)
-                    .or_else(|| (self.me.parent == Some(n)).then(|| s.look(self.eng, f)).flatten())
-                    .map(|x| (Anchor::Before(n), x)),
+            && let Some((anchor, (value, by))) = match at {
+                At::Before(n) => s.look_at(f, n, false).map(|x| (Anchor::Before(n), x)),
                 At::AfterOwn(n) => s.look_at(f, n, true).map(|x| (Anchor::AfterOwn(n), x)),
                 At::Final | At::End(_) => None,
             }
         {
-            self.ep = u64::MAX;
-            self.record(ReadKind::Field { f, at: anchor }, PathId::WHOLE, x);
-            return Ok(x.map_or(FieldAt::Unset, |x| FieldAt::Def(x, None)));
+            let r = Reaching {
+                value,
+                by,
+                provisional: false,
+            };
+            for p in [SITE, PathId::WHOLE] {
+                self.ep = u64::MAX;
+                self.record(ReadKind::Field { f, at: anchor }, p, through(self.eng, r, p));
+            }
+            return Ok(value.map_or(FieldAt::Unset, |x| FieldAt::Def(x, by)));
         }
         self.before_read(f);
         let (anchor, r) = match at {

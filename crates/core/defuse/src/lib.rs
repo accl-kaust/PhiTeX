@@ -129,7 +129,7 @@ pub fn end_threads() {
 pub fn start_threads(n: usize) {
     crew::start(n);
 }
-pub use start::{Start, StartProvider};
+pub use start::{Defined, Start, StartProvider};
 pub use values::{
     Collected, Field, FxHashMap, FxHashSet, FxHasher, HashBytes, SeqNode, Value, ValueId, Values, hash_bytes,
     hash_words,

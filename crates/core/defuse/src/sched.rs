@@ -1651,12 +1651,6 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     continue;
                 }
             }
-            // (the nodes still on their starts, checked: none is written
-            // out on a prediction)
-            crate::start::check_all(eng, w);
-            if pool.outstanding() > 0 {
-                continue;
-            }
             #[cfg(debug_assertions)]
             assert!(
                 crate::commit::OWED.lock().as_ref().is_none_or(|m| m.is_empty()),
@@ -1704,9 +1698,14 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     // seen once, and a first form that checked the first
                     // wake's field let a stale read of the second stand, an
                     // amsldoc -j16 build wrong by one /PageLabels entry)
-                    let moved = node
-                        .record()
-                        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, &mut memo)));
+                    // (what its start answers is asked once it is off it)
+                    let start = crate::start::of(node);
+                    let asked = |rd: &crate::node::ReadRec| !start.as_ref().is_some_and(|s| s.answers(eng, node, rd));
+                    let moved = node.record().is_some_and(|r| {
+                        r.reads
+                            .iter()
+                            .any(|rd| asked(&rd) && !crate::read::holds(eng, node, &rd, &mut memo))
+                    });
                     if !moved {
                         continue;
                     }
@@ -1762,6 +1761,13 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             eng.frontier_gen.fetch_add(1, Ordering::AcqRel);
             let old = eng.frontier.swap(0, Ordering::AcqRel);
             log_frontier(eng, old, 0, None, "quiet");
+            // (the front of the starts goes on with it, as far as the first
+            // of those let go. The nodes after that one are not checked now:
+            // the pages before them are still to come. Checked at every
+            // quiet point, amsldoc's whole index was asked while the runs
+            // held at the frontier before it had yet to give it its page,
+            // 37 right starts refuted)
+            crate::start::advance(eng, Some(w));
             let mut rel: Vec<NodeId> = std::mem::take(&mut *pool.shared.frontier_waiting.lock())
                 .into_iter()
                 .filter(|&n| eng.placed_node(n).is_some_and(|x| x.state() == State::Dirty))
@@ -1802,7 +1808,19 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // those runs had yet to write them, and ran again at each quiet
             // point after: Grail at -j8 read its `.aux` back and ran BibTeX
             // on it four times, -j1 once, mc 86379)
+            // (nothing left to let go, or nothing committed since the last
+            // quiet point, and so no page still to come: every node still on
+            // its start is checked. None is read back or written out on a
+            // prediction)
+            let still = eng.front.still(eng.version.load(Ordering::Acquire));
+            if (rel.is_empty() || still) && pool.outstanding() == 0 {
+                crate::start::check_all(eng, w);
+            }
             if rel.is_empty() {
+                if pool.outstanding() > 0 {
+                    pool.shared.deferred.lock().extend(read_backs);
+                    continue;
+                }
                 rel = read_backs;
             } else {
                 pool.shared.deferred.lock().extend(read_backs);

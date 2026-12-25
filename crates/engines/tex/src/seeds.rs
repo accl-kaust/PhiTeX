@@ -326,7 +326,12 @@ impl Index {
                 let (mut own, mut at) = (Vec::new(), Vec::new());
                 for (f, x) in fs {
                     match of_at_field(v, f) {
-                        Some((f, n, after)) => at.push((f, n, after, x)),
+                        Some((f, n, after)) => {
+                            let e = x.map_or_else(Vec::new, |x| crate::val::list_of(v, x));
+                            let by = e.first().and_then(|&b| v.as_int(b)).unwrap_or(0);
+                            let by = by.cast_unsigned().checked_sub(1).map(NodeId::from_raw);
+                            at.push((f, n, after, (e.get(1).copied(), by)));
+                        }
                         None => own.push((f, x)),
                     }
                 }
@@ -467,12 +472,14 @@ pub(crate) fn encode_starts(
         .iter()
         .map(|(k, s)| {
             let seed = Seed {
-                defs: defs(
-                    &mut s.iter().chain(
-                        s.iter_at()
-                            .map(|(f, n, own, x)| (at_field(v, f, n, own), x)),
-                    ),
-                ),
+                defs: defs(&mut s.iter().chain(
+                    // (the definer's id plus one, then the value)
+                    s.iter_at().map(|(f, n, own, (x, by))| {
+                        let by = v.int(by.map_or(0, |b| b.raw() + 1).cast_signed());
+                        let e = v.list(std::iter::once(by).chain(x).collect());
+                        (at_field(v, f, n, own), Some(e))
+                    }),
+                )),
                 brackets: None,
                 output: s.is_claimed().then_some(ValueId::UNIT),
             };

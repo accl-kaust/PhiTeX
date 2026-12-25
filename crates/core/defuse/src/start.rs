@@ -30,6 +30,9 @@ use crate::order::SegId;
 use crate::sched::Worker;
 use crate::values::{Field, FxHashMap, FxHashSet, ValueId};
 
+/// A value and the node that defined it, none for none.
+pub type Defined = (Option<ValueId>, Option<NodeId>);
+
 /// The state a node starts from: the value of each field it is given
 /// (none: the field has none there), as it reaches the node. A field left
 /// out is read from the line.
@@ -37,8 +40,9 @@ use crate::values::{Field, FxHashMap, FxHashSet, ValueId};
 pub struct Start {
     fields: FxHashMap<Field, Option<ValueId>>,
     /// What reaches other nodes than its own place, where it reads there
-    /// (`At::Before`, `At::AfterOwn`, the last flag).
-    at: FxHashMap<(Field, NodeId, bool), Option<ValueId>>,
+    /// (`At::Before`, `At::AfterOwn`, the last flag), and the node that
+    /// defined it, which such a read gives too.
+    at: FxHashMap<(Field, NodeId, bool), Defined>,
     /// The fields of `at`.
     at_fields: FxHashSet<Field>,
     /// The node is expected to be claimed by one before it: it does not
@@ -58,7 +62,7 @@ impl Start {
     /// With what reaches node `n`, before it or (the flag) after its own
     /// definitions, of each field given: what the node reads there.
     #[must_use]
-    pub fn with_at(mut self, xs: impl IntoIterator<Item = (Field, NodeId, bool, Option<ValueId>)>) -> Start {
+    pub fn with_at(mut self, xs: impl IntoIterator<Item = (Field, NodeId, bool, Defined)>) -> Start {
         for (f, n, own, x) in xs {
             self.at.insert((f, n, own), x);
             self.at_fields.insert(f);
@@ -100,12 +104,12 @@ impl Start {
     }
 
     /// What it says of other nodes' places ([`Start::with_at`]).
-    pub fn iter_at(&self) -> impl Iterator<Item = (Field, NodeId, bool, Option<ValueId>)> + '_ {
+    pub fn iter_at(&self) -> impl Iterator<Item = (Field, NodeId, bool, Defined)> + '_ {
         self.at.iter().map(|(&(f, n, own), &x)| (f, n, own, x))
     }
 
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
-        let at = self.iter_at().map(|(f, _, _, x)| (f, x));
+        let at = self.iter_at().map(|(f, _, _, x)| (f, x.0));
         for (f, x) in self.iter().chain(at) {
             keep(f.0);
             x.into_iter().for_each(&mut *keep);
@@ -128,7 +132,7 @@ impl Start {
     }
 
     /// What it says of `f` at another node ([`Start::with_at`]).
-    pub(crate) fn look_at(&self, f: Field, n: NodeId, own: bool) -> Option<Option<ValueId>> {
+    pub(crate) fn look_at(&self, f: Field, n: NodeId, own: bool) -> Option<Defined> {
         if self.at.is_empty() {
             return None;
         }
@@ -149,7 +153,8 @@ impl Start {
             return false;
         };
         match at {
-            Anchor::Me => self.has(eng, f),
+            // (who defines it the line alone says, `Ctx::def_site`)
+            Anchor::Me => rd.path() != crate::read::SITE && self.has(eng, f),
             Anchor::Before(n) => (me.parent == Some(n) && self.has(eng, f)) || self.look_at(f, n, false).is_some(),
             Anchor::AfterOwn(n) => self.look_at(f, n, true).is_some(),
             Anchor::End(_) | Anchor::Final => false,
@@ -172,6 +177,8 @@ pub(crate) struct Front {
     /// point ([`check_all`]).
     began: crate::lock::Mx<Vec<NodeId>>,
     pub(crate) failed: crate::lock::Mx<Vec<Failed>>,
+    /// The commits made as the last quiet point came, plus one.
+    quiet_at: AtomicU64,
     pub(crate) used: AtomicU64,
     pub(crate) stood: AtomicU64,
     pub(crate) refuted: AtomicU64,
@@ -195,6 +202,11 @@ pub(crate) struct Front {
 pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
 
 impl Front {
+    /// A quiet point at `commits` commits: whether the last was at as many.
+    pub(crate) fn still(&self, commits: u64) -> bool {
+        self.quiet_at.swap(commits + 1, Ordering::AcqRel) == commits + 1
+    }
+
     pub(crate) fn new() -> Front {
         Front {
             on: AtomicBool::new(false),
@@ -203,6 +215,7 @@ impl Front {
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
             failed: crate::lock::Mx::new(Vec::new()),
+            quiet_at: AtomicU64::new(0),
             used: AtomicU64::new(0),
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
@@ -389,6 +402,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
                 show(rd.seen()),
                 show(now)
             );
+            elog!("start-diff: node {} {}", n.id.raw(), first_diff(eng, rd.seen(), now));
             eng.front.failed.lock().push(Failed {
                 node: n.id,
                 rd: rd.clone(),
@@ -421,6 +435,30 @@ fn products(r: &crate::node::RunRecord) -> Products {
     let mut defs: Vec<_> = r.defs.iter().map(|d| (d.f, d.value)).collect();
     defs.sort_unstable_by_key(|d| d.0.0);
     (r.output, defs, r.contribs.iter().map(|c| (c.0, c.1)).collect())
+}
+
+/// (profile) Where two values first differ, by the places of the lists.
+fn first_diff(eng: &Engine, a: Option<ValueId>, b: Option<ValueId>) -> String {
+    let v = eng.values();
+    let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(150).collect());
+    let list = |x: Option<ValueId>| -> Option<Vec<ValueId>> {
+        let x = x?;
+        match &*v.get(x) {
+            crate::values::Value::List(xs) => Some(xs.to_vec()),
+            crate::values::Value::Seq(_) => Some(v.seq_to_vec(x)),
+            _ => None,
+        }
+    };
+    let (mut a, mut b, mut at) = (a, b, String::new());
+    while let (Some(xs), Some(ys)) = (list(a), list(b)) {
+        let n = xs.len().max(ys.len());
+        let Some(i) = (0..n).find(|&i| xs.get(i) != ys.get(i)) else {
+            break;
+        };
+        at = format!("{at}[{i}/{}/{}]", xs.len(), ys.len());
+        (a, b) = (xs.get(i).copied(), ys.get(i).copied());
+    }
+    format!("at {at}: start {} line {}", show(a), show(b))
 }
 
 /// (profile) Each start refuted, as the evaluation ends: whether the line
@@ -613,6 +651,7 @@ pub(crate) fn end(eng: &Engine) {
         }
     }
     eng.front.at.store(0, Ordering::Release);
+    eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.began.lock().clear();
     *eng.front.given.write() = None;
     eng.front.held.write().clear();

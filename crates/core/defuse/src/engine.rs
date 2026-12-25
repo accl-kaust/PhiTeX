@@ -1419,18 +1419,22 @@ impl Engine {
             let crate::node::ReadKind::Field { f, at } = *rd.kind() else {
                 continue;
             };
-            let at = match at {
-                crate::node::Anchor::Me => n.id,
-                crate::node::Anchor::Before(p) if n.parent == Some(p) => p,
-                crate::node::Anchor::Before(p) | crate::node::Anchor::AfterOwn(p) => {
-                    let own = matches!(at, crate::node::Anchor::AfterOwn(_));
-                    if let Some(x) = read::reaching_at(self, f, p, own) {
-                        there.push((f, p, own, x.value));
-                    }
-                    continue;
-                }
-                _ => continue,
+            // (at another node, what reaches there and from which)
+            let (p, own) = match at {
+                crate::node::Anchor::Me => (n.id, false),
+                crate::node::Anchor::Before(p) => (p, false),
+                crate::node::Anchor::AfterOwn(p) => (p, true),
+                crate::node::Anchor::End(_) | crate::node::Anchor::Final => continue,
             };
+            if at != crate::node::Anchor::Me
+                && let Some(x) = read::reaching_at(self, f, p, own)
+            {
+                there.push((f, p, own, (x.value, x.by)));
+            }
+            if own || (at != crate::node::Anchor::Me && n.parent != Some(p)) {
+                continue;
+            }
+            let at = p;
             if f == self.depth_field || m.contains_key(&f) {
                 continue;
             }
