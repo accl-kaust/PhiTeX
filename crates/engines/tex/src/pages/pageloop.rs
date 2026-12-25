@@ -1143,9 +1143,10 @@ impl Run<'_, '_> {
         // (nor does the fold wait where the text is on predicted states: its
         // runs rest on no routine, and the guess is checked as they are,
         // docs/spec-settled-checks.md. Whatever the count of those that held:
-        // amsldoc at -j8 0.99 s, 1.32 s by the count, mc 103974)
+        // amsldoc at -j8 0.99 s, 1.32 s by the count, mc 103974.
+        // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
         let trusted = beside
-            && (self.cx.starts_given()
+            && ((self.cx.starts_given() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT"))
                 || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
