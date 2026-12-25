@@ -2504,6 +2504,55 @@ pub(crate) fn run_log() -> bool {
         && *F.get_or_init(|| std::env::var_os("PHITEX_RUN_LOG").is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
+/// (the run log) A node's name, the same in a build at any thread count,
+/// once: its operation, its arguments' digest and its placer. An argument
+/// that is a number is given as it is (a node's id among them is one
+/// build's own: a continuation's, named by its placer).
+fn run_log_name(eng: &Engine, node: &Node) {
+    static TOLD: std::sync::Mutex<Option<crate::values::FxHashSet<(u32, u64)>>> = std::sync::Mutex::new(None);
+    let key = (eng.values().instance(), node.id.raw());
+    let mut told = TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !told
+        .get_or_insert_with(Default::default)
+        .insert((u32::try_from(key.0).unwrap_or(0), key.1))
+    {
+        return;
+    }
+    drop(told);
+    let v = eng.values();
+    let args = node.args();
+    let mut ints = Vec::new();
+    let mut h = Vec::new();
+    for &a in args.iter() {
+        match v.as_int(a) {
+            Some(i) => ints.push(i.to_string()),
+            None => h.push(v.digest(a)),
+        }
+    }
+    elog!(
+        "runk: node {} {} key {:x} parent {} ints {}",
+        node.id.raw(),
+        eng.op(node.op()).name(),
+        crate::values::hash_words(0, &h),
+        node.parent.map_or(0, NodeId::raw),
+        ints.join(",")
+    );
+}
+
+/// (the run log) The nodes on the line as an evaluation ends.
+pub(crate) fn run_log_end(eng: &Engine) {
+    if !run_log() {
+        return;
+    }
+    let live: Vec<String> = (0..eng.nodes.len())
+        .filter_map(|i| eng.nodes.get(i))
+        .filter(|n| n.state() == State::Clean)
+        .map(|n| n.id.raw().to_string())
+        .collect();
+    // (this thread's buffer may not be written before the process ends)
+    eprintln!("runlive: {}", live.join(" "));
+}
+
 /// (`PHITEX_INTERMED_LOG`) A wake delivered to `n`: the time, the
 /// reader, its state, the cause, the node whose commit asked (plus one,
 /// 0 none) and the path that took it.
@@ -3163,19 +3212,29 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             _ => None,
         };
         if let Some(wf) = wf {
-            elog!("runf: node {} field {wf}", n.raw());
+            // (and who defines it where the node stands, as the run ends)
+            let by = match &cx.woke {
+                Some(Cause::Changed { site: Some(b), .. } | Cause::Range { by: b, .. }) => Some(*b),
+                Some(Cause::Changed { field, .. } | Cause::Rebind { field, .. }) => {
+                    crate::read::reaching_at(eng, *field, n, false).and_then(|r| r.by)
+                }
+                _ => None,
+            };
+            elog!("runf: node {} field {wf} writer {}", n.raw(), by.map_or(0, NodeId::raw));
         }
+        run_log_name(eng, node);
         // (the reads it computed again on a moved layout, and the reads it
         // filed)
         // (and its time on the CPU and waiting for locks, ns: a run
         // slow on a busy pool is told from one slow alone)
         elog!(
-            "runr: node {} retries {} reads {} cpu {} lockwait {}",
+            "runr: node {} retries {} reads {} cpu {} lockwait {} core {}",
             n.raw(),
             crate::read::retries() - retries0,
             cx.product.reads.len(),
             crate::lock::thread_cpu_ns().saturating_sub(cpu0),
-            crate::lock::wait_so_far().saturating_sub(wait0)
+            crate::lock::wait_so_far().saturating_sub(wait0),
+            crate::obs::cpu_now()
         );
     }
     // (a resumption: the run woken by the answer its node's last run

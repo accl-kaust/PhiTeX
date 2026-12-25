@@ -2107,6 +2107,7 @@ impl Engine {
                 ENGINE_STACK.with(|f| f.set(true));
                 let _unmark = Unmark;
                 out = Some(self.evaluate_here(threads, src));
+                crate::sched::run_log_end(self);
             });
         });
         out.expect("the evaluation ended")

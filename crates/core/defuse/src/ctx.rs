@@ -2642,6 +2642,28 @@ impl<'a> Ctx<'a> {
                 !r.read_holds(eng, me, &rd, moved, &mut memo)
             }
         }) {
+            // (the run log: that read's field, who defines it now, and
+            // both answers)
+            if crate::sched::run_log()
+                && let Some(rd) = r.reads.iter().nth(i)
+            {
+                let v = &self.eng.values;
+                let now = crate::read::answer_in(self.eng, self.me, rd.kind(), rd.path(), &mut memo.fold);
+                let f = rd.kind().field();
+                let by = f
+                    .and_then(|f| crate::read::reaching_at(self.eng, f, self.me.id, false))
+                    .and_then(|r| r.by);
+                let hex = |x: Option<ValueId>| x.map_or(0, ValueId::raw);
+                elog!(
+                    "refuted: node {} field {} writer {} read {i} of {} seen {:x} now {:x}",
+                    self.me.id.raw(),
+                    f.and_then(|f| v.as_str(f.0)).unwrap_or_else(|| "-".into()),
+                    by.map_or(0, crate::api::NodeId::raw),
+                    r.reads.len(),
+                    hex(rd.seen()),
+                    hex(now)
+                );
+            }
             // (`PHITEX_STANDS_TRACE`, profile: the first read of the last
             // run that moved, with what it saw and what it would see now)
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
