@@ -112,6 +112,8 @@ impl Run<'_, '_> {
             while self.has_input() {
                 if self.input.arena.len() > self.input.compact_at.max(crate::input::ARENA_COMPACT) {
                     self.input.compact();
+                    // (their places in the arena are gone)
+                    self.sk_watch.clear();
                 }
                 if self.feed.as_ref().is_some_and(|f| f.pending.is_some()) {
                     self.skel_pending();
@@ -197,6 +199,29 @@ impl Run<'_, '_> {
     fn skel_boundary_pending(&mut self) {
         if let Some(at) = self.feed.as_mut().and_then(|f| f.pending.take()) {
             self.skel_boundary(at);
+        }
+    }
+
+    /// What a page's output routine leaves, as far as the text sees it.
+    fn skel_fired(&mut self) {
+        let v = self.v;
+        for (name, empty) in [("@currlist", true), ("@freelist", false)] {
+            let Some(l) = self.mean_loc(crate::val::Tok::cs(name)) else {
+                continue;
+            };
+            if !self.st.defined_after(l, 0) {
+                continue;
+            }
+            let f = self.loc_field(l);
+            let x = if empty {
+                self.mean_loc(crate::val::Tok::cs("@empty"))
+                    .and_then(|e| self.get_loc(e).ok().flatten())
+            } else {
+                self.cx.read(f).ok().flatten()
+            };
+            if x.is_some() && self.st.id_of(l, v) != x {
+                self.set_loc(l, crate::state::Entry::raw(x), true);
+            }
         }
     }
 
@@ -344,6 +369,16 @@ impl Run<'_, '_> {
             return;
         }
         let raw = self.own_outer_items();
+        // (a penalty that makes the page builder fire: LaTeX's routine
+        // takes the floats waiting, and gives their boxes back in time)
+        if raw.iter().any(|&x| {
+            crate::nodes::tag(self.v, x) == crate::nodes::T_PENALTY
+                && crate::val::list_of(self.v, x)
+                    .get(1)
+                    .is_some_and(|&p| crate::val::int_of(self.v, p) <= -10_000)
+        }) {
+            self.skel_fired();
+        }
         if let Some(f) = self.feed.as_mut() {
             f.tail = f.tail.after(self.v, &raw);
         }

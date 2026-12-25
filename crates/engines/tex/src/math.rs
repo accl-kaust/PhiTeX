@@ -315,6 +315,9 @@ impl Run<'_, '_> {
     /// `[1, vertical list, its mode]`.
     fn init_display(&mut self, md: &Mode) -> R<()> {
         let v = self.v;
+        if self.sk {
+            self.skel_par_end()?;
+        }
         let (items, _) = self.list_items(md.lid)?;
         // the paragraph's level is popped before line_break (as end_graf;
         // §815 `pop_nest`), under groups opened inside the paragraph too

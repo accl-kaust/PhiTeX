@@ -12,6 +12,17 @@ use crate::run::{R, Run};
 use crate::state::Entry;
 use crate::val::{Mean, Tok, cmd, group, int_of};
 
+/// What the characters left out of a paragraph measure.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct Text {
+    width: i64,
+    /// Those that go below the line: where each ends, and its depth.
+    deep: Vec<(i64, i32)>,
+}
+
+/// A font's characters below 128: width and depth.
+pub(crate) type Dims = std::rc::Rc<[(i32, i32); 128]>;
+
 /// How a macro reads its arguments, from the calls seen: a star, optional
 /// arguments, braced ones.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -370,13 +381,13 @@ impl Run<'_, '_> {
             return self.skel_math_command();
         }
         match c {
-            cmd::LETTER
-            | cmd::OTHER_CHAR
-            | cmd::SPACER
-            | cmd::CHAR_GIVEN
-            | cmd::EX_SPACE
-            | cmd::NO_BOUNDARY
-            | cmd::ITAL_CORR => {
+            cmd::LETTER | cmd::OTHER_CHAR | cmd::SPACER => {
+                let font = self.cint(crate::fields::cell::FONT)?;
+                self.skel_char(self.cur.chr.cast_unsigned(), font)?;
+                self.skel_text()?;
+                Ok(true)
+            }
+            cmd::CHAR_GIVEN | cmd::EX_SPACE | cmd::NO_BOUNDARY | cmd::ITAL_CORR => {
                 self.skel_text()?;
                 Ok(true)
             }
@@ -390,6 +401,86 @@ impl Run<'_, '_> {
         }
     }
 
+    /// Character `c` of the font in force left out: its width and, where it
+    /// goes below the line, its depth noted on the paragraph.
+    fn skel_char(&mut self, c: u32, font: i64) -> R<()> {
+        if c >= 128 {
+            return Ok(());
+        }
+        if self.sk_font.as_ref().is_none_or(|f| f.0 != font) {
+            let known = self.sk_fonts.get(&font).cloned();
+            let t = match known {
+                Some(t) => t,
+                None => {
+                    let mut t = [(0i32, 0i32); 128];
+                    if let Ok(f) = u32::try_from(font) {
+                        let mut view = crate::fonts::View::default();
+                        self.add_font_metrics(&mut view, f)?;
+                        for (c, x) in (0u32..).zip(t.iter_mut()) {
+                            if let Some(d) = view.char_dims(f, c) {
+                                *x = (d.width, d.depth);
+                            }
+                        }
+                        // (a space, as wide as most)
+                        t[32] = (t[usize::from(b'i')].0 + t[usize::from(b'i')].0 / 5, 0);
+                    }
+                    let t = std::rc::Rc::new(t);
+                    self.sk_fonts.insert(font, t.clone());
+                    t
+                }
+            };
+            self.sk_font = Some((font, t));
+        }
+        let Some((_, t)) = self.sk_font.as_ref() else {
+            return Ok(());
+        };
+        let (w, d) = t[c as usize];
+        if let Some(l) = self.nest.iter_mut().rev().find(|l| l.owns)
+            && l.mode == 102
+        {
+            let x = l.sk.get_or_insert_default();
+            x.width += i64::from(w);
+            if d > 0 {
+                x.deep.push((x.width, d));
+            }
+        }
+        Ok(())
+    }
+
+    /// The paragraph on top ends: a box as deep as its last line is likely
+    /// to be, for the line made of what it holds.
+    pub(crate) fn skel_par_end(&mut self) -> R<()> {
+        let Some(t) = self
+            .nest
+            .iter_mut()
+            .rev()
+            .find(|l| l.owns)
+            .filter(|l| l.mode == 102)
+            .and_then(|l| l.sk.take())
+        else {
+            return Ok(());
+        };
+        let line = i64::from(self.ipar(crate::fields::Par::hsize)?).max(1);
+        let from = (t.width - 1).max(0) / line * line;
+        let depth = t
+            .deep
+            .iter()
+            .rev()
+            .take_while(|d| d.0 >= from)
+            .map(|d| d.1)
+            .max()
+            .unwrap_or(0);
+        let b = phitex_typeset::node::BoxNode {
+            depth,
+            ..Default::default()
+        };
+        let b = crate::nodes::encode_box(self.v, &b, &crate::nodes::Side::default());
+        if let Some(lid) = self.nest.iter().rev().find(|l| l.owns).map(|l| l.lid) {
+            self.append(lid, b);
+        }
+        Ok(())
+    }
+
     /// Characters: something on the list, the ones after them read past.
     fn skel_text(&mut self) -> R<()> {
         let v = self.v;
@@ -400,17 +491,19 @@ impl Run<'_, '_> {
             let lid = l.lid;
             self.append(lid, crate::build::null_box(v, 0));
         }
-        while self.fast_char() {}
+        let font = self.cint(crate::fields::cell::FONT)?;
+        while self.fast_char() {
+            self.skel_char(self.cur.chr.cast_unsigned(), font)?;
+        }
         // (a macro's text: its characters)
         while let Some(l) = self.input.levels.last_mut()
             && l.kind == kind::TOKS
             && l.a < l.b
-            && matches!(
-                self.input.arena.at(l.a).cat(),
-                Some(cmd::LETTER | cmd::OTHER_CHAR | cmd::SPACER)
-            )
+            && let t = self.input.arena.at(l.a)
+            && matches!(t.cat(), Some(cmd::LETTER | cmd::OTHER_CHAR | cmd::SPACER))
         {
             l.a += 1;
+            self.skel_char(t.chr(), font)?;
         }
         Ok(())
     }
@@ -997,6 +1090,12 @@ impl Run<'_, '_> {
             }
         }
         if key.1 == 2 {
+            let font = self.cint(crate::fields::cell::FONT)?;
+            for t in got {
+                if matches!(t.cat(), Some(cmd::LETTER | cmd::OTHER_CHAR | cmd::SPACER)) {
+                    self.skel_char(t.chr(), font)?;
+                }
+            }
             self.skel_text()?;
         }
         Ok(true)

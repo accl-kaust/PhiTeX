@@ -1022,6 +1022,9 @@ impl Run<'_, '_> {
     /// `end_graf` (§1096).
     pub(crate) fn end_graf(&mut self, md: &Mode) -> R<()> {
         if md.m == 102 {
+            if self.sk {
+                self.skel_par_end()?;
+            }
             // the paragraph's level is popped (§1096 `pop_nest`); its
             // lines go to the vertical list below it
             let items = match self.top() {
