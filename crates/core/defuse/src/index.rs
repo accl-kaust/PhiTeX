@@ -928,7 +928,7 @@ mod tests {
             let mut got: Vec<u64> = ix.holding(f, at).iter().map(|x| x.1.node.raw()).collect();
             got.retain(|n| !n.is_multiple_of(40) || *n == 80);
             got.sort_unstable();
-            let want: Vec<u64> = (0..81)
+            let want: Vec<u64> = (0..81u64)
                 .filter(|&i| i == 80 || (!i.is_multiple_of(40) && span(i).1 > at))
                 .collect();
             assert_eq!(got, want, "at 2^20 + 2^{d}");
