@@ -119,6 +119,12 @@ fn a_value_moved_and_moved_back_takes_the_run_before_the_last() {
         e.replace(d, def, vec![v.int(2)]);
         e.evaluate(threads).unwrap();
         assert_eq!(e.output(r).and_then(|x| v.as_int(x)), Some(20));
+        // (what the record it may take again names is told apart from the
+        // line's: a client keeps what it holds by those names too, or
+        // the run that takes it again finds it gone, as amsldoc's link
+        // did its piece's PDF commands and wrote no file)
+        assert_eq!(e.named_off_line(v.field("log")), vec![v.int(10)]);
+        assert_eq!(e.named_off_line(v.field("y")), vec![v.int(10)]);
         let runs = op.runs.load(Ordering::SeqCst);
 
         e.replace(d, def, vec![v.int(1)]);
