@@ -1449,6 +1449,7 @@ impl Run<'_, '_> {
             let tok = Tok::decode(self.v, t);
             self.back_input(tok);
             self.set_cell(crate::fields::cell::AFTERTOKEN, ValueId::UNIT, true);
+            crate::slice::forget(crate::fields::cell::AFTERTOKEN);
         }
         Ok(())
     }

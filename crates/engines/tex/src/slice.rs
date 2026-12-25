@@ -366,6 +366,15 @@ pub(crate) fn write(loc: Loc, save: Option<usize>, local: bool) {
     });
 }
 
+/// `loc` holds nothing pending any more, as before the run: who reads it
+/// needs nobody (`\\afterassignment`'s token, asked for by every
+/// assignment).
+pub(crate) fn forget(loc: Loc) {
+    with(|t| {
+        t.writer.remove(&loc);
+    });
+}
+
 /// The value saved at `i` is back in `loc`.
 #[inline]
 pub(crate) fn restored(loc: Loc, i: usize) {

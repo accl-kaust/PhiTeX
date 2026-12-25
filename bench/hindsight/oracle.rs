@@ -75,6 +75,7 @@ struct Hist {
     op: String,
     run: i64,
     first: bool,
+    same: bool,
     kind: String,
     field: String,
     site: i64,
@@ -152,7 +153,7 @@ fn load(path: &str, nm: &mut Names) -> (Vec<Node>, Vec<Hist>, Vec<Moved>) {
                 let f = nm.id(unq(p[1]));
                 nodes.last_mut().unwrap().contribs.push(f);
             }
-            "H" => hist.push(Hist { node: i(1), op: p[2].to_owned(), run: i(4), first: p[8] == "-", kind: p[5].to_owned(), field: unq(p[6]).to_owned(), site: i(7), at: i(9), pass: i(12).max(1) as usize }),
+            "H" => hist.push(Hist { node: i(1), op: p[2].to_owned(), run: i(4), first: p[8] == "-", same: p[8] == "1", kind: p[5].to_owned(), field: unq(p[6]).to_owned(), site: i(7), at: i(9), pass: i(12).max(1) as usize }),
             "L" => moved.push(Moved { pass: i(1) as usize, own: i(2) == 1, node: i(3), field: unq(p[4]).to_owned(), seen: p.get(6).unwrap_or(&"").to_string(), now: p.get(7).unwrap_or(&"").to_string() }),
             _ => {}
         }
@@ -758,7 +759,7 @@ fn of_text(c: &str) -> bool {
 
 /// The schedule with the passes in: each pass's runs (a node's last in it)
 /// after the pass before, a pass's readers known only at its end.
-fn passes(nodes: &[Node], hist: &[Hist], moved: &[Moved]) {
+fn passes(nodes: &[Node], hist: &[Hist], moved: &[Moved], edit: bool) {
     let np = hist.iter().map(|h| h.pass).max().unwrap_or(1);
     let byid: HashMap<i64, &Node> = nodes.iter().filter(|n| n.clean).map(|n| (n.id, n)).collect();
     println!("-- 1b. the loop-back passes ({np}), after the -j1 build's commits");
@@ -875,7 +876,7 @@ fn passes(nodes: &[Node], hist: &[Hist], moved: &[Moved]) {
                         let l = (1..=np).rev().find_map(|q| runs[q].get(&id));
                         match (keep, runs[1].get(&id)) {
                             (0, x) => x.map_or(0, |x| x.0),
-                            (_, _) => l.map_or(tt[n], |x| x.0),
+                            (_, _) => l.map_or(if edit { 0 } else { tt[n] }, |x| x.0),
                         }
                     } else {
                         again(p).map_or(0, |x| x.0)
@@ -912,6 +913,32 @@ fn passes(nodes: &[Node], hist: &[Hist], moved: &[Moved]) {
         }
     }
     full.t = tt;
+}
+
+/// An edit's evaluation: the nodes it ran, each pass's, as a schedule, and
+/// what of it moved nothing.
+fn edit(path: &str) {
+    let mut nm = Names::default();
+    let (nodes, hist, moved) = load(path, &mut nm);
+    let mut ran: HashMap<i64, (usize, i64, bool, String)> = HashMap::new();
+    for h in &hist {
+        let e = ran.entry(h.node).or_insert((0, 0, true, h.op.clone()));
+        e.0 += 1;
+        e.1 += h.run;
+        e.2 &= h.same;
+    }
+    let mut by: HashMap<&str, [i64; 4]> = HashMap::new();
+    for (n, t, same, op) in ran.values() {
+        let e = by.entry(op).or_default();
+        e[0] += 1;
+        e[1] += *n as i64;
+        e[2] += t;
+        e[3] += if *same { *t } else { 0 };
+    }
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by_key(|x| Reverse(x.1[2]));
+    println!("{} nodes ran, {} commits, {:.1} ms: {}", ran.len(), hist.len(), ms(hist.iter().map(|h| h.run).sum()), by.iter().map(|(o, e)| format!("{o} {} nodes {} runs {:.1} ms ({:.1} of nodes that came out the same)", e[0], e[1], ms(e[2]), ms(e[3]))).collect::<Vec<_>>().join("; "));
+    passes(&nodes, &hist, &moved, true);
 }
 
 // ------------------------------------------------------------- 2. the steps
@@ -1285,6 +1312,10 @@ fn main() {
     let dir = a[1].clone();
     let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let quick = a.iter().any(|x| x == "--quick");
+    if a.iter().any(|x| x == "--edit") {
+        std::thread::Builder::new().stack_size(16 << 30).spawn(move || edit(&dir)).unwrap().join().unwrap();
+        return;
+    }
     let only = a.iter().any(|x| x == "--slices");
     let (l, ru, c) = (opt("--learn"), opt("--rules"), opt("--commit"));
     std::thread::Builder::new().stack_size(16 << 30).spawn(move || run(&dir, l, ru, c, quick, only)).unwrap().join().unwrap();
@@ -1299,7 +1330,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     println!("-- 1. schedules (MODEL, ms; node times measured in an observe build at -j1)");
     let mut g = graph(&nodes, 0);
     want.extend(part1(&mut g, &nm, quick));
-    passes(&nodes, &hist, &moved);
+    passes(&nodes, &hist, &moved, false);
     for us in commit.map_or(vec![10, 60], |x| vec![x.parse().unwrap_or(30)]) {
         let mut g = graph(&nodes, us * 1000);
         let text: Vec<bool> = g.op.iter().map(|o| matches!(o.as_str(), "exec" | "resume" | "pic")).collect();
