@@ -1142,10 +1142,14 @@ impl Run<'_, '_> {
         // them ran the finishers again with each wave of the text)
         // (nor does the fold wait where the text is on predicted states: its
         // runs rest on no routine, and the guess is checked as they are,
-        // docs/spec-settled-checks.md)
+        // docs/spec-settled-checks.md; by the same count of guesses that
+        // held. `PHITEX_STARTS_GUESS=1`, a measure: whatever the count)
+        let given = self.cx.starts_given();
         let trusted = beside
-            && ((self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole())
-                || self.cx.starts_given());
+            && ((holds
+                && (given
+                    || (self.ops.spec_window.load(ordering) && self.cx.spec_window_whole())))
+                || (given && crate::exec::env_flag!("PHITEX_STARTS_GUESS")));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
             // (its finisher, the definer of the give-back, whether or not
