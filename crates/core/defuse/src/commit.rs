@@ -1911,6 +1911,12 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             // (walked after the lock from where the node then stands: a
             // relocation lifting it first walks them from here, `lift`)
             walking.add(to_walk.iter().copied());
+            // (its range readers are asked last, and by where it stands then:
+            // a page's finisher that took back what it wrote to the .out file
+            // and was moved past the end of the text before that asked none of
+            // those between, and they kept it; acm at -j16 on starts, 1 build
+            // in 2000)
+            walking.add_ranges(changed_contribs.iter().copied());
         }
         // (what stands in this segment as its walks see it, `reask_later`)
         layout = eng.layout_gen.load(Ordering::Acquire);
@@ -2293,11 +2299,11 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let defined: Vec<(Field, u16)> = rec.defs.iter().map(|d| (d.f, def_level(eng, d.f, node.id))).collect();
         walk_stopped(eng, ww, node, node.pos_hint(), seg_id, &defined, &mut st);
     }
-    // (its walks done)
-    drop(walking);
     for &f in &changed_contribs {
         reask_ranges(eng, ww, f, seg_pos, node.id, &holes, &mut st);
     }
+    // (its walks done)
+    drop(walking);
     let mut memo = read::FoldMemo::new();
     for (f, k, r) in holes {
         reask_range(eng, ww, f, k, &r, node.id, false, &mut st, &mut memo);
@@ -5462,6 +5468,27 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
     }
     let mut changed_defs = Vec::new();
     let mut changed_contribs = Vec::new();
+    // (gone, its label is no node's: a relabel after this gives it to another
+    // place, so where it stood is told by its neighbours, `old_place`)
+    let left = remove.then(|| Left {
+        pos,
+        seg: seg_id,
+        before: inner.nodes.range(..pos).next_back().map(|(_, &n)| n),
+        after: inner.nodes.range((Excluded(pos), Unbounded)).next().map(|(_, &n)| n),
+        moves: seg.moved.load(Ordering::Acquire),
+        defs: Vec::new(),
+        unwalked: Vec::new(),
+        stopped: Vec::new(),
+        contribs: Vec::new(),
+        brackets: None,
+        readers: Vec::new(),
+        stops: Vec::new(),
+        hole: was_hole,
+    });
+    if remove {
+        // (and what a commit of it still under way was to walk)
+        (changed_defs, changed_contribs) = take_walking(node);
+    }
     let mut ix = IndexOps::default();
     if let Some(r) = &rec {
         for d in &r.defs {
@@ -5488,6 +5515,10 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
             }
         }
     }
+    changed_defs.sort_unstable();
+    changed_defs.dedup();
+    changed_contribs.sort_unstable();
+    changed_contribs.dedup();
     lap.lap("defs");
     lap.report(
         node.id.0,
@@ -5528,10 +5559,14 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
                 eng.now_ns()
             );
         }
+        let (pos, seg_id) = left.as_ref().map_or((pos, seg_id), |l| old_place(eng, l));
         reask(eng, w, f, pos, seg_id, node.id, &mut st);
     }
     for f in changed_contribs {
-        reask_ranges(eng, w, f, pos, node.id, &stops, &mut st);
+        match &left {
+            Some(l) => reask_ranges_in(eng, w, f, (old_place(eng, l).0, node.id), Some(l), &stops, &mut st),
+            None => reask_ranges(eng, w, f, pos, node.id, &stops, &mut st),
+        }
     }
     {
         let _memo = read::WalkMemo::new();
@@ -5540,7 +5575,8 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
         }
     }
     reask_stops(eng, w, stops, node.id, &mut st);
-    if was_hole && remove {
+    if was_hole && let Some(l) = &left {
+        let (pos, seg_id) = old_place(eng, l);
         walk_stopped(eng, w, node, pos, seg_id, &[], &mut st);
     }
     // (whatever it holds, committed or claimed by a run that never
@@ -6364,6 +6400,23 @@ struct Walking<'a> {
     token: u64,
 }
 
+/// In a token of `Node::walking`: the field's range readers are to be asked,
+/// not those of its definition.
+const OF_RANGES: u64 = 1 << 63;
+
+/// What the walks under way of `n` go for, taken: the fields of its
+/// definitions, and those of its contributions.
+fn take_walking(n: &Node) -> (Vec<Field>, Vec<Field>) {
+    let all = std::mem::take(&mut *n.walking.lock());
+    let of = |ranges: bool| {
+        all.iter()
+            .filter(|x| (x.1 & OF_RANGES != 0) == ranges)
+            .map(|x| x.0)
+            .collect()
+    };
+    (of(false), of(true))
+}
+
 impl<'a> Walking<'a> {
     fn new(node: &'a Node) -> Walking<'a> {
         static TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -6379,13 +6432,21 @@ impl<'a> Walking<'a> {
             self.node.walking.lock().extend(fs.map(|f| (f, self.token)));
         }
     }
+
+    /// The fields whose range readers it is to ask (`reask_ranges`).
+    fn add_ranges(&self, fs: impl Iterator<Item = Field>) {
+        let mut fs = fs.peekable();
+        if fs.peek().is_some() {
+            self.node.walking.lock().extend(fs.map(|f| (f, self.token | OF_RANGES)));
+        }
+    }
 }
 
 impl Drop for Walking<'_> {
     fn drop(&mut self) {
         let mut v = self.node.walking.lock();
         if !v.is_empty() {
-            v.retain(|x| x.1 != self.token);
+            v.retain(|x| x.1 & !OF_RANGES != self.token);
         }
     }
 }
@@ -6847,9 +6908,13 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     };
     // (and what a walk under way goes from here for, not gone yet:
     // `Walking`)
-    unwalked.extend(m.walking.lock().drain(..).map(|x| x.0));
+    let (walks, ranges) = take_walking(m);
+    unwalked.extend(walks);
     unwalked.sort_unstable();
     unwalked.dedup();
+    contribs.extend(ranges);
+    contribs.sort_unstable();
+    contribs.dedup();
     m.pos.store(0, Ordering::Release);
     // (the walks of others that stopped here, `stop_at`, go on from here:
     // taken now, its label gone first, so that one that stops at it from
@@ -9143,6 +9208,83 @@ mod tests {
         let (_, inner) = super::own_write(&e, nn).expect("on the line");
         let got = inner.defs[&f].get(&nn.pos_hint()).expect("N's f").value;
         assert_eq!(v.as_int(got), Some(9), "N stands on D's older f");
+    }
+
+    /// `[s, x]`: contributes x to s.
+    struct Gives;
+
+    impl Operation for Gives {
+        fn name(&self) -> &'static str {
+            "gives"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            cx.contribute(crate::values::Field(cx.args()[0]), cx.args()[1]);
+            Ok(cx.args()[1])
+        }
+    }
+
+    /// `[s]`: outputs the fold of s before it.
+    struct Folds;
+
+    impl Operation for Folds {
+        fn name(&self) -> &'static str {
+            "folds"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            cx.fold(crate::values::Field(cx.args()[0]), None, None)
+        }
+    }
+
+    #[test]
+    fn a_contribution_taken_back_is_walked_from_where_it_stood() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // C gives s an item before R folds it. A commit of C takes it back
+        // under its lock, its range readers to be asked after; C is moved past
+        // R before they are. R has to run again.
+        for removed in [false, true] {
+            let e = Engine::new();
+            let gives = e.register(Arc::new(Gives));
+            let folds = e.register(Arc::new(Folds));
+            let v = e.values();
+            let s = v.field("s").0;
+            let u = e.new_unit();
+            let c = e.push(u, gives, vec![s, v.int(5)]);
+            let r = e.push(u, folds, vec![s]);
+            e.evaluate(1).unwrap();
+            let had = e.output(r);
+            let f = crate::values::Field(s);
+            let cn = e.node(c);
+            let walking = super::Walking::new(cn);
+            {
+                let (_, mut inner) = super::own_write(&e, cn).expect("on the line");
+                let p = cn.pos_hint();
+                assert!(inner.contribs.get_mut(&f).is_some_and(|m| m.remove(&p).is_some()));
+                inner.resum(&e, f);
+                walking.add_ranges(std::iter::once(f));
+            }
+            let mut st = super::CommitStats::default();
+            if removed {
+                super::unfile(&e, None, cn);
+            } else {
+                assert!(super::relocate(
+                    &e,
+                    None,
+                    c,
+                    cn,
+                    super::Target::After(r),
+                    &Default::default(),
+                    &mut st
+                ));
+            }
+            drop(walking);
+            assert_ne!(
+                e.node(r).state(),
+                crate::node::State::Clean,
+                "R kept what C took back (removed: {removed}): {had:?}"
+            );
+        }
     }
 
     #[test]
