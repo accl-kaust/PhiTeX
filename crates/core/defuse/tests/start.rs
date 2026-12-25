@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use phitex_defuse::{Ctx, Engine, Field, NodeId, OpId, Operation, Start, Stop, ValueId, Values};
+use phitex_defuse::{Cause, Ctx, Engine, Field, NodeId, OpId, Operation, Start, Stop, ValueId, Values};
 
 const THREADS: [usize; 5] = [1, 2, 4, 8, 16];
 
@@ -156,7 +156,16 @@ fn a_right_start_never_runs_its_reader_again() {
                 .windows(2)
                 .filter(|w| w[0] == w[1])
                 .map(|w| {
-                    let why: Vec<_> = r.rerun_causes.iter().filter(|c| c.0 == w[0]).collect();
+                    let v = t.eng.values();
+                    let why: Vec<_> = r
+                        .rerun_causes
+                        .iter()
+                        .filter(|c| c.0 == w[0])
+                        .map(|c| match &c.1 {
+                            Cause::Changed { field, site } => format!("{:?} by {site:?}", v.as_str(field.0)),
+                            x => format!("{x:?}"),
+                        })
+                        .collect();
                     format!("{why:?} {}", t.eng.debug_node(w[0]))
                 })
                 .collect();
