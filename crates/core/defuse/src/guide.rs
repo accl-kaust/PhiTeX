@@ -26,8 +26,17 @@ type Line = Vec<(u32, Option<ValueId>)>;
 /// What a node reads otherwise than the trail has it at its place.
 pub(crate) type Over = FxHashMap<Field, Option<ValueId>>;
 
-/// The client's key of the place where a node placed on the way begins.
-type PlaceKey = Box<dyn Fn(&Engine, NodeId) -> Option<ValueId> + Send + Sync>;
+/// Where a node placed on the way begins.
+pub enum PlaceOf {
+    /// At the place of this name (the client's, [`GuideCx::place`]).
+    Key(ValueId),
+    /// Where its parent does: what it reads, it reads there
+    /// (`Ctx::read_before_placer`).
+    Parent,
+}
+
+/// Where a node placed on the way begins, as the client says.
+type PlaceKey = Box<dyn Fn(&Engine, NodeId) -> Option<PlaceOf> + Send + Sync>;
 
 /// Whether what the guide says of a field is used.
 type MayTell = Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>;
@@ -271,6 +280,13 @@ impl GuideCx<'_> {
         if let (Some(b), Some(&n)) = (self.trail.begun.get(i), self.trail.nodes.get(i)) {
             b.store(at + 1, Ordering::Release);
             offer(self.eng, self.w, n);
+            // (and those of its placements that read where it does)
+            let kids = self.eng.placed_node(n).and_then(|n| n.record());
+            for &c in kids.iter().flat_map(|r| r.placed.iter()) {
+                if self.eng.placed_node(c).is_some() && matches!((self.trail.key)(self.eng, c), Some(PlaceOf::Parent)) {
+                    offer(self.eng, self.w, c);
+                }
+            }
         }
     }
 }
@@ -318,7 +334,10 @@ fn offer(eng: &Engine, w: &Worker, n: NodeId) {
 pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
     let t = eng.guide.trail.read().clone()?;
     let Some(&k) = t.at.get(&n) else {
-        let key = (t.key)(eng, n)?;
+        let key = match (t.key)(eng, n)? {
+            PlaceOf::Key(key) => key,
+            PlaceOf::Parent => return start_for(eng, eng.node(n).parent?).filter(|s| !s.is_claimed()),
+        };
         let Some((at, over)) = t.places.read().get(&key).cloned() else {
             eng.guide.astray.fetch_add(1, Ordering::Relaxed);
             return None;

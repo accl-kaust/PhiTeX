@@ -701,7 +701,11 @@ pub(crate) fn guide(
 #[allow(clippy::type_complexity)]
 pub(crate) fn place_key(
     pieces: &[phitex_defuse::NodeId],
-) -> Box<dyn Fn(&phitex_defuse::Engine, phitex_defuse::NodeId) -> Option<ValueId> + Send + Sync> {
+) -> Box<
+    dyn Fn(&phitex_defuse::Engine, phitex_defuse::NodeId) -> Option<phitex_defuse::PlaceOf>
+        + Send
+        + Sync,
+> {
     let at: FxHashMap<phitex_defuse::NodeId, usize> =
         pieces.iter().enumerate().map(|(i, &n)| (n, i)).collect();
     let pieces = pieces.to_vec();
@@ -709,6 +713,8 @@ pub(crate) fn place_key(
         let v = eng.values();
         let i = eng.node_info(n)?;
         let p = match i.op {
+            // (a picture reads what its parent does, `crate::pic`)
+            "pic" => return Some(phitex_defuse::PlaceOf::Parent),
             "exec" => crate::skelrun::place_of_text(v, *i.args.first()?)?,
             "resume" => {
                 let k = u32::try_from(crate::val::int_of(v, *i.args.get(2)?)).ok()?;
@@ -728,6 +734,6 @@ pub(crate) fn place_key(
             let a = eng.node_info(*pieces.get(k + 1)?)?.args;
             crate::skelrun::place_of_text(v, *a.first()?)
         };
-        p.key(v, next())
+        p.key(v, next()).map(phitex_defuse::PlaceOf::Key)
     })
 }
