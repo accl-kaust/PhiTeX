@@ -238,8 +238,10 @@ pub(crate) enum Mode {
     Least,
     /// As [`Mode::Least`], but registers' boxes are made whole.
     Boxes,
-    /// Nothing: the whole text run as one, the least wrong a skeleton of
-    /// this kind can be.
+    /// Pictures alone (children of their own in a build): the text run
+    /// straight through.
+    Run,
+    /// Nothing.
     All,
 }
 
@@ -249,7 +251,8 @@ pub(crate) fn mode() -> Mode {
         || match crate::exec::env_str!("PHITEX_SKEL_MODE").as_deref() {
             Some("all") => Mode::All,
             Some("least") => Mode::Least,
-            _ => Mode::Boxes,
+            Some("boxes") => Mode::Boxes,
+            _ => Mode::Run,
         },
     )
 }
@@ -429,7 +432,7 @@ impl Run<'_, '_> {
     /// The command just fetched, left out or done the short way; false:
     /// run as written.
     pub(crate) fn skel_command(&mut self) -> R<bool> {
-        if mode() == Mode::All {
+        if matches!(mode(), Mode::Run | Mode::All) {
             return Ok(false);
         }
         let c = self.cur.cmd;
