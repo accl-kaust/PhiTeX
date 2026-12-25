@@ -1422,6 +1422,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         fresh.iter().flatten().map(|(_, p)| p.fields().count()).sum(),
         fresh.len(),
     );
+    let layout;
     let (seg_id, seg_lo, old_output, rec, seg_pos, removed) = loop {
         let Some((seg, mut inner)) = own_write(eng, node) else {
             return st;
@@ -1911,6 +1912,8 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             // relocation lifting it first walks them from here, `lift`)
             walking.add(to_walk.iter().copied());
         }
+        // (what stands in this segment as its walks see it, `reask_later`)
+        layout = eng.layout_gen.load(Ordering::Acquire);
         for &f in &to_walk {
             walks.push((
                 f,
@@ -2277,7 +2280,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     for (f, h) in walks {
         match h {
             Here::Done => {}
-            Here::On(by) => reask_later(eng, ww, f, seg_id, seg_lo, by, &mut st),
+            Here::On(by) => reask_later(eng, ww, f, (seg_id, seg_lo, layout), by, &mut st),
             Here::From(by) => reask(eng, ww, f, eng.node(by).pos_hint(), seg_id, by, &mut st),
             Here::Stopped(h, at, by) => {
                 if !stop_at(eng, ww, (at, h), f, 0, &mut st) {
@@ -3992,9 +3995,69 @@ pub(crate) fn reask_from(
     level: u16,
     st: &mut CommitStats,
 ) {
+    reask_on(eng, w, f, from, seg, by, stop_op, level, None, st);
+}
+
+/// Where a node stands on the line, its label and segment as one; None when
+/// gone or between two places.
+fn stands_at(eng: &Engine, n: NodeId) -> Option<(Pos, SegId)> {
+    let node = eng.placed_node(n)?;
+    loop {
+        if node.state() == State::Gone {
+            return None;
+        }
+        let seg = eng.seg(node.seg_hint());
+        let inner = seg.inner.read();
+        let p = node.pos_hint();
+        if p == Pos(0) {
+            return None;
+        }
+        if inner.nodes.get(&p) == Some(&n) {
+            return Some((p, seg.id));
+        }
+    }
+}
+
+/// `reask_from`, on from segments looked at already while the rebalances
+/// counted `seen` (`Engine::layout_gen`; none: from its first segment).
+///
+/// A rebalance is what moves nodes to a segment before theirs, one the walk
+/// may have left: a relation moved so while the walk went from the one
+/// segment to the next kept its older input for good, and nothing asked it
+/// again (Grail and acm at -j16 on starts, a counter one step behind, 1 build
+/// in 600). It counts itself under the locks of all it moves, so where the
+/// count is the same with the next segment's lock held, or once no later one
+/// is left, nothing has moved back past the walk; else the walk goes again
+/// from the definition it is at, whose readers are asked twice.
+#[allow(clippy::too_many_arguments)]
+fn reask_on(
+    eng: &Engine,
+    w: Option<&Worker>,
+    f: Field,
+    from: Pos,
+    seg: SegId,
+    by: Option<NodeId>,
+    stop_op: Option<OpId>,
+    level: u16,
+    mut seen: Option<u64>,
+    st: &mut CommitStats,
+) {
     let scoped = read::scoped(eng);
     let (mut cur, mut from, mut by, mut level) = (seg, from, by, level);
     let mut passed = false;
+    // (where it is with no definition to go from: the nodes just after and
+    // just before, as it first looked)
+    let mut beside: (Option<NodeId>, Option<NodeId>) = (None, None);
+    let began = (from, seg);
+    let again = |by: Option<NodeId>, (after, before): (Option<NodeId>, Option<NodeId>)| {
+        by.or(before)
+            .and_then(|n| stands_at(eng, n))
+            .or_else(|| {
+                let (p, s) = stands_at(eng, after?)?;
+                Some((Pos(p.0.saturating_sub(1)), s))
+            })
+            .unwrap_or(began)
+    };
     let trace = walk_trace(eng, f);
     if trace {
         elog!(
@@ -4010,6 +4073,26 @@ pub(crate) fn reask_from(
         let start = scoped.then(|| read::chain_start(eng, s));
         let (readers, next, hole, deeper) = {
             let inner = s.inner.read();
+            let layout = eng.layout_gen.load(Ordering::Acquire);
+            match seen {
+                Some(x) if x != layout => {
+                    drop(inner);
+                    (from, cur) = again(by, beside);
+                    passed = false;
+                    seen = None;
+                    continue;
+                }
+                Some(_) => {}
+                None => {
+                    seen = Some(layout);
+                    if by.is_none() && beside == (None, None) {
+                        beside = (
+                            inner.nodes.range((Excluded(from), Unbounded)).next().map(|x| *x.1),
+                            inner.nodes.range(..=from).next_back().map(|x| *x.1),
+                        );
+                    }
+                }
+            }
             if let Some(b) = by {
                 let byn = eng.node(b);
                 if byn.seg_hint() == cur && inner.nodes.get(&byn.pos_hint()) == Some(&b) {
@@ -4128,6 +4211,12 @@ pub(crate) fn reask_from(
             }
             None => {
                 let next = next_with(eng, f, s.lo);
+                if seen != Some(eng.layout_gen.load(Ordering::Acquire)) {
+                    (from, cur) = again(by, beside);
+                    passed = false;
+                    seen = None;
+                    continue;
+                }
                 // (the walk passes the end of this segment's unit: its
                 // readers at that end)
                 if next.is_none_or(|x| eng.seg(x).unit != s.unit) {
@@ -4173,16 +4262,31 @@ fn next_with(eng: &Engine, f: Field, lo: Pos) -> Option<SegId> {
 
 /// The walk forward of a definition of `f` by `by`, the last of its
 /// segment (starting at `lo`), on from the next segment; at the end of
-/// the line, the loop-back readers.
-fn reask_later(eng: &Engine, w: Option<&Worker>, f: Field, seg: SegId, lo: Pos, by: NodeId, st: &mut CommitStats) {
+/// the line, the loop-back readers. `layout`: the rebalances counted
+/// (`Engine::layout_gen`) as that segment was looked at; one since may have
+/// moved nodes back into it, and the walk goes from the definition again
+/// (`reask_from`).
+fn reask_later(
+    eng: &Engine,
+    w: Option<&Worker>,
+    f: Field,
+    (seg, lo, layout): (SegId, Pos, u64),
+    by: NodeId,
+    st: &mut CommitStats,
+) {
     let next = next_with(eng, f, lo);
+    if eng.layout_gen.load(Ordering::Acquire) != layout {
+        let n = eng.node(by);
+        reask(eng, w, f, n.pos_hint(), n.seg_hint(), by, st);
+        return;
+    }
     let unit = eng.seg(seg).unit;
     if next.is_none_or(|x| eng.seg(x).unit != unit) {
         reask_ends(eng, w, f, unit, Some(by), st);
     }
     if let Some(cur) = next {
         let op = eng.node(by).op();
-        reask_from(
+        reask_on(
             eng,
             w,
             f,
@@ -4191,6 +4295,7 @@ fn reask_later(eng: &Engine, w: Option<&Worker>, f: Field, seg: SegId, lo: Pos, 
             Some(by),
             Some(op),
             0,
+            Some(layout),
             st,
         );
     } else {
@@ -8898,6 +9003,65 @@ mod tests {
             }
             done.store(true, Ordering::Release);
         });
+    }
+
+    /// `[f]`: f stepped by one.
+    struct Step;
+
+    impl Operation for Step {
+        fn name(&self) -> &'static str {
+            "step"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            cx.define_rel(crate::values::Field(cx.args()[0]), 1);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    #[test]
+    fn a_relation_moved_back_past_a_walk_is_put_right() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // D defines f at a segment's end and N steps it at the start of the
+        // next. D's value moves; its walk has looked at D's segment and is
+        // about to go on when a rebalance moves N back into it.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let step = e.register(Arc::new(Step));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let f = v.field("f").0;
+        let u = e.new_unit();
+        let ts: Vec<NodeId> = (0..400).map(|k| e.push(u, text, vec![v.int(k)])).collect();
+        let k = (100..399)
+            .find(|&k| e.node(ts[k]).seg_hint() != e.node(ts[k + 1]).seg_hint())
+            .expect("two segments");
+        let d = e.insert_after(ts[k], def, vec![f, v.int(5)]);
+        let n = e.insert_after(ts[k + 1], step, vec![f]);
+        e.evaluate(1).unwrap();
+        let f = crate::values::Field(f);
+        let (dn, nn) = (e.node(d), e.node(n));
+        assert_ne!(dn.seg_hint(), nn.seg_hint());
+        let filed = || {
+            let (_, inner) = super::own_write(&e, nn).expect("on the line");
+            v.as_int(inner.defs[&f].get(&nn.pos_hint()).expect("N's f").value)
+        };
+        assert_eq!(filed(), Some(6));
+        let looked = {
+            let (seg, mut inner) = super::own_write(&e, dn).expect("on the line");
+            let p = dn.pos_hint();
+            inner.defs.get_mut(&f).and_then(|m| m.get_mut(&p)).expect("D's f").value = v.int(8);
+            (seg.id, seg.lo, e.layout_gen.load(Ordering::Acquire))
+        };
+        let mut more = 1;
+        while nn.seg_hint() != dn.seg_hint() {
+            assert!(more < 1 << 40, "N never moved to D's segment");
+            e.order.rebalance(&e, nn.seg_hint(), more);
+            more *= 2;
+        }
+        let mut st = super::CommitStats::default();
+        super::reask_later(&e, None, f, looked, d, &mut st);
+        assert_eq!(filed(), Some(9), "N stands on D's older f");
     }
 
     #[test]
