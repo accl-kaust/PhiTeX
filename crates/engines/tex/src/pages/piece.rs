@@ -548,8 +548,7 @@ impl Run<'_, '_> {
         let int = |k: u32| v.int(i64::from(k));
         // (each field's digest once: its bucket and its place there, the
         // same in every build)
-        type Stretches<'a> = &'a [(ValueId, u32, u32)];
-        let mut buckets: Vec<Vec<(u64, Stretches<'_>)>> =
+        let mut buckets: Vec<Vec<(u64, super::Stretches<'_>)>> =
             vec![Vec::new(); super::FIRE_USED_BUCKETS];
         // (sorted by field: each field's stretches one after another)
         for of in ranges.chunk_by(|x, y| x.0 == y.0) {

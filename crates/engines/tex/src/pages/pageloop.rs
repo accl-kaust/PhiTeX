@@ -59,6 +59,9 @@ pub(crate) const FIRE_USED: &str = "pages:used";
 /// The lists of [`FIRE_USED`]'s first part.
 pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 
+/// A field's stretches across candidates: `(field, first k, last k)`.
+pub(crate) type Stretches<'a> = &'a [(ValueId, u32, u32)];
+
 /// The list of [`FIRE_USED`]'s first part that holds the field whose name's
 /// digest (`Values::digest`) is `h`: the same in every build, as a start holds
 /// the lists another build made (`crate::seeds`).
