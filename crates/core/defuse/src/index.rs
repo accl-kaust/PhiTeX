@@ -446,8 +446,14 @@ impl Ranges {
                 keep
             });
         }
+        // (those kept above, not asked again: one that died between the two
+        // left one order and stayed in the other, and where it was the last of
+        // its span class the two lists, searched side by side
+        // (`RangeIndex::holding`), were of other classes from there on: the
+        // field's changes missed readers for good. A page's `gdefs` read kept
+        // what had gone, Grail at -j8, 1 build in 1200)
         for (_, m) in &mut self.ends {
-            m.retain(|_, (_, r)| live(r));
+            m.retain(|k, _| at.contains_key(&k.1));
         }
         self.classes.retain(|c| !c.1.is_empty());
         self.ends.retain(|c| !c.1.is_empty());
@@ -893,6 +899,40 @@ mod tests {
             .read()
             .get(&f)
             .and_then(|m| m.at.get(&k.seq).copied())
+    }
+
+    /// A reader that dies while the dead are dropped, the only one of its
+    /// span class, leaves both orders or neither: the readers of the other
+    /// classes are found after as before.
+    #[test]
+    fn a_reader_that_dies_during_a_sweep_hides_no_other() {
+        let ix = RangeIndex::new();
+        let f = Field(ValueId::from_raw(1000));
+        // (spans of many classes, each reader's its own)
+        let span = |i: u64| (Pos(1 << 20), Pos((1 << 20) + (2 << (i % 40))));
+        let all: Vec<_> = (0..80).map(|i| (span(i).0, span(i).1, rr(i))).collect();
+        ix.insert(f, all, |_| true);
+        // (readers 0 and 40, the shortest, alive when first asked and dead
+        // from then on)
+        let asked = std::cell::RefCell::new(FxHashMap::default());
+        let live = |r: &RangeReader| {
+            let n = r.node.raw();
+            let mut a = asked.borrow_mut();
+            let k: &mut u32 = a.entry(n).or_default();
+            *k += 1;
+            !n.is_multiple_of(40) || *k == 1
+        };
+        ix.insert(f, vec![(Pos(1 << 20), Pos(1 << 62), rr(80))], live);
+        for d in 0..42 {
+            let at = Pos((1 << 20) + (1 << d));
+            let mut got: Vec<u64> = ix.holding(f, at).iter().map(|x| x.1.node.raw()).collect();
+            got.retain(|n| !n.is_multiple_of(40) || *n == 80);
+            got.sort_unstable();
+            let want: Vec<u64> = (0..81)
+                .filter(|&i| i == 80 || (!i.is_multiple_of(40) && span(i).1 > at))
+                .collect();
+            assert_eq!(got, want, "at 2^20 + 2^{d}");
+        }
     }
 
     /// `widen_over` moves exactly the ends strictly inside the window to
