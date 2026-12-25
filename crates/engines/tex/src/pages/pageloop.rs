@@ -59,12 +59,13 @@ pub(crate) const FIRE_USED: &str = "pages:used";
 pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 
 /// The list of [`FIRE_USED`]'s first part that holds field `f`: by its
-/// id as every store holding it at its place has it (`Values::stable_raw`),
-/// so the lists a graph loaded holds (`crate::api::Build::load`) are those
-/// its runs make again.
+/// name's digest, the same in every store, so the lists a graph loaded
+/// holds (`crate::api::Build::load`) and those of a load's kept run
+/// (`crate::pkgmemo`) are those a run here makes. (By its id they were a
+/// store's own: a load applied in another build gave a page's finisher
+/// lists sorted by that build's ids, and a field looked for was not found.)
 pub(crate) fn fire_used_bucket(v: &Values, f: ValueId) -> usize {
-    let h = v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
-    usize::try_from(h).unwrap_or(0)
+    usize::try_from(v.digest(f) >> 56).unwrap_or(0)
 }
 
 /// [`FIRE_USED`]' field of `piece`.

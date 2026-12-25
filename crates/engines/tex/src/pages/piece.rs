@@ -199,8 +199,14 @@ impl Run<'_, '_> {
             }
             span_ok = false;
         }
+        // (a package load is one node, recorded whole (`crate::pkgrec`,
+        // `crate::pkgmemo`): it goes on past its candidates, a blank line
+        // of its class's file in vertical mode (§1094), as a piece does
+        // inside a group of its own, and ends at one only where a page
+        // fires there. Cut at the first, a class's load was the few
+        // definitions before it and the rest a node nothing recorded)
         let cuttable = fresh
-            && (((can || forced_par || span_ok) && !self.rest_blank()?)
+            && ((!self.rec_load && (can || forced_par || span_ok) && !self.rest_blank()?)
                 || ((restartable || open_cut || par_cut || forced_par) && self.stop_at == Some(k)));
         self.cand_marks.push(CandMark {
             k,
@@ -552,6 +558,21 @@ impl Run<'_, '_> {
             ys.push(f);
             ys.push(int(a));
             ys.push(int(b));
+        }
+        // (each list by its fields' names, not by their ids' order, which
+        // is the store's: the value is what the run did, whatever build
+        // made it)
+        for ys in &mut buckets {
+            if ys.len() > 3 {
+                let mut es: Vec<(u64, [ValueId; 3])> = ys
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|e| (v.digest(e[0]), *e))
+                    .collect();
+                es.sort_by_key(|e| e.0);
+                *ys = es.into_iter().flat_map(|e| e.1).collect();
+            }
         }
         let buckets = buckets.into_iter().map(|ys| v.list(ys)).collect();
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());

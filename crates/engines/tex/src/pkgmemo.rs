@@ -41,7 +41,7 @@ use phitex_defuse::{
 
 use crate::exec::LockWait as _;
 use crate::fmtenv::{FormatEnv, Made, Writer};
-use crate::pdfout::CmdRec;
+use crate::pdfout::{Ans, CmdRec};
 use crate::run::Ops;
 use crate::val::{digest, int_of, list_of, str_of};
 
@@ -120,7 +120,17 @@ pub(crate) struct Memo {
     defs: Vec<(u32, bool, Def)>,
     contribs: Vec<(u32, u32)>,
     counters: Vec<(u32, u32)>,
-    cmds: Vec<(CmdRec, Vec<Option<u32>>)>,
+    cmds: Vec<Command>,
+}
+
+/// A read-time PDF command: its key on the line, the number read back for
+/// it, and its record, the values of which are nodes: the two of
+/// [`CmdRec::vals`], then its fonts' answers' (`rec` holds none).
+struct Command {
+    key: i64,
+    num: Option<i64>,
+    rec: CmdRec,
+    nodes: Vec<Option<u32>>,
 }
 
 /// A sibling by its node and the text it runs (its frames and whether it
@@ -283,11 +293,24 @@ pub(crate) fn make(
         contribs.push((w.node(v, f.0), w.node(v, x)));
     }
     let mut cmds = Vec::with_capacity(serials.len());
-    for s in serials {
-        let c = crate::pdfout::cmd_rec(&o.pdf_cmds, s)
-            .ok_or("a PDF command that holds a value or a font")?;
-        let ans = c.ans.iter().map(|x| x.map(|x| w.node(v, x))).collect();
-        cmds.push((c, ans));
+    for (key, serial, num) in serials {
+        let mut rec = crate::pdfout::cmd_rec(&o.pdf_cmds, serial)
+            .map_err(|k| format!("a PDF command: {k}"))?;
+        let mut nodes: Vec<Option<u32>> = rec
+            .vals
+            .iter_mut()
+            .map(|x| x.take().map(|x| w.node(v, x)))
+            .collect();
+        nodes.extend(rec.ans.iter_mut().map(|a| match a {
+            Ans::X(x) => x.take().map(|x| w.node(v, x)),
+            Ans::Exp(_) | Ans::Pk(..) => None,
+        }));
+        cmds.push(Command {
+            key,
+            num,
+            rec,
+            nodes,
+        });
     }
     let table = w.done();
     if table.holds_str(crate::defer::SYM_PREFIX) || table.holds_str(crate::defer::WSYM) {
@@ -314,16 +337,28 @@ pub(crate) fn make(
 /// [`Engine::path_code`]'s number of a derived read's step.
 const DERIVED: u8 = 10;
 
-/// The serials of the read-time commands contribution `x` to
+/// The keys, serials and numbers of the read-time commands contribution `x` to
 /// [`crate::pdfout::XPAGES`] holds; `Err` for a record of another kind.
-fn cmd_serials(v: &Values, x: ValueId, out: &mut Vec<u64>) -> Result<(), String> {
+fn cmd_serials(
+    v: &Values,
+    x: ValueId,
+    out: &mut Vec<(i64, u64, Option<i64>)>,
+) -> Result<(), String> {
     let mut todo = vec![x];
     while let Some(x) = todo.pop() {
         let xs = list_of(v, x);
         let head = xs.first().map(|&h| str_of(v, h)).unwrap_or_default();
         match head.as_str() {
-            "cmd" => out.push(xs.get(2).map_or(0, |&s| int_of(v, s)).cast_unsigned()),
-            "cand" => {}
+            "cmd" => {
+                let at = |i: usize| xs.get(i).map(|&s| int_of(v, s));
+                out.push((
+                    at(1).unwrap_or(0),
+                    at(2).unwrap_or(0).cast_unsigned(),
+                    at(3),
+                ));
+            }
+            // (a font's load: its name, size and number)
+            "cand" | "fontload" => {}
             crate::val::CAT => todo.extend(&xs[1..]),
             _ => return Err(format!("a PDF record of kind {head:?}")),
         }
@@ -540,26 +575,28 @@ impl Memo {
     fn leave(&self, cx: &mut Ctx<'_>, o: &Ops) -> bool {
         let v = cx.values();
         let mut cmds = Vec::with_capacity(self.cmds.len());
-        for (c, ans) in &self.cmds {
-            let c = CmdRec {
-                serial: c.serial,
-                words: c.words.clone(),
-                wparams: c.wparams,
-                step: c.step.clone(),
-                read_in: c.read_in,
-                image: c.image,
-                ans: ans
-                    .iter()
-                    .map(|x| x.map(|x| self.table.value(v, x, &self.made)))
-                    .collect(),
-                digest: c.digest,
-            };
-            let Some(cmd) = crate::pdfout::cmd_again(v, &c) else {
+        for c in &self.cmds {
+            let mut rec = c.rec.clone();
+            let val = |k: &Option<u32>| k.map(|k| self.table.value(v, k, &self.made));
+            let (vals, ans) = c.nodes.split_at(rec.vals.len());
+            for (x, k) in rec.vals.iter_mut().zip(vals) {
+                *x = val(k);
+            }
+            for (a, k) in rec.ans.iter_mut().zip(ans) {
+                if let Ans::X(x) = a {
+                    *x = val(k);
+                }
+            }
+            let Some(cmd) = crate::pdfout::cmd_again(v, &rec) else {
                 return false;
             };
-            cmds.push((c.serial, cmd));
+            cmds.push((c.key, c.num, rec.serial, cmd));
         }
-        crate::pdfout::cmds_put(&o.pdf_cmds, cmds);
+        let stream = o
+            .stream
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .then_some(&*o.stream_objs);
+        crate::pdfout::cmds_put(v, &o.pdf_cmds, stream, cmds);
         if !self.counters.is_empty() {
             let mut cs = o
                 .counters
@@ -660,7 +697,15 @@ impl Memo {
         if pairs(self, &self.counters) != pairs(now, &now.counters) {
             return Some("the counters".to_owned());
         }
-        let cmds = |m: &Memo| -> Vec<_> { m.cmds.iter().map(|c| c.0.step.clone()).collect() };
+        let cmds = |m: &Memo| -> Vec<_> {
+            m.cmds
+                .iter()
+                .map(|c| {
+                    let xs: Vec<_> = c.nodes.iter().map(|k| k.map(|k| val(m, k))).collect();
+                    (c.key, c.num, c.rec.step.clone(), c.rec.digest, xs)
+                })
+                .collect()
+        };
         (cmds(self) != cmds(now)).then(|| "the PDF commands".to_owned())
     }
 
@@ -731,7 +776,10 @@ impl Memo {
             }
         }
         e.n(self.cmds.len());
-        for (c, ans) in &self.cmds {
+        for x in &self.cmds {
+            let (c, nodes) = (&x.rec, &x.nodes);
+            e.u(x.key.cast_unsigned());
+            e.opt(x.num.map(i64::cast_unsigned));
             e.u(c.serial);
             e.n(c.words.len());
             for &x in &c.words {
@@ -740,22 +788,38 @@ impl Memo {
             for x in c.wparams {
                 e.u(u64::from(x.cast_unsigned()));
             }
-            let (k, a, b, x, y) = &c.step;
-            for n in [
-                *k,
-                u8::from(*a),
-                u8::from(*b),
-                u8::from(c.read_in),
-                u8::from(c.image),
-            ] {
-                e.u(u64::from(n));
+            e.u(u64::from(c.step.kind));
+            e.u(u64::from(c.step.flags));
+            e.u(c.step.n.cast_unsigned());
+            e.bytes(&c.step.x);
+            e.bytes(&c.step.y);
+            e.n(c.ids.len());
+            for &i in &c.ids {
+                e.u(u64::from(i));
             }
-            for x in [x, y] {
-                e.n(x.len());
-                e.0.extend_from_slice(x);
+            for b in [c.space, c.read_in, c.image] {
+                e.u(u64::from(b));
             }
-            e.n(ans.len());
-            for x in ans {
+            e.n(c.ans.len());
+            for a in &c.ans {
+                match a {
+                    Ans::X(_) => e.u(0),
+                    Ans::Exp(None) => e.u(1),
+                    Ans::Exp(Some((a, b, c, d))) => {
+                        e.u(2);
+                        for n in [a, b, c] {
+                            e.u(u64::from(n.cast_unsigned()));
+                        }
+                        e.u(u64::from(*d));
+                    }
+                    Ans::Pk(a, b) => {
+                        e.u(3);
+                        e.bytes(a.as_bytes());
+                        e.bytes(b.as_bytes());
+                    }
+                }
+            }
+            for x in nodes {
                 e.opt(x.map(u64::from));
             }
             e.u(c.digest);
@@ -821,33 +885,61 @@ impl Memo {
         let contribs = d.many(|d| Some((d.node(&table)?, d.node(&table)?)))?;
         let counters = d.many(|d| Some((d.node(&table)?, d.node(&table)?)))?;
         let cmds = d.many(|d| {
+            let key = d.u()?.cast_signed();
+            let num = d.opt()?.map(u64::cast_signed);
             let serial = d.u()?;
             let words = d.many(In::u)?;
             let mut wparams = [0i32; 6];
             for x in &mut wparams {
                 *x = u32::try_from(d.u()?).ok()?.cast_signed();
             }
-            let k = u8::try_from(d.u()?).ok()?;
-            let mut fl = [false; 4];
-            for x in &mut fl {
-                *x = d.u()? != 0;
-            }
-            let x = d.bytes()?.to_vec();
-            let y = d.bytes()?.to_vec();
-            let ans = d.many(|d| d.onode(&table))?;
-            Some((
-                CmdRec {
+            let step = crate::pdfout::StepRec {
+                kind: u8::try_from(d.u()?).ok()?,
+                flags: u8::try_from(d.u()?).ok()?,
+                n: d.u()?.cast_signed(),
+                x: d.bytes()?.to_vec(),
+                y: d.bytes()?.to_vec(),
+            };
+            let ids = d.many(|d| u32::try_from(d.u()?).ok())?;
+            let (space, read_in, image) = (d.u()? != 0, d.u()? != 0, d.u()? != 0);
+            let ans = d.many(|d| {
+                Some(match d.u()? {
+                    0 => Ans::X(None),
+                    1 => Ans::Exp(None),
+                    2 => {
+                        let mut n = [0i32; 3];
+                        for n in &mut n {
+                            *n = u32::try_from(d.u()?).ok()?.cast_signed();
+                        }
+                        Ans::Exp(Some((n[0], n[1], n[2], d.u()? != 0)))
+                    }
+                    _ => {
+                        let mut s = || Some(std::str::from_utf8(d.bytes()?).ok()?.to_owned());
+                        Ans::Pk(s()?, s()?)
+                    }
+                })
+            })?;
+            let nodes = (0..2 + ans.len())
+                .map(|_| d.onode(&table))
+                .collect::<Option<Vec<_>>>()?;
+            Some(Command {
+                key,
+                num,
+                rec: CmdRec {
                     serial,
                     words,
                     wparams,
-                    step: (k, fl[0], fl[1], x, y),
-                    read_in: fl[2],
-                    image: fl[3],
-                    ans: Vec::new(),
+                    step,
+                    ids,
+                    space,
+                    read_in,
+                    image,
+                    ans,
                     digest: d.u()?,
+                    vals: [None, None],
                 },
-                ans,
-            ))
+                nodes,
+            })
         })?;
         let made = table.made();
         d.0.is_empty().then_some(Memo {
@@ -879,6 +971,10 @@ impl Out<'_> {
     }
     fn n(&mut self, x: usize) {
         self.u(x as u64);
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.n(b.len());
+        self.0.extend_from_slice(b);
     }
     fn opt(&mut self, x: Option<u64>) {
         self.u(u64::from(x.is_some()));
@@ -1060,6 +1156,8 @@ pub(crate) fn load(
                 cx.keep_last_at_hole();
                 return Ok(Applied::Waits);
             }
+            // (and for one asked to run again since)
+            cx.wait_text_before()?;
             l.memos.counts[1].fetch_add(1, Relaxed);
             l.memos.runs(n);
             if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {

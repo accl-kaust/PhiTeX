@@ -642,6 +642,7 @@ pub(crate) fn load_link(d: &mut Dec<'_>) -> R<LinkState> {
                 wparams,
                 words,
                 node,
+                input: None,
             },
         ));
     }
@@ -671,84 +672,164 @@ impl LinkState {
 
 /// A read-time command as a load's record keeps it (`crate::pkgmemo`): its
 /// serial and key words, the writer's parameters, its step and what its
-/// fonts were made of. Only steps that hold no value and name no font.
+/// fonts were made of.
+#[derive(Clone)]
 pub(crate) struct CmdRec {
     pub serial: u64,
     pub words: Vec<u64>,
     pub wparams: super::WParams,
-    pub step: (u8, bool, bool, Vec<u8>, Vec<u8>),
+    pub step: StepRec,
+    pub ids: Vec<u32>,
+    pub space: bool,
     pub read_in: bool,
     pub image: bool,
-    /// Its fonts' answers, each a value or none.
-    pub ans: Vec<Option<ValueId>>,
+    pub ans: Vec<Ans>,
+    /// The fonts' digest.
     pub digest: u64,
+    /// The value it was made of, and the text value of the file an
+    /// object's body is.
+    pub vals: [Option<ValueId>; 2],
 }
 
-/// Command `serial` for a load's record; `None` where it is of another
-/// kind.
-pub(crate) fn cmd_rec(cmds: &CmdMemo, serial: u64) -> Option<CmdRec> {
+/// A step, its values apart ([`CmdRec::vals`]).
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct StepRec {
+    pub kind: u8,
+    pub flags: u8,
+    pub n: i64,
+    pub x: Vec<u8>,
+    pub y: Vec<u8>,
+}
+
+/// Command `serial` for a load's record; `Err`, its kind, where a record
+/// holds none of it.
+pub(crate) fn cmd_rec(cmds: &CmdMemo, serial: u64) -> Result<CmdRec, &'static str> {
     let m = cmds.locked();
-    let c = m.get(&serial)?;
+    let c = m.get(&serial).ok_or("gone")?;
+    let input = c.input.ok_or("of no load")?;
+    let mut file = None;
+    let bit = |b: bool, k: u8| u8::from(b) << k;
+    let of = |kind, flags, n, x: &[u8], y: &[u8]| StepRec {
+        kind,
+        flags,
+        n,
+        x: x.to_vec(),
+        y: y.to_vec(),
+    };
     let step = match &c.step {
         Step::ColorStackInit { page, direct, init } => {
-            (0, *page, *direct, init.clone(), Vec::new())
+            of(0, bit(*page, 0) | bit(*direct, 1), 0, init, &[])
         }
-        Step::Map { file, text } => (1, *file, false, text.clone(), Vec::new()),
-        Step::GlyphToUnicode { glyph, uni } => (2, false, false, glyph.clone(), uni.clone()),
-        _ => return None,
+        Step::Map { file, text } => of(1, bit(*file, 0), 0, text, &[]),
+        Step::GlyphToUnicode { glyph, uni } => of(2, 0, 0, glyph, uni),
+        Step::FontAttr { fid, text } => of(3, 0, i64::from(*fid), text, &[]),
+        Step::IncludeChars { fid, text } => of(4, 0, i64::from(*fid), text, &[]),
+        Step::NoBuiltinToUnicode { fid } => of(5, 0, i64::from(*fid), &[], &[]),
+        Step::FontNum { fid } => of(6, 0, i64::from(*fid), &[], &[]),
+        Step::ObjReserve => of(7, 0, 0, &[], &[]),
+        Step::Obj {
+            use_n,
+            stream,
+            attr,
+            body,
+            immediate,
+        } => {
+            let (is_file, text) = match body {
+                Body::Text(t) => (false, &t[..]),
+                Body::File(t, _) => {
+                    file = *t;
+                    (true, &[][..])
+                }
+            };
+            let flags = bit(use_n.is_some(), 0)
+                | bit(*stream, 1)
+                | bit(attr.is_some(), 2)
+                | bit(is_file, 3)
+                | bit(*immediate, 4)
+                | bit(file.is_some(), 5);
+            of(
+                8,
+                flags,
+                use_n.unwrap_or(0),
+                attr.as_deref().unwrap_or(&[]),
+                text,
+            )
+        }
+        s => return Err(s.kind()),
     };
-    let rec = c.fonts.rec.as_deref()?;
-    if !rec.ids.is_empty() || rec.space {
-        return None;
-    }
-    let ans = rec
-        .ans
-        .iter()
-        .map(|a| match a {
-            Ans::X(x) => Some(*x),
-            Ans::Exp(_) | Ans::Pk(..) => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(CmdRec {
+    let rec = c
+        .fonts
+        .rec
+        .as_deref()
+        .ok_or("with no record of its fonts")?;
+    Ok(CmdRec {
         serial,
         words: c.words.to_vec(),
         wparams: c.wparams,
         step,
+        ids: rec.ids.clone(),
+        space: rec.space,
         read_in: rec.read_in,
         image: rec.image,
-        ans,
+        ans: rec.ans.clone(),
         digest: c.fonts.digest(),
+        vals: [Some(input), file],
     })
 }
 
 /// The command of a load's record, made again; `None` where its fonts do
 /// not come out as they were.
 pub(crate) fn cmd_again(v: &Values, r: &CmdRec) -> Option<Cmd> {
-    let (k, a, b, x, y) = &r.step;
-    let step = match k {
+    let s = &r.step;
+    let bit = |k: u8| s.flags >> k & 1 != 0;
+    let fid = u32::try_from(s.n).ok();
+    let step = match s.kind {
         0 => Step::ColorStackInit {
-            page: *a,
-            direct: *b,
-            init: x.clone(),
+            page: bit(0),
+            direct: bit(1),
+            init: s.x.clone(),
         },
         1 => Step::Map {
-            file: *a,
-            text: x.clone(),
+            file: bit(0),
+            text: s.x.clone(),
         },
         2 => Step::GlyphToUnicode {
-            glyph: x.clone(),
-            uni: y.clone(),
+            glyph: s.x.clone(),
+            uni: s.y.clone(),
+        },
+        3 => Step::FontAttr {
+            fid: fid?,
+            text: s.x.clone(),
+        },
+        4 => Step::IncludeChars {
+            fid: fid?,
+            text: s.x.clone(),
+        },
+        5 => Step::NoBuiltinToUnicode { fid: fid? },
+        6 => Step::FontNum { fid: fid? },
+        7 => Step::ObjReserve,
+        8 => Step::Obj {
+            use_n: bit(0).then_some(s.n),
+            stream: bit(1),
+            attr: bit(2).then(|| s.x.clone()),
+            body: if bit(3) {
+                let t = r.vals[1].filter(|_| bit(5));
+                Body::File(t, super::step::file_body(v, t))
+            } else {
+                Body::Text(s.y.clone())
+            },
+            immediate: bit(4),
         },
         _ => return None,
     };
     let fonts = fonts_again(
         v,
         FontsRec {
-            ids: Vec::new(),
-            space: false,
+            ids: r.ids.clone(),
+            space: r.space,
             read_in: r.read_in,
             image: r.image,
-            ans: r.ans.iter().map(|&x| Ans::X(x)).collect(),
+            ans: r.ans.clone(),
         },
     )?;
     (fonts.digest() == r.digest).then(|| Cmd {
@@ -757,15 +838,31 @@ pub(crate) fn cmd_again(v: &Values, r: &CmdRec) -> Option<Cmd> {
         wparams: r.wparams,
         words: r.words.clone().into(),
         node: r.words.first().copied().unwrap_or(0),
+        input: r.vals[0],
     })
 }
 
-/// The commands of a load's record put among the build's, under their
-/// serials (a serial names what the command is: one there already is the
-/// same command).
-pub(crate) fn cmds_put(cmds: &CmdMemo, cs: Vec<(u64, Cmd)>) {
-    let mut m = cmds.locked();
-    for (s, c) in cs {
-        m.entry(s).or_insert_with(|| std::sync::Arc::new(c));
+/// The commands of a load's record, each with its key on the line and the
+/// number TeX read back for it, put among the build's under their serials
+/// (a serial names what the command is: one there already is the same
+/// command), and claimed for the pages an evaluation streams (`stream`)
+/// as [`super::command`] claims a run's.
+pub(crate) fn cmds_put(
+    v: &Values,
+    cmds: &CmdMemo,
+    stream: Option<&Mutex<super::StreamObjs>>,
+    cs: Vec<(i64, Option<i64>, u64, Cmd)>,
+) {
+    for (key, num, serial, c) in cs {
+        let input = c.input;
+        let c = Arc::clone(cmds.locked().entry(serial).or_insert_with(|| Arc::new(c)));
+        if let (Some(s), Some(input)) = (stream, input) {
+            let claim = super::Claim::of(v, input, serial, c);
+            let mut s = s.locked();
+            s.claim(key, claim);
+            if let Some(n) = num {
+                s.numbered(key, n);
+            }
+        }
     }
 }

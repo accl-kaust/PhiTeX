@@ -317,7 +317,7 @@ impl CmdOut {
 
 mod save;
 pub(crate) mod step;
-pub(crate) use save::{CmdRec, cmd_again, cmd_rec, cmds_put, load_link, save_link};
+pub(crate) use save::{CmdRec, StepRec, cmd_again, cmd_rec, cmds_put, load_link, save_link};
 use step::Step;
 
 /// A read-time command as the build keeps it for the link ([`command`]):
@@ -332,6 +332,9 @@ pub(crate) struct Cmd {
     words: Box<[u64]>,
     /// The node that ran it (for the link's trace).
     node: u64,
+    /// The value it was made of, a package load's alone (its run may be
+    /// kept, `crate::pkgmemo`).
+    input: Option<ValueId>,
 }
 
 /// A read-time allocation `n` of the command in progress: the number
@@ -2399,6 +2402,7 @@ fn command_with(
             wparams,
             words: words.into(),
             node: r.cx.node().raw(),
+            input: r.rec_load.then_some(input),
         },
     );
     r.pdf_cmd = serial;
@@ -2456,6 +2460,7 @@ pub(crate) fn collect_pieces(v: &Values, live: &FxHashSet<u64>, keep: &mut dyn F
 pub(crate) fn collect_cmds(cmds: &CmdMemo, keep: &mut dyn FnMut(ValueId)) {
     for c in cmds.locked().values() {
         c.step.values(keep);
+        c.input.into_iter().for_each(&mut *keep);
         if let Some(r) = &c.fonts.rec {
             r.values(keep);
         }
@@ -6976,6 +6981,7 @@ mod tests {
             wparams: [0; 6],
             words: vec![1, 1, input].into(),
             node: 1,
+            input: None,
         };
         let a = remember_cmd(&memo, 99, cmd(10, 1));
         let b = remember_cmd(&memo, 99, cmd(20, 2));
