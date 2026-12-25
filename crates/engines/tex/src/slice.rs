@@ -425,7 +425,14 @@ pub(crate) fn backed(depth: usize, tok: Tok) {
             crate::val::cmd::EXPAND_AFTER | crate::val::cmd::NO_EXPAND
         );
         let from = (!moved)
-            .then(|| t.ring.iter().find(|x| x.0 == tok.raw()).map(|x| x.1))
+            .then(|| {
+                // (the last one read first)
+                let n = t.ring.len();
+                (1..=n)
+                    .map(|k| t.ring[(t.ring_at + n - k) % n])
+                    .find(|x| x.0 == tok.raw())
+                    .map(|x| x.1)
+            })
             .flatten()
             .unwrap_or(c);
         t.lev.resize(depth, NONE);

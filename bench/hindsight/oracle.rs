@@ -538,6 +538,9 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
     g.set(|n, d| text[n] && text[d.w as usize]);
     let known = g.row(&ps);
     println!("ideal, text start states known:   {}", show(&known));
+    g.set(|n, _| text[n]);
+    let tp = g.row(&ps);
+    println!("ideal, and what the text reads of the page layer: {}", show(&tp));
     g.set(|_, _| true);
     let all = g.row(&ps);
     println!("ideal, every field known:         {}", show(&all));
@@ -609,7 +612,10 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
         }
         g.set(|n, d| text[n] && text[d.w as usize] && cut(n, d.w as usize));
         let r = g.row(&ps);
-        println!("  {}: {} ({})", at.len(), r[1..].iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join("/"), fields.iter().map(HashSet::len).sum::<usize>() / at.len().max(1));
+        g.set(|n, d| text[n] && cut(n, d.w as usize));
+        let q = g.row(&ps);
+        let show = |r: &[f64]| r[1..].iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join("/");
+        println!("  {}: {}; the page layer's values too: {} ({})", at.len(), show(&r), show(&q), fields.iter().map(HashSet::len).sum::<usize>() / at.len().max(1));
     }
     // the predictions near -j8's ideal, ranked by what leaving one piece's out
     // costs, and by field
@@ -1262,6 +1268,9 @@ impl Steps {
 }
 
 struct Rule {
+    para: bool,
+    inline: bool,
+    publish: bool,
     lines: bool,
     chars: bool,
     math: bool,
@@ -1339,7 +1348,11 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     let (tp, tb) = (sum(&|_| true, false), sum(&|_| true, true));
     println!("(the untraced build's text runs: {:.0} ms)", ms(nodes.iter().filter(|n| n.clean && is_text(&n.op)).map(|n| n.t).sum()));
     println!("steps {} in {} runs; text: preamble {} steps {:.0} ms, body {} steps {:.0} ms (clock {} ns a step taken off); dependences not resolved {} of {}", s.n, s.order.len(), tp.0, ms(tp.1), tb.0, ms(tb.1), s.over, s.unresolved[0], s.unresolved[1]);
+    // (the output routines' runs among the traced: not the text layer's)
+    let fin: Vec<std::ops::Range<usize>> = s.order.iter().filter(|id| byid[id].op == "finish").map(|id| s.tr[id].base..s.tr[id].base + s.tr[id].n).collect();
+    let fint: i64 = fin.iter().flat_map(|r| r.clone()).map(|i| i64::from(s.own[i])).sum();
     let share = |on: &[bool]| -> String {
+        let fo: i64 = fin.iter().map(|r| s.time(on, r)).sum();
         let (p, b) = (sum(&|i| on[i], false), sum(&|i| on[i], true));
         let pc = |x: i64, y: i64| 100.0 * x as f64 / y.max(1) as f64;
         let un: Vec<String> = {
@@ -1351,7 +1364,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             }
             m.into_iter().map(|(o, c)| format!("{o} {c}")).collect()
         };
-        format!("body {:.1}% of steps {:.1}% of time ({:.0} ms); preamble {:.1}% / {:.1}% ({:.0} ms); other nodes needed: {}", pc(b.0, tb.0), pc(b.1, tb.1), ms(b.1), pc(p.0, tp.0), pc(p.1, tp.1), ms(p.1), if un.is_empty() { "none".into() } else { un.join(", ") })
+        format!("body {:.1}% of steps {:.1}% of time ({:.0} ms); preamble {:.1}% / {:.1}% ({:.0} ms); output routines {:.0} of {:.0} ms; other nodes needed: {}", pc(b.0, tb.0), pc(b.1, tb.1), ms(b.1), pc(p.0, tp.0), pc(p.1, tp.1), ms(p.1), ms(fo), ms(fint), if un.is_empty() { "none".into() } else { un.join(", ") })
     };
     // what a text run after the preamble reads that another text run made
     let mut reads: Vec<(i64, F, i64)> = Vec::new(); // reader, field, definer
@@ -1441,8 +1454,16 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     let mut groups: Vec<(usize, usize)> = Vec::new();
     let mut maths: Vec<(usize, usize)> = Vec::new();
     for (&o, cs) in &s.close {
-        let c = *cs.iter().max().unwrap() as usize;
         let o = o as usize;
+        // (a command may open a paragraph and what it asked for: the close
+        // of its own kind)
+        let want = |c: &u32| match s.kind[o] {
+            3 => s.kind[*c as usize] == 3,
+            20 | 98 | 21 | 22 | 1 => s.kind[*c as usize] == 2,
+            _ => true,
+        };
+        let Some(c) = cs.iter().copied().filter(|c| want(c)).max() else { continue };
+        let c = c as usize;
         match s.kind[o] {
             3 => {
                 maths.push((o, c));
@@ -1453,6 +1474,20 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             _ => {}
         }
     }
+    // the characters set in a paragraph (not in a box, which may be
+    // measured), its breaking, and formulas that are not displays
+    let mut para = vec![false; s.n];
+    for i in 0..s.n {
+        if s.kind[i] == PACK && s.src[i] != NONE && s.kind[s.src[i] as usize] == 13 {
+            para[i] = true;
+            for &d in s.deps(i) {
+                if (d as usize) < s.n && chars(s.kind[d as usize]) && !s.close.contains_key(&d) {
+                    para[d as usize] = true;
+                }
+            }
+        }
+    }
+    let inline: Vec<(usize, usize)> = maths.iter().copied().filter(|&(o, c)| !(s.src[o] != NONE && s.name(s.src[o] as usize).contains("dollar")) && !(o..=c).any(|i| matches!(s.kind[i], 32 | 48))).collect();
     let mut cat: HashMap<&str, [i64; 4]> = HashMap::new();
     for (r, body, _) in &rng {
         for i in r.clone().filter(|_| *body) {
@@ -1535,18 +1570,19 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     }
     let table: Option<HashSet<String>> = rules.map(|p| std::fs::read_to_string(p).unwrap_or_default().lines().map(|l| l.split('\t').next().unwrap().to_owned()).collect());
     let mut sets: Vec<(&str, Rule)> = Vec::new();
-    let none = || Rule { lines: false, chars: false, math: false, boxes: false, pics: false, groups: false, macros: None };
-    sets.push(("no list work (lines, packing, math lists), no publication", Rule { lines: true, ..none() }));
-    sets.push(("+ no characters", Rule { lines: true, chars: true, ..none() }));
-    sets.push(("formulas skipped", Rule { math: true, ..none() }));
-    sets.push(("boxes skipped", Rule { boxes: true, ..none() }));
-    sets.push(("pictures skipped", Rule { pics: true, ..none() }));
-    sets.push(("brace groups of the source skipped", Rule { groups: true, ..none() }));
-    sets.push(("H: list work, characters, formulas, pictures", Rule { lines: true, chars: true, math: true, pics: true, ..none() }));
-    sets.push(("H + boxes", Rule { lines: true, chars: true, math: true, pics: true, boxes: true, ..none() }));
+    let none = || Rule { para: false, inline: false, publish: true, lines: false, chars: false, math: false, boxes: false, pics: false, groups: false, macros: None };
+    sets.push(("0: nothing but the publication", none()));
+    sets.push(("P: paragraphs' characters and breaking", Rule { para: true, ..none() }));
+    sets.push(("I: inline formulas", Rule { inline: true, ..none() }));
+    sets.push(("all formulas", Rule { math: true, ..none() }));
+    sets.push(("all characters and list work", Rule { lines: true, chars: true, ..none() }));
+    sets.push(("boxes", Rule { boxes: true, ..none() }));
+    sets.push(("G: pictures", Rule { pics: true, ..none() }));
+    sets.push(("brace groups of the source", Rule { groups: true, ..none() }));
+    sets.push(("H: P + I + G", Rule { para: true, inline: true, pics: true, ..none() }));
     if let Some(t) = &table {
         sets.push(("macro table alone", Rule { macros: Some(t.clone()), ..none() }));
-        sets.push(("H + macro table", Rule { lines: true, chars: true, math: true, pics: true, macros: Some(t.clone()), ..none() }));
+        sets.push(("H + macro table", Rule { para: true, inline: true, pics: true, macros: Some(t.clone()), ..none() }));
     }
     let btot = tb.1;
     for (name, r) in &sets {
@@ -1561,6 +1597,9 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         };
         if r.math {
             mark(&maths, &mut skip, &mut spans);
+        }
+        if r.inline {
+            mark(&inline, &mut skip, &mut spans);
         }
         if r.boxes {
             mark(&boxes, &mut skip, &mut spans);
@@ -1586,7 +1625,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
                 let k = s.kind[i];
                 let up = s.src[i] != NONE && skip[s.src[i] as usize] && CALLS.contains(&s.kind[s.src[i] as usize])
                     || s.par[i] != NONE && skip[s.par[i] as usize] && !ahead(s.kind[s.par[i] as usize]);
-                let own = (r.lines && (k == PACK || k == 251 || k == FIN)) || (r.chars && chars(k) && !s.close.contains_key(&(i as u32))) || (CALLS.contains(&k) && r.macros.as_ref().is_some_and(|m| m.contains(s.name(i))));
+                let own = (r.para && para[i]) || (r.lines && k == PACK) || (r.chars && chars(k) && !s.close.contains_key(&(i as u32))) || (CALLS.contains(&k) && r.macros.as_ref().is_some_and(|m| m.contains(s.name(i))));
                 if own && !up {
                     spans.0 += 1;
                     spans.1 += usize::from(if CALLS.contains(&k) { bad[i] } else { bsl[i] });
@@ -1599,7 +1638,9 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         for i in 0..s.n {
             // (its nested steps come after it in number and before it in
             // effect: looked at here by their own marks)
-            if s.fu[i] {
+            // (a first use is made by whoever comes next; the publication is
+            // the engine's, not a command's)
+            if s.fu[i] || matches!(s.kind[i], 251 | 252) {
                 continue;
             }
             let mut x = skip[i] || s.deps(i).iter().any(|&d| bad[d as usize] && (d as usize) < i);
@@ -1670,16 +1711,16 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
                 n_ok += 1;
             }
         }
-        let left = sum(&|i| !skip[i], true).1;
+        let left = sum(&|i| !skip[i] && !(r.publish && matches!(s.kind[i], 251 | 252)), true).1;
         let mut wv: Vec<_> = wrong.into_iter().collect();
         wv.sort_by_key(|x| Reverse(x.1));
-        println!("  rule {name}: time left {:.1}% ({:.0} ms); spans skipped {} of them needed {}; reads right {:.2}% of {}; pieces all right {}/{} holding {:.1}% of the time; wrong: {}",
+        println!("  rule {name}: time left (of the text runs') {:.1}% ({:.0} ms); spans skipped {} of them needed {}; reads right {:.2}% of {}; pieces all right {}/{} holding {:.1}% of the time; wrong: {}",
             100.0 * left as f64 / btot.max(1) as f64, ms(left), spans.0, spans.1, 100.0 * okr as f64 / breads.len().max(1) as f64, breads.len(), n_ok, n_all, 100.0 * okp as f64 / allp.max(1) as f64,
             wv.iter().take(8).map(|(f, c)| format!("{} x{c}", nm.v[*f as usize])).collect::<Vec<_>>().join(", "));
         let mut bv: Vec<_> = blame.into_iter().collect();
         bv.sort_by_key(|x| Reverse(x.1.0));
         println!("     behind the wrong reads: {}", bv.iter().take(10).map(|(f, c)| format!("{f} x{}", c.0)).collect::<Vec<_>>().join(", "));
-        if name.starts_with('H') || name.contains("table") {
+        if name.starts_with('H') || name.starts_with('P') || name.starts_with('I') || name.contains("table") {
             for (_, c) in bv.iter().take(5) {
                 println!("       {}", c.1);
             }
@@ -1721,6 +1762,12 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     let w = (0..s.n).filter(|&i| bonly[i]).map(|i| i64::from(s.own[i])).sum::<i64>();
     let l = lp(&bonly, &|_, _| false);
     println!("the body's slice: work {:.1} ms, its longest chain {:.1} ms: {:.1}x parallel at most", ms(w), ms(l), w as f64 / l.max(1) as f64);
+    let mut tonly = bonly.clone();
+    for r in &fin {
+        r.clone().for_each(|i| tonly[i] = false);
+    }
+    let tw = (0..s.n).filter(|&i| tonly[i]).map(|i| i64::from(s.own[i])).sum::<i64>();
+    println!("  the text's part of it: work {:.1} ms, longest chain {:.1} ms (the output routines' results as known)", ms(tw), ms(lp(&tonly, &|_, _| false)));
     // (a counter's steps as a sum: an \advance does not wait for the last)
     let l2 = lp(&bonly, &|i, d| s.kind[i] == 90 && s.kind[d] == 90);
     println!("  with \\advance chains as sums: longest chain {:.1} ms", ms(l2));
