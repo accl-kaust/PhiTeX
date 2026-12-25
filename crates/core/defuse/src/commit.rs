@@ -4049,6 +4049,8 @@ fn reask_on(
     // just before, as it first looked)
     let mut beside: (Option<NodeId>, Option<NodeId>) = (None, None);
     let began = (from, seg);
+    // (a node it is at that has left the line: it goes on without)
+    let mut lost: Option<NodeId> = None;
     let again = |by: Option<NodeId>, (after, before): (Option<NodeId>, Option<NodeId>)| {
         by.or(before)
             .and_then(|n| stands_at(eng, n))
@@ -4073,6 +4075,21 @@ fn reask_on(
         let start = scoped.then(|| read::chain_start(eng, s));
         let (readers, next, hole, deeper) = {
             let inner = s.inner.read();
+            // (where it is, or what it began beside, stands in a later segment
+            // now: its own split. Gone on with from here, the walk met a
+            // definition before the one it is from and stopped at that: a
+            // counter stepped after both kept the older value, acm at -j16 on
+            // starts, 1 build in 500)
+            if let Some(n) = by.or(beside.1).or(beside.0).filter(|&n| lost != Some(n))
+                && eng.seg(eng.node(n).seg_hint()).lo > s.lo
+            {
+                drop(inner);
+                match stands_at(eng, n) {
+                    Some(_) => (from, cur) = again(by, beside),
+                    None => lost = Some(n),
+                }
+                continue;
+            }
             let layout = eng.layout_gen.load(Ordering::Acquire);
             match seen {
                 Some(x) if x != layout => {
@@ -4084,13 +4101,30 @@ fn reask_on(
                 }
                 Some(_) => {}
                 None => {
-                    seen = Some(layout);
                     if by.is_none() && beside == (None, None) {
+                        if from >= inner.hi
+                            && let Some(x) = eng.order.at_or_after(from).filter(|&x| x != cur)
+                        {
+                            drop(inner);
+                            cur = x;
+                            continue;
+                        }
                         beside = (
                             inner.nodes.range((Excluded(from), Unbounded)).next().map(|x| *x.1),
                             inner.nodes.range(..=from).next_back().map(|x| *x.1),
                         );
                     }
+                    seen = Some(layout);
+                }
+            }
+            // (a walk from no definition goes from the node before its label,
+            // whose label may have moved)
+            if by.is_none()
+                && let Some(b) = beside.1
+            {
+                let bn = eng.node(b);
+                if bn.seg_hint() == cur && inner.nodes.get(&bn.pos_hint()) == Some(&b) {
+                    from = bn.pos_hint();
                 }
             }
             if let Some(b) = by {
@@ -9062,6 +9096,53 @@ mod tests {
         let mut st = super::CommitStats::default();
         super::reask_later(&e, None, f, looked, d, &mut st);
         assert_eq!(filed(), Some(9), "N stands on D's older f");
+    }
+
+    #[test]
+    fn a_walk_goes_from_where_its_definition_stands_after_a_split() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // E, D and N stand together: E and D define f, N steps it. D's value
+        // moves, and before its walk begins their segment splits, twice, so
+        // that E and D are in new segments, not the same. The walk is D's: it
+        // does not stop at E, which it meets first from the old segment.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let step = e.register(Arc::new(Step));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let f = v.field("f").0;
+        let u = e.new_unit();
+        let a = e.push(u, text, vec![v.int(-1)]);
+        let x = e.push(u, def, vec![f, v.int(1)]);
+        let b = e.push(u, text, vec![v.int(-2)]);
+        let d = e.push(u, def, vec![f, v.int(5)]);
+        let n = e.push(u, step, vec![f]);
+        e.evaluate(1).unwrap();
+        let f = crate::values::Field(f);
+        let (dn, nn) = (e.node(d), e.node(n));
+        let (pos, seg) = {
+            let (seg, mut inner) = super::own_write(&e, dn).expect("on the line");
+            let p = dn.pos_hint();
+            inner.defs.get_mut(&f).and_then(|m| m.get_mut(&p)).expect("D's f").value = v.int(8);
+            (p, seg.id)
+        };
+        let mut k = 0;
+        let mut until = |at: NodeId, done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(k < 10_000, "no split");
+                e.insert_after(at, text, vec![v.int(k)]);
+                k += 1;
+            }
+        };
+        let of = |n: NodeId| e.node(n).seg_hint();
+        until(b, &|| of(d) != of(x));
+        until(a, &|| of(x) != seg);
+        assert!(of(d) != seg && of(d) != of(x));
+        let mut st = super::CommitStats::default();
+        super::reask(&e, None, f, pos, seg, d, &mut st);
+        let (_, inner) = super::own_write(&e, nn).expect("on the line");
+        let got = inner.defs[&f].get(&nn.pos_hint()).expect("N's f").value;
+        assert_eq!(v.as_int(got), Some(9), "N stands on D's older f");
     }
 
     #[test]
