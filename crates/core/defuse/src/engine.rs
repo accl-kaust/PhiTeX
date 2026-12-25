@@ -1392,8 +1392,10 @@ impl Engine {
             self.front.on.store(true, Ordering::Release);
         }
         self.anew.store(true, Ordering::Release);
-        self.anew_free
-            .store(std::env::var_os("PHITEX_ANEW_HOLD").is_none(), Ordering::Release);
+        self.anew_free.store(
+            !fold && std::env::var_os("PHITEX_ANEW_HOLD").is_none(),
+            Ordering::Release,
+        );
         k
     }
 
