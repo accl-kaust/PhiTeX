@@ -125,11 +125,15 @@ fn table(t: &Text) -> Table {
 
 fn give(t: &Text, tb: Table) {
     let id = t.id;
-    t.eng.set_starts(Box::new(move |e: &Engine, _, op, args: &[ValueId]| {
+    let p = move |e: &Engine, _: NodeId, op: OpId, args: &[ValueId]| {
         let v: &Values = e.values();
         let i = usize::try_from(v.as_int(args[0])?).ok()?;
-        (op == id).then(|| Arc::new(Start::new(tb[i].iter().map(|(f, x)| (v.field(f), x.map(|x| v.int(x)))))))
-    }));
+        (op == id).then(|| {
+            let fs = tb[i].iter().map(|(f, x)| (v.field(f), x.map(|x| v.int(x))));
+            Arc::new(Start::new(fs))
+        })
+    };
+    t.eng.set_starts(Box::new(p), Vec::new());
 }
 
 #[test]

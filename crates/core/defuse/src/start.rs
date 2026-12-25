@@ -65,6 +65,13 @@ impl Start {
         self.fields.iter().map(|(&f, &x)| (f, x))
     }
 
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        for (f, x) in self.iter() {
+            keep(f.0);
+            x.into_iter().for_each(&mut *keep);
+        }
+    }
+
     /// Whether read `rd` of a node on this start is one the start answers:
     /// of a field it has, where the node's reads of what reaches it are
     /// made.
@@ -97,6 +104,8 @@ pub(crate) struct Front {
     pub(crate) refuted: AtomicU64,
     /// Who gives a node its start at its first run, if anyone.
     pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
+    /// The starts it may give, a collection's roots.
+    pub(crate) held: crate::lock::Lock<Vec<Arc<Start>>>,
 }
 
 /// The start of the node with these operation and arguments, where the
@@ -115,6 +124,7 @@ impl Front {
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
             given: crate::lock::Lock::new(None),
+            held: crate::lock::Lock::new(Vec::new()),
         }
     }
 }
@@ -295,6 +305,7 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.at.store(0, Ordering::Release);
     eng.front.began.lock().clear();
     *eng.front.given.write() = None;
+    eng.front.held.write().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {
             *n.start.lock() = None;

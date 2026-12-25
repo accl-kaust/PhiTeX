@@ -1456,7 +1456,9 @@ impl Engine {
     /// Gives the text's nodes the states they start from
     /// ([`crate::Start`], docs/spec-settled-checks.md): `p` is asked at each
     /// node's first run of the next evaluation, and dropped at its end.
-    pub fn set_starts(&self, p: Box<crate::start::StartProvider>) {
+    /// `held`: those it may give, whose values a collection keeps meanwhile.
+    pub fn set_starts(&self, p: Box<crate::start::StartProvider>, held: Vec<Arc<crate::start::Start>>) {
+        *self.front.held.write() = held;
         *self.front.given.write() = Some(Arc::from(p));
         self.front.on.store(true, Ordering::Release);
     }
@@ -2402,6 +2404,9 @@ impl Engine {
             | Step::Ranks(x) => keep(x),
             _ => {}
         };
+        for s in self.front.held.read().iter() {
+            s.roots(keep);
+        }
         for i in 0..self.nodes.len() {
             let Some(n) = self.nodes.get(i) else { continue };
             n.text.read().iter().for_each(|&x| keep(x));
@@ -2409,10 +2414,7 @@ impl Engine {
                 r.roots(keep);
             }
             if let Some(s) = n.start.lock().as_ref() {
-                for (f, x) in s.iter() {
-                    keep(f.0);
-                    x.into_iter().for_each(&mut *keep);
-                }
+                s.roots(keep);
             }
             // (and the record the last commit replaced, which a run takes
             // again where every read of it gives what it gave,

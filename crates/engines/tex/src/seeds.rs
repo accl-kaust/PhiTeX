@@ -238,16 +238,19 @@ pub(crate) fn index(bytes: Vec<u8>) -> Option<Index> {
 impl Index {
     /// The seed under key `k`, its values made in `v`.
     pub(crate) fn seed(&self, v: &Values, k: u64) -> Option<Seed> {
+        self.seed_with(v, k, &mut FxHashMap::default())
+    }
+
+    fn seed_with(&self, v: &Values, k: u64, memo: &mut FxHashMap<u32, ValueId>) -> Option<Seed> {
         let &at = self.keys.get(&k)?;
         let mut r = Rd(&self.bytes, at as usize);
         let nd = r.u32()?;
-        let mut memo: FxHashMap<u32, ValueId> = FxHashMap::default();
         let mut defs = Vec::with_capacity(nd as usize);
         for _ in 0..nd {
             let (ni, vi, lb) = (r.u32()?, r.u32()?, r.u8()?);
             let &(o, l) = self.names.get(ni as usize)?;
             let name = std::str::from_utf8(self.bytes.get(o as usize..(o + l) as usize)?).ok()?;
-            defs.push((v.field(name), self.value(v, vi, &mut memo)?, byte_loc(lb)));
+            defs.push((v.field(name), self.value(v, vi, memo)?, byte_loc(lb)));
         }
         let (has, closes, opens, before) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
         let brackets = (has != 0).then_some(Brackets {
@@ -259,7 +262,7 @@ impl Index {
         let output = if o == NONE {
             None
         } else {
-            Some(self.value(v, o, &mut memo)?)
+            Some(self.value(v, o, memo)?)
         };
         Some(Seed {
             defs,
@@ -268,14 +271,21 @@ impl Index {
         })
     }
 
-    /// The start under key `k`, its values made in `v`.
-    pub(crate) fn start(&self, v: &Values, k: u64) -> Option<Start> {
-        let s = self.seed(v, k)?;
-        Some(Start::new(
-            s.defs
-                .into_iter()
-                .map(|(f, x, l)| (f, (l == Locality::Local).then_some(x))),
-        ))
+    /// Every start, its values made in `v`, each value once (the starts
+    /// share most of what they hold).
+    pub(crate) fn starts(&self, v: &Values) -> FxHashMap<u64, Arc<Start>> {
+        let mut memo: FxHashMap<u32, ValueId> = FxHashMap::default();
+        self.keys
+            .keys()
+            .filter_map(|&k| {
+                let s = self.seed_with(v, k, &mut memo)?;
+                let fs = s
+                    .defs
+                    .into_iter()
+                    .map(|(f, x, l)| (f, (l == Locality::Local).then_some(x)));
+                Some((k, Arc::new(Start::new(fs))))
+            })
+            .collect()
     }
 
     /// Value `i` of the table made in `v`.

@@ -7391,9 +7391,12 @@ impl Build {
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(crate::seeds::index)
         {
-            g.eng.set_starts(Box::new(move |e, _, op, args| {
-                ix.start(e.values(), e.seed_key(op, args)).map(Arc::new)
-            }));
+            let all = ix.starts(g.eng.values());
+            let held = all.values().cloned().collect();
+            g.eng.set_starts(
+                Box::new(move |e, _, op, args| all.get(&e.seed_key(op, args)).cloned()),
+                held,
+            );
         }
         g.eng.set_unseeded(
             crate::seeds::UNSEEDED
