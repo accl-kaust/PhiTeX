@@ -1459,10 +1459,9 @@ impl<'c, 'a> Run<'c, 'a> {
             eprintln!("lb-run node {:x} op {op:?}", cx.node().raw());
         }
         let xe = ops.xe.get().is_some();
-        let _slice = crate::slice::begin_run(op == ops.resume);
         Run {
             xe,
-            _slice,
+            _slice: crate::slice::begin_run(op == ops.resume),
             _scope: crate::val::EpochScope::enter(v, cx.values_epoch()),
             cx,
             v,

@@ -83,7 +83,7 @@ struct Tr {
 }
 
 thread_local! {
-    static T: RefCell<Vec<Box<Tr>>> = const { RefCell::new(Vec::new()) };
+    static T: RefCell<Vec<Tr>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The tokens' and fields' names, by the numbers a trace gives them.
@@ -183,6 +183,10 @@ impl Tr {
         // (a list the run did not begin: the continuation's, or, the main
         // list's, the pieces' before, which the run reads as a field)
         if !self.lists.contains_key(&lid) {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a run's list ids are small"
+            )]
             let x = if self.resume {
                 self.ext(X_LIST, u32::from_ne_bytes((lid as i32).to_ne_bytes()))
             } else {
@@ -233,14 +237,14 @@ pub(crate) fn begin_run(resume: bool) -> Guard {
         return Guard(0);
     }
     let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut t = Box::new(Tr {
+    let mut t = Tr {
         id,
         resume,
         mode: NONE,
         from: NONE,
         ring: [(0, NONE); 4],
         ..Tr::default()
-    });
+    };
     if resume {
         t.mode = t.ext(X_MODE, 0);
     }
@@ -637,10 +641,7 @@ pub(crate) fn take(mut field: impl FnMut(Loc) -> R<String>) -> Option<Vec<u8>> {
         &mut b,
         t.nest.iter().map(|x| x.0).collect::<Vec<_>>().into_iter(),
     );
-    put_all(
-        &mut b,
-        t.conds.iter().copied().collect::<Vec<_>>().into_iter(),
-    );
+    put_all(&mut b, t.conds.clone().into_iter());
     // (the levels, the top first: the order the rest's text is in)
     put_all(
         &mut b,
@@ -656,10 +657,7 @@ pub(crate) fn take(mut field: impl FnMut(Loc) -> R<String>) -> Option<Vec<u8>> {
         put(&mut b, u32::from_ne_bytes((lid as i32).to_ne_bytes()));
         put(&mut b, l.last);
         put(&mut b, l.kind);
-        put_all(
-            &mut b,
-            l.all.iter().copied().collect::<Vec<_>>().into_iter(),
-        );
+        put_all(&mut b, l.all.clone().into_iter());
     }
     Some(b)
 }
