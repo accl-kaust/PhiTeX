@@ -16,7 +16,7 @@ use crate::val::{
     TOKS_BASE, Tok, cmd, glue_of, int_of, list_of, str_of, toks_value,
 };
 
-const BOX_FLAG: i64 = 0o10000000000;
+pub(crate) const BOX_FLAG: i64 = 0o10000000000;
 /// A read stream's state when it opened a document's file cut into
 /// units (`[LAZY_OPEN, name]`): open, its lines not read yet
 /// ([`Run::next_read_line`] reads them).
@@ -74,6 +74,9 @@ impl Run<'_, '_> {
                 }
                 self.watchdog()?;
             }
+            if !self.sk_watch.is_empty() {
+                self.skel_ended()?;
+            }
             let src = crate::skeleton::prof() && self.skel_source_level();
             self.rd.no_pull = true;
             self.cmd_fetch = true;
@@ -114,6 +117,10 @@ impl Run<'_, '_> {
             // (`\begin{tikzpicture}`: the picture as a child node of this
             // run, its output taken here, `crate::pic`)
             if self.pic_here() && self.pic_begin()? {
+                return self.ck();
+            }
+            // (the skeleton: what leaves no state left out, `crate::skelrun`)
+            if self.sk && self.skel_command()? {
                 return self.ck();
             }
             if self.cur.cmd > cmd::MAX_COMMAND {

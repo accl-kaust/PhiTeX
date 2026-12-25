@@ -36,6 +36,7 @@ for at in (0, 1):
     if at == 1:
         slow = sorted(range(n), key=lambda i: -t[i])[:15]
         print("  slowest:", [(N[1][i][0], round(t[i]/1e6, 2), round(base[i]/1e6, 2), N[1][i][7][:50]) for i in slow])
+    if at == 0: continue
     s = sum(int(x[3]) for x in Cn[at]) or 1
     pl = C.Counter()
     for x in Cn[at]: pl[x[1]] += int(x[3])

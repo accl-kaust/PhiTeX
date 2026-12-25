@@ -845,6 +845,10 @@ pub(crate) struct Run<'c, 'a> {
     /// heartbeat's next tick is at (`u64::MAX`: off) and the count its
     /// last tick took in.
     pub cmds: u64,
+    /// A run of the skeleton's ([`crate::skeleton`]), and the calls it
+    /// watches ([`crate::skelrun`]).
+    pub sk: bool,
+    pub sk_watch: Vec<crate::skelrun::Watch>,
     /// Macro expansions so far: told the engine every 4096 as its work
     /// (`Ctx::tick`), as the commands are.
     pub exps: u64,
@@ -1470,6 +1474,8 @@ impl<'c, 'a> Run<'c, 'a> {
             dline_reads: Vec::new(),
             mode_zero: false,
             cmds: 0,
+            sk: crate::skeleton::on(),
+            sk_watch: Vec::new(),
             exps: 0,
             tok_work: 0,
             command_call: false,
@@ -2190,6 +2196,9 @@ impl<'c, 'a> Run<'c, 'a> {
     /// not where a job-written file is read back (the read-back keeps the
     /// values its writes replace, [`Run::note_pre`]).
     pub(crate) fn map_ok(&self, loc: Loc, global: bool) -> bool {
+        if self.sk {
+            return false;
+        }
         let op = self.cx.op();
         let routine = op == self.ops.finish && global;
         // (a picture's or a loop's child: its steps handed back to its
@@ -2212,6 +2221,9 @@ impl<'c, 'a> Run<'c, 'a> {
     /// again: as [`Run::map_ok`], and after a candidate too, the value at
     /// the candidate kept (`State::add`), for a register no routine defines.
     pub(crate) fn step_ok(&mut self, loc: Loc, global: bool) -> bool {
+        if self.sk {
+            return false;
+        }
         if self.cand_marks.is_empty() {
             return self.map_ok(loc, global);
         }
@@ -2266,6 +2278,9 @@ impl<'c, 'a> Run<'c, 'a> {
     /// gets wherever in the run it is made (`Ctx::read` is a read at the
     /// node's position). `PHITEX_NO_DEFER=1` turns it off (observe builds).
     pub(crate) fn defer_allowed(&self) -> bool {
+        if self.sk {
+            return false;
+        }
         let op = self.cx.op();
         ((op == self.ops.exec || op == self.ops.resume) && self.doc || op == self.ops.pic)
             && !self.rec_load
@@ -4277,6 +4292,9 @@ impl<'c, 'a> Run<'c, 'a> {
     }
 
     pub(crate) fn append_def(&mut self, p: Tok) -> R<bool> {
+        if self.sk {
+            return Ok(false);
+        }
         // (a document piece's run, or a picture's in one (whose appends
         // its parent makes, `crate::pic`): a page routine's publication
         // is the page loop's, `crate::pages`)

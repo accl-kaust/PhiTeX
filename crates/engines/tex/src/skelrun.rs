@@ -1,0 +1,871 @@
+//! What the skeleton's runs ([`crate::skeleton`]) leave out of a piece:
+//! characters, formulas, the noads of a display, and the calls of macros
+//! seen to leave the state as they found it ([`Know`]). A shortcut may be
+//! wrong: it costs a prediction, never output.
+
+use std::cell::RefCell;
+
+use phitex_defuse::{Field, FxHashMap, FxHashSet, Locality, ValueId};
+
+use crate::input::{kind, ty};
+use crate::run::{R, Run};
+use crate::state::Entry;
+use crate::val::{Mean, Tok, cmd, group, int_of};
+
+/// How a macro reads its arguments, from the calls seen: a star, optional
+/// arguments, braced ones.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct Shape {
+    star: bool,
+    opts: bool,
+    groups: u8,
+}
+
+/// A field a call leaves changed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Leaves {
+    /// The same value at each call.
+    Value(Option<ValueId>, bool),
+    /// An integer stepped by the same number.
+    Step(i64, bool),
+    /// Something else.
+    Varies,
+}
+
+/// What is known of a macro called where a command begins.
+#[derive(Clone, Debug)]
+enum Know {
+    /// Seen `n` times: what it left at the last, `None` before the first
+    /// whose state before it was noted; the fields it defined.
+    Learning {
+        n: u8,
+        misses: u8,
+        shape: Option<Shape>,
+        defs: Vec<Field>,
+        left: Option<FxHashMap<Field, Leaves>>,
+    },
+    /// It leaves this and nothing else that is read later.
+    Skip {
+        shape: Shape,
+        left: Vec<(Field, Leaves)>,
+    },
+    /// It begins a paragraph where it is called between two.
+    Text,
+    /// It is run as written.
+    Run,
+}
+
+/// A macro's name, the mode it is called in and the font then.
+type Key = (Tok, u8, i64);
+
+#[derive(Default)]
+struct Learned {
+    know: FxHashMap<Key, Know>,
+    /// Names whose calls are run as written, in some place.
+    run: FxHashSet<Tok>,
+    /// Names with a call known to be left out.
+    skip: FxHashSet<Tok>,
+    /// Whether a name is a document's (letters alone).
+    names: FxHashMap<Tok, bool>,
+    /// The fields a piece read that a piece before it defined.
+    live: FxHashSet<Field>,
+}
+
+thread_local! {
+    static LEARNED: RefCell<Learned> = RefCell::default();
+}
+
+/// The skeleton begins again, nothing learned.
+pub(crate) fn forget() {
+    LEARNED.take();
+}
+
+/// A run read `f`, which a run before it defined.
+pub(crate) fn note_live(f: Field) {
+    LEARNED.with_borrow_mut(|l| {
+        l.live.insert(f);
+    });
+}
+
+/// What was learned, for the report.
+pub(crate) fn learned(v: &phitex_defuse::Values) -> Vec<String> {
+    LEARNED.with_borrow(|l| {
+        let mut out: Vec<String> = l
+            .know
+            .iter()
+            .map(|((t, m, _), k)| {
+                let (what, left): (&str, Vec<(Field, Leaves)>) = match k {
+                    Know::Learning { left, .. } => (
+                        "learning",
+                        left.iter().flatten().map(|(f, x)| (*f, *x)).collect(),
+                    ),
+                    Know::Skip { left, .. } => ("skip", left.clone()),
+                    Know::Text => ("text", Vec::new()),
+                    Know::Run => ("run", Vec::new()),
+                };
+                let left: Vec<String> = left
+                    .iter()
+                    .map(|(f, x)| {
+                        let live = if l.live.contains(f) { "!" } else { "" };
+                        let how = match x {
+                            Leaves::Value(..) => "=",
+                            Leaves::Step(..) => "+",
+                            Leaves::Varies => "~",
+                        };
+                        format!("{live}{}{how}", crate::val::field_name(v, *f))
+                    })
+                    .collect();
+                format!("L\t{t:?}\t{m}\t{what}\t{}", left.join(" "))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    })
+}
+
+/// A call being watched to its end.
+pub(crate) struct Watch {
+    key: Key,
+    depth: usize,
+    nest: usize,
+    conds: usize,
+    stamp: u64,
+    gids: u32,
+    /// Where its arguments are read from: the level's index, its kind,
+    /// what it stands on (a line's index, a list's end) and its place there.
+    from: Option<(usize, u8, u32, usize)>,
+    before: Vec<(Field, Option<ValueId>)>,
+}
+
+/// Commands whose names in an argument keep the call from being left out.
+const EFFECTS: [&str; 16] = [
+    "label",
+    "footnote",
+    "footnotetext",
+    "footnotemark",
+    "item",
+    "begin",
+    "caption",
+    "addtocounter",
+    "stepcounter",
+    "refstepcounter",
+    "setcounter",
+    "gdef",
+    "xdef",
+    "global",
+    "newcommand",
+    "tag",
+];
+
+impl Run<'_, '_> {
+    /// Whether what is typeset here is not part of the state: no box being
+    /// made for a register (its content, the register's value).
+    fn skel_quiet(&self) -> bool {
+        !self.nest.iter().any(|l| {
+            l.owns
+                && matches!(l.group, group::HBOX | group::ADJUSTED_HBOX)
+                && l.extra.first().is_some_and(|&c| {
+                    let c = int_of(self.v, c);
+                    c >= crate::control::BOX_FLAG
+                })
+        })
+    }
+
+    /// The command just fetched, left out or done the short way; false:
+    /// run as written.
+    pub(crate) fn skel_command(&mut self) -> R<bool> {
+        let c = self.cur.cmd;
+        if c > cmd::MAX_COMMAND {
+            if (cmd::CALL..cmd::END_TEMPLATE).contains(&c) {
+                return self.skel_call();
+            }
+            return Ok(false);
+        }
+        if (cmd::TOKS_REGISTER..=cmd::SET_INTERACTION).contains(&c) || c == cmd::RELAX {
+            return Ok(false);
+        }
+        let m = self.mode_m()?.abs();
+        if m == 1 || !self.skel_quiet() {
+            return Ok(false);
+        }
+        if m == 203 {
+            return self.skel_math_command();
+        }
+        match c {
+            cmd::LETTER
+            | cmd::OTHER_CHAR
+            | cmd::SPACER
+            | cmd::CHAR_GIVEN
+            | cmd::EX_SPACE
+            | cmd::NO_BOUNDARY
+            | cmd::ITAL_CORR => {
+                self.skel_text()?;
+                Ok(true)
+            }
+            cmd::CHAR_NUM => {
+                self.scan_char_num()?;
+                self.skel_text()?;
+                Ok(true)
+            }
+            cmd::MATH_SHIFT => self.skel_formula(),
+            _ => Ok(false),
+        }
+    }
+
+    /// Characters: something on the list, the ones after them read past.
+    fn skel_text(&mut self) -> R<()> {
+        let v = self.v;
+        if let Some(l) = self.nest.last()
+            && l.owns
+            && l.list.is_empty()
+        {
+            let lid = l.lid;
+            self.append(lid, crate::build::null_box(v, 0));
+        }
+        while self.fast_char() {}
+        // (a macro's text: its characters)
+        while let Some(l) = self.input.levels.last_mut()
+            && l.kind == kind::TOKS
+            && l.a < l.b
+            && matches!(
+                self.input.arena.at(l.a).cat(),
+                Some(cmd::LETTER | cmd::OTHER_CHAR | cmd::SPACER)
+            )
+        {
+            l.a += 1;
+        }
+        Ok(())
+    }
+
+    /// `$` in a paragraph: the formula left out, where the math fonts of
+    /// the size in force are the ones set and nothing in it has an effect.
+    fn skel_formula(&mut self) -> R<bool> {
+        let (a, b) = (
+            self.skel_meaning("glb@currsize")?,
+            self.skel_meaning("f@size")?,
+        );
+        if a.is_none() || a != b {
+            return Ok(false);
+        }
+        let first = self.cur.tok;
+        let mut got: Vec<Tok> = Vec::new();
+        let mut depth = 0i32;
+        loop {
+            let t = self.get_token_tok();
+            self.ck()?;
+            got.push(t);
+            match t.cat() {
+                Some(1) => depth += 1,
+                Some(2) => depth -= 1,
+                Some(3) if depth <= 0 => {
+                    // (`$$`: a display)
+                    if got.len() == 1 {
+                        break;
+                    }
+                    self.skel_text()?;
+                    return Ok(true);
+                }
+                _ => {}
+            }
+            if got.len() > 4000 || depth < 0 || !self.skel_harmless(t)? {
+                break;
+            }
+        }
+        self.skel_put_back(got);
+        self.set_cur(first)?;
+        Ok(false)
+    }
+
+    fn skel_meaning(&mut self, name: &str) -> R<Option<ValueId>> {
+        match self.mean_loc(Tok::cs(name)) {
+            Some(l) => self.get_loc(l),
+            None => Ok(None),
+        }
+    }
+
+    fn skel_put_back(&mut self, got: Vec<Tok>) {
+        if !got.is_empty() {
+            let r = self.input.arena.alloc(&got);
+            self.input.push_toks(r, ty::BACKED_UP);
+        }
+    }
+
+    /// Whether leaving `t` out with the text around it loses nothing
+    /// known: no command known to have an effect, no macro not seen yet.
+    fn skel_harmless(&mut self, t: Tok) -> R<bool> {
+        let Some(n) = t.as_cs() else {
+            return Ok(true);
+        };
+        if EFFECTS.contains(&n.name()) {
+            return Ok(false);
+        }
+        let seen = LEARNED.with_borrow(|l| {
+            if l.run.contains(&t) {
+                Some(false)
+            } else if l.skip.contains(&t) {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        if let Some(x) = seen {
+            return Ok(x);
+        }
+        // (in a formula a macro is its symbols; a document's own command
+        // seen nowhere else is run once)
+        Ok(true)
+    }
+
+    /// A command of a formula that only makes noads.
+    fn skel_math_command(&mut self) -> R<bool> {
+        if self.xe {
+            return Ok(false);
+        }
+        match self.cur.cmd {
+            cmd::LETTER
+            | cmd::OTHER_CHAR
+            | cmd::SPACER
+            | cmd::CHAR_GIVEN
+            | cmd::MATH_GIVEN
+            | cmd::LIMIT_SWITCH
+            | cmd::SUB_MARK
+            | cmd::SUP_MARK
+            | cmd::MATH_STYLE
+            | cmd::NON_SCRIPT
+            | cmd::MATH_COMP
+            | cmd::NO_BOUNDARY
+            | cmd::EX_SPACE => Ok(true),
+            cmd::LEFT_BRACE => {
+                let md = self.mode()?;
+                self.open_group(&md, group::SIMPLE, Vec::new())?;
+                Ok(true)
+            }
+            cmd::CHAR_NUM => {
+                self.scan_char_num()?;
+                Ok(true)
+            }
+            cmd::MATH_CHAR_NUM if self.cur.chr == 0 => {
+                self.scan_fifteen_bit_int()?;
+                Ok(true)
+            }
+            cmd::DELIM_NUM if self.cur.chr == 0 => {
+                self.scan_twenty_seven_bit_int()?;
+                Ok(true)
+            }
+            cmd::MATH_ACCENT => {
+                self.scan_fifteen_bit_int()?;
+                Ok(true)
+            }
+            cmd::RADICAL => {
+                self.scan_delimiter(true)?;
+                Ok(true)
+            }
+            cmd::LEFT_RIGHT => {
+                self.scan_delimiter(false)?;
+                Ok(true)
+            }
+            cmd::MATH_CHOICE => {
+                // (the four, balanced, unread)
+                for _ in 0..4 {
+                    self.scan_left_brace()?;
+                    let mut depth = 1;
+                    while depth > 0 {
+                        let t = self.get_token_tok();
+                        self.ck()?;
+                        match t.cat() {
+                            Some(1) => depth += 1,
+                            Some(2) => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    // ---------------------------------------------------- macros learned
+
+    /// A macro called where a command begins.
+    fn skel_call(&mut self) -> R<bool> {
+        let t = self.cur.tok;
+        let own = LEARNED.with_borrow_mut(|l| {
+            *l.names.entry(t).or_insert_with(|| {
+                t.as_cs().is_some_and(|n| {
+                    !n.name().is_empty() && n.name().chars().all(|c| c.is_ascii_alphabetic())
+                })
+            })
+        });
+        if !own || self.in_skip || self.interp.is_some() || self.rd.aopen != 0 {
+            return Ok(false);
+        }
+        let m = self.mode_m()?.abs();
+        let place = match m {
+            1 => 1,
+            203 => 3,
+            _ => 2 + 2 * u8::from(!self.skel_quiet()),
+        };
+        if place == 4 {
+            return Ok(false);
+        }
+        if t.as_cs().is_some_and(|n| n.name() == "verb") {
+            return self.skel_verb(place);
+        }
+        let font = if place == 1 {
+            0
+        } else {
+            self.cint(crate::fields::cell::FONT)?
+        };
+        let key = (t, place, font);
+        let know = LEARNED.with_borrow(|l| l.know.get(&key).cloned());
+        match know {
+            Some(Know::Run) => Ok(false),
+            Some(Know::Text) => {
+                self.back_cur();
+                let md = self.mode()?;
+                self.new_graf(&md, true)?;
+                Ok(true)
+            }
+            Some(Know::Skip { shape, left }) => self.skel_skip(key, shape, &left),
+            Some(Know::Learning { defs, .. }) => {
+                let mut before = Vec::with_capacity(defs.len());
+                for f in defs {
+                    let l = self.loc_of(f);
+                    before.push((f, self.get_loc(l)?));
+                }
+                self.skel_watch(key, before);
+                Ok(false)
+            }
+            None => {
+                self.skel_watch(key, Vec::new());
+                Ok(false)
+            }
+        }
+    }
+
+    fn skel_watch(&mut self, key: Key, before: Vec<(Field, Option<ValueId>)>) {
+        self.input.pop_spent();
+        let from = self.input.levels.last().map(|l| {
+            let i = self.input.levels.len() - 1;
+            if l.kind == kind::LINE {
+                (i, l.kind, l.a, self.input.line(*l).loc)
+            } else {
+                (i, l.kind, l.b, l.a as usize)
+            }
+        });
+        self.sk_watch.push(Watch {
+            key,
+            depth: self.input.levels.len(),
+            nest: self.nest.len(),
+            conds: self.conds.len(),
+            stamp: self.st.stamp(),
+            gids: self.st.gid_mark(),
+            from,
+            before,
+        });
+    }
+
+    /// Where a command begins: the calls whose expansion is read to its
+    /// end, looked at.
+    pub(crate) fn skel_ended(&mut self) -> R<()> {
+        while let Some(w) = self.sk_watch.last() {
+            self.input.pop_spent();
+            let n = self.input.levels.len();
+            let peeked =
+                self.input.levels.last().is_some_and(|l| {
+                    l.kind == kind::TOKS && l.ty == ty::BACKED_UP && l.b - l.a == 1
+                });
+            let over = n < w.depth || n == w.depth && !peeked || peeked && n <= w.depth + 1;
+            // (a call that ended a group or a list it did not begin is
+            // over too)
+            if !over && self.nest.len() >= w.nest {
+                return Ok(());
+            }
+            let w = self.sk_watch.pop().expect("a watch");
+            self.skel_verdict(w, peeked)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn skel_verdict(&mut self, w: Watch, peeked: bool) -> R<()> {
+        let v = self.v;
+        let began = self.nest.len() == w.nest + 1
+            && w.key.1 == 1
+            && self
+                .nest
+                .last()
+                .is_some_and(|l| l.group == 0 && l.mode == 102);
+        let set = |k: Know| {
+            LEARNED.with_borrow_mut(|l| {
+                match &k {
+                    Know::Run => {
+                        l.run.insert(w.key.0);
+                    }
+                    Know::Skip { .. } => {
+                        l.skip.insert(w.key.0);
+                    }
+                    _ => {}
+                }
+                l.know.insert(w.key, k);
+            });
+        };
+        if began {
+            set(Know::Text);
+            return Ok(());
+        }
+        if self.nest.len() != w.nest || self.conds.len() != w.conds || w.key.1 == 1 {
+            set(Know::Run);
+            return Ok(());
+        }
+        let shape = self.skel_shape(&w, peeked);
+        let defs = self.st.defined_since_in_order(v, w.stamp, w.gids);
+        let mut fields = Vec::with_capacity(defs.len());
+        let mut left: FxHashMap<Field, Leaves> = FxHashMap::default();
+        for (loc, x, l) in defs {
+            let f = self.loc_field(loc);
+            fields.push(f);
+            let global = l == Locality::Global;
+            match w.before.iter().find(|b| b.0 == f) {
+                Some(&(_, y)) if x == y => {}
+                Some(&(_, y)) => {
+                    let int = |z: Option<ValueId>| z.and_then(|z| v.as_int(z));
+                    left.insert(
+                        f,
+                        match (int(y), int(x)) {
+                            (Some(a), Some(b)) => Leaves::Step(b - a, global),
+                            _ => Leaves::Value(x, global),
+                        },
+                    );
+                }
+                // (defined for the first time seen: taken as a value left)
+                None => {
+                    left.insert(f, Leaves::Value(x, global));
+                }
+            }
+        }
+        LEARNED.with_borrow_mut(|l| {
+            let e = l.know.entry(w.key).or_insert(Know::Learning {
+                n: 0,
+                misses: 0,
+                shape: None,
+                defs: Vec::new(),
+                left: None,
+            });
+            let Know::Learning {
+                n,
+                misses,
+                shape: s0,
+                defs: d0,
+                left: l0,
+            } = e
+            else {
+                return;
+            };
+            let Some(shape) = shape else {
+                *misses += 1;
+                if *misses > 4 {
+                    *e = Know::Run;
+                    l.run.insert(w.key.0);
+                }
+                return;
+            };
+            let shape = match *s0 {
+                Some(s) if s.groups != shape.groups => {
+                    *e = Know::Run;
+                    l.run.insert(w.key.0);
+                    return;
+                }
+                Some(s) => Shape {
+                    star: s.star || shape.star,
+                    opts: s.opts || shape.opts,
+                    groups: s.groups,
+                },
+                None => shape,
+            };
+            *s0 = Some(shape);
+            *n += 1;
+            // (the first call seen says what to note before the next)
+            let known = !w.before.is_empty() || (*n > 1 && d0.is_empty());
+            for f in fields {
+                if !d0.contains(&f) {
+                    d0.push(f);
+                }
+            }
+            if d0.is_empty() {
+                let k = Know::Skip {
+                    shape,
+                    left: Vec::new(),
+                };
+                *e = k;
+                l.skip.insert(w.key.0);
+                return;
+            }
+            if !known {
+                return;
+            }
+            let Some(old) = l0.replace(left.clone()) else {
+                // (every field it defined left as it was)
+                if left.is_empty() {
+                    *e = Know::Skip {
+                        shape,
+                        left: Vec::new(),
+                    };
+                    l.skip.insert(w.key.0);
+                }
+                return;
+            };
+            let mut out: Vec<(Field, Leaves)> = Vec::new();
+            for (f, x) in &left {
+                match old.get(f) {
+                    Some(y) if y == x => out.push((*f, *x)),
+                    _ => out.push((*f, Leaves::Varies)),
+                }
+            }
+            for f in old.keys() {
+                if !left.contains_key(f) {
+                    out.push((*f, Leaves::Varies));
+                }
+            }
+            *e = Know::Skip { shape, left: out };
+            l.skip.insert(w.key.0);
+        });
+        Ok(())
+    }
+
+    /// The arguments a watched call read, from where it stood to here.
+    fn skel_shape(&mut self, w: &Watch, peeked: bool) -> Option<Shape> {
+        let (i, k, a, from) = w.from?;
+        let n = self.input.levels.len();
+        // (its list read to its end is gone: it took all of it)
+        let chars: Vec<char> = if k == kind::LINE {
+            let l = *self.input.levels.get(i)?;
+            if l.kind != kind::LINE || l.a != a {
+                return None;
+            }
+            let line = self.input.line(l);
+            let mut out = Vec::new();
+            let mut j = from;
+            let end = line.loc.min(line.buf.len());
+            while j < end {
+                let c = char::from_u32(line.buf[j]).unwrap_or('?');
+                if c == '\\' {
+                    j += 2;
+                    out.push('\u{1}');
+                    continue;
+                }
+                out.push(c);
+                j += 1;
+            }
+            out
+        } else if k == kind::TOKS {
+            let to = match self.input.levels.get(i) {
+                Some(l) if l.kind == kind::TOKS && l.b == a => l.a,
+                Some(_) if n > w.depth => return None,
+                _ => a,
+            };
+            (u32::try_from(from).ok()?..to)
+                .map(|j| {
+                    let t = self.input.arena.at(j);
+                    match t.cat() {
+                        Some(1) => '{',
+                        Some(2) => '}',
+                        Some(_) => char::from_u32(t.chr()).unwrap_or('?'),
+                        None => '\u{1}',
+                    }
+                })
+                .collect()
+        } else {
+            return None;
+        };
+        let mut s = Shape::default();
+        let mut j = 0;
+        let skip = |j: &mut usize| {
+            while chars.get(*j).is_some_and(|c| c.is_whitespace()) {
+                *j += 1;
+            }
+        };
+        let last = chars.len().saturating_sub(usize::from(peeked));
+        skip(&mut j);
+        if j < last && chars.get(j) == Some(&'*') {
+            s.star = true;
+            j += 1;
+        }
+        loop {
+            skip(&mut j);
+            let close = match chars.get(j) {
+                Some('[') if s.groups == 0 && j < last => ']',
+                Some('{') if j < last => '}',
+                _ => break,
+            };
+            let mut depth = 0i32;
+            loop {
+                let c = *chars.get(j)?;
+                j += 1;
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                if c == close && depth == 0 {
+                    break;
+                }
+            }
+            if close == ']' {
+                s.opts = true;
+            } else {
+                s.groups += 1;
+            }
+        }
+        skip(&mut j);
+        // (all of it understood)
+        (j >= last).then_some(s)
+    }
+
+    /// A call left out: its arguments read past, what it leaves put.
+    fn skel_skip(&mut self, key: Key, shape: Shape, left: &[(Field, Leaves)]) -> R<bool> {
+        let bad = LEARNED.with_borrow(|l| {
+            left.iter()
+                .any(|(f, x)| *x == Leaves::Varies && l.live.contains(f))
+        });
+        if bad {
+            LEARNED.with_borrow_mut(|l| {
+                l.know.insert(key, Know::Run);
+                l.run.insert(key.0);
+                l.skip.remove(&key.0);
+            });
+            return Ok(false);
+        }
+        let first = self.cur.tok;
+        let mut got: Vec<Tok> = Vec::new();
+        let mut groups = shape.groups;
+        let mut star = shape.star;
+        let mut ok = true;
+        while groups > 0 || star || shape.opts {
+            let t = self.get_token_tok();
+            self.ck()?;
+            got.push(t);
+            if t.cat() == Some(cmd::SPACER) {
+                continue;
+            }
+            let ch = |c: char| t.cat() == Some(12) && t.chr() == u32::from(c);
+            if star && ch('*') {
+                star = false;
+                continue;
+            }
+            let opt = shape.opts && groups == shape.groups && ch('[');
+            if !opt && groups == 0 {
+                // (what is after the call)
+                let k = got
+                    .iter()
+                    .rposition(|t| t.cat() != Some(cmd::SPACER))
+                    .unwrap_or(0);
+                let from = got[..k]
+                    .iter()
+                    .rposition(|t| t.cat() != Some(cmd::SPACER))
+                    .map_or(0, |i| i + 1);
+                let rest = got.split_off(from);
+                self.skel_put_back(rest);
+                break;
+            }
+            star = false;
+            if t.cat() == Some(1) || opt {
+                let mut depth = i32::from(!opt);
+                loop {
+                    let t = self.get_token_tok();
+                    self.ck()?;
+                    got.push(t);
+                    match t.cat() {
+                        Some(1) => depth += 1,
+                        Some(2) => depth -= 1,
+                        _ => {}
+                    }
+                    if depth < 0 || got.len() > 20_000 || !self.skel_known(t)? {
+                        ok = false;
+                        break;
+                    }
+                    if depth == 0 && (!opt || t.cat() == Some(12) && t.chr() == u32::from(']')) {
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if !opt {
+                groups -= 1;
+            }
+        }
+        if !ok {
+            self.skel_put_back(got);
+            self.set_cur(first)?;
+            return Ok(false);
+        }
+        let v = self.v;
+        for &(f, x) in left {
+            let loc = self.loc_of(f);
+            match x {
+                Leaves::Value(x, global) => self.set_loc(loc, Entry::raw(x), global),
+                Leaves::Step(d, global) => {
+                    let y = self.get_loc(loc)?.map_or(0, |y| int_of(v, y));
+                    self.set_loc(loc, Entry::raw(Some(v.int(y + d))), global);
+                }
+                Leaves::Varies => {}
+            }
+        }
+        if key.1 == 2 {
+            self.skel_text()?;
+        }
+        Ok(true)
+    }
+
+    /// As [`Run::skel_harmless`], for an argument: a macro not seen yet
+    /// is not left out.
+    fn skel_known(&mut self, t: Tok) -> R<bool> {
+        if !self.skel_harmless(t)? {
+            return Ok(false);
+        }
+        let Some(n) = t.as_cs() else {
+            return Ok(true);
+        };
+        let seen = LEARNED.with_borrow(|l| l.skip.contains(&t));
+        if seen || !n.name().chars().all(|c| c.is_ascii_alphabetic()) {
+            return Ok(true);
+        }
+        Ok(!matches!(self.mean_of(t)?, Mean::Macro(_)))
+    }
+
+    /// `\verb` and its text.
+    fn skel_verb(&mut self, place: u8) -> R<bool> {
+        let Some(l) = self.input.levels.last().copied() else {
+            return Ok(false);
+        };
+        if l.kind != kind::LINE {
+            return Ok(false);
+        }
+        let line = self.input.line(l);
+        let mut i = line.loc;
+        if line.buf.get(i) == Some(&u32::from(b'*')) {
+            i += 1;
+        }
+        let Some(&d) = line.buf.get(i) else {
+            return Ok(false);
+        };
+        let Some(k) = line.buf[i + 1..].iter().position(|&c| c == d) else {
+            return Ok(false);
+        };
+        if place == 1 {
+            self.back_cur();
+            let md = self.mode()?;
+            self.new_graf(&md, true)?;
+            return Ok(true);
+        }
+        let line = self.input.line_mut(l);
+        line.loc = i + k + 2;
+        line.state = crate::input::MID_LINE;
+        self.skel_text()?;
+        Ok(true)
+    }
+}

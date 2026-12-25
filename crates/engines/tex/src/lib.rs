@@ -69,6 +69,7 @@ mod scan;
 mod shell;
 mod showbox;
 mod skeleton;
+mod skelrun;
 mod state;
 mod tcx;
 pub mod timeline;

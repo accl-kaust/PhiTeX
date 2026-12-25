@@ -100,6 +100,8 @@ pub struct Read {
     pub f: Field,
     pub path: PathId,
     pub seen: Option<ValueId>,
+    /// Its aliases followed.
+    pub plain: Option<ValueId>,
     /// Looked for at the node's own place (else before another node, or
     /// at an end).
     pub here: bool,
@@ -208,6 +210,7 @@ impl Engine {
                 f,
                 path: r.path(),
                 seen: r.seen(),
+                plain: crate::read::through_aliases(self, r.seen()),
                 here,
                 by: by.and_then(|b| b.by),
             });

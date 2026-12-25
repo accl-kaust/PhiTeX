@@ -90,9 +90,18 @@ impl Ground {
 
 struct Shared(RefCell<Ground>);
 
+thread_local! {
+    /// A run is on: what it reads is live.
+    static LIVE_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Lookup for Shared {
     fn get(&self, f: Field) -> Option<Option<ValueId>> {
-        self.0.borrow().get(f).map(Some)
+        let x = self.0.borrow().get(f);
+        if x.is_some() && LIVE_ON.get() {
+            crate::skelrun::note_live(f);
+        }
+        x.map(Some)
     }
     fn depth(&self) -> u32 {
         u32::try_from(self.0.borrow().scopes.len()).unwrap_or(0)
@@ -136,12 +145,15 @@ fn pass(eng: &Engine, ns: &[NodeId], mut each: impl FnMut(usize, NodeId)) -> Vec
         return Vec::new();
     };
     let g = Rc::new(Shared(RefCell::default()));
+    crate::skelrun::forget();
     eng.skel_with(base, g.clone(), || {
         ns.iter()
             .enumerate()
             .map(|(i, &n)| {
                 each(i, n);
+                LIVE_ON.set(true);
                 let out = eng.skel_run(n);
+                LIVE_ON.set(false);
                 g.0.borrow_mut().take(&out);
                 out
             })
@@ -180,6 +192,7 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
             },
         )
     };
+    let truth: Vec<_> = ns.iter().map(|&n| eng.skel_reads(n)).collect();
     let mut times: [Vec<Vec<u64>>; 2] = [Vec::new(), Vec::new()];
     for on in [false, true] {
         for rep in 0..reps {
@@ -191,12 +204,12 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
                         return;
                     }
                     let (mut good, mut bad) = (0, 0);
-                    for r in eng.skel_reads(n) {
+                    for r in &truth[i] {
                         if !r.here {
                             continue;
                         }
                         let x = eng.skel_answer(r.f, r.path);
-                        if x == r.seen || eng.skel_plain(x) == eng.skel_plain(r.seen) {
+                        if x == r.seen || eng.skel_plain(x) == r.plain {
                             good += 1;
                             continue;
                         }
@@ -238,6 +251,9 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
                 }
             }
             times[at].push(outs.iter().map(|x| x.ns).collect());
+        }
+        for l in crate::skelrun::learned(v) {
+            let _ = writeln!(o, "{l}");
         }
         pass_on(on, || profile(eng, ns, usize::from(on), &mut o));
     }
