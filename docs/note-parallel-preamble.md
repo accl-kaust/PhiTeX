@@ -72,3 +72,27 @@ load whose record holds and compares what it left with the record.
 - A record is of a place: the load's node and the first text after it. Another
   document shares none of them today (below).
 
+What bounds what is left: acmart's class is 23,000 reads checked and 17,700
+definitions and 5,500 PDF commands left again. Grail's class is 110,000 reads,
+0.3 s, most of them answered by the format's own value, which is decoded only
+to be compared.
+
+## What the work found besides
+
+- **A PDF left stale (in 1.0.5's code, fixed, `f302d68c0`).** An edit
+  undone puts a node's record before its last back with no run
+  (`Ctx::prior_run_stands`). The PDF commands it names had been pruned as
+  named by nothing, the link then gave no file and said nothing: the PDF on
+  disk stayed as it was from that edit on, for the rest of the session, the
+  build reported as good. amsldoc, the third watch over one cache, at -j1:
+  every time [57780]. After: the same history is right [57795].
+  `Engine::may_be_contributed_again` gives pruning what such records name;
+  test `commands_undone_and_back_are_still_linked`.
+- **A load's commit was quadratic in what it defines** (`88e8adf6c`): the
+  fields filed at the next hole were looked for in a list one by one, a fifth
+  of the instructions of acmart's preamble with its load applied [57820]. Now
+  by key.
+- **A class's blank line is no place a page fires** (§994: nothing
+  contributed): loads were cut there and their records were of the part
+  before (amsldoc's class 285 of 800 definitions, hyperref 535 of 6,700).
+
