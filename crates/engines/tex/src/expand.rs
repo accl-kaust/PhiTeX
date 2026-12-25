@@ -85,6 +85,7 @@ impl Run<'_, '_> {
 
     /// `expand` of what is not a macro call.
     #[inline]
+    #[allow(clippy::too_many_lines)]
     fn expand_other(&mut self) -> R<()> {
         let saved = (self.rd.radix, self.rd.cur_order);
         let c = self.cur.cmd;
@@ -109,6 +110,7 @@ impl Run<'_, '_> {
                     self.get_token();
                     self.outer_reads = false;
                     self.ck()?;
+                    self.unjob_cur()?;
                     let t = self.cur.tok;
                     self.get_token();
                     self.ck()?;
@@ -131,6 +133,7 @@ impl Run<'_, '_> {
                     self.get_token_stored();
                     self.rd.scanner = was;
                     self.ck()?;
+                    self.unjob_cur()?;
                     let t = self.cur.tok;
                     let cs = t.is_cs_or_active();
                     self.back_input(t);
@@ -1283,6 +1286,14 @@ impl Run<'_, '_> {
         if !syms(&a) && !syms(&b) {
             return Ok(false);
         }
+        // (nor where they cannot be, whatever the symbols stand for: expl3
+        // compares its stack of files, the job's name in it, with the
+        // empty one at every file's end)
+        if crate::defer::never_equal(&a.params, &b.params)
+            || crate::defer::never_equal(&a.body, &b.body)
+        {
+            return Ok(false);
+        }
         let d = |r: &mut Self, xs: &[Tok]| -> R<Vec<Tok>> {
             Ok(crate::defer::digits_of(r, xs)?.unwrap_or_else(|| xs.to_vec()))
         };
@@ -1694,12 +1705,41 @@ impl Run<'_, '_> {
                 self.print_font_name(&mut s, f)?;
             }
             _ => {
-                let j = self.get_loc(crate::fields::cell::JOBNAME)?;
-                let j = j.map_or_else(|| "texput".to_owned(), |x| str_of(self.v, x));
-                s.push_str(&print_file_name(&j));
+                if let Some(t) = crate::defer::job_symbol(self) {
+                    self.push_toks([t]);
+                    return Ok(());
+                }
+                s = self.job_name()?;
             }
         }
         self.push_toks(str_toks(&s));
+        Ok(())
+    }
+
+    /// `\jobname`'s characters (§472).
+    pub(crate) fn job_name(&mut self) -> R<String> {
+        // (observe: what in a load looks at the name, so that its kept run
+        // serves no document of another)
+        if self.rec_load && crate::exec::obs_flag!("PHITEX_MEMO_WHY") {
+            eprintln!(
+                "memo-why: load {} looks at the job's name in {}",
+                self.cx.node().raw(),
+                self.trace_macros()
+            );
+        }
+        let j = self.get_loc(crate::fields::cell::JOBNAME)?;
+        let j = j.map_or_else(|| "texput".to_owned(), |x| str_of(self.v, x));
+        Ok(print_file_name(&j))
+    }
+
+    /// The job name's symbol as the current token where TeX takes one
+    /// token, not a list ([`crate::defer::job_symbol`]): its first
+    /// character instead, the rest on the input.
+    #[inline]
+    pub(crate) fn unjob_cur(&mut self) -> R<()> {
+        if self.cur.cmd == cmd::SYM && crate::defer::is_job(self.cur.tok) {
+            self.unsym_cur()?;
+        }
         Ok(())
     }
 

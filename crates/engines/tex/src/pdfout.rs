@@ -317,7 +317,7 @@ impl CmdOut {
 
 mod save;
 pub(crate) mod step;
-pub(crate) use save::{load_link, save_link};
+pub(crate) use save::{CmdRec, StepRec, cmd_again, cmd_rec, cmds_put, load_link, save_link};
 use step::Step;
 
 /// A read-time command as the build keeps it for the link ([`command`]):
@@ -332,6 +332,9 @@ pub(crate) struct Cmd {
     words: Box<[u64]>,
     /// The node that ran it (for the link's trace).
     node: u64,
+    /// The value it was made of, a package load's alone (its run may be
+    /// kept, `crate::pkgmemo`).
+    input: Option<ValueId>,
 }
 
 /// A read-time allocation `n` of the command in progress: the number
@@ -2399,6 +2402,7 @@ fn command_with(
             wparams,
             words: words.into(),
             node: r.cx.node().raw(),
+            input: r.rec_load.then_some(input),
         },
     );
     r.pdf_cmd = serial;
@@ -2456,6 +2460,7 @@ pub(crate) fn collect_pieces(v: &Values, live: &FxHashSet<u64>, keep: &mut dyn F
 pub(crate) fn collect_cmds(cmds: &CmdMemo, keep: &mut dyn FnMut(ValueId)) {
     for c in cmds.locked().values() {
         c.step.values(keep);
+        c.input.into_iter().for_each(&mut *keep);
         if let Some(r) = &c.fonts.rec {
             r.values(keep);
         }
@@ -6422,6 +6427,13 @@ fn link(
             // a page: no piece in the memo is a page written by a run
             // the engine threw away; nothing to place
             let Some(pc) = pc else {
+                if crate::exec::obs_flag!("PHITEX_LINK_WHY") {
+                    eprintln!(
+                        "link why: record {i} of {}, a page (key {}), has no piece kept",
+                        xpages.len(),
+                        v.as_int(x).unwrap_or(0).cast_unsigned()
+                    );
+                }
                 return none;
             };
             set_writer_params(&mut st, pc.wparams);
@@ -6430,6 +6442,20 @@ fn link(
             // (a page whose PDF side has not run yet: written here)
             // (its sealed lines from their pieces' units, [`lines_key`])
             let Some(h) = hashes.get(i).cloned().flatten() else {
+                if crate::exec::obs_flag!("PHITEX_LINK_WHY") {
+                    eprintln!(
+                        "link why: record {i} of {}, page {} of node {}: no units of its pieces {:?} (of {:?}, {} units)",
+                        xpages.len(),
+                        pc.pj,
+                        pc.node.cast_unsigned(),
+                        pc.pieces
+                            .iter()
+                            .filter(|p| !units.contains_key(p))
+                            .collect::<Vec<_>>(),
+                        pc.pieces,
+                        units.len()
+                    );
+                }
                 return none;
             };
             let ts = std::time::Instant::now();
@@ -6588,6 +6614,12 @@ fn link(
                         .get(2)
                         .map_or(0, |&s| u64::from_ne_bytes(int_of(v, s).to_ne_bytes()));
                     let Some(c) = serials.get(&serial) else {
+                        if crate::exec::obs_flag!("PHITEX_LINK_WHY") {
+                            eprintln!(
+                                "link why: record {i} of {}, command {serial}, is not kept",
+                                xpages.len()
+                            );
+                        }
                         return none;
                     };
                     set_writer_params(&mut st, c.wparams);
@@ -6976,6 +7008,7 @@ mod tests {
             wparams: [0; 6],
             words: vec![1, 1, input].into(),
             node: 1,
+            input: None,
         };
         let a = remember_cmd(&memo, 99, cmd(10, 1));
         let b = remember_cmd(&memo, 99, cmd(20, 2));

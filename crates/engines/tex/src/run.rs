@@ -911,6 +911,12 @@ pub(crate) struct Run<'c, 'a> {
     /// and the rest of the line as two text segments
     /// ([`Run::give_back_peeked`]).
     pub pull_orig: Vec<Option<crate::input::Line>>,
+    /// What was read of the sibling a cut left this rest of a load
+    /// ([`Run::take_peeked`]), for a cut of its own to leave on.
+    pub peeked: Option<ValueId>,
+    /// The run used where in its file a line of its text is, a byte of it
+    /// ([`crate::input::Line::origin`]), in a diagnostic's place.
+    pub at_used: std::cell::Cell<bool>,
     /// Per pulled sibling: whether a box of the run's own was open when
     /// it was pulled (a figure's float: one node, like a picture).
     pub pull_box: Vec<bool>,
@@ -1491,6 +1497,8 @@ impl<'c, 'a> Run<'c, 'a> {
             pull_at: Vec::new(),
             pull_lev: None,
             pull_orig: Vec::new(),
+            peeked: None,
+            at_used: std::cell::Cell::new(false),
             pull_box: Vec::new(),
             pic_on: false,
             pic_stop: false,
@@ -4935,10 +4943,12 @@ impl<'c, 'a> Run<'c, 'a> {
             return Ok(None);
         }
         let v = self.v;
-        let Some(names) = self.cx.read(v.field(SEEDS))? else {
-            return Ok(None);
-        };
-        if !list_of(v, names).iter().any(|&n| str_of(v, n) == key) {
+        // (whether it is among them, no more: every file opened asks, and
+        // a class read in one document is read in another that writes
+        // other files)
+        let has = self.cx.path(&[phitex_defuse::Step::Has(v.str(key))]);
+        let listed = self.cx.read_path(v.field(SEEDS), has)?;
+        if listed.and_then(|x| v.as_bool(x)) != Some(true) {
             return Ok(None);
         }
         if self
@@ -5806,6 +5816,9 @@ impl<'c, 'a> Run<'c, 'a> {
                 // piece's lines, whose place moves with that piece, not
                 // with the running node's, [`crate::input::Line::owner`])
                 let owner = s.owner.map(|o| o.0);
+                if s.owner.is_some() {
+                    self.at_used.set(true);
+                }
                 match (s.origin, s.chunk) {
                     (Some((n, a, u)), _) => (n, i64::try_from(a).unwrap_or(0), u, seg, loc, owner),
                     (None, Some((id, k))) => (
@@ -7950,17 +7963,19 @@ impl<'c, 'a> Run<'c, 'a> {
         n
     }
 
-    /// Whether every sibling the run took is blank text (a line's end
-    /// left as a node of its own): the run is still its load's alone.
+    /// Whether every sibling the run took is blank text or comment lines
+    /// (a line's end left as a node of its own, a template's comment after
+    /// its class): the run is still its load's alone.
     fn pulled_only_blanks(&mut self) -> bool {
         (0..self.pulled).all(|i| match self.cx.following(i) {
             Some((op, args)) if op == self.ops.exec => args.first().is_some_and(|&fr| {
                 list_of(self.v, fr).into_iter().all(|f| {
                     let xs = list_of(self.v, f);
                     xs.first().map(|&t| str_of(self.v, t)).as_deref() == Some("s")
-                        && xs
-                            .get(1)
-                            .is_some_and(|&t| str_of(self.v, t).trim().is_empty())
+                        && xs.get(1).is_some_and(|&t| {
+                            let t = str_of(self.v, t);
+                            t.trim().is_empty() || t.trim_start().starts_with('%')
+                        })
                 })
             }),
             _ => false,
@@ -7999,10 +8014,7 @@ impl<'c, 'a> Run<'c, 'a> {
         files.dedup();
         // (with the lists it appended to without reading them, relations
         // whose values a later build does not predict, `Run::append_def`)
-        let mut writes: Vec<String> = published
-            .iter()
-            .map(|&(f, _, _)| crate::val::field_name(v, f))
-            .collect();
+        let mut writes: Vec<ValueId> = published.iter().map(|&(f, _, _)| f.0).collect();
         let appended: Vec<Loc> = self
             .appending
             .iter()
@@ -8010,34 +8022,38 @@ impl<'c, 'a> Run<'c, 'a> {
             .chain(self.appending_vals.iter().map(|x| x.0))
             .collect();
         for l in appended {
-            writes.push(crate::val::field_name(v, self.loc_field(l)));
+            writes.push(self.loc_field(l).0);
         }
         // (a field the load put back as it found it is no read of its
         // predecessor's either: only the net effect is recorded)
-        let restored: Vec<Loc> = self
+        let restored: phitex_defuse::FxHashSet<Loc> = self
             .pubs
             .as_ref()
-            .map_or_else(|| self.st.publication(v, true).1, |p| p.2.clone());
-        let reads: Vec<String> = self
+            .map_or_else(|| self.st.publication(v, true).1, |p| p.2.clone())
+            .into_iter()
+            .collect();
+        let reads: Vec<ValueId> = self
             .st
             .used_locs()
             .into_iter()
             .filter(|l| !restored.contains(l))
-            .map(|l| crate::val::field_name(v, self.loc_field(l)))
-            .filter(|n| !n.starts_with("file:"))
+            .map(|l| self.loc_field(l).0)
+            .filter(|&n| v.with_str(n, |n| n.starts_with("file:")) != Some(true))
             .collect();
         // ("took no sibling" only when it pulled none: a load that read
         // a blank sibling (an operand's look-ahead) claims it, and its
         // record's hint leaves that claim to the run, as the first
         // build did, so the graph does not depend on the record's
         // presence)
-        let flags = i64::from(self.effect == Effect::None) | (i64::from(self.pulled == 0) << 1);
+        let flags = i64::from(self.effect == Effect::None)
+            | (i64::from(self.pulled == 0) << 1)
+            | (i64::from(self.at_used.get()) << 2);
         let node = self.cx.node().raw();
         // (the values published: a later build's prediction of this
         // load's outputs, `crate::pkgrec::LoadHints::prediction`)
-        let values: Vec<(String, bool, ValueId)> = published
+        let values: Vec<ValueId> = published
             .iter()
-            .map(|&(f, x, l)| (crate::val::field_name(v, f), l == Locality::Global, x))
+            .flat_map(|&(f, x, l)| [f.0, v.int(i64::from(l == Locality::Global)), x])
             .collect();
         if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
             let skips: Vec<String> = self
@@ -8048,7 +8064,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 .collect();
             eprintln!("pkgrec: skip reads of node {node}: {skips:?}");
         }
-        let e = crate::pkgrec::entry(v, node, &key, &files, &writes, &reads, flags, &values);
+        let e = crate::pkgrec::entry(v, node, &key, &files, writes, reads, flags, values);
         self.contribute("pkgrecs", v.seq_unit(e));
         self.ops.rec_ran.locked().push(node);
     }
@@ -8327,7 +8343,8 @@ pub(crate) fn slice_args(v: &Values, text: &str, starts_line: bool) -> Vec<Value
 }
 
 /// The env field listing the files the job writes whose text the
-/// client gave as the build began ([`crate::Options::written_init`]);
+/// client gave as the build began ([`crate::Options::written_init`]),
+/// each a list of its name alone (`Step::Has`);
 /// `wseeds:<name>` is each one's text.
 pub(crate) const SEEDS: &str = "wseeds";
 

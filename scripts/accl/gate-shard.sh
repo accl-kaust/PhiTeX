@@ -100,6 +100,11 @@ shift
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} PHITEX_CACHE_DIR=$w/cache
 export PHITEX_TEST_LIMIT=${PHITEX_TEST_LIMIT:-300}
 mkdir -p "$PHITEX_CACHE_DIR"
+# (the shards that measure and compare clean builds build one document again
+# and again over one cache: each compiled afresh, not loaded from the graph
+# the build before it saved, which made amsldoc's -j 8 and 16 and all of
+# para4000's a load with no run. The persisted graph is the persist shards')
+case $shard in ams | amsedit | editkinds | para | cg) export PHITEX_GRAPH=0 ;; esac
 t0=$(date +%s)
 echo "$shard $*" > "$r/shard.txt"
 : > "$r/red.txt"

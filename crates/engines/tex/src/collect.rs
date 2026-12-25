@@ -84,6 +84,14 @@ pub(crate) fn roots(o: &Ops, eng: &Engine, keep: &mut dyn FnMut(ValueId)) {
     {
         m.roots(keep);
     }
+    if let Some(l) = o
+        .pkg_loads
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        l.memos.roots(keep);
+    }
     o.held
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

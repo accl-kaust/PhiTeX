@@ -525,6 +525,15 @@ impl Operation for Exec {
             return None;
         }
         let key = crate::pkgrec::args_key(reg(&self.0), v, args)?;
+        if !crate::pkgrec::is_node_key(&key) {
+            let memos = loads.memos(&key);
+            if !memos.is_empty() {
+                if loads.alone.load(std::sync::atomic::Ordering::Relaxed) {
+                    return None;
+                }
+                return crate::pkgmemo::predicted(v, &memos, args);
+            }
+        }
         let p = loads.prediction_of(v, &key)?;
         Some(p.into_iter().map(|(n, _, x)| (v.field(&n), x)).collect())
     }
@@ -560,6 +569,7 @@ impl Operation for Exec {
     fn same_effect(&self, old: &[ValueId], new: &[ValueId], v: &Values) -> bool {
         scope_shape_of(v, old, false) == scope_shape_of(v, new, false)
     }
+    #[allow(clippy::too_many_lines)]
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let args = cx.args().to_vec();
         // (a package load: its run recorded, publishing its net effect,
@@ -576,6 +586,32 @@ impl Operation for Exec {
         );
         let o = ops(&self.0);
         let log = o.pkg_log.clone();
+        // (a load whose run is kept and whose reads all give what they
+        // gave: what it left, left again, `crate::pkgmemo`)
+        if load
+            && let Some(l) = o
+                .pkg_loads
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+            && let Some(key) = crate::pkgrec::args_key(reg(&self.0), cx.values(), &args)
+        {
+            match crate::pkgmemo::load(cx, o, &l, &key)? {
+                crate::pkgmemo::Applied::Yes => {
+                    log.locked()
+                        .push((node, t0, std::time::Instant::now(), spec));
+                    return Ok(ValueId::UNIT);
+                }
+                crate::pkgmemo::Applied::Waits => {
+                    let v = cx.values();
+                    let id = v.int(i64::from_ne_bytes(node.to_ne_bytes()));
+                    let e = v.list(vec![v.str("hole"), id, ValueId::UNIT]);
+                    cx.contribute(v.field("needs"), v.seq_unit(e));
+                    return Ok(ValueId::UNIT);
+                }
+                crate::pkgmemo::Applied::No(_) | crate::pkgmemo::Applied::Check(_) => {}
+            }
+        }
         let res = run_node(cx, o, |r| {
             {
                 // (a load at the unit's top level only: there a global
@@ -765,6 +801,13 @@ pub(crate) fn readback_output(
         }
         let id = crate::api::wdef_id(key, &k);
         let name = crate::api::wdef_field(&id).to_owned();
+        // (an error the file's end gives, `[messages, 1]`, is no
+        // definition: the reading run gives it again, `Run::read_back`. Taken
+        // for one, it was told in no document whose `\\begin{document}` is
+        // a run of its own, any with a package)
+        if name.starts_with("rberr:") {
+            return Ok(refused(v, &name));
+        }
         if !rb_answers(&name) {
             return Ok(refused(v, &name));
         }
@@ -1343,10 +1386,9 @@ pub(crate) fn fold_node(cx: &mut Ctx<'_>, o: &Ops, name: &str) -> Result<ValueId
 /// build began (`crate::run::SEEDS`).
 fn seed_text(cx: &mut Ctx<'_>, name: &str) -> Result<Option<ValueId>, Stop> {
     let v = cx.values();
-    let listed = cx
-        .read(v.field(crate::run::SEEDS))?
-        .is_some_and(|ns| list_of(v, ns).iter().any(|&n| str_of(v, n) == name));
-    if !listed {
+    let has = cx.path(&[phitex_defuse::Step::Has(v.str(name))]);
+    let listed = cx.read_path(v.field(crate::run::SEEDS), has)?;
+    if listed.and_then(|x| v.as_bool(x)) != Some(true) {
         return Ok(None);
     }
     cx.read(v.field(&format!("{}:{name}", crate::run::SEEDS)))

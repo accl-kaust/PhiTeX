@@ -103,6 +103,26 @@ pub(crate) enum Step {
 }
 
 impl Step {
+    /// Its kind, for a trace.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Step::FontNum { .. } => "font number",
+            Step::PageRef { .. } => "page reference",
+            Step::ColorStackInit { .. } => "colour stack",
+            Step::ObjReserve => "object number",
+            Step::Obj { .. } => "object",
+            Step::NewObjNum => "new object number",
+            Step::Outline { .. } => "outline",
+            Step::FontAttr { .. } => "font attribute",
+            Step::IncludeChars { .. } => "characters included",
+            Step::Map { .. } => "map",
+            Step::GlyphToUnicode { .. } => "glyph to Unicode",
+            Step::NoBuiltinToUnicode { .. } => "no built-in ToUnicode",
+            Step::XImage { .. } => "image",
+            Step::XForm { .. } => "form",
+        }
+    }
+
     /// The step on writer `st` (its forms `forms`, fonts `fs`; `reloc`:
     /// the read-time numbers the link numbered otherwise).
     #[allow(clippy::too_many_lines)]

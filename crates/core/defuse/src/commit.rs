@@ -4316,13 +4316,7 @@ fn stop_at(
     st: &mut CommitStats,
 ) -> bool {
     let n = eng.node(h);
-    {
-        let mut s = n.stopped.lock();
-        match s.iter_mut().find(|x| x.0 == f) {
-            Some(x) => x.1 = x.1.min(level),
-            None => s.push((f, level)),
-        }
-    }
+    n.stopped.lock().add(f, level);
     if n.pos_hint() != at {
         return false;
     }
@@ -4352,7 +4346,21 @@ fn walk_stopped(
     let fs = {
         let mut s = node.stopped.lock();
         walking.add(s.iter().map(|x| x.0));
-        std::mem::take(&mut *s)
+        s.take()
+    };
+    // (each field's least depth of its own, where both lists are long:
+    // looked for once a field, not once a pair)
+    let own: Option<crate::FxHashMap<Field, u16>> = (fs.len() > crate::node::FEW && defined.len() > crate::node::FEW)
+        .then(|| {
+            let mut m = crate::FxHashMap::default();
+            for &(f, k) in defined {
+                m.entry(f).and_modify(|x: &mut u16| *x = k.min(*x)).or_insert(k);
+            }
+            m
+        });
+    let hides = |f: Field, level: u16| match &own {
+        Some(m) => m.get(&f).is_some_and(|&k| k <= level),
+        None => defined.iter().any(|&(g, k)| g == f && k <= level),
     };
     for (f, level) in fs {
         if walk_trace(eng, f) {
@@ -4360,10 +4368,10 @@ fn walk_stopped(
                 "walk-trace: stopped walks at node {} go on from {} (level {level}; its own: {})",
                 node.id.raw(),
                 pos.0,
-                defined.iter().any(|&(g, k)| g == f && k <= level)
+                hides(f, level)
             );
         }
-        if !defined.iter().any(|&(g, k)| g == f && k <= level) {
+        if !hides(f, level) {
             reask_from(eng, w, f, pos, seg, Some(node.id), None, level, st);
         }
     }
@@ -6755,7 +6763,7 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     // append stood on the list from before that, its floats listed twice,
     // "Float(s) lost"; Grail at -j8 on starts, 1 build in 300. Those of a
     // node that has committed since and has yet to go on with them, the same.)
-    let stopped = std::mem::take(&mut *m.stopped.lock());
+    let stopped = m.stopped.lock().take();
     for &f in defs.iter().chain(&contribs) {
         eng.bump(f);
     }
@@ -8797,7 +8805,7 @@ mod tests {
             let m = inner.defs.get_mut(&crate::values::Field(f)).expect("f filed");
             m.get_mut(&p).expect("D's f at its label").value = v.int(6);
         }
-        hn.stopped.lock().push((crate::values::Field(f), 0));
+        hn.stopped.lock().add(crate::values::Field(f), 0);
         let mut st = super::CommitStats::default();
         assert!(super::relocate(
             &e,
@@ -8833,7 +8841,7 @@ mod tests {
         let mut st = super::CommitStats::default();
         let f = crate::values::Field(f);
         assert!(hn.is_hole() && super::stop_at(&e, None, (at, h), f, 0, &mut st));
-        hn.stopped.lock().clear();
+        hn.stopped.lock().take();
         assert!(super::relocate(
             &e,
             None,
@@ -8875,7 +8883,7 @@ mod tests {
         assert!(at < e.node(r).pos_hint());
         assert!(super::stop_at(&e, None, (at, h), f, 0, &mut st));
         super::lifted_walks(&e, None, hn, left, &mut st);
-        assert_eq!(*hn.stopped.lock(), vec![(f, 0)], "the mover took the walk along");
+        assert_eq!(hn.stopped.lock().take(), vec![(f, 0)], "the mover took the walk along");
     }
 
     #[test]

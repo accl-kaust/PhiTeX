@@ -867,6 +867,29 @@ fn a_node_that_never_contributes_is_no_stop() {
     );
 }
 
+/// Nodes named in another order than their own (`push_named`) stand where
+/// they were pushed: each get reads the definition before it, few or many.
+#[test]
+fn nodes_named_in_another_order_stand_in_their_own() {
+    for n in [7usize, 300] {
+        let (e, o) = engine();
+        let v = e.values();
+        let u = e.new_unit();
+        let x = f(v, "x");
+        let defs: Vec<Vec<ValueId>> = (0..n).map(|i| vec![x, v.int(i as i64)]).collect();
+        let names: Vec<usize> = (0..n).map(|k| (k * 11 + 5) % n).collect();
+        let ids = e.push_named(u, o.def, defs, &names, 4);
+        let first = ids.iter().map(|i| i.raw()).min().unwrap();
+        for (k, id) in ids.iter().enumerate() {
+            assert_eq!(id.raw(), first + names[k] as u64);
+        }
+        let last = e.push(u, o.get, vec![x]);
+        e.evaluate(4).unwrap();
+        assert_eq!(e.output(last), Some(v.int(n as i64 - 1)));
+        assert!(e.check_invariants().is_empty());
+    }
+}
+
 #[test]
 fn many_pushed_at_once_are_as_pushed_one_by_one() {
     let (e, o) = engine();

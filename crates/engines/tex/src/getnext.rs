@@ -1325,29 +1325,179 @@ impl Run<'_, '_> {
             _ => None,
         };
         if let Some(l) = begun {
-            self.muts += 1;
-            self.lines_entered -= 1;
-            // (and in the lines the run contributes by file,
-            // `Run::doc_line_begun`, as §362 counted it there)
-            if l.lineno == 0 && !l.rescanned {
-                let name = l.origin.map_or(phitex_defuse::ValueId::UNIT, |o| o.0);
-                if let Some(k) = self.doc_lines.iter().position(|(n, _)| *n == name) {
-                    self.doc_lines[k].1 -= 1;
-                    if self.doc_lines[k].1 <= 0 {
-                        self.doc_lines.remove(k);
-                    }
-                }
-            }
+            let l = l.clone();
+            self.uncount_line(&l);
         }
         while self.input.pop().is_some() {}
         self.input.text.truncate(at);
         self.input.text_at = at;
         self.muts += 1;
+        self.unpull();
+    }
+
+    /// The last pulled sibling no longer this run's.
+    fn unpull(&mut self) {
         self.pulled -= 1;
         self.pull_at.pop();
         self.pull_orig.pop();
         self.pull_box.pop();
         self.pull_lev = None;
+    }
+
+    /// Line `l`, counted as it began (§362), not this run's after all.
+    fn uncount_line(&mut self, l: &crate::input::Line) {
+        self.muts += 1;
+        self.lines_entered -= 1;
+        // (and in the lines the run contributes by file,
+        // `Run::doc_line_begun`, as §362 counted it there)
+        if l.lineno == 0 && !l.rescanned {
+            let name = l.origin.map_or(phitex_defuse::ValueId::UNIT, |o| o.0);
+            if let Some(k) = self.doc_lines.iter().position(|(n, _)| *n == name) {
+                self.doc_lines[k].1 -= 1;
+                if self.doc_lines[k].1 <= 0 {
+                    self.doc_lines.remove(k);
+                }
+            }
+        }
+    }
+
+    /// A package load cut where a page fires in it (a class's
+    /// `\\onecolumn`), the next sibling's first token read and put back
+    /// below all it still reads (`\\documentclass` looks for a date before
+    /// it opens the class): the sibling left to the rest of the load, not
+    /// taken by this run. Its line is spent here, and what was read of it
+    /// is the answer, for the rest to go on from ([`Run::take_peeked`]):
+    /// `[token, place, state, end character]`. The rest gives it back at its
+    /// own end where nothing took it ([`Run::give_back_resumed`]). Taken
+    /// here, the class's run was one of the class and the package after it,
+    /// and no record of it served a document with another package there.
+    pub(crate) fn leave_peeked(&mut self) -> R<Option<phitex_defuse::ValueId>> {
+        use crate::input::ty;
+        if !self.rec_load
+            || self.pulled == 0
+            || self.rd.claim_rest
+            || self.pull_at.len() != self.pulled
+            || self.pull_orig.len() != self.pulled
+        {
+            return Ok(None);
+        }
+        let Some(at) = self.pull_at[self.pulled - 1] else {
+            return Ok(None);
+        };
+        // (a rest cut again: left as it was left to it, none of it reached)
+        if self.pull_orig[self.pulled - 1].is_some() {
+            let Some(Seg::Line(l)) = self.input.text.get(at + 1).cloned() else {
+                return Ok(None);
+            };
+            if self.input.text_at > at {
+                return Ok(None);
+            }
+            self.input.text.truncate(at);
+            self.uncount_line(&l);
+            self.unpull();
+            return Ok(self.peeked);
+        }
+        let Some(Seg::Line(orig)) = self.input.text.get(at).cloned() else {
+            return Ok(None);
+        };
+        if self.input.text_at != at + 1 || !orig.starts || orig.loc != 0 {
+            return Ok(None);
+        }
+        // (the two lowest levels not spent: its line, and the token on it)
+        let mut low = self
+            .input
+            .levels
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| match l.kind {
+                kind::TOKS => l.a < l.b,
+                kind::LINE => self.input.line(**l).has_more(),
+                _ => self.input.file(**l).has_lines(),
+            });
+        let (Some((_, &line)), Some((k, &back))) = (low.next(), low.next()) else {
+            return Ok(None);
+        };
+        if line.kind != kind::LINE
+            || back.kind != kind::TOKS
+            || back.ty != ty::BACKED_UP
+            || back.b - back.a != 1
+        {
+            return Ok(None);
+        }
+        let tok = self.input.arena.at(back.a);
+        let (loc, state, endch) = {
+            let x = self.input.line(line);
+            (x.loc, x.state, x.endch)
+        };
+        if !self.same_first_token(orig.clone(), tok, loc, state, endch)? {
+            return Ok(None);
+        }
+        // (its line spent, still where the levels above it were read from)
+        self.input.levels[k].a = back.b;
+        let l = self.input.line_mut(line);
+        l.loc = l.buf.len();
+        l.ends = false;
+        self.input.text.truncate(at + 1);
+        self.uncount_line(&orig);
+        self.unpull();
+        let v = self.v;
+        Ok(Some(v.list(vec![
+            crate::val::toks_value(v, &[tok]),
+            v.int(i64::try_from(loc).unwrap_or(0)),
+            v.int(i64::from(state)),
+            v.int(endch),
+        ])))
+    }
+
+    /// The rest of a load goes on from the sibling the cut left it, its
+    /// first token read already ([`Run::leave_peeked`]'s `x`): taken, that
+    /// token and the line after it the text after the rest's own.
+    pub(crate) fn take_peeked(&mut self, x: phitex_defuse::ValueId) -> R<()> {
+        let v = self.v;
+        let xs = crate::val::list_of(v, x);
+        // (no such sibling: the cutting run, which read it, runs again)
+        let &[tok, loc, state, endch] = xs.as_slice() else {
+            return Ok(());
+        };
+        if !self.pull()? {
+            return Ok(());
+        }
+        let Some(&Some(at)) = self.pull_at.last() else {
+            return Ok(());
+        };
+        let Some(Seg::Line(orig)) = self.input.text.get(at).cloned() else {
+            return Ok(());
+        };
+        let n = |x| crate::val::int_of(v, x);
+        let mut rest = orig.clone();
+        rest.endch = n(endch);
+        if (0..crate::run::max_char_end(self.xe)).contains(&rest.endch) {
+            rest.buf.push(u32::try_from(rest.endch).unwrap_or(13));
+        }
+        rest.loc = usize::try_from(n(loc)).unwrap_or(0).min(rest.buf.len());
+        rest.state = u8::try_from(n(state)).unwrap_or(0);
+        // (its line has begun, §362)
+        self.muts += 1;
+        self.lines_entered += 1;
+        if rest.lineno == 0 && !rest.rescanned {
+            self.doc_line_begun(rest.origin.map_or(phitex_defuse::ValueId::UNIT, |o| o.0));
+        }
+        if self.cont_lines.len() == at {
+            self.cont_lines.push(crate::run::line_of(&rest));
+        }
+        let lv = crate::input::Lv {
+            ty: crate::input::ty::BACKED_UP,
+            name: 0,
+        };
+        let toks = crate::val::toks_of(v, Some(tok));
+        self.input
+            .text
+            .splice(at..=at, [Seg::Toks(toks, lv), Seg::Line(rest)]);
+        if let Some(o) = self.pull_orig.last_mut() {
+            *o = Some(orig);
+        }
+        self.peeked = Some(x);
+        Ok(())
     }
 
     /// Whether `line`, read from its start under the codes in force now,

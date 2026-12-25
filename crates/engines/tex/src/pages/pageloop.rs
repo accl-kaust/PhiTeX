@@ -46,7 +46,9 @@ use super::*;
 use crate::vprof::{PItem, ScanState};
 
 /// What a piece read across the candidates of its own it went on past,
-/// where a page can fire: `pages:used:<piece>`, a list of two. First, the
+/// where a page can fire: `pages:used:<piece>`, a list of two, or of three
+/// where the fields go by their names (the third says so,
+/// [`fire_used_bucket`]). First, the
 /// stretches by [`fire_used_bucket`] of the field, each flat (field, first k,
 /// last k): a piece can read tens of thousands of fields and a finisher asks
 /// after a few, each through its bucket's path ([`fire_used_path`]), so that
@@ -59,16 +61,26 @@ pub(crate) const FIRE_USED: &str = "pages:used";
 /// The lists of [`FIRE_USED`]'s first part.
 pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 
-/// The list of [`FIRE_USED`]'s first part that holds the field named `h`
-/// (`Values::name`: a graph loaded, `crate::api::Build::load`, holds the lists
-/// its runs make again).
-pub(crate) fn fire_used_bucket(h: u64) -> usize {
-    usize::try_from(h.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56).unwrap_or(0)
+/// The list of [`FIRE_USED`]'s first part that holds field `f`: by its
+/// id as every store holding it at its place has it (`Values::stable_raw`),
+/// so the lists a graph loaded holds (`crate::api::Build::load`) are those
+/// its runs make again. `named`, by its name's digest, the same in every
+/// build: a package load's run is kept for other builds (`crate::pkgmemo`),
+/// and a build on starts takes another's values (`Values::names_across`),
+/// whose ids for the same names are others, and a field looked for there by
+/// its id was not found.
+pub(crate) fn fire_used_bucket(v: &Values, f: ValueId, named: bool) -> usize {
+    let h = if named {
+        v.digest(f)
+    } else {
+        v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    };
+    usize::try_from(h >> 56).unwrap_or(0)
 }
 
 /// The path of the list that holds field `f`'s stretches in [`FIRE_USED`].
-pub(crate) fn fire_used_path(cx: &Ctx<'_>, f: ValueId) -> phitex_defuse::PathId {
-    let b = u32::try_from(fire_used_bucket(cx.values().name(f))).unwrap_or(0);
+pub(crate) fn fire_used_path(cx: &Ctx<'_>, f: ValueId, named: bool) -> phitex_defuse::PathId {
+    let b = u32::try_from(fire_used_bucket(cx.values(), f, named)).unwrap_or(0);
     cx.path(&[phitex_defuse::Step::Index(0), phitex_defuse::Step::Index(b)])
 }
 

@@ -1102,6 +1102,40 @@ fn latex_write_continued_lines() {
     }
 }
 
+/// [`latex_write_file_ended`]'s document with a package loaded: its
+/// `\begin{document}` is a run of its own, which reads the `.aux` back
+/// through a child (`crate::ops::ReadBack`). The same two errors, as
+/// pdflatex gives them.
+#[test]
+fn latex_write_file_ended_after_a_package() {
+    let dir = common::fixtures().join("latex/pdfdocs");
+    let src = common::read(&dir.join("wopen.tex")).replacen(
+        "\\documentclass{article}\n",
+        "\\documentclass{article}\n\\usepackage{verbatim}\n",
+        1,
+    );
+    assert!(src.contains("verbatim"));
+    let opts = Options {
+        fixpoint: true,
+        ..pdf_opts("wopen", &dir)
+    };
+    let b = common::build(opts, Some(&prelude(true)), &src);
+    let mut errors: Vec<String> = b
+        .diagnostics()
+        .iter()
+        .filter(|d| d.severity == phitex_tex::Severity::Error)
+        .map(|d| d.message.clone())
+        .collect();
+    errors.sort();
+    assert_eq!(
+        errors,
+        [
+            "File ended while scanning definition of \\cp@wopen-a",
+            "File ended while scanning use of \\@setckpt",
+        ]
+    );
+}
+
 /// `pdflatex` on an article whose part file's last line leaves an
 /// argument open (`pdfdocs/wopen.tex`: `\@setckpt{wopen-a}{` and a
 /// `\setcounter` line, no `}`): each read-back of the file ends inside

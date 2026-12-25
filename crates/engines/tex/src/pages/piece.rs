@@ -131,9 +131,22 @@ impl Run<'_, '_> {
         // the candidate its piece was cut at, where nothing was pending;
         // a piece's first candidate otherwise may see items an earlier
         // piece left after its last)
+        // (a package load's first asks whether one did: a blank line of
+        // its class's file in vertical mode, §1094, with nothing pending is
+        // no place a page fires at nor the load is cut at. Cut there, a
+        // class's record and its kept run, `crate::pkgrec`,
+        // `crate::pkgmemo`, were of the few definitions before the line,
+        // the rest a node nothing recorded)
         let fresh = match self.cand_marks.last() {
             Some(m) => self.main_items_since(m.contribs),
-            None => self.cx.op() != self.ops.resume || self.main_items_since(0),
+            None => {
+                self.main_items_since(0)
+                    || if self.rec_load {
+                        self.pending_before()?
+                    } else {
+                        self.cx.op() != self.ops.resume
+                    }
+            }
         };
         self.note_candidate(k)?;
         self.cand += 1;
@@ -316,6 +329,14 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// Whether the pieces before this run contributed to the main list
+    /// after the page builder's last call.
+    fn pending_before(&mut self) -> R<bool> {
+        let v = self.v;
+        let since = self.eng_read(v.field(crate::build::MAIN_SINCE))?;
+        Ok(since.is_some_and(|n| int_of(v, n) != 0))
+    }
+
     /// Whether the pieces before this run left a page made to fire
     /// pending on the main list: their last item a penalty of
     /// `eject_penalty` or less contributed after the page builder's last
@@ -326,7 +347,7 @@ impl Run<'_, '_> {
     /// ahead of it committed stands once they leave a box) and the count
     /// since that call.
     fn forced_pending_before(&mut self) -> R<bool> {
-        use crate::build::{MAIN_LAST, MAIN_SINCE};
+        use crate::build::MAIN_LAST;
         use phitex_defuse::Step;
         let v = self.v;
         let p = self
@@ -335,8 +356,7 @@ impl Run<'_, '_> {
         if self.cx.read_path(v.field(MAIN_LAST), p)? != Some(v.bool(true)) {
             return Ok(false);
         }
-        let since = self.eng_read(v.field(MAIN_SINCE))?;
-        Ok(since.is_some_and(|n| int_of(v, n) != 0))
+        self.pending_before()
     }
 
     /// What the builder reads of eqtb at candidate `k` noted on the main
@@ -546,24 +566,38 @@ impl Run<'_, '_> {
             );
         }
         let int = |k: u32| v.int(i64::from(k));
-        let mut buckets: Vec<Vec<ValueId>> = vec![Vec::new(); super::FIRE_USED_BUCKETS];
-        if v.names_across() {
-            // (in an order every build has: a field's id is a build's own)
-            let mut named: Vec<_> = ranges.into_iter().map(|x| (v.name(x.0), x)).collect();
-            named.sort_by_key(|x| x.0);
-            for (h, (f, a, b)) in named {
-                buckets[super::fire_used_bucket(h)].extend([f, int(a), int(b)]);
-            }
-        } else {
-            for (f, a, b) in ranges {
-                buckets[super::fire_used_bucket(v.name(f))].extend([f, int(a), int(b)]);
+        let named = self.rec_load || v.names_across();
+        let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
+        for (f, a, b) in ranges {
+            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f, named)];
+            ys.push(f);
+            ys.push(int(a));
+            ys.push(int(b));
+        }
+        // (a package load's lists, and a build's on starts, by their fields' names, not by their ids'
+        // order, which is the store's: the value is what the run did,
+        // whatever build made it)
+        for ys in &mut buckets {
+            if named && ys.len() > 3 {
+                let mut es: Vec<(u64, [ValueId; 3])> = ys
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|e| (v.digest(e[0]), *e))
+                    .collect();
+                es.sort_by_key(|e| e.0);
+                *ys = es.into_iter().flat_map(|e| e.1).collect();
             }
         }
         let buckets = buckets.into_iter().map(|ys| v.list(ys)).collect();
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());
         self.cx.define_with(
             super::fire_used_field(v, node),
-            v.list(vec![v.list(buckets), passed]),
+            v.list(if named {
+                vec![v.list(buckets), passed, int(1)]
+            } else {
+                vec![v.list(buckets), passed]
+            }),
             Locality::Global,
         );
     }
@@ -1396,8 +1430,13 @@ impl Run<'_, '_> {
             );
         }
         // (by field, then by the stretch's first candidate: one list
-        // whatever order the run met them in)
-        stretches.sort_unstable_by_key(|x| (x.0.raw(), x.3));
+        // whatever order the run met them in; a package load's by the
+        // field's name, one list in whatever store, `crate::pkgmemo`)
+        if self.rec_load {
+            stretches.sort_by_cached_key(|x| (v.digest(x.0), x.3));
+        } else {
+            stretches.sort_unstable_by_key(|x| (x.0.raw(), x.3));
+        }
         // (one list of the stretches in a row, five values each: no list
         // made per stretch)
         // (and the stretches without their values, five values each, the
@@ -1456,6 +1495,7 @@ impl Run<'_, '_> {
 
     pub(crate) fn fold_here_(&mut self, mut raw: Vec<ValueId>) -> R<()> {
         let v = self.v;
+        let peeked = self.leave_peeked()?;
         // (its input read up to the candidate: the siblings it takes are
         // known, and so are the fields it defines)
         let n = self.claim_count();
@@ -1483,7 +1523,12 @@ impl Run<'_, '_> {
         };
         let (reads, defs) = self.check_data(last);
         self.pin_reaching_page_params(&mut raw)?;
-        let (cont, locals) = self.cont_encode()?;
+        let (mut cont, locals) = self.cont_encode()?;
+        if let Some(x) = peeked {
+            let mut xs = list_of(v, cont);
+            xs.push(x);
+            cont = v.list(xs);
+        }
         if crate::exec::obs_flag!("PHITEX_CONT_DUMP") {
             let xs = list_of(v, cont);
             for (i, &x) in xs.iter().enumerate() {
@@ -2444,6 +2489,10 @@ pub(crate) fn cont_field(v: &Values, pid: ValueId, k: u32) -> Field {
     v.field(&format!("cont:{}:{k}", int_of(v, pid)))
 }
 
+/// Where in a continuation ([`Run::cont_encode`]) the sibling a load's
+/// rest goes on with is, if the cut left it one ([`Run::leave_peeked`]).
+const PEEKED: usize = 7;
+
 /// The rest of a piece after a cut: arguments `[flags, piece, k]`, the
 /// piece's text kind, the cutting piece's node and [`CUT_K`] (a cut at a
 /// candidate) or [`CLOSE_K`] (a close): nothing of the piece's state or of
@@ -2503,6 +2552,9 @@ impl Operation for Resume {
             // `crate::resume`; checkpoints taken as it goes)
             r.cont_text(cont)?;
             r.cont_state(cont, a(1))?;
+            if let Some(&x) = list_of(v, cont).get(PEEKED) {
+                r.take_peeked(x)?;
+            }
             if crate::cut::check() {
                 r.cut_check(cont);
             }
