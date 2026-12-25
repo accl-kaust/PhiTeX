@@ -214,7 +214,7 @@ pub(crate) fn place_of_frames(v: &phitex_defuse::Values, frames: ValueId) -> Opt
 
 /// The commands and expansions a run of the skeleton does at most: one on
 /// a state gone wrong may loop where TeX's does not.
-pub(crate) const BUDGET: u64 = 400_000;
+pub(crate) const BUDGET: u64 = 3_000_000;
 
 impl Run<'_, '_> {
     /// The run went past its budget ([`BUDGET`]).

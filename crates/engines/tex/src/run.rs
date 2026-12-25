@@ -3656,6 +3656,11 @@ impl<'c, 'a> Run<'c, 'a> {
     /// nothing for the main list, or nothing left to read) places the
     /// node as its child, for the reads after the run.
     pub(crate) fn tool_command(&mut self, args: Vec<ValueId>) -> R<()> {
+        // (the skeleton runs no tool: the piece's rest begins here)
+        if self.feed.is_some() {
+            self.skel_rest();
+            return Ok(());
+        }
         let op = self.cx.op();
         let piece = (op == self.ops.exec || op == self.ops.resume) && (self.top || self.doc);
         if piece

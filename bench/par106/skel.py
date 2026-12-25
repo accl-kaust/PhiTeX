@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reads PHITEX_SKEL's file (crates/engines/tex/src/skeleton.rs `report`)."""
-import sys, statistics as st, collections as C
+import re, sys, statistics as st, collections as C
 TOP = int(sys.argv[2]) if len(sys.argv) > 2 else 16
 pre = 0; N = {0: {}, 1: {}}; W = {0: C.defaultdict(list), 1: C.defaultdict(list)}
 T = {0: [], 1: []}; K = {}; Cn = {0: [], 1: []}
@@ -26,8 +26,8 @@ for at in (0, 1):
     sh = lambda xs: 100 * sum(base[i] for i in xs) / tot
     print(f"{name}: {sum(t)/1e6:.1f} ms = {100*sum(t)/tot:.1f}% of faithful, {100*sum(t)/rec:.1f}% of the build's kept; not ended {len(bad)}")
     print(f"  all reads right: {len(a)}/{n} pieces, {sh(a):.1f}% of time; those text defines right: {len(b)}/{n}, {sh(b):.1f}% of time")
-    cl = {'page': lambda w: w[1] not in TEXT, 'pd': lambda w: w[0] in ('vlist:pd', 'pg:0'), 'font': lambda w: w[0].split(':')[0] in ('fd', 'fdn', 'hc', 'sc', 'fontinfo', 'fcodes'), 'cont': lambda w: w[0].startswith('cont:')}
-    for ex_ in (['page'], ['pd'], ['page', 'pd'], ['page', 'pd', 'font'], ['page', 'pd', 'font', 'cont']):
+    cl = {'page': lambda w: w[1] not in TEXT, 'pd': lambda w: w[0] in ('vlist:pd', 'pg:0'), 'font': lambda w: w[0].split(':')[0] in ('fd', 'fdn', 'hc', 'sc', 'fontinfo', 'fcodes', 'fam') or w[0].startswith(('pdf:elink', 'pdf:fontexpand', 'cs:MT@font@list', 'cs:MT@file@list')) or re.match(r'cs:[A-Z][A-Z0-9]*[/+]', w[0]) is not None, 'cont': lambda w: w[0].startswith('cont:')}
+    for ex_ in (['page'], ['pd'], ['page', 'pd'], ['page', 'pd', 'font'], ['page', 'font'], ['page', 'pd', 'font', 'cont']):
         g = [i for i in range(n) if all(any(cl[k](w) for k in ex_) for w in W[at][i])]
         print(f"    right but for {'+'.join(ex_)}: {len(g)} pieces, {sh(g):.1f}% of time")
     c = C.Counter(); tm = C.Counter(); ex = {}

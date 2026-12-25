@@ -180,6 +180,7 @@ impl Run<'_, '_> {
     fn expansion_goes_on(&mut self) -> bool {
         if crate::exec::obs_flag!("PHITEX_ANCHOR_MARKS")
             || self.pulled != 0
+            || self.skel_pulled()
             || self.rd.claim_rest
             || self.closed_scope()
             || self.input.arena.len() > self.input.compact_at.max(crate::input::ARENA_COMPACT)
@@ -640,9 +641,10 @@ impl Run<'_, '_> {
                 // §1045)
                 if self.doc && self.rd.aopen == 0 && v {
                     let p0 = self.pulled;
+                    let due = self.skel_pulled();
                     loop {
                         self.get_next_or_end()?;
-                        if self.pulled > p0 {
+                        if self.pulled > p0 || (!due && self.skel_pulled()) {
                             self.back_cur();
                             return Ok(());
                         }
@@ -698,7 +700,7 @@ impl Run<'_, '_> {
                 // back and run as its own node, `Run::give_back_peeked`;
                 // the same token is read again, §1045's reswitch)
                 if self.doc
-                    && self.pulled > 0
+                    && (self.pulled > 0 || self.skel_pulled())
                     && self.rd.aopen == 0
                     && (!self.cur.tok.is_cs() || self.cur.cmd != cmd::RELAX)
                 {

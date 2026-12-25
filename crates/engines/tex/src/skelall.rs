@@ -116,13 +116,13 @@ impl Run<'_, '_> {
                     self.skel_pending();
                 }
                 self.begin_command();
-                self.rd.group_closed = false;
+                let open = self.nest.len();
                 self.command()?;
                 self.mark.active = false;
                 if self.rd.claim_rest {
                     return Ok(());
                 }
-                if self.rd.group_closed {
+                if self.nest.len() < open {
                     self.skel_rest();
                 }
             }
@@ -194,6 +194,11 @@ impl Run<'_, '_> {
         if let Some(at) = self.feed.as_mut().and_then(|f| f.pending.take()) {
             self.skel_boundary(at);
         }
+    }
+
+    /// Whether the next piece's text was read into and it has not begun.
+    pub(crate) fn skel_pulled(&self) -> bool {
+        self.feed.as_ref().is_some_and(|f| f.pending.is_some())
     }
 
     /// Where a piece may have ended (a candidate, a group's close, the

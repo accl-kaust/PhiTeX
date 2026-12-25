@@ -441,7 +441,11 @@ impl<'a> Whole<'a> {
                 info.map_or("", |i| i.op),
                 eng.skel_record(n).map_or(0, |r| r.ns),
                 b.is_some(),
-                if b.is_some() { "" } else { "not met" },
+                if b.is_some() {
+                    String::new()
+                } else {
+                    format!("not met {:?}", self.expect[i])
+                },
             );
             let Some(b) = b else {
                 let _ = writeln!(o, "W\t1\t{i}\t{}\tnot:met\texec\t-1\t\t", n.raw());
@@ -453,12 +457,12 @@ impl<'a> Whole<'a> {
                     continue;
                 }
                 let x = eng.skel_plain(x);
-                let count = |y: Option<ValueId>| y.or_else(|| Some(v.int(0)));
                 let name = || crate::val::field_name(v, r.f);
                 let ok = x == r.whole
                     || eng.skel_through(x, r.path) == r.seen
                     || (r.f == kind && kinds(v, r.whole) == b.groups)
-                    || (name().starts_with("count:") && count(x) == count(r.whole))
+                    // (nothing defined and the value nothing reads as)
+                    || (nil(v, x) && nil(v, r.whole))
                     // (a continuation: the rest of the same input, the
                     // state it carries the skeleton's own)
                     || name().starts_with("cont:");
@@ -507,6 +511,17 @@ impl<'a> Whole<'a> {
         PROF_ON.set(false);
         profile_out(1, all, o);
     }
+}
+
+/// Whether a read of `x` gives what a read of nothing defined gives: 0, no
+/// glue, an empty list.
+fn nil(v: &phitex_defuse::Values, x: Option<ValueId>) -> bool {
+    x.is_none_or(|x| {
+        x == ValueId::UNIT
+            || v.as_int(x) == Some(0)
+            || (v.as_int(x).is_none()
+                && v.with_list(x, |xs| xs.iter().all(|&y| v.as_int(y) == Some(0))) == Some(true))
+    })
 }
 
 /// The groups open where a scope's kind is `k`, outermost first.
