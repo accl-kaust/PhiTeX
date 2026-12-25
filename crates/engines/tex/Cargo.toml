@@ -36,6 +36,8 @@ rayon = ["dep:rayon"]
 profile = ["phitex-defuse/profile", "phitex-pdf/profile"]
 # the engine's scheduler dumps: DEFUSE_DUMP=<file>, DEFUSE_DUMP_EVERY=<s>
 observe = ["phitex-defuse/observe", "phitex-pdf/observe"]
+# the skeleton (`skeleton`, PHITEX_SKEL=<file>)
+skel = ["phitex-defuse/skel"]
 
 [dev-dependencies]
 phitex-kpse = { path = "../../tools/kpse" }

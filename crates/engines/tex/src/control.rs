@@ -74,6 +74,7 @@ impl Run<'_, '_> {
                 }
                 self.watchdog()?;
             }
+            let src = crate::skeleton::prof() && self.skel_source_level();
             self.rd.no_pull = true;
             self.cmd_fetch = true;
             // (a derived name's symbol is expanded through its name,
@@ -87,6 +88,9 @@ impl Run<'_, '_> {
             self.ck()?;
             if !got {
                 return self.csname_force();
+            }
+            if src {
+                self.skel_construct();
             }
             // (a `\\csname` look-up put off waits for this command alone,
             // an assignment that may bind its name globally,

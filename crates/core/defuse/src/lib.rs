@@ -87,6 +87,7 @@ mod read;
 mod reads;
 mod sched;
 mod segment;
+pub mod skel;
 mod table;
 mod values;
 

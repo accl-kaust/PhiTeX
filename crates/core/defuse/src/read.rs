@@ -306,6 +306,10 @@ pub(crate) fn on_one_layout<T>(eng: &Engine, mut f: impl FnMut() -> T) -> T {
 }
 
 pub(crate) fn reaching_at(eng: &Engine, f: Field, anchor: NodeId, inclusive: bool) -> Option<Reaching> {
+    // (a run on a client's own state, `crate::skel`)
+    if crate::skel::active() {
+        return crate::skel::answer(eng, f);
+    }
     if scoped(eng) {
         return reaching_at_visible(eng, f, anchor, inclusive);
     }

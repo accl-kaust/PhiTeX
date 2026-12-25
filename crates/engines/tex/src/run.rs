@@ -1976,6 +1976,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// continuation carried that it publishes again (rule 2: one equal to
     /// it is none). A stop here runs the node again from its start.
     pub(crate) fn prepare_publication(&mut self) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::End);
         // (a page parameter this run set and no item of it carried: its
         // marker at the run's end, its reads the run's)
         if self.st.take_page_params() {
@@ -2074,6 +2075,7 @@ impl<'c, 'a> Run<'c, 'a> {
 
     #[inline(never)]
     pub(crate) fn load_slow(&mut self, loc: Loc) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Load);
         if self.csname_defer.is_some_and(|d| d.0 == loc) {
             self.csname_force()?;
             if self.st.load_state(loc) != 0 {
@@ -7372,6 +7374,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// command made, then the input left), the claim and the scope effect.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn finish(mut self) -> ValueId {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::End);
         self.publish_cond_stack();
         // (a command node's, empty too: what its text declares,
         // `Exec::static_contribs`)

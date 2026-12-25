@@ -1157,6 +1157,7 @@ impl Run<'_, '_> {
 
     /// `after_math` (§1194): the `$` that ends a formula.
     pub(crate) fn after_math(&mut self, md: &Mode) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Math);
         let code = md.extra.first().map_or(0, |&y| int_of(self.v, y));
         match code {
             1 => {

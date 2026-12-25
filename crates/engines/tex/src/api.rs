@@ -4552,6 +4552,14 @@ impl Graph {
             if let (Ok(r), Some(path)) = (&res, crate::exec::env_str!("PHITEX_CHAIN_TSV")) {
                 dump_chain(&self.eng, r, path);
             }
+            // (`PHITEX_SKEL=<file>`, features `observe`, `skel`: the
+            // skeleton's runs against the build's, docs/spec-skeleton.md)
+            if cfg!(any(feature = "observe", feature = "skel"))
+                && res.is_ok()
+                && let Some(path) = crate::exec::env_str!("PHITEX_SKEL")
+            {
+                crate::skeleton::report(&self.eng, &self.ops, path);
+            }
             let (by_kind, busy, peak) = crate::exec::take_counters();
             crate::exec::after_evaluation();
             let r = match res {

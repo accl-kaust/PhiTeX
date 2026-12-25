@@ -554,6 +554,10 @@ impl<'a> Ctx<'a> {
     /// the page loop had passed). No cycle: the wait is on a node before
     /// me, parked, its worker freed (`Ctx::wait_for_settling`).
     fn wait_for_routine(&mut self, f: Field, r: &crate::read::Reaching, at: NodeId) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         let eng = self.eng;
         if at != self.me.id
             || !self.has_other_threads()
@@ -581,6 +585,10 @@ impl<'a> Ctx<'a> {
     /// loop is its finisher's: TeX's own chain from a routine to the text
     /// after it.
     fn wait_for_settling(&mut self, r: &crate::read::Reaching) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         // (a definition a stale run committed, its node to run again
         // (`Node::unwalked`): the run waits for that node's next commit,
         // instead of going on on a value that commit takes back and
@@ -637,6 +645,10 @@ impl<'a> Ctx<'a> {
     /// reads what that page's routine defined): read now, the answer is
     /// one the reader's run is thrown away for once that node comes.
     fn hold_at_frontier(&mut self, f: Field, at: NodeId) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         use std::sync::atomic::Ordering::{Acquire, Relaxed};
         let eng = self.eng;
         let fr = eng.frontier.load(Acquire);
@@ -1812,9 +1824,12 @@ impl<'a> Ctx<'a> {
     /// Takes my next `n` siblings: they become inert and `following` gives
     /// their (op, args). Pushed siblings only, not placements.
     pub fn claim(&mut self, n: usize) {
-        self.me.claim_all.store(false, std::sync::atomic::Ordering::Release);
         self.product.claim = n;
         self.product.claim_all = false;
+        if crate::skel::active() {
+            return;
+        }
+        self.me.claim_all.store(false, std::sync::atomic::Ordering::Release);
         crate::commit::apply_claim(self.eng, self.worker, self.me, n);
     }
 
@@ -1827,9 +1842,12 @@ impl<'a> Ctx<'a> {
     /// pushed sibling and left the 11000 pieces of the included files to
     /// run on, 65 times each at ten threads.
     pub fn claim_rest(&mut self) {
-        self.me.claim_all.store(true, std::sync::atomic::Ordering::Release);
         self.product.claim = usize::MAX;
         self.product.claim_all = true;
+        if crate::skel::active() {
+            return;
+        }
+        self.me.claim_all.store(true, std::sync::atomic::Ordering::Release);
         crate::commit::apply_claim(self.eng, self.worker, self.me, usize::MAX);
     }
 
@@ -1876,6 +1894,9 @@ impl<'a> Ctx<'a> {
     /// that prefix has run, what the run read of it is a mix of the
     /// definitions some of its nodes have made and others have not.
     pub fn hole_before(&mut self) -> Result<Option<NodeId>, Stop> {
+        if crate::skel::active() {
+            return Ok(None);
+        }
         self.check()?;
         let h = read::on_one_layout(self.eng, || read::hole_before(self.eng, self.me));
         if h.is_some() {
@@ -2176,7 +2197,11 @@ impl<'a> Ctx<'a> {
         self.check()?;
         let f = self.eng.depth_field;
         self.before_read(f);
-        let d = read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?;
+        let d = if crate::skel::active() {
+            crate::skel::depth(self.eng).ok_or_else(stop)?
+        } else {
+            read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?
+        };
         let x = self.eng.values().int(i64::from(d));
         self.record(ReadKind::Field { f, at: Anchor::Me }, PathId::WHOLE, Some(x));
         Ok(d)
@@ -2283,7 +2308,8 @@ impl<'a> Ctx<'a> {
     /// reads are kept with this run's (the ones it reads again replaced),
     /// so a change behind where it resumes still asks it again.
     pub fn resumed(&self) -> Option<ValueId> {
-        if matches!(self.woken_by(), Some(Cause::Edited))
+        if crate::skel::active()
+            || matches!(self.woken_by(), Some(Cause::Edited))
             || self.me.state_stale.load(std::sync::atomic::Ordering::Acquire)
         {
             return None;
@@ -2654,6 +2680,10 @@ impl<'a> Ctx<'a> {
     /// stands, and a sibling's read is left to the commit.
     #[cold]
     fn recheck(&mut self) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         use std::sync::atomic::Ordering;
         self.me.stale.store(false, Ordering::Release);
         let wake = self.me.stale_wake.lock().take();

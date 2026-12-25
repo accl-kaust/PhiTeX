@@ -1444,6 +1444,7 @@ impl Run<'_, '_> {
         items: Vec<crate::nest::Item>,
         display: bool,
     ) -> R<Option<BoxNode>> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Break);
         let v = self.v;
         let t0 = crate::prof::start();
         let mut side = Side::default();
@@ -2753,6 +2754,7 @@ impl Run<'_, '_> {
 
     #[allow(clippy::too_many_lines)]
     fn char_run_(&mut self, md: &Mode, cancel: bool) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Chars);
         let v = self.v;
         let f = u32::try_from(self.cint(crate::fields::cell::FONT)?).unwrap_or(0);
         // (XeTeX: a native font's characters are its words, §1034's

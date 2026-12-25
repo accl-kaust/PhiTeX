@@ -1008,6 +1008,7 @@ impl Run<'_, '_> {
     /// for the main list touches nothing. A finisher's end defines what
     /// its routine gives back ([`RTN`]).
     pub(crate) fn page_fold(&mut self) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::End);
         let op = self.cx.op();
         let piece = (op == self.ops.exec || op == self.ops.resume) && (self.top || self.doc);
         let fin = op == self.ops.finish;
@@ -2188,6 +2189,7 @@ impl Run<'_, '_> {
     /// replaces the binding and makes the groups' saves inert, §283).
     #[allow(clippy::too_many_lines)]
     pub(crate) fn cont_state(&mut self, x: ValueId, pid: ValueId) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Load);
         let v = self.v;
         let xs = list_of(v, x);
         let a = |i: usize| xs.get(i).copied().unwrap_or(ValueId::UNIT);
