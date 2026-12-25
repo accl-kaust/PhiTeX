@@ -209,6 +209,9 @@ pub(crate) struct Node {
     /// fields are not held at the frontier, which stays where the layer
     /// set it.
     pub(crate) frontier_pass: AtomicBool,
+    /// Its last run stopped until the frontier passes it, whatever else
+    /// there is to run (`Ctx::wait_settled`): no pass lets it go.
+    pub(crate) held_settled: AtomicBool,
     /// The fields a commit of a run re-asked while it ran changed but did
     /// not walk (`commit::commit`): the node runs again at once, and its
     /// next commit, of whatever kind, or its removal walks them
@@ -406,6 +409,7 @@ impl Node {
             held_window: AtomicBool::new(false),
             window_pass: AtomicBool::new(false),
             frontier_pass: AtomicBool::new(false),
+            held_settled: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
             walking: Mx::new(Vec::new()),
             transient: AtomicBool::new(false),

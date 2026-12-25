@@ -2136,6 +2136,7 @@ impl<'a> Ctx<'a> {
             return Err(stop());
         }
         if crate::sched::past_frontier(eng, self.me, eng.frontier.load(Acquire)) {
+            self.me.held_settled.store(true, std::sync::atomic::Ordering::Release);
             self.wait_frontier = true;
             return Err(stop());
         }

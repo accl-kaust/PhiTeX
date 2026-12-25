@@ -1351,7 +1351,15 @@ impl Pool {
             .lock()
             .iter()
             .filter_map(|&n| eng.placed_node(n))
-            .filter(|n| n.state() == State::Dirty && !n.held_window.load(Ordering::Acquire))
+            // (nor one that takes no pass, `Ctx::wait_settled`: given one, it
+            // stopped there again and was given the next, for as long as the
+            // run past the frontier went on: amsldoc's makeindex node a
+            // million times, and the build stopped at the limit of runs)
+            .filter(|n| {
+                n.state() == State::Dirty
+                    && !n.held_window.load(Ordering::Acquire)
+                    && !n.held_settled.load(Ordering::Acquire)
+            })
             .min_by_key(|n| n.pos_hint())
         else {
             return false;
@@ -2873,6 +2881,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     node.held_panic.store(false, Ordering::Release);
     let mut cx = Ctx::new(eng, Some(w), node);
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
+    node.held_settled.store(false, Ordering::Release);
     let retries0 = crate::read::retries();
     let stands = cx.last_run_stands();
     // (a long run, or one not known: a thief may take the node its
