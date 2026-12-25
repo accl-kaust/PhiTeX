@@ -1,0 +1,74 @@
+# The preamble in parallel, and how edits scale with threads
+
+Part C of the parallel design (docs/spec-skeleton.md): what an edit gains
+from threads, and the preamble. Timings: accl, base (`f4865a5eb`) and new
+interleaved on one node, node-local disk, medians of 5, PDFs compared at
+-j1/-j8/-j16; job ids in brackets. Scripts: `bench/par106/`.
+
+## Edits have next to no parallel slack
+
+Edit to PDF, base, median ms (runs / busy ms, profile build) [57818, 57819]:
+
+| edit | amsldoc -j1 | -j2 | -j4 | -j8 | -j16 | Grail -j1 | -j2 | -j4 | -j8 | -j16 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a letter | 18.6 (5/8) | 23.1 | 22.7 | 15.4 (5/8) | 20.9 | 42.8 (2/38) | 44.4 | 43.2 | 42.1 (2/35) | 42.9 |
+| a word | 17.8 (5/8) | 23.0 | 23.0 | 22.2 (5/7) | 22.7 | 43.1 (2/37) | 45.9 | 44.9 | 45.4 (2/36) | 43.8 |
+| a sentence that moves lines | 221.7 (209/222) | 313.5 | 372.1 | 301.2 (309/325) | 342.3 | 248.0 (52/300) | 306.3 | 319.0 | 311.6 (124/416) | 298.9 |
+| a paragraph inserted | 51.9 (55/56) | 61.7 | 55.2 | 59.6 (44/104) | 67.0 | 758.9 (135/771) | 804.1 | 857.8 | 859.9 (141/918) | 864.9 |
+| a heading | 68.1 (25/75) | 83.0 | 67.3 | 67.5 (27/85) | 67.8 | 420.5 (89/463) | 492.5 | 442.4 | 462.1 (95/526) | 438.2 |
+| a \cite removed | 34.7 (14/24) | 44.5 | 37.2 | 44.8 (15/40) | 44.7 | 218.4 (14/288) | 222.6 | 221.8 | 219.4 (13/325) | 221.0 |
+| a definition the body uses | 24.4 (9/13) | 36.6 | 36.6 | 37.8 (10/14) | 37.4 | 761.1 (333/1047) | 779.1 | 846.7 | 901.1 (355/1536) | 964.3 |
+| a package option | 255.3 (213/253) | 328.2 | 397.8 | 311.8 (223/276) | 362.4 | 114.7 (25/210) | 147.4 | 154.4 | 142.3 (47/284) | 155.6 |
+
+No kind gets faster with threads; those with many runs get up to 1.4 times
+slower at -j8 (amsldoc's sentence 222 to 301 ms, Grail's 248 to 312), by
+runs on guesses (Grail's sentence 52 runs at -j1, 124 at -j8).
+
+The bound, whatever the scheduler: work over span at -j1, the span from the
+engine's own logs (`slack.py` [57822]). At least, each run after the commit
+that woke it; at most, after every earlier commit of a field it reads:
+
+| edit | amsldoc: work, work/span | what the chain is | Grail: work, work/span | what the chain is |
+|---|---|---|---|---|
+| letter, word | 7 ms, 1.0 | the paragraph | 26 ms, 1.0 | the paragraph 13, the output file 13 |
+| sentence | 152 ms, 1.2-1.3 | rests of pieces 93 | 153 ms, 1.2 | rests 70, output 44 |
+| paragraph | 46 ms, 3.6-5.2 | finishers 5, paragraph 2-7 | 466 ms, 1.3-1.7 | rests 207-248, output 51 |
+| heading | 48 ms, 1.2 | rests 22, finishers 9 | 261 ms, 1.1-1.4 | rests 146-213 |
+| \cite | 20 ms, 1.4 | link 5, paragraph 4 | 130 ms, 1.0 | rests 71, output 39 |
+| definition | 11 ms, 1.0 | paragraph 6 | 634 ms, 2.5-2.8 | finishers 110-119, output 94 |
+| option | 173 ms, 1.2-1.3 | rests 97, load 17 | 67 ms, 1.8 | rests 15, output 11 |
+
+Two cells have slack: Grail's definition (634 ms of work, 230-250 of span)
+and amsldoc's inserted paragraph, whose work is 46 ms. Everything else is a
+chain, and gets faster only by a shorter one: Grail's end-of-document rest
+(115 ms, run up to six times for one inserted paragraph) and its output file,
+written whole at every edit (13 ms in the logged build for a letter, 39-94
+where pages move).
+
+## The preamble: a load applied from its kept run
+
+`pkg_predict` is on in the CLI since 2026-10-23 (`Session`; only the
+engine's own default is off: docs/scaling-2026-11.md says otherwise). It
+did nothing for acmart because the preamble is one load, so there is nothing
+to run beside it, and because that load never got a record: a comment line
+after the class counted as text it had taken, and a class with a blank line
+was cut there, the record being of what came before.
+
+So loads are memoised instead (`crates/engines/tex/src/pkgmemo.rs`). A
+load's run is a function of its reads: kept are every read with a digest of
+its answer, and all the run left (definitions, contributions, its PDF
+commands). In a later build where every read answers the same, what it left
+is left again and no command runs. It is exact by construction: a read that
+differs runs the load. A run that did anything the record cannot say is not
+kept, and says why (`PHITEX_PKG_TRACE=1`). `PHITEX_MEMO_CHECK=1` runs every
+load whose record holds and compares what it left with the record.
+
+- Records are made when the build has been told of, in the worker that saves
+  the graph, or at a watch's idle; never on a build's wall. A build that keeps
+  no graph, and the TeX Live compatible commands, make none (they apply those
+  there are).
+- Kept beside the format, `FORMAT.pkgmemo/`, up to 4 a load within 16 MB
+  (acmart's class 12.7 MB, amsmath 0.3).
+- A record is of a place: the load's node and the first text after it. Another
+  document shares none of them today (below).
+
