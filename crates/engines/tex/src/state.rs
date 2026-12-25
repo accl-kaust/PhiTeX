@@ -2439,6 +2439,9 @@ impl State {
         let mut out = self.wlog[self.wlog_from.min(self.wlog.len())..].to_vec();
         out.sort_unstable();
         out.dedup();
+        // (a location dropped with a run undone is none now)
+        let n = self.spill.len();
+        out.retain(|&l| l & SPILL == 0 || ((l & !SPILL) as usize) < n);
         if keep {
             self.wlog_from = self.wlog.len();
         } else {

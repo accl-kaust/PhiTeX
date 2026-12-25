@@ -184,15 +184,33 @@ pub(crate) struct Place {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Next {
     End,
+    /// Not said: the lines after are other pieces'.
+    Any,
     /// A line's file and place there.
     Line(ValueId, usize),
     /// A file's lines: its name and, where known, the characters read.
     File(ValueId, Option<usize>),
 }
 
+impl Place {
+    /// Whether it says which line comes after the tokens.
+    pub(crate) fn on_a_line(self) -> bool {
+        matches!(self.line, Next::Line(..))
+    }
+
+    /// What follows a piece's own tokens is not said.
+    pub(crate) fn of_a_piece(mut self) -> Place {
+        if self.line == Next::End && self.toks > 0 {
+            self.line = Next::Any;
+        }
+        self
+    }
+}
+
 impl Next {
     fn is(self, o: Next) -> bool {
         match (self, o) {
+            (Next::Any, _) => true,
             (Next::Line(n, p), Next::File(m, Some(q))) => n == m && p == q,
             (Next::File(n, p), Next::File(m, q)) => {
                 n == m && (p.is_none() || q.is_none() || p == q)
@@ -220,6 +238,11 @@ pub(crate) fn place_of(v: &phitex_defuse::Values, cont: ValueId) -> Option<Place
     let xs = crate::val::list_of(v, cont);
     let ys = crate::val::list_of(v, *xs.first()?);
     place_of_frames(v, *ys.first()?)
+}
+
+/// [`place_of_frames`] of a piece's own text: what follows it is not said.
+pub(crate) fn place_of_text(v: &phitex_defuse::Values, frames: ValueId) -> Option<Place> {
+    place_of_frames(v, frames).map(Place::of_a_piece)
 }
 
 /// The place a list of frames begins at.

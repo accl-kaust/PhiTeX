@@ -259,12 +259,19 @@ impl Run<'_, '_> {
                 self.trace_context().chars().take(200).collect::<String>()
             );
         }
-        while let Some(f) = self.feed.as_ref()
-            && let Some(&Expect::Rest(Some(p), groups, _)) = f.expect.get(f.due)
-            && self.nest.iter().filter(|l| l.group != 0).count() == groups
-            && self.skel_at(p)
-        {
-            let at = f.due;
+        let open = self.nest.iter().filter(|l| l.group != 0).count();
+        loop {
+            let Some(f) = self.feed.as_ref() else { return };
+            let due = f.due;
+            // (the next, or one soon after it whose line is this one: those
+            // between were not seen begin)
+            let at = (due..due + 6).find(|&i| match f.expect.get(i) {
+                Some(&Expect::Rest(Some(p), groups, _)) => {
+                    groups == open && (i == due || p.on_a_line()) && self.skel_at(p)
+                }
+                _ => false,
+            });
+            let Some(at) = at else { return };
             self.skel_boundary(at);
         }
     }

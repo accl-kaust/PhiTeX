@@ -356,7 +356,7 @@ impl<'a> Whole<'a> {
                     return Expect::Rest(
                         i.args
                             .first()
-                            .and_then(|&a| crate::skelrun::place_of_frames(v, a)),
+                            .and_then(|&a| crate::skelrun::place_of_text(v, a)),
                         scopes(n),
                         0,
                     );
@@ -378,7 +378,7 @@ impl<'a> Whole<'a> {
                                 .is_some_and(|&g| crate::val::int_of(v, g) != 0)
                         })
                         .count();
-                    Some((crate::skelrun::place_of(v, d.value)?, own))
+                    Some((crate::skelrun::place_of(v, d.value)?.of_a_piece(), own))
                 };
                 let p = place();
                 let own = p.map_or(0, |p| p.1);
