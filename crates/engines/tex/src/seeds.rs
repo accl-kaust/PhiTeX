@@ -173,8 +173,12 @@ impl Rd<'_> {
     }
 }
 
-/// The loop-back values given with the starts.
-pub(crate) type Finals = Vec<(Field, Option<ValueId>)>;
+/// What [`encode_starts`] wrote, its values in this build's store.
+pub(crate) struct Given {
+    pub(crate) starts: FxHashMap<u64, Arc<Start>>,
+    pub(crate) finals: Vec<(Field, Option<ValueId>)>,
+    pub(crate) ids: (Vec<(u64, u64)>, u64),
+}
 
 /// The seeds' bytes indexed: where each name, value and key's entry
 /// begins. Made once a build, in one pass over the bytes, nothing
@@ -276,14 +280,29 @@ impl Index {
 
     /// Every start, its values made in `v`, each value once (the starts
     /// share most of what they hold).
-    pub(crate) fn starts(&self, v: &Values) -> (FxHashMap<u64, Arc<Start>>, Finals) {
+    pub(crate) fn starts(&self, v: &Values) -> Given {
         let mut memo: FxHashMap<u32, ValueId> = FxHashMap::default();
         let mut all: FxHashMap<u64, Arc<Start>> = FxHashMap::default();
         let mut finals = Vec::new();
+        let (mut ids, mut n) = (Vec::new(), 0);
         for &k in self.keys.keys() {
             let Some(s) = self.seed_with(v, k, &mut memo) else {
                 continue;
             };
+            if k == IDS {
+                let xs = s.defs.first().map(|d| v.get(d.1));
+                if let Some(Value::List(xs)) = xs.as_deref() {
+                    let u = |x: &ValueId| v.as_int(*x).unwrap_or(0).cast_unsigned();
+                    n = xs.first().map_or(0, u);
+                    ids = xs
+                        .get(1..)
+                        .unwrap_or_default()
+                        .chunks_exact(2)
+                        .map(|c| (u(&c[0]), u(&c[1])))
+                        .collect();
+                }
+                continue;
+            }
             let claimed = s.output.is_some();
             let fs = s
                 .defs
@@ -297,7 +316,11 @@ impl Index {
                 all.insert(k, Arc::new(Start::new(fs)));
             }
         }
-        (all, finals)
+        Given {
+            starts: all,
+            finals,
+            ids: (ids, n),
+        }
     }
 
     /// Value `i` of the table made in `v`.
@@ -369,6 +392,8 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
 
 /// The key the values read back are under, among the starts'.
 const FINALS: u64 = 0x6669_6e61_6c73;
+/// And the ids of the placed nodes, one field of that name.
+const IDS: u64 = 0x6964_73;
 
 /// Each node's start state as bytes (docs/spec-settled-checks.md §1, a
 /// measure): the seeds' encoding, the start's fields as definitions, a
@@ -378,6 +403,7 @@ pub(crate) fn encode_starts(
     v: &Values,
     starts: &[(u64, Start)],
     finals: &[(Field, Option<ValueId>)],
+    (ids, n): &(Vec<(u64, u64)>, u64),
 ) -> Vec<u8> {
     let defs = |fs: &mut dyn Iterator<Item = (Field, Option<ValueId>)>| {
         fs.filter(|&(f, x)| start_carries(v, f, x))
@@ -404,13 +430,26 @@ pub(crate) fn encode_starts(
         output: None,
     };
     xs.push((FINALS, fin));
+    let int = |x: u64| v.int(x.cast_signed());
+    let mut ids_: Vec<ValueId> = vec![int(*n)];
+    ids_.extend(ids.iter().flat_map(|&(k, id)| [int(k), int(id)]));
+    let ids_ = Seed {
+        defs: vec![(v.field("ids"), v.list(ids_), Locality::Local)],
+        brackets: None,
+        output: None,
+    };
+    xs.push((IDS, ids_));
     encode(v, &xs)
 }
 
-/// Whether a start of another build names nothing of this one's graph: not
-/// an alias, nor a field of the page layer's or of a cut, whose values hold
-/// nodes' ids (`PHITEX_STARTS_ALL=1`: those too).
+/// Whether a start of another build carries `f`: with that build's ids
+/// ([`IDS`]) every field, a node named by its id the same node;
+/// `PHITEX_STARTS_NOIDS=1`: none that names one (an alias, a field of the
+/// page layer's or of a cut).
 fn start_carries(v: &Values, f: Field, x: Option<ValueId>) -> bool {
+    if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
+        return true;
+    }
     if x.is_some_and(|x| phitex_defuse::alias_of(v, x).is_some()) {
         return false;
     }

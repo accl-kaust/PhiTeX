@@ -309,7 +309,8 @@ pub(crate) fn reaching_at(eng: &Engine, f: Field, anchor: NodeId, inclusive: boo
     if scoped(eng) {
         return reaching_at_visible(eng, f, anchor, inclusive);
     }
-    let n = eng.node(anchor);
+    // (one a start names, not placed yet, `crate::start`: as one gone)
+    let n = eng.placed_node(anchor)?;
     loop {
         if n.state() == State::Gone {
             return None;
@@ -925,7 +926,7 @@ pub(crate) fn through(eng: &Engine, r: Reaching, p: PathId) -> Option<ValueId> {
 
 /// A node's label now, under its segment's read lock; None when gone.
 pub(crate) fn pos_of(eng: &Engine, n: NodeId) -> Option<Pos> {
-    let node = eng.node(n);
+    let node = eng.placed_node(n)?;
     loop {
         if node.state() == State::Gone {
             return None;
@@ -2427,7 +2428,7 @@ pub(crate) fn reaching_visible(eng: &Engine, f: Field, at: Pos, inclusive: bool)
 
 /// [`reaching_at`] under scopes.
 fn reaching_at_visible(eng: &Engine, f: Field, anchor: NodeId, inclusive: bool) -> Option<Reaching> {
-    let n = eng.node(anchor);
+    let n = eng.placed_node(anchor)?;
     loop {
         if n.state() == State::Gone {
             return None;

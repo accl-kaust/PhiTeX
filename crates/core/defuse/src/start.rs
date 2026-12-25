@@ -124,6 +124,11 @@ pub(crate) struct Front {
     pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
     /// What the loop-back reads (`At::Final`) begin from, by field.
     pub(crate) finals: crate::lock::Lock<FxHashMap<Field, Option<ValueId>>>,
+    /// The ids an earlier build gave its placed nodes, by their key
+    /// (`Engine::seed_key`), and how many ids it gave: a value that names a
+    /// node names the same one here (a measure's, `Engine::set_ids`).
+    pub(crate) ids: crate::lock::Mx<FxHashMap<u64, Vec<u64>>>,
+    pub(crate) ids_n: AtomicU64,
     /// The nodes that wait to be claimed, let go as the front reaches one.
     kept: crate::lock::Mx<Vec<NodeId>>,
     /// The starts it may give, a collection's roots.
@@ -149,6 +154,8 @@ impl Front {
             held: crate::lock::Lock::new(Vec::new()),
             finals: crate::lock::Lock::new(FxHashMap::default()),
             kept: crate::lock::Mx::new(Vec::new()),
+            ids: crate::lock::Mx::new(FxHashMap::default()),
+            ids_n: AtomicU64::new(0),
         }
     }
 }
@@ -431,6 +438,8 @@ pub(crate) fn end(eng: &Engine) {
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
     eng.front.finals.write().clear();
+    eng.front.ids.lock().clear();
+    eng.front.ids_n.store(0, Ordering::Release);
     eng.front.kept.lock().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {

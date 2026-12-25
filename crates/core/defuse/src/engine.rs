@@ -1401,11 +1401,15 @@ impl Engine {
 
     /// The state `n` started from, as its last run read it: each field it
     /// read where what reaches it is read, with the value there now. None
-    /// for a node of the settling layer or run only at quiet points, whose
-    /// runs are given none.
+    /// for the layer's fold and a node run only at quiet points, whose runs
+    /// are given none.
     pub(crate) fn start_of(&self, n: &Node) -> Option<crate::start::Start> {
         let op = self.op(n.op());
-        if op.settles_at_quiet() || op.final_only() {
+        // (`PHITEX_STARTS_TEXT=1`, a measure: nor for a finisher)
+        if op.works_at_frontier()
+            || op.final_only()
+            || (op.settles_at_quiet() && std::env::var_os("PHITEX_STARTS_TEXT").is_some())
+        {
             return None;
         }
         let r = n.run_record()?;
@@ -1471,6 +1475,49 @@ impl Engine {
     /// left ([`Engine::finals_out`]). With [`Engine::set_starts`] alone.
     pub fn set_finals(&self, fs: impl IntoIterator<Item = (Field, Option<ValueId>)>) {
         *self.front.finals.write() = fs.into_iter().collect();
+    }
+
+    /// The ids of an earlier build's nodes, `(key, id)` ([`Engine::ids_out`]),
+    /// and how many ids it gave: a node the next evaluation places with that
+    /// key takes that id, where the nodes pushed have theirs from the same
+    /// pushes. With [`Engine::set_starts`], for starts that name nodes.
+    pub fn set_ids(&self, ids: &[(u64, u64)], n: u64) {
+        let mut m = self.front.ids.lock();
+        for &(k, id) in ids {
+            m.entry(k).or_default().push(id);
+        }
+        // (taken from the back: in the order given)
+        m.values_mut().for_each(|v| v.reverse());
+        self.front.ids_n.store(n, Ordering::Release);
+    }
+
+    /// Each placed node's key and id, and how many ids this build gave.
+    pub fn ids_out(&self) -> (Vec<(u64, u64)>, u64) {
+        let mut ids = Vec::new();
+        for i in 0..self.nodes.len() {
+            if let Some(n) = self.nodes.get(i)
+                && n.parent.is_some()
+                && n.state() != State::Gone
+            {
+                ids.push((self.seed_key(n.op(), &n.args()), n.id.raw()));
+            }
+        }
+        (ids, self.nodes.len() as u64)
+    }
+
+    /// An id for a node about to be placed with `op` on `args`: the one an
+    /// earlier build gave it, where one is given ([`Engine::set_ids`]).
+    pub(crate) fn next_id(&self, op: OpId, args: &[ValueId]) -> NodeId {
+        if self.front.ids_n.load(Ordering::Acquire) != 0 {
+            let k = self.seed_key(op, args);
+            let id = self.front.ids.lock().get_mut(&k).and_then(Vec::pop);
+            if let Some(id) = id
+                && usize::try_from(id).is_ok_and(|i| self.nodes.get(i).is_none())
+            {
+                return NodeId::from_raw(id);
+            }
+        }
+        NodeId::from_raw(self.nodes.reserve() as u64)
     }
 
     /// The value published last of each field read back.
@@ -2022,6 +2069,11 @@ impl Engine {
         let mut all: Vec<crate::sched::Worker> = Vec::new();
         if self.repair.swap(false, Ordering::AcqRel) {
             self.repair_line();
+        }
+        // (the ids an earlier build's placed nodes had, kept for them)
+        let ids = usize::try_from(self.front.ids_n.load(Ordering::Acquire)).unwrap_or(0);
+        if ids > self.nodes.len() {
+            self.nodes.reserve_n(ids - self.nodes.len());
         }
         loop {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;

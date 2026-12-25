@@ -4580,6 +4580,7 @@ impl Graph {
                         self.eng.values(),
                         &self.eng.starts_out(),
                         &self.eng.finals_out(),
+                        &self.eng.ids_out(),
                     );
                     if let Err(e) = std::fs::write(p, b) {
                         eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
@@ -7395,9 +7396,13 @@ impl Build {
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(crate::seeds::index)
         {
-            let (all, finals) = ix.starts(g.eng.values());
+            let given = ix.starts(g.eng.values());
+            let all = given.starts;
             if !crate::exec::env_flag!("PHITEX_STARTS_NOFINALS") {
-                g.eng.set_finals(finals);
+                g.eng.set_finals(given.finals);
+            }
+            if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
+                g.eng.set_ids(&given.ids.0, given.ids.1);
             }
             let held = all.values().cloned().collect();
             g.eng.set_starts(

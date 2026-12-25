@@ -1245,7 +1245,11 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 return None;
             }
             let (op, args) = what.key();
-            let id = NodeId::from_raw(eng.nodes.reserve() as u64);
+            let id = if k.is_none() {
+                eng.next_id(op, args)
+            } else {
+                NodeId::from_raw(eng.nodes.reserve() as u64)
+            };
             let (n, mut pred) = built(eng, node.unit, Some(node.id), op, args.to_vec(), id);
             placed_effect(&p.place_effects, i, &n, &mut pred);
             // (made anew in place of the one at its index, of its
