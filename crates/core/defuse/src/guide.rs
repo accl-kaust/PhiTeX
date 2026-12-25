@@ -67,9 +67,14 @@ impl Trail {
         }
     }
 
-    /// Whether piece starts of this trail answer reads of `f`.
+    /// Whether piece starts of this trail answer reads of `f`. Never the
+    /// scope depth: what a run closes is filed at its commit, before its
+    /// start is checked, and the walks of a change of brackets take the
+    /// brackets on the line to fit one another. A piece that closed, on a
+    /// guess, a scope the line had not open left readers after it that no
+    /// change asked again (amsldoc at -j8, 8 builds of 12 wrong).
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
-        (self.may)(eng, f)
+        f != eng.depth_field && (self.may)(eng, f)
     }
 
     /// `f` where piece `k` begins: as the guide said, else as it stands
@@ -84,9 +89,6 @@ impl Trail {
             if let Some(e) = i.checked_sub(1).and_then(|i| l.get(i)) {
                 return Some(e.1);
             }
-        }
-        if f == eng.depth_field {
-            return None;
         }
         crate::read::reaching_at(eng, f, self.base, false).map(|r| r.value)
     }
@@ -223,33 +225,23 @@ impl GuideCx<'_> {
         })
     }
 
-    /// The scopes open there.
-    #[must_use]
-    pub fn base_depth(&self) -> u32 {
-        crate::read::on_one_layout(self.eng, || crate::read::depth_of(self.eng, self.trail.base)).unwrap_or(0)
-    }
-
     /// Where piece `k` begins `defs` are the changes since it said something
-    /// before, `depth` scopes open.
-    pub fn piece(&self, k: u32, depth: u32, defs: &[(Field, Option<ValueId>)]) {
-        let d = self.eng.values().int(i64::from(depth));
-        let at = self.say(defs.iter().copied().chain([(self.eng.depth_field, Some(d))]));
+    /// before.
+    pub fn piece(&self, k: u32, defs: &[(Field, Option<ValueId>)]) {
+        let at = self.say(defs.iter().copied());
         self.out(k, at);
     }
 
     /// At the place `key` names `defs` are the changes since it said
-    /// something before; a node that begins there has `depth` scopes open
-    /// and reads `over` otherwise.
+    /// something before; a node that begins there reads `over` otherwise.
     pub fn place(
         &self,
         key: ValueId,
-        depth: u32,
         defs: &[(Field, Option<ValueId>)],
         over: impl IntoIterator<Item = (Field, Option<ValueId>)>,
     ) {
-        let d = self.eng.values().int(i64::from(depth));
         let at = self.say(defs.iter().copied());
-        let over = over.into_iter().chain([(self.eng.depth_field, Some(d))]).collect();
+        let over = over.into_iter().collect();
         self.trail.places.write().insert(key, (at, Arc::new(over)));
     }
 
@@ -375,7 +367,7 @@ impl Engine {
     /// The next evaluation has a guide, on more than one thread: `run` goes
     /// through `pieces` (their nodes, in order, the first where it begins)
     /// ahead of their runs. `may`: whether what it says of a field is to be
-    /// used. `key`: a name for where a node placed on the way begins.
+    /// used; no field a run's brackets rest on. `key`: a name for where a node placed on the way begins.
     pub fn set_guide(
         &self,
         pieces: &[NodeId],

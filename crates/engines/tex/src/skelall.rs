@@ -53,15 +53,13 @@ type Told1 = (Field, Option<ValueId>);
 
 /// What is told of a piece ([`Feed::tell`]).
 pub(crate) enum Told {
-    /// It begins with that many groups open since the text began, these
-    /// fields changed since the piece told before.
-    Begins(usize, usize, Vec<Told1>),
+    /// It begins, these fields changed since something was told.
+    Begins(usize, Vec<Told1>),
     /// The piece before it reads its text.
     Taken(usize),
-    /// At the place of that name: the groups open that are not its piece's
-    /// own, the fields changed since something was told, what a rest that
-    /// begins there reads otherwise.
-    Here(ValueId, usize, Vec<Told1>, Vec<Told1>),
+    /// At the place of that name: the fields changed since something was
+    /// told, what a rest that begins there reads otherwise.
+    Here(ValueId, Vec<Told1>, Vec<Told1>),
 }
 
 /// The skeleton's input and what it gives.
@@ -82,8 +80,6 @@ pub(crate) struct Feed<'a> {
     floor: usize,
     /// The last place told of.
     last: Option<ValueId>,
-    /// The scopes open where the text begins.
-    pub depth: u32,
     /// Who is told of each piece as it begins, if anyone; then `out` is
     /// not kept.
     pub tell: Option<Box<dyn Fn(Told) + 'a>>,
@@ -110,7 +106,6 @@ impl<'a> Feed<'a> {
             nodes,
             floor: 0,
             last: None,
-            depth: 0,
             tell: None,
             tail: MainTail::START,
             t0: std::time::Instant::now(),
@@ -374,9 +369,9 @@ impl Run<'_, '_> {
         if f.tell.is_some() {
             let depth = self.nest.iter().filter(|l| l.group != 0).count();
             f.floor = depth;
-            self.skel_kept(&f, depth, &mut delta);
+            self.skel_kept(&f, &mut delta);
             if let Some(t) = &f.tell {
-                t(Told::Begins(at, depth, delta));
+                t(Told::Begins(at, delta));
             }
             self.feed = Some(f);
             return;
@@ -476,7 +471,7 @@ impl Run<'_, '_> {
         f.floor = f.floor.min(open);
         let delta = self.skel_delta();
         let mut over = Vec::new();
-        self.skel_kept(&f, f.floor, &mut over);
+        self.skel_kept(&f, &mut over);
         let below = self
             .nest
             .iter()
@@ -494,50 +489,18 @@ impl Run<'_, '_> {
             }
         }
         if let Some(t) = &f.tell {
-            t(Told::Here(key, f.floor, delta, over));
+            t(Told::Here(key, delta, over));
         }
         self.feed = Some(f);
     }
 
-    /// The fields a piece reads that the run holds as its own: the main
-    /// list's end, the innermost group and its `\\aftergroup` tokens.
-    fn skel_kept(&mut self, f: &Feed<'_>, groups: usize, out: &mut Vec<Told1>) {
-        let v = self.v;
-        for g in tail_fields(v) {
-            out.push((g, tail_value(v, &f.tail, g).flatten()));
+    /// The main list's end, which the run holds as its own. (Not the
+    /// innermost group and its `\\aftergroup` tokens: what a piece closes
+    /// rests on them, and is the line's to say, `Trail::has`.)
+    fn skel_kept(&self, f: &Feed<'_>, out: &mut Vec<Told1>) {
+        for g in tail_fields(self.v) {
+            out.push((g, tail_value(self.v, &f.tail, g).flatten()));
         }
-        let ag = self.ops.fields.get_at(v, self.cx.values_epoch(), "ag");
-        let below = self
-            .nest
-            .iter()
-            .filter(|l| l.group != 0)
-            .nth(groups)
-            .map(|l| l.save_base);
-        let x = self.skel_value(f, ag, below);
-        out.push((ag, x));
-        let d0 = i64::from(f.depth);
-        let mut depth = d0;
-        let mut kind = None;
-        for l in self.nest.iter().filter(|l| l.group != 0).take(groups) {
-            depth += 1;
-            kind = Some((l, depth));
-        }
-        let x = kind.map(|(l, d)| {
-            let mut xs = vec![
-                v.int(l.group),
-                v.int(d),
-                v.int(l.lid),
-                v.int(i64::from(l.mode)),
-                v.int(d),
-                crate::build::outer_before_opener(v),
-            ];
-            xs.extend(l.extra.iter().copied());
-            v.list(xs)
-        });
-        // (none open: the kind the text began in)
-        let k = v.field(crate::run::SCOPE_KIND);
-        let x = x.or_else(|| self.cx.read(k).ok().flatten());
-        out.push((k, x));
     }
 
     /// Field `g` as it stands here, not recorded as read.
@@ -714,15 +677,13 @@ pub(crate) fn guide(
         .collect();
     let expect = Rc::new(vec![Expect::Text; pieces.len()]);
     let nodes = pieces.iter().map(|n| n.raw()).collect();
-    let base = g.base_depth();
     let mut feed = Feed::new(texts, expect, None, nodes);
-    feed.depth = base;
     feed.tell = Some(Box::new(|t| {
         let n = |k: usize| u32::try_from(k).unwrap_or(u32::MAX);
         match t {
-            Told::Begins(at, depth, delta) => g.piece(n(at), base + n(depth), &delta),
+            Told::Begins(at, delta) => g.piece(n(at), &delta),
             Told::Taken(at) => g.claimed(n(at)),
-            Told::Here(key, depth, delta, over) => g.place(key, base + n(depth), &delta, over),
+            Told::Here(key, delta, over) => g.place(key, &delta, over),
         }
     }));
     let (_, ns, why) = g.with_ctx(|cx| run(cx, ops, feed));

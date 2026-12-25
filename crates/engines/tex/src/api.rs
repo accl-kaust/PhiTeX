@@ -5056,6 +5056,8 @@ impl Graph {
                             || s.starts_with("cont:")
                             || s.starts_with("pic:")
                             || s.starts_with("outer:")
+                            // (what the brackets of a piece rest on)
+                            || matches!(s, "skind" | "ag" | "lvlfix")
                             || s == "count:0"
                             || s == "deadcycles")
                     })
