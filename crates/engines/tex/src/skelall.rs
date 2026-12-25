@@ -58,6 +58,8 @@ pub(crate) struct Feed {
     /// For the report: the fields each piece read.
     pub want: Option<Rc<Vec<Vec<Field>>>>,
     pub out: Vec<Boundary>,
+    /// The pieces' nodes (a field may name the node it was defined by).
+    nodes: Vec<u64>,
     /// The main list as it stands.
     tail: MainTail,
     t0: std::time::Instant,
@@ -68,6 +70,7 @@ impl Feed {
         texts: Vec<Source>,
         expect: Rc<Vec<Expect>>,
         want: Option<Rc<Vec<Vec<Field>>>>,
+        nodes: Vec<u64>,
     ) -> Feed {
         Feed {
             texts,
@@ -77,9 +80,15 @@ impl Feed {
             pending: None,
             want,
             out: Vec::new(),
+            nodes,
             tail: MainTail::START,
             t0: std::time::Instant::now(),
         }
+    }
+
+    /// The piece being run.
+    pub(crate) fn node(&self) -> Option<u64> {
+        self.nodes.get(self.due.checked_sub(1)?).copied()
     }
 }
 
@@ -356,6 +365,24 @@ impl Run<'_, '_> {
         let v = self.v;
         if let Some(x) = tail_value(v, &f.tail, g) {
             return x;
+        }
+        // (a group's `\aftergroup` tokens: its level's, `Run::unsave_extras`)
+        if g == self.ops.fields.get_at(v, self.cx.values_epoch(), "ag") {
+            let groups: Vec<&crate::nest::Level> = self
+                .nest
+                .iter()
+                .filter(|l| l.group != 0 && below.is_none_or(|b| l.save_base < b))
+                .collect();
+            if let Some((i, l)) = groups
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, l)| !l.ag.is_empty())
+            {
+                let mut xs = vec![v.int(i64::try_from(i + 1).unwrap_or(0))];
+                xs.extend(l.ag.iter().map(|t| t.encode(v)));
+                return Some(v.list(xs));
+            }
         }
         let l = self.loc_of(g);
         if self.st.load_state(l) != 0 {

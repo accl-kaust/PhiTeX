@@ -414,7 +414,12 @@ impl<'a> Whole<'a> {
                 at: *at,
             })
             .collect();
-        let feed = Feed::new(texts, self.expect.clone(), want);
+        let feed = Feed::new(
+            texts,
+            self.expect.clone(),
+            want,
+            self.ns.iter().map(|n| n.raw()).collect(),
+        );
         eng.skel_with(self.ns[0], g, || {
             eng.skel_ctx(self.ns[0], |cx| crate::skelall::run(cx, ops, feed))
         })
@@ -561,7 +566,7 @@ fn show(v: &phitex_defuse::Values, x: Option<ValueId>) -> String {
         |x| {
             v.render(x)
                 .chars()
-                .take(110)
+                .take(400)
                 .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
                 .collect()
         },

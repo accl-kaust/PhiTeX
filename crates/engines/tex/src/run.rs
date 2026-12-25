@@ -3962,7 +3962,11 @@ impl<'c, 'a> Run<'c, 'a> {
         if self.get(&f)?.is_some() {
             return Ok(());
         }
-        let n = self.cx.node().raw();
+        let n = self
+            .feed
+            .as_ref()
+            .and_then(|f| f.node())
+            .unwrap_or_else(|| self.cx.node().raw());
         if crate::exec::obs_flag!("PHITEX_AUX_TRACE") {
             eprintln!("aux-trace: read-back point of {key}: node {n}");
         }
@@ -4712,6 +4716,7 @@ impl<'c, 'a> Run<'c, 'a> {
             || self.lazy_pre(loc)
             || self.interp.is_some()
             || self.rec_load
+            || self.sk
             || !(op == self.ops.exec || op == self.ops.resume || op == self.ops.pic)
         {
             let mut out = self
