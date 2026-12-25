@@ -4992,9 +4992,13 @@ impl<'c, 'a> Run<'c, 'a> {
         let openers = self.cond_openers.clone();
         let cur = self.cur;
         let (eof, no_pull, claim) = (self.eof, self.no_pull, self.claim_rest);
+        let (ic_prev, ic_space) = (self.ic_prev, self.ic_space);
+        let halt = self.halt.take();
         let effect = self.effect;
         self.eof = true;
         self.no_pull = true;
+        self.ic_prev = crate::xetex::CLASS_BOUNDARY;
+        self.ic_space = 0;
         // (interpreting from here: the run's own bookkeeping, as
         // [`Run::note_pre`], is not the line's)
         self.interp = Some(phitex_defuse::FxHashSet::default());
@@ -5033,6 +5037,7 @@ impl<'c, 'a> Run<'c, 'a> {
             }));
         }
         let mut res = Ok(());
+        let mut broke = false;
         self.interp_short = false;
         self.interp_nested.clear();
         let scanner = self.scanner.take();
@@ -5059,8 +5064,18 @@ impl<'c, 'a> Run<'c, 'a> {
                     .take_while(|l| !l.owns)
                     .any(|l| !l.list.is_empty())
             {
+                broke = true;
                 break;
             }
+        }
+        // Drain any halt raised on the token path during scratch interpretation
+        // so it cannot leak into the outer run.
+        let leaked_halt = self.halt.take();
+        if res.is_ok()
+            && let Some(h) = leaked_halt
+            && (!broke || matches!(h, Halt::Stop(_) | Halt::Hole))
+        {
+            res = Err(h);
         }
         // (the text ended inside a command: as `\input` of the file
         // would, the next line written goes on with it)
@@ -5133,6 +5148,8 @@ impl<'c, 'a> Run<'c, 'a> {
         self.eof = eof;
         self.no_pull = no_pull;
         self.claim_rest = claim;
+        (self.ic_prev, self.ic_space) = (ic_prev, ic_space);
+        self.halt = halt;
         self.effect = effect;
         self.kind_memo = None;
         res?;
