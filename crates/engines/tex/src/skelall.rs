@@ -179,17 +179,20 @@ impl Run<'_, '_> {
     /// A command begins after one that read into the next piece's text:
     /// the piece begins here where at most a token of it was looked at.
     fn skel_pending(&mut self) {
+        // (the lists above the line: at most the token put back)
         let left = self
             .input
             .levels
             .iter()
-            .filter(|l| match l.kind {
-                kind::TOKS => l.a < l.b,
-                kind::LINE => self.input.line(**l).has_more(),
-                _ => true,
+            .rev()
+            .take_while(|l| match l.kind {
+                kind::TOKS => true,
+                kind::LINE => !self.input.line(**l).has_more(),
+                _ => false,
             })
+            .filter(|l| l.kind == kind::TOKS && l.a < l.b)
             .count();
-        if left <= 2 {
+        if left <= 1 {
             self.skel_boundary_pending();
         } else if let Some(f) = self.feed.as_mut() {
             f.pending = None;
@@ -234,6 +237,25 @@ impl Run<'_, '_> {
             .levels
             .last()
             .is_none_or(|l| l.kind != kind::TOKS || l.a >= l.b)
+    }
+
+    /// A file's `line` is read next: the piece that begins with it begins
+    /// where the command reading it stops.
+    pub(crate) fn skel_line(&mut self, line: &crate::input::Line) {
+        let Some((file, at, _)) = line.origin else {
+            return;
+        };
+        let Some(f) = self.feed.as_mut() else { return };
+        if f.pending.is_some() {
+            return;
+        }
+        let due = f.due;
+        if let Some(i) = (due..due + 6).find(|&i| {
+            matches!(f.expect.get(i), Some(&Expect::Rest(Some(p), ..)) if p.begins_line(file, at))
+        }) {
+            f.due = i;
+            f.pending = Some(i);
+        }
     }
 
     /// Whether the next piece's text was read into and it has not begun.

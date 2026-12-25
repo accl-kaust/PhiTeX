@@ -3,7 +3,7 @@
 # skel.py. MODES (what it leaves out: least boxes all), DOCS, FEAT (features of phitex-tex), PROF (the cargo profile: release).
 set -u
 R=$PWD; O=$r/log; mkdir -p "$O"; S=$r/summary.txt; T=$w/target-skel
-DOCS=${DOCS:-"amsldoc acm grail"} FEAT=${FEAT:-phitex-tex/skel} PROF=${PROF:-release} SKTRACE=${SKTRACE:-} MODES=${MODES:-least}
+DOCS=${DOCS:-"amsldoc acm grail"} FEAT=${FEAT:-phitex-tex/skel} PROF=${PROF:-release} SKTRACE=${SKTRACE:-} MODES=${MODES:-boxes}
 say() { echo "$*" | tee -a "$S"; }
 CARGO_TARGET_DIR=$T cargo build -q --profile $PROF -p phitex-cli --features $FEAT > "$r/build.txt" 2>&1 || { say "build failed"; grep -A12 '^error' "$r/build.txt" | head -80; exit 1; }
 P=$T/$PROF/phitex

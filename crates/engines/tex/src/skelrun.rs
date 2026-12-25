@@ -186,6 +186,8 @@ enum Next {
     End,
     /// Not said: the lines after are other pieces'.
     Any,
+    /// The same with no tokens before them: a line's start.
+    Start,
     /// A line's file and place there.
     Line(ValueId, usize),
     /// A file's lines: its name and, where known, the characters read.
@@ -198,10 +200,19 @@ impl Place {
         matches!(self.line, Next::Line(..))
     }
 
+    /// Whether it is the start of the line at characters `at` of a file.
+    pub(crate) fn begins_line(self, file: ValueId, at: usize) -> bool {
+        self.toks == 0 && self.line == Next::Line(file, at)
+    }
+
     /// What follows a piece's own tokens is not said.
     pub(crate) fn of_a_piece(mut self) -> Place {
-        if self.line == Next::End && self.toks > 0 {
-            self.line = Next::Any;
+        if self.line == Next::End {
+            self.line = if self.toks > 0 {
+                Next::Any
+            } else {
+                Next::Start
+            };
         }
         self
     }
@@ -210,7 +221,7 @@ impl Place {
 impl Next {
     fn is(self, o: Next) -> bool {
         match (self, o) {
-            (Next::Any, _) => true,
+            (Next::Any, _) | (Next::Start, Next::End | Next::File(..)) => true,
             (Next::Line(n, p), Next::File(m, Some(q))) => n == m && p == q,
             (Next::File(n, p), Next::File(m, q)) => {
                 n == m && (p.is_none() || q.is_none() || p == q)
@@ -236,9 +247,9 @@ pub(crate) fn mode() -> Mode {
     static M: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
     *M.get_or_init(
         || match crate::exec::env_str!("PHITEX_SKEL_MODE").as_deref() {
-            Some("boxes") => Mode::Boxes,
             Some("all") => Mode::All,
-            _ => Mode::Least,
+            Some("least") => Mode::Least,
+            _ => Mode::Boxes,
         },
     )
 }
@@ -343,8 +354,13 @@ impl Run<'_, '_> {
     /// Where the input stands; `None` past `most` tokens.
     fn skel_place(&self, most: usize) -> Option<Place> {
         let line_at = |s: &crate::input::Line| {
-            s.origin
-                .map(|o| Next::Line(o.0, o.1 + s.loc.min(s.buf.len())))
+            s.origin.map(|o| {
+                if s.loc == 0 {
+                    Next::File(o.0, Some(o.1))
+                } else {
+                    Next::Line(o.0, o.1 + s.loc.min(s.buf.len()))
+                }
+            })
         };
         let file_at =
             |f: &crate::run::FileRest| Next::File(f.name, (!f.lazy()).then(|| f.pos_chars()));
@@ -959,6 +975,13 @@ impl Run<'_, '_> {
                 if !left.contains_key(f) {
                     out.push((*f, Leaves::Varies));
                 }
+            }
+            // (a value of its arguments' or of the calls before: run)
+            if out.iter().any(|x| x.1 == Leaves::Varies) {
+                *e = Know::Run;
+                l.run.insert(w.key.0);
+                l.skip.remove(&w.key.0);
+                return;
             }
             *e = Know::Skip { shape, left: out };
             l.skip.insert(w.key.0);
