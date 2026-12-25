@@ -16,7 +16,7 @@ export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LANG=C
 bad=0
 b() {  # DOC J [env...]: leaves $e, $m5
   local d=$1 j=$2 m; shift 2; m=$(main_of $d); rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; [ -d "$w/c-$d" ] && cp -a "$w/c-$d" "$w/cc"; rm -f "$w/wd/${m%.tex}.pdf"
-  (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc "$@" timeout 300 "$w/b/phitex" build -v --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt); e=$?; m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)
+  (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc "$@" timeout ${LIMIT:-60} "$w/b/phitex" build -v --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt); e=$?; m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)
 }
 for d in $DOCS; do
   b $d 8; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; want=$m5; say "$d j1 md5 $want exit $e"
