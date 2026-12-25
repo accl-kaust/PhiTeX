@@ -2746,6 +2746,8 @@ fn perfect_build(eng: &Engine, threads: usize) -> Result<Report, phitex_defuse::
         .unwrap_or(1);
     let mut last = None;
     for i in 0..times.max(1) {
+        // (the first evaluation's log lines are all out: what follows is this one's)
+        eprintln!("perfect begins");
         let asked = eng.rerun_all();
         let r = eng.evaluate(threads)?;
         let ms = |x: u64| std::time::Duration::from_nanos(x).as_secs_f64() * 1e3;

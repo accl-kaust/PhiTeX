@@ -36,7 +36,7 @@ one() {  # DOC J BIN TAG LOG [env...]
   local e; e=$(cat "$w/wd/e.txt")
   if [ "$tag" = warm ]; then rm -rf "$w/c-$d-$b"; cp -a "$w/cc" "$w/c-$d-$b"; rm -rf "$w/c-$d-$b/docs"; fi
   say "$b $tag $d j$j exit $e md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"
-  grep -a '^perfect ' "$w/wd/err.txt" | sed "s/^/$tag $d /" | tee -a "$S"
+  grep -a '^perfect [0-9]' "$w/wd/err.txt" | sed "s/^/$tag $d /" | tee -a "$S"
   [ "$e" = 0 ] || { bad=1; tail -5 "$w/wd/err.txt" | cut -c1-400 | tee -a "$S"; }
   [ "$log" = - ] || gzip -c "$w/wd/err.txt" > "$O/$log.gz"
 }

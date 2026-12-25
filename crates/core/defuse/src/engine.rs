@@ -1355,9 +1355,16 @@ impl Engine {
     /// a first run neither stands on its record nor goes on from its state.
     pub fn rerun_all(&self) -> usize {
         let mut k = 0;
+        let fold = std::env::var_os("PHITEX_ANEW_LOOP").is_some();
         for i in 0..self.nodes.len() {
             let Some(n) = self.nodes.get(i) else { continue };
             if n.state() != State::Clean {
+                continue;
+            }
+            // (the layer's fold is its prediction whole: folded from
+            // nothing beside the text, it takes back the nodes it had
+            // placed and places others, `PHITEX_ANEW_LOOP=1`)
+            if !fold && self.op(n.op()).works_at_frontier() {
                 continue;
             }
             k += usize::from(mark_dirty(
