@@ -131,9 +131,22 @@ impl Run<'_, '_> {
         // the candidate its piece was cut at, where nothing was pending;
         // a piece's first candidate otherwise may see items an earlier
         // piece left after its last)
+        // (a package load's first asks whether one did: a blank line of
+        // its class's file in vertical mode, §1094, with nothing pending is
+        // no place a page fires at nor the load is cut at. Cut there, a
+        // class's record and its kept run, `crate::pkgrec`,
+        // `crate::pkgmemo`, were of the few definitions before the line,
+        // the rest a node nothing recorded)
         let fresh = match self.cand_marks.last() {
             Some(m) => self.main_items_since(m.contribs),
-            None => self.cx.op() != self.ops.resume || self.main_items_since(0),
+            None => {
+                self.main_items_since(0)
+                    || if self.rec_load {
+                        self.pending_before()?
+                    } else {
+                        self.cx.op() != self.ops.resume
+                    }
+            }
         };
         self.note_candidate(k)?;
         self.cand += 1;
@@ -199,14 +212,8 @@ impl Run<'_, '_> {
             }
             span_ok = false;
         }
-        // (a package load is one node, recorded whole (`crate::pkgrec`,
-        // `crate::pkgmemo`): it goes on past its candidates, a blank line
-        // of its class's file in vertical mode (§1094), as a piece does
-        // inside a group of its own, and ends at one only where a page
-        // fires there. Cut at the first, a class's load was the few
-        // definitions before it and the rest a node nothing recorded)
         let cuttable = fresh
-            && ((!self.load_alone() && (can || forced_par || span_ok) && !self.rest_blank()?)
+            && (((can || forced_par || span_ok) && !self.rest_blank()?)
                 || ((restartable || open_cut || par_cut || forced_par) && self.stop_at == Some(k)));
         self.cand_marks.push(CandMark {
             k,
@@ -322,6 +329,14 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// Whether the pieces before this run contributed to the main list
+    /// after the page builder's last call.
+    fn pending_before(&mut self) -> R<bool> {
+        let v = self.v;
+        let since = self.eng_read(v.field(crate::build::MAIN_SINCE))?;
+        Ok(since.is_some_and(|n| int_of(v, n) != 0))
+    }
+
     /// Whether the pieces before this run left a page made to fire
     /// pending on the main list: their last item a penalty of
     /// `eject_penalty` or less contributed after the page builder's last
@@ -332,7 +347,7 @@ impl Run<'_, '_> {
     /// ahead of it committed stands once they leave a box) and the count
     /// since that call.
     fn forced_pending_before(&mut self) -> R<bool> {
-        use crate::build::{MAIN_LAST, MAIN_SINCE};
+        use crate::build::MAIN_LAST;
         use phitex_defuse::Step;
         let v = self.v;
         let p = self
@@ -341,8 +356,7 @@ impl Run<'_, '_> {
         if self.cx.read_path(v.field(MAIN_LAST), p)? != Some(v.bool(true)) {
             return Ok(false);
         }
-        let since = self.eng_read(v.field(MAIN_SINCE))?;
-        Ok(since.is_some_and(|n| int_of(v, n) != 0))
+        self.pending_before()
     }
 
     /// What the builder reads of eqtb at candidate `k` noted on the main
