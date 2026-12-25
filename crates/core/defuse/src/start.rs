@@ -39,6 +39,27 @@ pub struct Start {
     /// The node is expected to be claimed by one before it: it does not
     /// run until the front reaches it unclaimed.
     claimed: bool,
+    /// Or what a guide says of the text where the node stands
+    /// ([`crate::guide`]): every other field too.
+    trail: Option<OnTrail>,
+}
+
+/// Piece `.1` of a guide's trail.
+#[derive(Clone)]
+struct OnTrail(Arc<crate::guide::Trail>, u32);
+
+impl PartialEq for OnTrail {
+    fn eq(&self, o: &OnTrail) -> bool {
+        Arc::ptr_eq(&self.0, &o.0) && self.1 == o.1
+    }
+}
+
+impl Eq for OnTrail {}
+
+impl std::fmt::Debug for OnTrail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "piece {}", self.1)
+    }
 }
 
 impl Start {
@@ -47,6 +68,7 @@ impl Start {
         Start {
             fields: fields.into_iter().collect(),
             claimed: false,
+            trail: None,
         }
     }
 
@@ -56,6 +78,32 @@ impl Start {
         Start {
             fields: FxHashMap::default(),
             claimed: true,
+            trail: None,
+        }
+    }
+
+    /// The state a guide says piece `k` begins with.
+    pub(crate) fn on_trail(t: Arc<crate::guide::Trail>, k: u32) -> Start {
+        Start {
+            fields: FxHashMap::default(),
+            claimed: false,
+            trail: Some(OnTrail(t, k)),
+        }
+    }
+
+    /// What the node reads of `f`, where the start answers it.
+    pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
+        match &self.trail {
+            Some(OnTrail(t, k)) => t.get(eng, f, *k),
+            None => self.get(f),
+        }
+    }
+
+    /// Whether it may answer a read of `f`.
+    pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
+        match &self.trail {
+            Some(OnTrail(t, _)) => t.has(eng, f),
+            None => self.fields.contains_key(&f),
         }
     }
 
@@ -93,10 +141,10 @@ impl Start {
     /// Whether read `rd` of a node on this start is one the start answers:
     /// of a field it has, where the node's reads of what reaches it are
     /// made.
-    pub(crate) fn answers(&self, me: &Node, rd: &ReadRec) -> bool {
+    pub(crate) fn answers(&self, eng: &Engine, me: &Node, rd: &ReadRec) -> bool {
         match *rd.kind() {
             ReadKind::Field { f, at } => {
-                (at == Anchor::Me || me.parent.is_some_and(|p| at == Anchor::Before(p))) && self.fields.contains_key(&f)
+                (at == Anchor::Me || me.parent.is_some_and(|p| at == Anchor::Before(p))) && self.has(eng, f)
             }
             _ => false,
         }
@@ -175,8 +223,17 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
         return false;
     }
     if node.start.lock().is_none() {
+        let guided = (node.record().is_none())
+            .then(|| crate::guide::start_for(eng, node.id))
+            .flatten();
         let given = eng.front.given.read().clone();
-        let Some(s) = given.and_then(|g| g(eng, node.id, node.op(), &node.args())) else {
+        let Some(s) = guided.or_else(|| given.and_then(|g| g(eng, node.id, node.op(), &node.args()))) else {
+            // (the guide has yet to come to it: asked again at its next
+            // turn, and queued for one when the guide does, `guide::offer`)
+            if node.record().is_none() && crate::guide::may_come(eng, node.id) {
+                node.start_asked.store(false, Ordering::Release);
+                node.start_missed.store(true, Ordering::Release);
+            }
             return false;
         };
         *node.start.lock() = Some(s);
@@ -227,11 +284,11 @@ pub(crate) fn of(node: &Node) -> Option<Arc<Start>> {
 
 /// Whether `wake` asks `n` for a field its start answers: not asked now, it
 /// is checked once (`check`).
-pub(crate) fn defers(n: &Node, wake: &Wake) -> bool {
+pub(crate) fn defers(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     let (Cause::Changed { field, .. } | Cause::Rebind { field, .. }) = wake.cause else {
         return false;
     };
-    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.fields.contains_key(&field))
+    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.has(eng, field))
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
@@ -314,7 +371,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
     let mut memo = crate::node::HoldMemo::default();
     let moved = r.scope_moved(eng);
     let bad = r.reads.iter().find(|rd| {
-        rd.kind().field().is_some_and(|f| s.fields.contains_key(&f))
+        rd.kind().field().is_some_and(|f| s.has(eng, f))
             && (!r.read_holds(eng, n, rd, moved, &mut memo) || !crate::commit::witnessed(eng, n, &r, rd))
     });
     if let Some(rd) = bad {
@@ -380,6 +437,14 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
         for &id in &ids {
             let n = eng.node(id);
             last = Some(n);
+            if let Some(w) = w
+                && eng.guide.reached(id)
+            {
+                // (any but the first may take it: one started if none is,
+                // and all looked for)
+                w.shared.wake_one();
+                w.shared.wake_all();
+            }
             let op = eng.op(n.op());
             // (nor for one whose run panicked on what the line holds: it
             // waits for the quiet point's decision, `Node::held_panic`)
@@ -466,6 +531,7 @@ pub(crate) fn end(eng: &Engine) {
     if !eng.front.on.swap(false, Ordering::AcqRel) {
         return;
     }
+    eng.guide.clear();
     eng.front.at.store(0, Ordering::Release);
     eng.front.began.lock().clear();
     *eng.front.given.write() = None;
@@ -486,6 +552,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_checked.store(false, Ordering::Release);
             n.start_asked.store(false, Ordering::Release);
             n.start_kept.store(false, Ordering::Release);
+            n.start_missed.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }

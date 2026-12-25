@@ -4566,6 +4566,8 @@ impl Graph {
                     && crate::exec::env_flag!("PHITEX_STARTS_REPORT")
                 {
                     let (used, stood, refuted) = self.eng.starts_checked();
+                    let (timely, late, ms, from) = self.eng.guided();
+                    eprintln!("guided: {timely} in time, {late} late, {ms:.1} ms from {from:.1}");
                     eprintln!(
                         "starts: used {used}, confirmed {stood}, refuted {refuted}; {} nodes, {} runs, {:.1} ms",
                         r.nodes_run,
@@ -5025,6 +5027,39 @@ impl Graph {
         incr.threads = self.threads;
         let nodes = self.push_text(unit, &as_file(text), doc.then_some(&mut incr));
         (nodes, incr)
+    }
+
+    /// The next evaluation, a clean build's, has the text run ahead of its
+    /// pieces ([`crate::skelall::guide`]).
+    fn guide(&self, nodes: &[(u64, NodeId, Src)]) {
+        let v = self.eng.values();
+        let begins = |n: NodeId| {
+            self.eng
+                .node_info(n)
+                .and_then(|i| i.args.first().copied())
+                .is_some_and(|a| v.render(a).contains("\\begin{document}"))
+        };
+        let Some(b) = nodes.iter().position(|x| begins(x.1)) else {
+            return;
+        };
+        let pieces: Vec<NodeId> = nodes[b..].iter().map(|x| x.1).collect();
+        let ops = self.ops.clone();
+        let mine = pieces.clone();
+        self.eng.set_guide(
+            &pieces,
+            Box::new(|e, f| {
+                e.values()
+                    .with_str(f.0, |s| {
+                        !(s.starts_with("pages:")
+                            || s.starts_with("cont:")
+                            || s.starts_with("pic:")
+                            || s == "count:0"
+                            || s == "deadcycles")
+                    })
+                    .unwrap_or(true)
+            }),
+            Box::new(move |g| crate::skelall::guide(g, &ops, &mine)),
+        );
     }
 
     /// The text's nodes pushed onto `unit`: a document's (`incr`) its
@@ -7425,6 +7460,9 @@ impl Build {
                 .collect(),
         );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
+        if doc && crate::exec::env_flag!("PHITEX_GUIDE") {
+            g.guide(&nodes);
+        }
         // (the lines before each node's text: a run reads a line of a
         // node's text from them, `dline:<node>`)
         let mut dlines = FxHashMap::default();

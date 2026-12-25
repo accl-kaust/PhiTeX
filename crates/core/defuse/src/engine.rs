@@ -235,6 +235,7 @@ pub struct Engine {
     pub(crate) anew: AtomicBool,
     /// The nodes on predicted start states ([`crate::start`]).
     pub(crate) front: crate::start::Front,
+    pub(crate) guide: crate::guide::Guide,
     /// Its text is not held at the settling layer's frontier
     /// (`PHITEX_ANEW_HOLD=1`, a measure: it is).
     pub(crate) anew_free: AtomicBool,
@@ -523,6 +524,7 @@ impl Engine {
             created_movers: std::sync::atomic::AtomicBool::new(false),
             anew: AtomicBool::new(false),
             front: crate::start::Front::new(),
+            guide: crate::guide::Guide::new(),
             anew_free: AtomicBool::new(false),
             collect_mark: AtomicU64::new(0),
             frontier_by: AtomicU64::new(0),
@@ -2476,6 +2478,9 @@ impl Engine {
         };
         for s in self.front.held.read().iter() {
             s.roots(keep);
+        }
+        if let Some(t) = self.guide.trail.read().as_ref() {
+            t.roots(keep);
         }
         for (f, &x) in self.front.finals.read().iter() {
             keep(f.0);

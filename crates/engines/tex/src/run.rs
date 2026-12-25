@@ -856,7 +856,7 @@ pub(crate) struct Run<'c, 'a> {
     pub sk_since: u64,
     /// The body's texts, for the one run over all of it
     /// ([`crate::skelall`]).
-    pub feed: Option<Box<crate::skelall::Feed>>,
+    pub feed: Option<Box<crate::skelall::Feed<'a>>>,
     pub sk_font: Option<(i64, crate::skelrun::Dims)>,
     pub sk_fonts: crate::FxHashMap<i64, crate::skelrun::Dims>,
     /// Macro expansions so far: told the engine every 4096 as its work

@@ -48,8 +48,17 @@ pub(crate) struct Boundary {
     pub ns: u64,
 }
 
+/// What is told of a piece ([`Feed::tell`]).
+pub(crate) enum Told {
+    /// It begins with that many groups open since the text began, these
+    /// fields changed since the piece told before.
+    Begins(usize, usize, Vec<(Field, Option<ValueId>)>),
+    /// The piece before it reads its text.
+    Taken(usize),
+}
+
 /// The skeleton's input and what it gives.
-pub(crate) struct Feed {
+pub(crate) struct Feed<'a> {
     pub texts: Vec<Source>,
     pub next: usize,
     pub expect: Rc<Vec<Expect>>,
@@ -62,18 +71,23 @@ pub(crate) struct Feed {
     pub out: Vec<Boundary>,
     /// The pieces' nodes (a field may name the node it was defined by).
     nodes: Vec<u64>,
+    /// The scopes open where the text begins.
+    pub depth: u32,
+    /// Who is told of each piece as it begins, if anyone; then `out` is
+    /// not kept.
+    pub tell: Option<Box<dyn Fn(Told) + 'a>>,
     /// The main list as it stands.
     tail: MainTail,
     t0: std::time::Instant,
 }
 
-impl Feed {
+impl<'a> Feed<'a> {
     pub(crate) fn new(
         texts: Vec<Source>,
         expect: Rc<Vec<Expect>>,
         want: Option<Rc<Vec<Vec<Field>>>>,
         nodes: Vec<u64>,
-    ) -> Feed {
+    ) -> Feed<'a> {
         Feed {
             texts,
             next: 0,
@@ -83,6 +97,8 @@ impl Feed {
             want,
             out: Vec::new(),
             nodes,
+            depth: 0,
+            tell: None,
             tail: MainTail::START,
             t0: std::time::Instant::now(),
         }
@@ -205,8 +221,11 @@ impl Run<'_, '_> {
             .count();
         if left <= 1 {
             self.skel_boundary_pending();
-        } else if let Some(f) = self.feed.as_mut() {
-            f.pending = None;
+        } else if let Some(f) = self.feed.as_mut()
+            && let Some(at) = f.pending.take()
+            && let Some(t) = &f.tell
+        {
+            t(Told::Taken(at));
         }
     }
 
@@ -325,6 +344,15 @@ impl Run<'_, '_> {
             let x = self.st.id_of(l, v);
             delta.push((self.loc_field(l), x));
         }
+        if f.tell.is_some() {
+            self.skel_kept(&f, &mut delta);
+            let depth = self.nest.iter().filter(|l| l.group != 0).count();
+            if let Some(t) = &f.tell {
+                t(Told::Begins(at, depth, delta));
+            }
+            self.feed = Some(f);
+            return;
+        }
         // (its own groups' bindings are its own: it reads those outside)
         let own = match f.expect.get(at) {
             Some(&Expect::Rest(_, _, k)) => k,
@@ -369,8 +397,43 @@ impl Run<'_, '_> {
         self.feed = Some(f);
     }
 
+    /// The fields a piece reads that the run holds as its own: the main
+    /// list's end, the innermost group and its `\\aftergroup` tokens.
+    fn skel_kept(&mut self, f: &Feed<'_>, out: &mut Vec<(Field, Option<ValueId>)>) {
+        let v = self.v;
+        for g in tail_fields(v) {
+            out.push((g, tail_value(v, &f.tail, g).flatten()));
+        }
+        let ag = self.ops.fields.get_at(v, self.cx.values_epoch(), "ag");
+        let x = self.skel_value(f, ag, None);
+        out.push((ag, x));
+        let d0 = i64::from(f.depth);
+        let mut depth = d0;
+        let mut kind = None;
+        for l in self.nest.iter().filter(|l| l.group != 0) {
+            depth += 1;
+            kind = Some((l, depth));
+        }
+        let x = kind.map(|(l, d)| {
+            let mut xs = vec![
+                v.int(l.group),
+                v.int(d),
+                v.int(l.lid),
+                v.int(i64::from(l.mode)),
+                v.int(d),
+                crate::build::outer_before_opener(v),
+            ];
+            xs.extend(l.extra.iter().copied());
+            v.list(xs)
+        });
+        // (none open: the kind the text began in)
+        let k = v.field(crate::run::SCOPE_KIND);
+        let x = x.or_else(|| self.cx.read(k).ok().flatten());
+        out.push((k, x));
+    }
+
     /// Field `g` as it stands here, not recorded as read.
-    fn skel_value(&mut self, f: &Feed, g: Field, below: Option<usize>) -> Option<ValueId> {
+    fn skel_value(&mut self, f: &Feed<'_>, g: Field, below: Option<usize>) -> Option<ValueId> {
         let v = self.v;
         if let Some(x) = tail_value(v, &f.tail, g) {
             return x;
@@ -461,15 +524,19 @@ impl Run<'_, '_> {
     }
 }
 
-#[allow(clippy::option_option)]
-fn tail_value(v: &phitex_defuse::Values, t: &MainTail, g: Field) -> Option<Option<ValueId>> {
+fn tail_fields(v: &phitex_defuse::Values) -> [Field; 4] {
     thread_local! {
         static NAMES: std::cell::RefCell<FxHashMap<u64, [Field; 4]>> = std::cell::RefCell::default();
     }
-    let [last, since, pd, sf] = NAMES.with_borrow_mut(|n| {
+    NAMES.with_borrow_mut(|n| {
         *n.entry(v.instance())
             .or_insert_with(|| [MAIN_LAST, MAIN_SINCE, MAIN_PD, MAIN_SF].map(|x| v.field(x)))
-    });
+    })
+}
+
+#[allow(clippy::option_option)]
+fn tail_value(v: &phitex_defuse::Values, t: &MainTail, g: Field) -> Option<Option<ValueId>> {
+    let [last, since, pd, sf] = tail_fields(v);
     if g == last {
         Some(Some(t.last_value()))
     } else if g == since {
@@ -485,10 +552,10 @@ fn tail_value(v: &phitex_defuse::Values, t: &MainTail, g: Field) -> Option<Optio
 
 /// The skeleton over `feed`, in the context of the body's first piece:
 /// what it gave, and why it stopped early if it did.
-pub(crate) fn run(
-    cx: &mut phitex_defuse::Ctx<'_>,
+pub(crate) fn run<'a>(
+    cx: &mut phitex_defuse::Ctx<'a>,
     ops: &crate::run::Ops,
-    feed: Feed,
+    feed: Feed<'a>,
 ) -> (Vec<Boundary>, u64, Option<String>) {
     let t0 = std::time::Instant::now();
     let mut r = Run::new(cx, ops);
@@ -515,4 +582,45 @@ pub(crate) fn run(
     };
     let out = r.feed.take().map(|f| f.out).unwrap_or_default();
     (out, ns, why)
+}
+
+/// The document's text run ahead of its pieces' own runs, what each will
+/// begin with told to the evaluation (`Engine::set_guide`).
+pub(crate) fn guide(
+    g: &phitex_defuse::GuideCx<'_>,
+    ops: &crate::run::Ops,
+    pieces: &[phitex_defuse::NodeId],
+) {
+    crate::skelrun::forget();
+    let texts = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(at, n)| {
+            Some(Source {
+                node: n.raw(),
+                args: g.eng.node_info(*n)?.args,
+                at: Some(at),
+            })
+        })
+        .collect();
+    let expect = Rc::new(vec![Expect::Text; pieces.len()]);
+    let nodes = pieces.iter().map(|n| n.raw()).collect();
+    let base = g.base_depth();
+    let mut feed = Feed::new(texts, expect, None, nodes);
+    feed.depth = base;
+    feed.tell = Some(Box::new(|t| {
+        let n = |k: usize| u32::try_from(k).unwrap_or(u32::MAX);
+        match t {
+            Told::Begins(at, depth, delta) => g.piece(n(at), base + n(depth), &delta),
+            Told::Taken(at) => g.claimed(n(at)),
+        }
+    }));
+    let (_, ns, why) = g.with_ctx(|cx| run(cx, ops, feed));
+    if crate::exec::env_flag!("PHITEX_STARTS_REPORT") {
+        eprintln!(
+            "guide: {:.1} ms{}",
+            std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3,
+            why.map_or_else(String::new, |w| format!(", stopped: {w}"))
+        );
+    }
 }

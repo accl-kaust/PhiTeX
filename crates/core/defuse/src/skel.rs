@@ -1,4 +1,4 @@
-//! (features `observe`, `skel`) Runs answered by a client's own state,
+//! Runs answered by a client's own state,
 //! nothing of them committed (docs/spec-skeleton.md part A): the skeleton
 //! runs a document's pieces in text order, each on the definitions the
 //! skeleton's runs before it made, and predicts what the later pieces
@@ -36,7 +36,13 @@ thread_local! {
 /// A run answered by a client's state is on this thread.
 #[inline]
 pub(crate) fn active() -> bool {
-    cfg!(any(feature = "observe", feature = "skel")) && ACTIVE.get()
+    ACTIVE.get()
+}
+
+/// None is on this thread any more (one ended by a panic).
+pub(crate) fn off() {
+    ACTIVE.set(false);
+    ON.set(None);
 }
 
 /// The answer of [`reaching_at`] in such a run.

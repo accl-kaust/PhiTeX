@@ -1,0 +1,342 @@
+//! A client's run that gives nodes their starts while the evaluation goes
+//! on ([`Engine::set_guide`]; docs/spec-skeleton.md part A,
+//! docs/spec-settled-checks.md). One worker takes it once every node before
+//! `base` has committed; it goes through the text ahead of the others and
+//! says, piece by piece, what each field holds there ([`GuideCx::piece`]).
+//! A node that has not committed by then runs on that; one that has is left
+//! alone. Nobody waits for it: it is no node, holds no count of the
+//! outstanding ones, and stops when the evaluation is done with it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use crate::api::NodeId;
+use crate::engine::Engine;
+use crate::lock::Lock;
+use crate::node::State;
+use crate::sched::Worker;
+use crate::start::Start;
+use crate::values::{Field, FxHashMap, ValueId};
+
+const SHARDS: usize = 64;
+
+/// One field's values along the text, each from the piece it holds at on.
+type Line = Vec<(u32, Option<ValueId>)>;
+
+/// What a guide has said: each field's value from piece to piece. Written
+/// by the guide alone, read by every worker; a piece's part of it does not
+/// change once the piece is given out.
+pub(crate) struct Trail {
+    base: NodeId,
+    shards: Vec<Lock<FxHashMap<Field, Line>>>,
+    /// The pieces' nodes, by their number.
+    at: FxHashMap<NodeId, u32>,
+    /// How many pieces the guide has come to.
+    done: AtomicU32,
+    /// The pieces it came to that it says one before them takes.
+    claimed: Lock<crate::values::FxHashSet<u32>>,
+    /// Whether a field may be answered.
+    may: Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>,
+}
+
+impl Trail {
+    fn shard(&self, f: Field) -> &Lock<FxHashMap<Field, Line>> {
+        let h = f.0.raw().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+        &self.shards[usize::try_from(h).unwrap_or(0) % SHARDS]
+    }
+
+    fn put(&self, f: Field, k: u32, x: Option<ValueId>) {
+        let mut m = self.shard(f).write();
+        let l = m.entry(f).or_default();
+        match l.last_mut() {
+            Some(e) if e.0 == k => e.1 = x,
+            Some(e) if e.1 == x => {}
+            _ => l.push((k, x)),
+        }
+    }
+
+    /// Whether piece starts of this trail answer reads of `f`.
+    pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
+        (self.may)(eng, f)
+    }
+
+    /// `f` where piece `k` begins: as the guide said, else as it stands
+    /// before the guide's own beginning, which nothing the guide ran
+    /// changed.
+    pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
+        if !self.has(eng, f) {
+            return None;
+        }
+        if let Some(l) = self.shard(f).read().get(&f) {
+            let i = l.partition_point(|e| e.0 <= k);
+            if let Some(e) = i.checked_sub(1).and_then(|i| l.get(i)) {
+                return Some(e.1);
+            }
+        }
+        if f == eng.depth_field {
+            return None;
+        }
+        crate::read::reaching_at(eng, f, self.base, false).map(|r| r.value)
+    }
+
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        for s in &self.shards {
+            for (f, l) in s.read().iter() {
+                keep(f.0);
+                l.iter().filter_map(|e| e.1).for_each(&mut *keep);
+            }
+        }
+    }
+}
+
+/// The client's run: called once, on one worker.
+pub type GuideRun = dyn Fn(&GuideCx<'_>) + Send + Sync;
+
+const NONE: u8 = 0;
+const WAITS: u8 = 1;
+const READY: u8 = 2;
+const RUNS: u8 = 3;
+const DONE: u8 = 4;
+
+/// The evaluation's guide, if any.
+pub(crate) struct Guide {
+    state: AtomicU8,
+    base: AtomicU64,
+    run: Lock<Option<Arc<GuideRun>>>,
+    pub(crate) trail: Lock<Option<Arc<Trail>>>,
+    /// Pieces given out in time (their node had not committed) and late.
+    pub(crate) timely: AtomicU64,
+    pub(crate) late: AtomicU64,
+    /// When it began and ended, the evaluation's clock.
+    pub(crate) began: AtomicU64,
+    pub(crate) ended: AtomicU64,
+}
+
+impl Guide {
+    pub(crate) fn new() -> Guide {
+        Guide {
+            state: AtomicU8::new(NONE),
+            base: AtomicU64::new(0),
+            run: Lock::new(None),
+            trail: Lock::new(None),
+            timely: AtomicU64::new(0),
+            late: AtomicU64::new(0),
+            began: AtomicU64::new(0),
+            ended: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether a worker should take it now.
+    pub(crate) fn ready(&self) -> bool {
+        self.state.load(Ordering::Acquire) == READY
+    }
+
+    /// The front stands at node `n`: true where that lets the guide go.
+    pub(crate) fn reached(&self, n: NodeId) -> bool {
+        self.base.load(Ordering::Relaxed) == n.raw() + 1
+            && self
+                .state
+                .compare_exchange(WAITS, READY, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+
+    /// No more of it is wanted.
+    pub(crate) fn enough(&self) {
+        let _ = self.state.fetch_max(DONE, Ordering::AcqRel);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.state.store(NONE, Ordering::Release);
+        *self.run.write() = None;
+        *self.trail.write() = None;
+    }
+}
+
+struct Nothing;
+
+impl crate::skel::Lookup for Nothing {
+    fn get(&self, _: Field) -> Option<Option<ValueId>> {
+        None
+    }
+    fn depth(&self) -> u32 {
+        0
+    }
+}
+
+/// What a guide works with.
+pub struct GuideCx<'a> {
+    pub eng: &'a Engine,
+    w: &'a Worker,
+    trail: Arc<Trail>,
+}
+
+impl GuideCx<'_> {
+    /// Whether the evaluation is done with it.
+    #[must_use]
+    pub fn stop(&self) -> bool {
+        self.eng.guide.state.load(Ordering::Relaxed) != RUNS
+            || self.w.shared.stop.load(Ordering::Relaxed)
+            || self.w.shared.collect_wanted.load(Ordering::Relaxed)
+    }
+
+    /// The node its run stands before at first.
+    #[must_use]
+    pub fn base(&self) -> NodeId {
+        self.trail.base
+    }
+
+    /// `f` run in the context of that node, on the state before it, nothing
+    /// of it committed; it ends once [`GuideCx::stop`] is true.
+    pub fn with_ctx<'x, T>(&'x self, f: impl FnOnce(&mut crate::ctx::Ctx<'x>) -> T) -> T {
+        self.eng.skel_with(self.trail.base, std::rc::Rc::new(Nothing), || {
+            let mut cx = crate::ctx::Ctx::new(self.eng, None, self.eng.node(self.trail.base));
+            cx.guide = Some(self);
+            f(&mut cx)
+        })
+    }
+
+    /// The scopes open there.
+    #[must_use]
+    pub fn base_depth(&self) -> u32 {
+        crate::read::on_one_layout(self.eng, || crate::read::depth_of(self.eng, self.trail.base)).unwrap_or(0)
+    }
+
+    /// Where piece `k` begins `defs` are the changes since the piece told
+    /// before, `depth` scopes open.
+    pub fn piece(&self, k: u32, depth: u32, defs: &[(Field, Option<ValueId>)]) {
+        for &(f, x) in defs {
+            self.trail.put(f, k, x);
+        }
+        let d = self.eng.values().int(i64::from(depth));
+        self.trail.put(self.eng.depth_field, k, Some(d));
+        self.out(k);
+    }
+
+    /// Piece `k` is taken by one before it.
+    pub fn claimed(&self, k: u32) {
+        self.trail.claimed.write().insert(k);
+        self.out(k);
+    }
+
+    fn out(&self, k: u32) {
+        let from = self.trail.done.swap(k + 1, Ordering::AcqRel);
+        for (&n, _) in self.trail.at.iter().filter(|x| *x.1 == k && from <= k) {
+            offer(self.eng, self.w, n);
+        }
+    }
+}
+
+/// A start for node `n` is there: one that asked for it and was put off is
+/// queued again.
+fn offer(eng: &Engine, w: &Worker, n: NodeId) {
+    let Some(n) = eng.placed_node(n) else { return };
+    let g = &eng.guide;
+    if n.record().is_some()
+        || matches!(
+            n.state(),
+            State::Clean | State::Inert | State::RunningInert | State::Gone
+        )
+    {
+        g.late.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    g.timely.fetch_add(1, Ordering::Relaxed);
+    if n.start_missed.swap(false, Ordering::AcqRel) && n.state() == State::Dirty {
+        crate::sched::requeue(eng, Some(w), n);
+    }
+}
+
+/// The start the guide has for `n`, if it has come there.
+pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
+    let t = eng.guide.trail.read().clone()?;
+    let k = *t.at.get(&n)?;
+    if t.done.load(Ordering::Acquire) <= k {
+        return None;
+    }
+    if t.claimed.read().contains(&k) {
+        return Some(Arc::new(Start::claimed()));
+    }
+    Some(Arc::new(Start::on_trail(t, k)))
+}
+
+/// Whether `n` is one the guide may still come to.
+pub(crate) fn may_come(eng: &Engine, n: NodeId) -> bool {
+    eng.guide.state.load(Ordering::Acquire) != DONE
+        && eng.guide.trail.read().as_ref().is_some_and(|t| t.at.contains_key(&n))
+}
+
+/// Runs the guide on `w` if it is ready and no other has taken it.
+pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
+    let g = &eng.guide;
+    if !g.ready()
+        || g.state
+            .compare_exchange(READY, RUNS, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return false;
+    }
+    let (Some(run), Some(trail)) = (g.run.read().clone(), g.trail.read().clone()) else {
+        g.enough();
+        return false;
+    };
+    g.began.store(eng.now_ns(), Ordering::Relaxed);
+    // (as one that has nothing to do: what is let go only when every
+    // worker is idle does not wait for it)
+    w.shared.aside.fetch_add(1, Ordering::SeqCst);
+    let cx = GuideCx { eng, w, trail };
+    // (a panic of it is the end of its help, nothing more)
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&cx)));
+    crate::skel::off();
+    w.shared.aside.fetch_sub(1, Ordering::SeqCst);
+    g.ended.store(eng.now_ns(), Ordering::Relaxed);
+    g.enough();
+    true
+}
+
+impl Engine {
+    /// The next evaluation has a guide, on more than one thread: `run` goes
+    /// through `pieces` (their nodes, in order, the first where it begins)
+    /// ahead of their runs. `may`: whether what it says of a field is to be
+    /// used.
+    pub fn set_guide(
+        &self,
+        pieces: &[NodeId],
+        may: Box<dyn Fn(&Engine, Field) -> bool + Send + Sync>,
+        run: Box<GuideRun>,
+    ) {
+        let Some(&base) = pieces.first() else { return };
+        let g = &self.guide;
+        let at = (0u32..).zip(pieces).map(|(k, &n)| (n, k)).collect();
+        *g.trail.write() = Some(Arc::new(Trail {
+            base,
+            shards: (0..SHARDS).map(|_| Lock::new(FxHashMap::default())).collect(),
+            at,
+            done: AtomicU32::new(0),
+            claimed: Lock::new(crate::values::FxHashSet::default()),
+            may,
+        }));
+        *g.run.write() = Some(Arc::from(run));
+        for c in [&g.timely, &g.late, &g.began, &g.ended] {
+            c.store(0, Ordering::Relaxed);
+        }
+        g.base.store(base.raw() + 1, Ordering::Relaxed);
+        g.state.store(WAITS, Ordering::Release);
+        self.front.on.store(true, Ordering::Release);
+    }
+
+    /// The pieces the last guide came to in time and late, and its run in
+    /// ms, from when.
+    #[must_use]
+    pub fn guided(&self) -> (u64, u64, f64, f64) {
+        let g = &self.guide;
+        let t = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        #[allow(clippy::cast_precision_loss)]
+        let ms = |n: u64| n as f64 / 1e6;
+        (
+            t(&g.timely),
+            t(&g.late),
+            ms(t(&g.ended).saturating_sub(t(&g.began))),
+            ms(t(&g.began)),
+        )
+    }
+}

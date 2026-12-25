@@ -66,14 +66,17 @@ pub(crate) struct Shared {
     block_busy: Vec<AtomicBool>,
     /// Queue entries plus running nodes; zero ends the evaluation.
     pub(crate) outstanding: AtomicUsize,
-    idle: AtomicUsize,
+    /// Workers at a client's run beside the evaluation (`crate::guide`): to
+    /// what goes on once every worker is idle, as idle ones.
+    pub(crate) aside: AtomicUsize,
+    pub(crate) idle: AtomicUsize,
     /// Counts the wakes: a worker that looked for work outside the park's
     /// lock rests only if none came since it looked.
     wakes: AtomicU64,
     park: Mutex<()>,
     /// Each worker's place to rest ([`Rest`]), indexed by its `ix`.
     rest: Vec<Rest>,
-    stop: AtomicBool,
+    pub(crate) stop: AtomicBool,
     /// Workers running so far; the rest start one at a time, each when work
     /// has waited ([`Worker::offer`]) and no worker is idle, so a small
     /// evaluation starts no thread.
@@ -93,7 +96,7 @@ pub(crate) struct Shared {
     /// workers in the evaluation (counted when spawned, so one starting
     /// late comes too), `arrived` those at the barrier, `collect_gen` the
     /// collections made; the payload of the next is `collect_next`.
-    collect_wanted: AtomicBool,
+    pub(crate) collect_wanted: AtomicBool,
     /// Dirty nodes of `Operation::final_only` operations, uncounted, run
     /// when the line is next quiet.
     deferred: Mx<Vec<NodeId>>,
@@ -164,7 +167,7 @@ impl Shared {
     /// thread ran most lately and whose caches are the warmest (a condition
     /// shared by all woke the one that had waited longest, so an edit's 200
     /// runs went through 27 of 32 threads, each cold), else one not started.
-    fn wake_one(&self) {
+    pub(crate) fn wake_one(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         if self.idle.load(Ordering::SeqCst) > 0 {
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
@@ -189,7 +192,7 @@ impl Shared {
         }
     }
 
-    fn wake_all(&self) {
+    pub(crate) fn wake_all(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
         for r in &self.rest {
@@ -820,6 +823,7 @@ impl Pool {
             block_busy: (0..n).map(|_| AtomicBool::new(false)).collect(),
             outstanding: AtomicUsize::new(0),
             idle: AtomicUsize::new(0),
+            aside: AtomicUsize::new(0),
             wakes: AtomicU64::new(0),
             park: Mutex::new(()),
             rest: (0..n).map(|_| Rest::default()).collect(),
@@ -1426,7 +1430,8 @@ impl Pool {
         // task. While one runs, what it commits widens the window or wakes
         // what it held; a worker idle beside it that let them go would let
         // go every run the window holds as fast as it found no other work)
-        if self.shared.idle.load(Ordering::SeqCst) < self.shared.spawned.load(Ordering::SeqCst)
+        if self.shared.idle.load(Ordering::SeqCst) + self.shared.aside.load(Ordering::SeqCst)
+            < self.shared.spawned.load(Ordering::SeqCst)
             || self.shared.at_work.iter().any(|s| s.load(Ordering::SeqCst) != 0)
         {
             return false;
@@ -1465,7 +1470,8 @@ impl Pool {
             // run it; the evaluation ends stuck instead of waiting)
             if let Some(s) = self.limits.stall
                 && t_idle.elapsed() >= s / 6
-                && self.shared.idle.load(Ordering::SeqCst) >= self.shared.spawned.load(Ordering::SeqCst)
+                && self.shared.idle.load(Ordering::SeqCst) + self.shared.aside.load(Ordering::SeqCst)
+                    >= self.shared.spawned.load(Ordering::SeqCst)
                 && self.shared.outstanding.load(Ordering::SeqCst) > 0
                 && self.shared.runs_now.load(Ordering::Relaxed) == runs0
             {
@@ -1490,6 +1496,9 @@ impl Pool {
                 break Some(n);
             }
             if quiet_ends && self.shared.outstanding.load(Ordering::SeqCst) == 0 {
+                break None;
+            }
+            if !quiet_ends && eng.guide.ready() {
                 break None;
             }
             let was = crate::obs::im_place("release");
@@ -1557,6 +1566,10 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
     loop {
         if pool.shared.stop.load(Ordering::SeqCst) {
             break;
+        }
+        // (the first worker decides at quiet points: never it)
+        if w.ix != 0 && crate::guide::take(eng, w) {
+            continue;
         }
         if pool.shared.collect_wanted.load(Ordering::SeqCst) {
             // (what the edit source holds for edits not taken yet, given
@@ -1817,6 +1830,8 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 w.ready_all(eng, &rel);
                 continue;
             }
+            // (every piece has run: a guide has nothing left to give)
+            eng.guide.enough();
             let (k, pass) = crate::commit::publish_finals(eng, w);
             if run_log() {
                 elog!("quiet: {} re-asked {k} pass {pass}", log_clock(Instant::now()));
@@ -1968,7 +1983,7 @@ pub(crate) fn requeue(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
 /// commit has checked (`Node::committing`), it is marked as `mark_dirty`
 /// marks it.
 pub(crate) fn mark_stale(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
-    if crate::start::defers(n, &wake) {
+    if crate::start::defers(eng, n, &wake) {
         return false;
     }
     if asked_before(eng, n, &wake) {
@@ -2116,7 +2131,7 @@ fn asked_before(eng: &Engine, n: &Node, wake: &Wake) -> bool {
 /// reads return `Stop` from now, its commit goes through, and it is queued
 /// after. Returns whether it was newly marked.
 pub(crate) fn mark_dirty(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
-    if crate::start::defers(n, &wake) {
+    if crate::start::defers(eng, n, &wake) {
         return false;
     }
     if asked_before(eng, n, &wake) {
@@ -2873,7 +2888,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // `frontier_holds`; a run parked here and let go at once was queued
     // and taken again for ever, every run ending, nothing moving: the
     // livelock at -j16, docs/spec-window.md, Progress)
-    if (node.held_frontier.load(Ordering::Relaxed) || node.held_window.load(Ordering::Acquire))
+    if !(on_start && eng.guide.trail.read().is_some())
+        && (node.held_frontier.load(Ordering::Relaxed) || node.held_window.load(Ordering::Acquire))
         && frontier_holds(eng, node, eng.frontier.load(Ordering::Acquire))
     {
         park_frontier(eng, pool, w, node);

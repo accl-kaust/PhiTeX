@@ -43,6 +43,8 @@ pub struct Ctx<'a> {
     /// definition last looked up ([`Ctx::reach`]) is the start's.
     pub(crate) start: Option<Arc<crate::start::Start>>,
     from_start: bool,
+    /// I am a guide's run ([`crate::guide`]).
+    pub(crate) guide: Option<&'a crate::guide::GuideCx<'a>>,
     /// My start named a node not on the line yet ([`Ctx::there`]): what I
     /// make is dropped, and I run again on the line.
     pub(crate) lost: std::cell::Cell<bool>,
@@ -182,11 +184,17 @@ impl<'a> Ctx<'a> {
             unread_log: Vec::new(),
             stop_at: None,
             woke: me.woke.lock().as_ref().map(|w| w.cause.clone()),
-            woke_merged: me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
+            // (a client's run beside the node's own leaves its marks alone)
+            woke_merged: !crate::skel::active() && me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
             placed_keys: None,
             last,
-            start: crate::start::of(me),
+            start: if crate::skel::active() {
+                None
+            } else {
+                crate::start::of(me)
+            },
             from_start: false,
+            guide: None,
             lost: std::cell::Cell::new(false),
             stuck: None,
             wait_on: None,
@@ -340,7 +348,7 @@ impl<'a> Ctx<'a> {
     /// The definition of `f` reaching where my reads are made (`at`,
     /// [`Ctx::here`]): my start's, where it has the field, else the line's.
     fn reach(&mut self, f: Field, at: NodeId) -> Result<Reaching, Stop> {
-        if let Some(x) = self.start.as_ref().and_then(|s| s.get(f)) {
+        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, f)) {
             // (no change count: the line has yet to say what reaches me)
             self.ep = u64::MAX;
             self.from_start = true;
@@ -480,11 +488,18 @@ impl<'a> Ctx<'a> {
 
     /// Whether my start answers a read of `f`.
     fn starts_with(&self, f: Field) -> bool {
-        self.start.as_ref().is_some_and(|s| s.get(f).is_some())
+        self.start.as_ref().is_some_and(|s| s.has(self.eng, f))
     }
 
     /// `Err(Stop)` once a commit has refuted a read of this run.
     fn check(&self) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return if self.guide.is_some_and(crate::guide::GuideCx::stop) {
+                Err(stop())
+            } else {
+                Ok(())
+            };
+        }
         match self.me.state() {
             State::RunningDirty | State::Inert | State::RunningInert | State::Gone => Err(stop()),
             State::Clean | State::Dirty | State::Running => Ok(()),
@@ -731,7 +746,9 @@ impl<'a> Ctx<'a> {
         // hold)
         if !self.ahead_noted {
             self.ahead_noted = true;
-            let d = crate::sched::window_distance(eng, self.me, fr);
+            // (one on a guide's start is as good as at the front)
+            let d = crate::sched::window_distance(eng, self.me, fr)
+                .filter(|_| self.start.is_none() || eng.guide.trail.read().is_none());
             self.me.ahead.store(d.map_or(0, |d| d + 1), Relaxed);
             let pass = self.me.window_pass.swap(false, Relaxed);
             if !pass && self.has_other_threads() && d.is_some_and(|d| crate::sched::beyond_window(eng, d)) {
@@ -990,7 +1007,7 @@ impl<'a> Ctx<'a> {
         let r = match self
             .start
             .as_ref()
-            .and_then(|s| s.get(f))
+            .and_then(|s| s.look(self.eng, f))
             .filter(|_| at == self.here().0)
         {
             Some(value) => Reaching {
@@ -2329,7 +2346,7 @@ impl<'a> Ctx<'a> {
     pub fn depth(&mut self) -> Result<u32, Stop> {
         self.check()?;
         let f = self.eng.depth_field;
-        if let Some(x) = self.start.as_ref().and_then(|s| s.get(f)).flatten()
+        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, f)).flatten()
             && let Some(d) = self.values().as_int(x).and_then(|d| u32::try_from(d).ok())
         {
             self.ep = u64::MAX;
@@ -2531,8 +2548,8 @@ impl<'a> Ctx<'a> {
         let mut memo = crate::node::HoldMemo::default();
         let moved = r.scope_moved(self.eng);
         // (still on its start: what that answers is checked once it is off)
-        let (start, me) = (self.start.clone(), self.me);
-        let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(me, rd));
+        let (start, me, eng) = (self.start.clone(), self.me, self.eng);
+        let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(eng, me, rd));
         if let Some(i) = r
             .reads
             .iter()
@@ -2592,7 +2609,7 @@ impl<'a> Ctx<'a> {
             // (none for what its start answers: the line has yet to be asked,
             // `start::verify`)
             .map(|rd| {
-                let start = self.start.as_ref().is_some_and(|s| s.answers(self.me, &rd));
+                let start = self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd));
                 rd.kind()
                     .field()
                     .filter(|_| !start)
@@ -2602,7 +2619,7 @@ impl<'a> Ctx<'a> {
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);
         if !p.reads.iter().all(|rd| {
-            self.start.as_ref().is_some_and(|s| s.answers(self.me, &rd))
+            self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd))
                 || p.read_holds(eng, self.me, &rd, moved, &mut memo)
         }) {
             return None;
@@ -2870,7 +2887,7 @@ impl<'a> Ctx<'a> {
             if matches!(rd.kind(), ReadKind::Following { .. }) {
                 return false;
             }
-            if start.as_ref().is_some_and(|s| s.answers(self.me, rd)) {
+            if start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, rd)) {
                 return false;
             }
             if let ReadKind::Placed { i, guess } = rd.kind() {

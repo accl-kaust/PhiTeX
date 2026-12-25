@@ -1915,7 +1915,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // scopes after the lock: an answer may lie past a close)
         let plain = !read::scoped(eng);
         for (i, r) in reads.iter().enumerate() {
-            if (r.filed() && !file_all) || start.as_ref().is_some_and(|s| s.answers(node, r)) {
+            if (r.filed() && !file_all) || start.as_ref().is_some_and(|s| s.answers(eng, node, r)) {
                 continue;
             }
             let (kind, path) = r.kind_path();
@@ -2404,7 +2404,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let mut follow_at = None;
         unchecked.into_iter().find(|&i| {
             let r = &reads[i];
-            if start.as_ref().is_some_and(|s| s.answers(node, r)) {
+            if start.as_ref().is_some_and(|s| s.answers(eng, node, r)) {
                 return false;
             }
             if let ReadKind::Placed { i: j, guess: true } = *r.kind()
@@ -2548,7 +2548,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         if rests(i) {
             let mut memo = read::FoldMemo::new();
             for (j, r) in reads.iter().enumerate() {
-                if !rests(j) || j == i || stale || start.as_ref().is_some_and(|s| s.answers(node, r)) {
+                if !rests(j) || j == i || stale || start.as_ref().is_some_and(|s| s.answers(eng, node, r)) {
                     continue;
                 }
                 // (as the check above: a field no change has counted
