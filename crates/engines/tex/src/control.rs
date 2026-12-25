@@ -74,6 +74,9 @@ impl Run<'_, '_> {
                 }
                 self.watchdog()?;
             }
+            if self.sk && self.cmds + self.exps > crate::skelrun::BUDGET {
+                return self.skel_give_up();
+            }
             if !self.sk_watch.is_empty() {
                 self.skel_ended()?;
             }

@@ -468,6 +468,12 @@ impl Run<'_, '_> {
         // that never ends, as `\edef` of a macro calling itself, makes
         // no command)
         self.exps += 1;
+        if self.sk
+            && self.cmds + self.exps > crate::skelrun::BUDGET
+            && let Err(h) = self.skel_give_up()
+        {
+            return self.raise(h);
+        }
         if self.exps.trailing_zeros() >= 12
             && let Err(s) = self.cx.tick(0x1000)
         {

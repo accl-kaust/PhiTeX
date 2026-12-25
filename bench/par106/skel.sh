@@ -24,12 +24,13 @@ doc() {  # DOC CPU: a plain build, then one with the report, each in a fresh cop
   local d=$1 c=$2 m; m=$(main_of $d)
   cp -a "$D/$d" "$J/a-$d"; cp -a "$D/$d" "$J/b-$d"
   (cd "$J/a-$d" && PHITEX_CACHE_DIR=$J/ca-$d taskset -c $c timeout 800 $P build --exact-pdf --no-synctex -j 1 "$m" > "$O/$d.warm" 2>&1; echo "$d plain exit $? md5 $(md5sum < "${m%.tex}.pdf" | cut -c1-10)" >> "$S")
-  (cd "$J/b-$d" && PHITEX_SKEL=$O/$d.tsv PHITEX_CACHE_DIR=$J/cb-$d taskset -c $c timeout 900 $P build --exact-pdf --no-synctex -j 1 "$m" > "$O/$d.out" 2>&1; echo "$d skel exit $? md5 $(md5sum < "${m%.tex}.pdf" | cut -c1-10)" >> "$S")
+  (cd "$J/b-$d" && PHITEX_SKEL=$O/$d.tsv PHITEX_CACHE_DIR=$J/cb-$d taskset -c $c timeout ${SKEL_LIMIT:-200} $P build --exact-pdf --no-synctex -j 1 "$m" > "$O/$d.out" 2>&1; echo "$d skel exit $? md5 $(md5sum < "${m%.tex}.pdf" | cut -c1-10)" >> "$S")
 }
 # (each document on a core of its own, side by side: a run's shares are compared
 # within that run only, these are no timings of a build)
 i=0
 for d in $DOCS; do doc $d ${cores[$i]} & i=$((i + 1)); done; wait
+grep -h "^skeleton:" "$O"/*.out | cut -c1-700 | head -20 | tee -a "$S"
 for d in $DOCS; do echo "=== $d" | tee -a "$S"; python3 bench/par106/skel.py "$O/$d.tsv" 2>&1 | tee -a "$S"; done
 gzip -f "$O"/*.tsv
 exit 0

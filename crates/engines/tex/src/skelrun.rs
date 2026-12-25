@@ -158,7 +158,23 @@ const EFFECTS: [&str; 16] = [
     "tag",
 ];
 
+/// The commands and expansions a run of the skeleton does at most: one on
+/// a state gone wrong may loop where TeX's does not.
+pub(crate) const BUDGET: u64 = 400_000;
+
 impl Run<'_, '_> {
+    /// The run went past its budget ([`BUDGET`]).
+    #[cold]
+    pub(crate) fn skel_give_up(&mut self) -> R<()> {
+        let at = self.where_now();
+        eprintln!(
+            "skeleton: node {} given up at {at}: {}",
+            self.cx.node().raw(),
+            self.trace_context().chars().take(500).collect::<String>()
+        );
+        Err(crate::run::Halt::Stop(self.cx.stuck(at)))
+    }
+
     /// Whether what is typeset here is not part of the state: no box being
     /// made for a register (its content, the register's value).
     fn skel_quiet(&self) -> bool {
@@ -370,7 +386,7 @@ impl Run<'_, '_> {
                 for _ in 0..4 {
                     self.scan_left_brace()?;
                     let mut depth = 1;
-                    while depth > 0 {
+                    while depth > 0 && self.rd.halt.is_none() && !self.rd.eof {
                         let t = self.get_token_tok();
                         self.ck()?;
                         match t.cat() {
