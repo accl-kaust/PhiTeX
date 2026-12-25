@@ -22,8 +22,7 @@ say "node ${SLURMD_NODENAME:-$(cat /proc/sys/kernel/hostname)} $(lscpu | sed -n 
 D=$w/docs; mkdir -p "$D"/{amsldoc,para4000,acm}
 cp -r bench/amsldoc/. "$D/amsldoc/"; [ -f "$D/amsldoc/amsldoc.tex" ] || cp "$(find "$(kpsewhich -var-value TEXMFDIST)" -name amsldoc.tex | head -1)" "$D/amsldoc/"
 cp bench/para4000.tex bench/macros.tex "$D/para4000/" 2>/dev/null
-sig=$(find "$(kpsewhich -var-value TEXMFDIST)" -name sample-sigconf.tex | head -1); say "acm: ${sig:-none}"
-[ -n "$sig" ] && cp -rL "$(dirname "$sig")/." "$D/acm/"
+cp -r ci/research/acmart/. "$D/acm/"
 for s in "$w"/bin/*/docs/*/; do [ -d "$s" ] && mkdir -p "$D/$(basename "$s")" && cp -a "$s." "$D/$(basename "$s")/"; done
 main_of() { case $1 in acm) echo sample-sigconf.tex ;; cover) echo course.tex ;; *) echo $1.tex ;; esac; }
 export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 PHITEX_TIME_LIMIT_SECS=600
