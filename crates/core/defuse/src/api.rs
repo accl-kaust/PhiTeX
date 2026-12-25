@@ -632,9 +632,6 @@ pub struct Report {
     /// Runs that panicked on inputs that moved while they ran, run again
     /// (a panic on inputs that still hold is `EvalError::OpPanicked`).
     pub stale_panics: u64,
-    /// Seeded runs whose definitions were not their seed's, held for a
-    /// node before them yet to commit (docs/spec-seeded-reads.md).
-    pub seed_holds: u64,
     pub refuted_by_field: Vec<(Field, u64)>,
     pub rerun_causes: Vec<(NodeId, Cause)>,
     /// The nodes whose run stood on its last run's reads (counted in

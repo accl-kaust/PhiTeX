@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use phitex_defuse::{Cause, Ctx, Engine, Field, NodeId, OpId, Operation, Start, Stop, ValueId, Values};
+use phitex_defuse::{
+    At, Cause, Ctx, Engine, Field, FieldAt, NodeId, NodeState, OpId, Operation, Start, Stop, ValueId, Values,
+};
 
 const THREADS: [usize; 5] = [1, 2, 4, 8, 16];
 
@@ -275,6 +277,150 @@ fn a_run_lost_on_a_wrong_start_is_taken_off_it() {
             give(&t, tb.clone());
             t.eng.evaluate(n).expect("evaluates");
             assert_eq!(outs(&t), want, "seed {seed} -j{n}");
+        }
+    }
+}
+
+/// `[i, n]`: claims its next `n` siblings; outputs a mix of their first
+/// arguments.
+struct Claimer;
+
+impl Operation for Claimer {
+    fn name(&self) -> &'static str {
+        "claimer"
+    }
+
+    fn text(&self) -> bool {
+        true
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let int = |cx: &Ctx<'_>, x: ValueId| cx.values().as_int(x).unwrap_or(-1).cast_unsigned();
+        let (mut h, n) = (int(cx, cx.args()[0]), int(cx, cx.args()[1]));
+        let n = usize::try_from(n).expect("a small count");
+        for i in 0..n {
+            if let Some((_, args)) = cx.following(i) {
+                h = mix(h, int(cx, args[0]));
+            }
+        }
+        cx.claim(n);
+        Ok(cx.values().int((h >> 1).cast_signed()))
+    }
+}
+
+/// A node said to be claimed is let go where nothing claims it, and one that
+/// is claimed and not said to be ends taken: what a text of claims makes is
+/// the same whatever its starts say.
+#[test]
+fn a_start_wrong_about_a_claim_is_caught() {
+    let build = |seed: u64| {
+        let t = text(seed, 0, 1, 0);
+        let claimer = t.eng.register(Arc::new(Claimer));
+        let u = t.eng.new_unit();
+        let v = t.eng.values();
+        let mut nodes = Vec::new();
+        for i in 0..200u64 {
+            let r = mix(seed, i);
+            if r.is_multiple_of(4) {
+                nodes.push(t.eng.push(
+                    u,
+                    claimer,
+                    vec![v.int(i.cast_signed()), v.int((r >> 8 & 3).cast_signed())],
+                ));
+            } else {
+                let (a, b) = (
+                    v.field(&format!("f{}", r % 5)).0,
+                    v.field(&format!("f{}", (r >> 9) % 5)).0,
+                );
+                nodes.push(t.eng.push(u, t.id, vec![v.int(i.cast_signed()), v.int(200), a, b]));
+            }
+        }
+        Text { nodes, ..t }
+    };
+    for seed in 0..10 {
+        let first = build(seed);
+        first.eng.evaluate(1).expect("evaluates");
+        let states = |t: &Text| -> Vec<_> {
+            t.nodes
+                .iter()
+                .map(|&n| t.eng.node_info(n).expect("a node").state)
+                .collect()
+        };
+        let (want, taken) = (outs(&first), states(&first));
+        // (0: every node right; else one in `wrong` said to be the other)
+        for wrong in [0u64, 1, 3] {
+            for n in THREADS {
+                let t = build(seed);
+                let said = taken.clone();
+                let p = move |e: &Engine, _: NodeId, _: OpId, args: &[ValueId]| {
+                    let i = e.values().as_int(args[0])?.cast_unsigned();
+                    let is = said[usize::try_from(i).ok()?] == NodeState::Inert;
+                    let flip = wrong != 0 && mix(seed ^ 5, i).is_multiple_of(wrong);
+                    (is != flip).then(|| Arc::new(Start::claimed()))
+                };
+                t.eng.set_starts(Box::new(p), Vec::new());
+                t.eng.evaluate(n).expect("evaluates");
+                assert_eq!(states(&t), taken, "seed {seed} wrong {wrong} -j{n}");
+                assert_eq!(outs(&t), want, "seed {seed} wrong {wrong} -j{n}");
+                assert!(t.eng.check_invariants().is_empty(), "seed {seed} wrong {wrong} -j{n}");
+            }
+        }
+    }
+}
+
+/// `[i, f]`: outputs the last definition of `f` on the line, 0 for none.
+#[derive(Default)]
+struct Last(AtomicU64);
+
+impl Operation for Last {
+    fn name(&self) -> &'static str {
+        "last"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(match cx.read_at(Field(cx.args()[1]), At::Final)? {
+            FieldAt::Def(x, _) => x,
+            FieldAt::Unset | FieldAt::Gone => cx.values().int(0),
+        })
+    }
+}
+
+/// The loop-back values given with the starts: right ones run their
+/// readers once, wrong ones are caught at the quiet point.
+#[test]
+fn given_loop_back_values_are_checked() {
+    for n in THREADS {
+        for wrong in [false, true] {
+            let t = text(3, 60, 6, 50);
+            let last = Arc::new(Last::default());
+            let id = t.eng.register(last.clone());
+            // (the readers stand in a unit of their own, its line's end its own)
+            let u = t.eng.new_unit();
+            let v = t.eng.values();
+            let f = |i: i64| v.field(&format!("g{i}"));
+            let readers: Vec<_> = (0..8).map(|i| t.eng.push(u, id, vec![v.int(i), f(i).0])).collect();
+            for i in 0..8 {
+                t.eng.push(u, t.id, vec![v.int(i), v.int(500), f(i).0]);
+            }
+            let made = |i: i64| {
+                let mut h = i.cast_unsigned();
+                for j in 0..500 {
+                    h = mix(h, j);
+                }
+                (h >> 1).cast_signed()
+            };
+            t.eng.set_starts(Box::new(|_, _, _, _| None), Vec::new());
+            t.eng
+                .set_finals((0..8).map(|i| (f(i), Some(v.int(if wrong && i % 2 == 0 { 7 } else { made(i) })))));
+            t.eng.evaluate(n).expect("evaluates");
+            for (i, &r) in (0..8).zip(&readers) {
+                let x = t.eng.output(r).and_then(|x| t.eng.values().as_int(x));
+                assert_eq!(x, Some(made(i)), "reader {i} wrong {wrong} -j{n}");
+            }
+            let runs = last.0.load(Ordering::SeqCst);
+            assert_eq!(runs, if wrong { 12 } else { 8 }, "wrong {wrong} -j{n}");
+            assert!(t.eng.check_invariants().is_empty(), "wrong {wrong} -j{n}");
         }
     }
 }

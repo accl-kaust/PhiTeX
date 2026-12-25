@@ -2225,7 +2225,6 @@ impl Engine {
             rep.parks += load(&w.parks);
             rep.waits += load(&w.waits);
             rep.stale_panics += load(&w.stale_panics);
-            rep.seed_holds += load(&w.seed_holds);
             rep.stopped_stale += load(&w.stopped_stale);
             rep.ticks += load(&w.ticks);
             rep.wasted_ns += load(&w.wasted_ns);

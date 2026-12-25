@@ -307,7 +307,8 @@ pub(crate) struct Node {
     pub(crate) moves: AtomicBool,
     /// The state it is given to start from ([`crate::Start`]), and whether
     /// what it read of it is not checked against the line yet
-    /// ([`crate::start`]); `start_checked`: its next run is that check.
+    /// ([`crate::start`]); `start_checked`: it is off it, its reads yet to be
+    /// asked of the line (`start::verify`).
     pub(crate) start: Mx<Option<Arc<crate::start::Start>>>,
     pub(crate) on_start: AtomicBool,
     pub(crate) start_checked: AtomicBool,
@@ -330,9 +331,6 @@ pub(crate) struct Node {
     /// wake that asked for the run still stands; its waiting ended by
     /// that node's settling clears this (`sched::release_waiting`), a
     /// quiet point's does not.
-    /// Its prediction is an earlier build's seed, not yet replaced by a
-    /// commit of its own (docs/spec-seeded-reads.md, `sched::seed_hold`).
-    pub(crate) seeded: AtomicBool,
     pub(crate) held: AtomicBool,
     /// How long its longest run that committed took, ns (`sched::work`).
     pub(crate) full_ns: AtomicU64,
@@ -451,7 +449,6 @@ impl Node {
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),
-            seeded: AtomicBool::new(false),
             effect: AtomicU32::new(0),
             has_brackets: AtomicBool::new(false),
             bracket_gen: AtomicU64::new(0),

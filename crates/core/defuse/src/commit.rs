@@ -1947,7 +1947,6 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             &mut placed,
         );
         let old = node.last.lock().replace(rec.clone());
-        node.seeded.store(false, Ordering::Release);
         // (the record replaced, kept where it may stand again, `Node::prior`)
         *node.prior.lock() = old.clone().filter(|o| !Arc::ptr_eq(o, &rec) && o.may_stand_again());
         // (its record published: a placer that looked at it before this
@@ -5188,7 +5187,6 @@ pub(crate) fn file_predicted(eng: &Engine, seg: &Segment, inner: &mut Inner, nod
     }
     // (the walk owed for them, `settle_predictions`)
     node.owed.lock().extend(rec.defs.iter().map(|d| (d.f, d.rel)));
-    node.seeded.store(seeded, Ordering::Release);
     *node.last.lock() = Some(rec);
 }
 
