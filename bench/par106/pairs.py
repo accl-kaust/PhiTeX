@@ -90,9 +90,13 @@ def put(name, which):
     return d, m
 
 
-def build(b, cache, name, which, j=8, env=None, cores=None):
+def gone():
     while subprocess.run(["pgrep", "-x", "phitex"], stdout=subprocess.DEVNULL).returncode == 0:
         time.sleep(0.02)
+
+
+def build(b, cache, name, which, j=8, env=None, cores=None):
+    gone()
     d, m = put(name, which)
     e = dict(os.environ, PHITEX_CACHE_DIR=cache, NO_COLOR="1", **(env or {}))
     if CLASSES[name][1]:
@@ -106,13 +110,13 @@ def build(b, cache, name, which, j=8, env=None, cores=None):
         subprocess.run(cmd, cwd=d, env=e, stdout=subprocess.DEVNULL, stderr=f)
         t = time.monotonic() - t
     if "PHITEX_GRAPH" in e:
-        while subprocess.run(["pgrep", "-x", "phitex"], stdout=subprocess.DEVNULL).returncode == 0:
-            time.sleep(0.02)
+        gone()
     pdf = f"{d}/{m[:-4]}.pdf"
     return t, hashlib.md5(open(pdf, "rb").read()).hexdigest()[:10] if os.path.exists(pdf) else None, open(err, errors="replace").read()
 
 
 def fresh(fmt, to):
+    gone()
     shutil.rmtree(to, ignore_errors=True)
     shutil.copytree(fmt, to)
     return to
