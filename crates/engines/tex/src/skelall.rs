@@ -311,7 +311,10 @@ impl Run<'_, '_> {
                 kind::TOKS => false,
                 kind::LINE => {
                     let s = self.input.line(*l);
-                    s.loc == 0 && self.input.levels.iter().any(|l| l.kind == kind::FILE)
+                    // (or this one has ended: the next is read by the
+                    // command that begins it)
+                    (s.loc == 0 || !s.has_more())
+                        && self.input.levels.iter().any(|l| l.kind == kind::FILE)
                 }
                 _ => true,
             })
@@ -723,16 +726,28 @@ pub(crate) fn place_key(
             }
             _ => return None,
         };
+        // (the text after the one it is in: the next its placer placed, of a
+        // file read line by line, else the document's next)
         let next = || {
-            let mut up = i.parent?;
-            let k = loop {
-                match at.get(&up) {
-                    Some(&k) => break k,
-                    None => up = eng.node_info(up)?.parent?,
+            let mut up = n;
+            loop {
+                if let Some(&k) = at.get(&up) {
+                    let a = eng.node_info(*pieces.get(k + 1)?)?.args;
+                    return crate::skelrun::place_of_text(v, *a.first()?);
                 }
-            };
-            let a = eng.node_info(*pieces.get(k + 1)?)?.args;
-            crate::skelrun::place_of_text(v, *a.first()?)
+                let parent = eng.node_info(up)?.parent?;
+                let after = eng
+                    .placed_by(parent)
+                    .into_iter()
+                    .skip_while(|&x| x != up)
+                    .skip(1)
+                    .filter_map(|x| eng.node_info(x).filter(|x| x.op == "exec"))
+                    .find_map(|x| crate::skelrun::place_of_text(v, *x.args.first()?));
+                if let Some(p) = after.filter(|p| p.on_a_line() || p.of_a_file()) {
+                    return Some(p);
+                }
+                up = parent;
+            }
         };
         p.key(v, next()).map(phitex_defuse::PlaceOf::Key)
     })

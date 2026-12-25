@@ -58,6 +58,9 @@ pub(crate) struct Trail {
     /// Where nodes placed on the way may begin, by the client's key for
     /// the place, with what is otherwise for them there.
     places: Lock<FxHashMap<ValueId, (u32, Arc<Over>)>>,
+    /// The nodes that asked for a place it had not come to, told when it
+    /// does.
+    asked: Lock<FxHashMap<ValueId, Vec<NodeId>>>,
     /// The key of the place where a node placed on the way begins.
     key: PlaceKey,
     /// The pieces it came to that it says one before them takes.
@@ -116,6 +119,7 @@ impl Trail {
                 x.iter().for_each(|&x| keep(x));
             }
         }
+        self.asked.read().keys().for_each(|&k| keep(k));
         for s in &self.shards {
             for (f, l) in s.read().iter() {
                 keep(f.0);
@@ -261,6 +265,11 @@ impl GuideCx<'_> {
             elog!("place: {}", self.eng.values().render(key));
         }
         self.trail.places.write().insert(key, (at, Arc::new(over)));
+        // (`start_for` looks at the places again once it has listed a node)
+        let ns = self.trail.asked.write().remove(&key).unwrap_or_default();
+        for n in ns {
+            offer(self.eng, self.w, n);
+        }
     }
 
     fn say(&self, defs: impl Iterator<Item = (Field, Option<ValueId>)>) -> u32 {
@@ -335,13 +344,24 @@ fn offer(eng: &Engine, w: &Worker, n: NodeId) {
 
 /// The start the guide has for `n`, if it has come there.
 pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
+    start_of(eng, n, n)
+}
+
+/// [`start_for`] of `n`, for `who` (itself, or one that reads where it does).
+fn start_of(eng: &Engine, n: NodeId, who: NodeId) -> Option<Arc<Start>> {
     let t = eng.guide.trail.read().clone()?;
     let Some(&k) = t.at.get(&n) else {
         let key = match (t.key)(eng, n)? {
             PlaceOf::Key(key) => key,
-            PlaceOf::Parent => return start_for(eng, eng.node(n).parent?).filter(|s| !s.is_claimed()),
+            PlaceOf::Parent => return start_of(eng, eng.node(n).parent?, who).filter(|s| !s.is_claimed()),
         };
-        let Some((at, over)) = t.places.read().get(&key).cloned() else {
+        let mut place = t.places.read().get(&key).cloned();
+        if place.is_none() && eng.guide.state.load(Ordering::Acquire) != DONE {
+            t.asked.write().entry(key).or_default().push(who);
+            // (told between the two: `GuideCx::place`)
+            place = t.places.read().get(&key).cloned();
+        }
+        let Some((at, over)) = place else {
             eng.guide.astray.fetch_add(1, Ordering::Relaxed);
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 let i = eng.node(n);
@@ -371,7 +391,12 @@ pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
 /// Whether `n` is one the guide may still come to.
 pub(crate) fn may_come(eng: &Engine, n: NodeId) -> bool {
     eng.guide.state.load(Ordering::Acquire) != DONE
-        && eng.guide.trail.read().as_ref().is_some_and(|t| t.at.contains_key(&n))
+        && eng
+            .guide
+            .trail
+            .read()
+            .as_ref()
+            .is_some_and(|t| t.at.contains_key(&n) || (t.key)(eng, n).is_some())
 }
 
 /// Runs the guide on `w` if it is ready and no other has taken it.
@@ -419,6 +444,7 @@ impl Engine {
             begun: pieces.iter().map(|_| AtomicU32::new(0)).collect(),
             seq: AtomicU32::new(0),
             places: Lock::new(FxHashMap::default()),
+            asked: Lock::new(FxHashMap::default()),
             key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,

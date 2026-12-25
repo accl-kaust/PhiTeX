@@ -200,6 +200,11 @@ impl Place {
         matches!(self.line, Next::Line(..))
     }
 
+    /// Whether it says where in a file the lines after the tokens are.
+    pub(crate) fn of_a_file(self) -> bool {
+        matches!(self.line, Next::File(_, Some(_)))
+    }
+
     /// Whether it is the start of the line at characters `at` of a file.
     pub(crate) fn begins_line(self, file: ValueId, at: usize) -> bool {
         self.toks == 0 && self.line == Next::Line(file, at)
