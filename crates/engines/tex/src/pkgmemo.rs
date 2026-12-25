@@ -146,11 +146,58 @@ fn sibling_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
     phitex_defuse::hash_words(0x7369_626c, &[n, d(0), d(1)])
 }
 
+/// The ids given a load and the slices after it, one block a load.
+const BLOCK: usize = 4;
+
+/// The order in which a document's slices, their texts given, are named
+/// ([`phitex_defuse::Engine::push_named`]): the `k`-th package load of the
+/// preamble the first of the `k`-th block of [`BLOCK`] ids, the slices after
+/// it up to the next load the rest of its block, every other slice what is
+/// left. A load's id is part of what its run leaves (the field its rest goes
+/// on from, a file's line): named by its place among all the slices, a
+/// comment line above `\documentclass` made every record of the document
+/// one of other loads. Empty: in order, there is no load.
+pub(crate) fn names<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    let n = texts.len();
+    let mut names = vec![NONE; n];
+    let mut used = vec![false; n];
+    let mut load = 0;
+    let mut next = NONE;
+    for (i, t) in texts.enumerate() {
+        if t.trim_start().starts_with("\\begin{document}") {
+            break;
+        }
+        if crate::pkgrec::load_key(t).is_some() {
+            next = load * BLOCK;
+            load += 1;
+        }
+        if next < n {
+            names[i] = next;
+            used[next] = true;
+            next += 1;
+            if next.is_multiple_of(BLOCK) {
+                next = NONE;
+            }
+        }
+    }
+    if load == 0 {
+        return Vec::new();
+    }
+    let mut left = (0..n).filter(|&k| !used[k]);
+    for x in &mut names {
+        if *x == NONE {
+            *x = left.next().unwrap_or(0);
+        }
+    }
+    names
+}
+
 /// A sibling the run did not take, only looked at: its node and what was
 /// read of its text, its first token. A control word on the text's first
 /// line, by its name and the character that ends it, one that can only
 /// end it whatever the codes a load gave the others; else its whole text
-/// ([`sibling_key`]). (`\\documentclass` looks for a date after its
+/// ([`sibling_key`]); a blank line is one too. (`\\documentclass` looks for a date after its
 /// class's name, `\\usepackage` too, and gives the line back,
 /// `Run::give_back_peeked`: the token is read, put back and found the
 /// same, the line at the same place after it, or the line is taken.)
@@ -169,6 +216,13 @@ fn looked_key(v: &Values, n: u64, args: &[ValueId]) -> u64 {
         return whole();
     }
     let text = str_of(v, text);
+    // (a blank line: `\par`, whatever the lines after it)
+    if text.trim_matches([' ', '\t']).is_empty() {
+        let mut words = vec![n, 0];
+        words.extend(first[2..].iter().map(|&x| digest(v, x)));
+        words.push(args.get(1).map_or(0, |&x| digest(v, x)));
+        return phitex_defuse::hash_words(0x626c_6e6b, &words);
+    }
     let Some(name) = text.strip_prefix('\\') else {
         return whole();
     };
@@ -1449,8 +1503,60 @@ pub(crate) fn load(
 
 #[cfg(test)]
 mod tests {
-    use super::looked_key;
+    use super::{looked_key, names};
     use phitex_defuse::Engine;
+
+    /// Loads are named by their number among the loads, whatever stands
+    /// between them, and every slice has a name of its own.
+    #[test]
+    fn loads_are_named_by_their_number() {
+        let (c, u, b) = (
+            "\\documentclass{a}\n",
+            "\\usepackage{b}\n",
+            "\\begin{document}\n",
+        );
+        let plain = [
+            c,
+            u,
+            u,
+            "\\title{x}\n",
+            b,
+            "x\n",
+            "y\n",
+            "z\n",
+            u,
+            "w\n",
+            "v\n",
+            "\\end{document}\n",
+        ];
+        let other = [
+            "% one\n",
+            c,
+            "\n",
+            "% two\n",
+            u,
+            "% 3\n",
+            u,
+            "%\n",
+            "%\n",
+            "%\n",
+            "%\n",
+            b,
+            "x\n",
+            "\\end{document}\n",
+        ];
+        for (xs, loads) in [(&plain[..], [0, 1, 2]), (&other[..], [1, 4, 6])] {
+            let got = names(xs.iter().copied());
+            let mut all = got.clone();
+            all.sort_unstable();
+            assert_eq!(all, (0..xs.len()).collect::<Vec<_>>());
+            assert_eq!(loads.map(|k| got[k]), [0, 4, 8]);
+        }
+        assert_eq!(names(["x\n", b].into_iter()), [0usize; 0]);
+        let mut few = names([c, u, u].into_iter());
+        few.sort_unstable();
+        assert_eq!(few, [0, 1, 2]);
+    }
 
     /// A line only looked at is another where its first token is, or may be
     /// (a letter's code changed), and the same whatever follows that.
