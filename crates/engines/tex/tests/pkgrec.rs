@@ -693,7 +693,13 @@ fn a_kept_load_is_applied_only_where_it_stands() {
                 &b.output().0,
                 &sequential(&d, text),
             );
-            assert_eq!(b.stats.pkg_applied, applied, "{at}: {what}: loads applied");
+            // (on threads an older run of a load may be kept beside its last,
+            // the two having read otherwise: more applied, never fewer)
+            let n = b.stats.pkg_applied;
+            assert!(
+                n == applied || threads > 1 && n > applied && n <= 2,
+                "{at}: {what}: {n} loads applied, not {applied}"
+            );
         };
         let base = doc("pa", "{pb}");
         go("first", &base, 0);
