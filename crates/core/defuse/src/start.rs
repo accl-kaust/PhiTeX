@@ -556,6 +556,23 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
     }
 }
 
+/// A run at work on its start where the front stands: every node before it
+/// has committed, but it stands past the settling layer's frontier, which
+/// may be waiting for it. On a wrong start it may go round for ever, and
+/// then nothing else would move: it is told, and asks the line. Whether
+/// there was one.
+pub(crate) fn check_at_front(eng: &Engine, w: &Worker, at_work: impl Iterator<Item = u64>) -> bool {
+    if !eng.front.on.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(n) = front_node(eng) else { return false };
+    if !n.on_start.load(Ordering::SeqCst) || !at_work.into_iter().any(|x| x == n.id.raw() + 1) {
+        return false;
+    }
+    check(eng, Some(w), n);
+    true
+}
+
 /// The evaluation's end: no start outlives it.
 pub(crate) fn end(eng: &Engine) {
     if !eng.front.on.swap(false, Ordering::AcqRel) {

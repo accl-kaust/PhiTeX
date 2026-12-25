@@ -781,6 +781,10 @@ const fn offer_ns() -> u64 {
 /// (`Pool::keep_longest`).
 const LONG_NS: u64 = 1_000_000;
 
+/// How long a worker finds nothing to do before the run at the front of the
+/// starts is taken off its start (`start::check_at_front`).
+const START_ALONE: Duration = Duration::from_millis(20);
+
 /// Spins before parking.
 const SPINS: u32 = 64;
 /// A block is stolen from only with this much left, half of it at a time
@@ -1502,7 +1506,14 @@ impl Pool {
                 break None;
             }
             let was = crate::obs::im_place("release");
-            let released = self.release_past_only(eng, w) || self.release_window_only(eng, w);
+            let released = self.release_past_only(eng, w)
+                || self.release_window_only(eng, w)
+                || (t_idle.elapsed() >= START_ALONE
+                    && crate::start::check_at_front(
+                        eng,
+                        w,
+                        self.shared.at_work.iter().map(|s| s.load(Ordering::Relaxed)),
+                    ));
             crate::obs::im_place(was);
             if released {
                 continue;
