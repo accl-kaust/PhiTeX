@@ -4292,7 +4292,8 @@ fn reask_on(
     }
 }
 
-/// (`PHITEX_WALK_TRACE=<field>`, or a beginning of names and `*`, profile) Whether walks of `f` are
+/// (`PHITEX_WALK_TRACE=<field>`, several with commas between, each a name
+/// or a beginning of names and `*`, profile) Whether walks of `f` are
 /// printed: where each starts and, segment by segment, the readers it
 /// asks and where it stops.
 fn walk_trace(eng: &Engine, f: Field) -> bool {
@@ -4300,9 +4301,11 @@ fn walk_trace(eng: &Engine, f: Field) -> bool {
     crate::obs::enabled()
         && W.get_or_init(|| std::env::var("PHITEX_WALK_TRACE").ok())
             .as_deref()
-            .is_some_and(|x| match x.strip_suffix('*') {
-                Some(p) => eng.values().as_str(f.0).is_some_and(|s| s.starts_with(p)),
-                None => eng.values().render(f.0) == format!("{x:?}") || eng.values().render(f.0) == x,
+            .is_some_and(|x| {
+                x.split(',').any(|x| match x.strip_suffix('*') {
+                    Some(p) => eng.values().as_str(f.0).is_some_and(|s| s.starts_with(p)),
+                    None => eng.values().render(f.0) == format!("{x:?}") || eng.values().render(f.0) == x,
+                })
             })
 }
 
@@ -4613,7 +4616,11 @@ pub(crate) fn ftrace(eng: &Engine, f: Field) -> bool {
     crate::obs::enabled()
         && P.get_or_init(|| std::env::var("PHITEX_FIELD_TRACE").ok())
             .as_deref()
-            .is_some_and(|p| eng.values().as_str(f.0).is_some_and(|s| s.starts_with(p)))
+            .is_some_and(|x| {
+                eng.values()
+                    .as_str(f.0)
+                    .is_some_and(|s| x.split(',').any(|p| s.starts_with(p)))
+            })
 }
 
 /// (`PHITEX_REFUTE_LOG`, observe) A read refuted: the field, the reader,
