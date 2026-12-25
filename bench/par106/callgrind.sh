@@ -5,7 +5,7 @@
 set -u
 R=$PWD; DOCS=${DOCS:-"amsldoc para4000"} TOP=${TOP:-14}
 export CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none
-for n in "$@"; do s=$w/src-$n; rm -rf "$s"; mkdir -p "$s"; git archive "$n" | tar -x -C "$s"; ln -s "$R/upstream" "$s/upstream"
+for n in "$@"; do s=$w/src-$n; rm -rf "$s"; mkdir -p "$s"; git archive "$n" | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"
   (cd "$s" && CARGO_TARGET_DIR=$w/t-cg cargo build -q --release -p phitex-cli) > "$r/build-$n.txt" 2>&1 || { tail -30 "$r/build-$n.txt"; exit 1; }
   mkdir -p "$w/cgb"; cp "$w/t-cg/release/phitex" "$w/cgb/$n"; done
 export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LC_ALL=C.UTF-8 PHITEX_TIME_LIMIT_SECS=3000 PHITEX_GRAPH=0
