@@ -6270,6 +6270,8 @@ struct Left {
     /// The fields its last commit changed there and left unwalked
     /// (`Node::unwalked`): walked from the old label, where they changed.
     unwalked: Vec<Field>,
+    /// The walks that had stopped at it there (`Node::stopped`).
+    stopped: Vec<(Field, u16)>,
     contribs: Vec<Field>,
     brackets: Option<Brackets>,
     readers: Vec<(Field, Reader)>,
@@ -6582,10 +6584,9 @@ fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, left: Left, st:
     reask_stops(eng, w, left.stops, m.id, st);
     if left.hole {
         wake_waiters(eng, w, m, st);
-        let fs = m.stopped.lock().take();
-        for (f, level) in fs {
-            reask_from(eng, w, f, pos, seg, None, Some(m.op()), level, st);
-        }
+    }
+    for (f, level) in left.stopped {
+        reask_from(eng, w, f, pos, seg, None, Some(m.op()), level, st);
     }
 }
 
@@ -6705,22 +6706,22 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
         m.transient.store(false, Ordering::Release);
         std::mem::take(&mut *u)
     };
-    // (the walks of others that stopped here while it had not committed: it
-    // has since, and its commit has yet to go on with them, from where it
-    // stands then. Left to it, a page's finisher moved past a paragraph
-    // between its commit and those walks: the finisher before it had emptied
-    // \@currlist, and the paragraph's append stood on the list from before
-    // that, its floats listed twice, "Float(s) lost"; Grail at -j8 on
-    // starts, 1 build in 300)
-    if !hole {
-        unwalked.extend(m.stopped.lock().iter().map(|x| x.0));
-    }
     // (and what a walk under way goes from here for, not gone yet:
     // `Walking`)
     unwalked.extend(m.walking.lock().drain(..).map(|x| x.0));
     unwalked.sort_unstable();
     unwalked.dedup();
     m.pos.store(0, Ordering::Release);
+    // (the walks of others that stopped here, `stop_at`, go on from here:
+    // taken now, its label gone first, so that one that stops at it from
+    // now on is told, or stops where it lands and stays with it there. Taken
+    // once it had landed, a walk that had just stopped at its new place went
+    // on from the old one: a page's finisher moved back before a paragraph
+    // while the finisher before both emptied \@currlist, and the paragraph's
+    // append stood on the list from before that, its floats listed twice,
+    // "Float(s) lost"; Grail at -j8 on starts, 1 build in 300. Those of a
+    // node that has committed since and has yet to go on with them, the same.)
+    let stopped = m.stopped.lock().take();
     for &f in defs.iter().chain(&contribs) {
         eng.bump(f);
     }
@@ -6740,6 +6741,7 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
         moves,
         defs,
         unwalked,
+        stopped,
         contribs,
         brackets,
         readers,
@@ -8761,7 +8763,7 @@ mod tests {
             let m = inner.defs.get_mut(&crate::values::Field(f)).expect("f filed");
             m.get_mut(&p).expect("D's f at its label").value = v.int(6);
         }
-        hn.stopped.lock().push((crate::values::Field(f), 0));
+        hn.stopped.lock().add(crate::values::Field(f), 0);
         let mut st = super::CommitStats::default();
         assert!(super::relocate(
             &e,
@@ -8797,7 +8799,7 @@ mod tests {
         let mut st = super::CommitStats::default();
         let f = crate::values::Field(f);
         assert!(hn.is_hole() && super::stop_at(&e, None, (at, h), f, 0, &mut st));
-        hn.stopped.lock().clear();
+        hn.stopped.lock().take();
         assert!(super::relocate(
             &e,
             None,
@@ -8812,6 +8814,34 @@ mod tests {
             !super::stop_at(&e, None, (at, h), f, 0, &mut st),
             "the walk is left past R"
         );
+    }
+
+    #[test]
+    fn a_walk_that_stops_where_a_node_landed_stays_there() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // H, not committed, is moved from after R to before it; a walk stops
+        // at it there before its mover has gone on with the walks from its
+        // old place. That walk is H's to go on with, from before R.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let reads = e.register(Arc::new(Reads));
+        let v = e.values();
+        let (f, g) = (v.field("f").0, v.field("g").0);
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![f, v.int(5)]);
+        let r = e.push(u, reads, vec![f]);
+        e.evaluate(1).unwrap();
+        let h = e.insert_after(r, def, vec![g, v.int(1)]);
+        let hn = e.node(h);
+        let f = crate::values::Field(f);
+        let mut st = super::CommitStats::default();
+        let left = super::lift(&e, hn, None).expect("on the line");
+        assert!(super::land(&e, hn, d, None, (None, None), &Default::default(), left.hole).is_some());
+        let at = hn.pos_hint();
+        assert!(at < e.node(r).pos_hint());
+        assert!(super::stop_at(&e, None, (at, h), f, 0, &mut st));
+        super::lifted_walks(&e, None, hn, left, &mut st);
+        assert_eq!(hn.stopped.lock().take(), vec![(f, 0)], "the mover took the walk along");
     }
 
     #[test]
