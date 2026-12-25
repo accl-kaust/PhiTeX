@@ -181,7 +181,8 @@ impl Run<'_, '_> {
         // commands, half the build's, 3.37 s where resuming at a
         // checkpoint made 2.95 s); at every such candidate, the nodes'
         // overhead was more than that (4.4 s))
-        let long = self.cmds >= self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed);
+        let long =
+            !self.sk && self.cmds >= self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed);
         let mut span_ok = long && (open_cut || par_cut);
         // (where the state there is one a continuation carries, as at the
         // text's end, [`Run::open_state_refusal`]: a run reading a file
@@ -202,6 +203,12 @@ impl Run<'_, '_> {
         let cuttable = fresh
             && (((can || forced_par || span_ok) && !self.rest_blank()?)
                 || ((restartable || open_cut || par_cut || forced_par) && self.stop_at == Some(k)));
+        // (the skeleton's run: where the piece it stands for was cut)
+        let cuttable = if self.sk && self.sk_cut.is_some() {
+            fresh && (restartable || open_cut || par_cut || forced_par) && self.skel_at_cut()
+        } else {
+            cuttable
+        };
         self.cand_marks.push(CandMark {
             k,
             stamp: self.st.stamp(),
@@ -2436,6 +2443,11 @@ impl Run<'_, '_> {
 /// (`cont:<piece>:<k>`, Global): `[cont, claim guess]`, the continuation
 /// ([`Run::cont_encode`]) and the siblings the rest takes where the
 /// piece's text says so (-1: decided by the rest's run).
+/// The field of piece `n`'s continuation.
+pub(crate) fn cont_field_of(v: &Values, n: u64) -> Field {
+    cont_field(v, v.int(i64::from_ne_bytes(n.to_ne_bytes())), CUT_K)
+}
+
 pub(crate) fn cont_field(v: &Values, pid: ValueId, k: u32) -> Field {
     v.field(&format!("cont:{}:{k}", int_of(v, pid)))
 }

@@ -849,6 +849,9 @@ pub(crate) struct Run<'c, 'a> {
     /// watches ([`crate::skelrun`]).
     pub sk: bool,
     pub sk_watch: Vec<crate::skelrun::Watch>,
+    /// Where the skeleton's run is to end with a continuation
+    /// ([`crate::skelrun::Place`]).
+    pub sk_cut: Option<crate::skelrun::Place>,
     /// Macro expansions so far: told the engine every 4096 as its work
     /// (`Ctx::tick`), as the commands are.
     pub exps: u64,
@@ -1476,6 +1479,7 @@ impl<'c, 'a> Run<'c, 'a> {
             cmds: 0,
             sk: crate::skeleton::on(),
             sk_watch: Vec::new(),
+            sk_cut: crate::skelrun::target(),
             exps: 0,
             tok_work: 0,
             command_call: false,

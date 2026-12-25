@@ -140,17 +140,42 @@ fn pieces(eng: &Engine, ops: &Ops) -> (Vec<NodeId>, usize) {
 
 /// One pass over the pieces from `body` on: each run's products, and
 /// `each` told of the state before it.
-fn pass(eng: &Engine, ns: &[NodeId], mut each: impl FnMut(usize, NodeId)) -> Vec<Out> {
+fn pass(
+    eng: &Engine,
+    ns: &[NodeId],
+    seeds: &[(Field, ValueId)],
+    mut each: impl FnMut(usize, NodeId),
+) -> Vec<Out> {
     let Some(&base) = ns.first() else {
         return Vec::new();
     };
     let g = Rc::new(Shared(RefCell::default()));
     crate::skelrun::forget();
+    let v = eng.values();
+    let conts: Vec<Field> = ns
+        .iter()
+        .map(|n| crate::pages::cont_field_of(v, n.raw()))
+        .collect();
+    // (where each piece kept was cut)
+    let cuts: Vec<_> = ns
+        .iter()
+        .zip(&conts)
+        .map(|(&n, &f)| {
+            let r = eng.skel_record(n)?;
+            let d = r.defs.iter().find(|d| d.f == f)?;
+            crate::skelrun::place_of(v, d.value)
+        })
+        .collect();
+    // (what the job's files read back define: known, as in a last pass)
+    for (f, x) in seeds {
+        g.0.borrow_mut().put(*f, 0, *x);
+    }
     eng.skel_with(base, g.clone(), || {
         ns.iter()
             .enumerate()
             .map(|(i, &n)| {
                 each(i, n);
+                crate::skelrun::set_target(cuts[i]);
                 LIVE_ON.set(true);
                 let out = eng.skel_run(n);
                 LIVE_ON.set(false);
@@ -168,6 +193,10 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
     use std::fmt::Write as _;
     let v = eng.values();
     let (all, body) = pieces(eng, ops);
+    // (the format's evaluation, or a job of another kind)
+    if body == 0 {
+        return;
+    }
     let ns = &all[body..];
     let mut o = String::new();
     let _ = writeln!(o, "# pieces {} body {}", all.len(), ns.len());
@@ -193,13 +222,26 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
         )
     };
     let truth: Vec<_> = ns.iter().map(|&n| eng.skel_reads(n)).collect();
+    let mut seeds: Vec<(Field, ValueId)> = Vec::new();
+    for r in truth.iter().flatten() {
+        if r.path == phitex_defuse::PathId::WHOLE
+            && let Some(x) = r.plain
+            && r.by
+                .and_then(|b| eng.node_info(b))
+                .is_some_and(|i| i.op == "readback")
+            && !seeds.iter().any(|s| s.0 == r.f)
+        {
+            seeds.push((r.f, x));
+        }
+    }
+    let _ = writeln!(o, "# read back {}", seeds.len());
     let mut times: [Vec<Vec<u64>>; 2] = [Vec::new(), Vec::new()];
     for on in [false, true] {
         for rep in 0..reps {
             let mut w = String::new();
             let at = usize::from(on);
             let outs = pass_on(on, || {
-                pass(eng, ns, |i, n| {
+                pass(eng, ns, &seeds, |i, n| {
                     if rep != 0 {
                         return;
                     }
@@ -255,7 +297,7 @@ pub(crate) fn report(eng: &Engine, ops: &Ops, path: &str) {
         for l in crate::skelrun::learned(v) {
             let _ = writeln!(o, "{l}");
         }
-        pass_on(on, || profile(eng, ns, usize::from(on), &mut o));
+        pass_on(on, || profile(eng, ns, &seeds, usize::from(on), &mut o));
     }
     for (at, t) in times.iter().enumerate() {
         for (rep, xs) in t.iter().enumerate() {
@@ -384,8 +426,13 @@ fn ns(d: std::time::Duration) -> u64 {
 impl crate::run::Run<'_, '_> {
     /// Whether the next token is the source text's own, no macro's.
     pub(crate) fn skel_source_level(&self) -> bool {
+        let mut put_back = 0;
         self.input.levels.iter().all(|l| {
-            l.kind != crate::input::kind::TOKS || l.a >= l.b || l.ty == crate::input::ty::BACKED_UP
+            if l.kind != crate::input::kind::TOKS || l.a >= l.b {
+                return true;
+            }
+            put_back += l.b - l.a;
+            l.ty == crate::input::ty::BACKED_UP && put_back == 1
         })
     }
 
@@ -425,17 +472,15 @@ impl crate::run::Run<'_, '_> {
 }
 
 /// One pass measured: a line a kind of work and a line a construct.
-fn profile(eng: &Engine, ns_: &[NodeId], at: usize, o: &mut String) {
+fn profile(eng: &Engine, ns_: &[NodeId], seeds: &[(Field, ValueId)], at: usize, o: &mut String) {
     use std::fmt::Write as _;
     PROF.set(Prof::default());
     PROF_ON.set(true);
-    let mut each = Vec::new();
-    let outs = pass(eng, ns_, |_, _| {
+    let outs = pass(eng, ns_, seeds, |_, _| {
         PROF.with_borrow_mut(|p| {
             p.switch();
             p.stack.clear();
-            p.end_construct(u64::MAX);
-            each.push(p.kinds);
+            p.end_construct(0);
         });
     });
     PROF_ON.set(false);

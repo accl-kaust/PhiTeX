@@ -158,6 +158,54 @@ const EFFECTS: [&str; 16] = [
     "tag",
 ];
 
+/// A place in the input: the tokens put back or left of the lists on the
+/// line being read, and that line's file and place there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Place {
+    toks: usize,
+    line: Option<(ValueId, usize)>,
+}
+
+thread_local! {
+    static TARGET: std::cell::Cell<Option<Place>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where the run about to begin on this thread is to be cut.
+pub(crate) fn target() -> Option<Place> {
+    TARGET.get()
+}
+
+pub(crate) fn set_target(p: Option<Place>) {
+    TARGET.set(p);
+}
+
+/// The place a continuation (`cont:<piece>:<k>`'s value) goes on from.
+pub(crate) fn place_of(v: &phitex_defuse::Values, cont: ValueId) -> Option<Place> {
+    let xs = crate::val::list_of(v, cont);
+    let ys = crate::val::list_of(v, *xs.first()?);
+    let mut toks = 0;
+    for f in crate::val::list_of(v, *ys.first()?) {
+        let zs = crate::val::list_of(v, f);
+        if zs
+            .first()
+            .is_some_and(|&t| v.with_str(t, |s| s == "t") == Some(true))
+        {
+            toks += zs
+                .get(1)
+                .map_or(0, |&t| crate::val::toks_of(v, Some(t)).len());
+            continue;
+        }
+        return Some(Place {
+            toks,
+            line: zs
+                .get(5)
+                .zip(zs.get(6))
+                .map(|(&n, &p)| (n, usize::try_from(int_of(v, p)).unwrap_or(0))),
+        });
+    }
+    Some(Place { toks, line: None })
+}
+
 /// The commands and expansions a run of the skeleton does at most: one on
 /// a state gone wrong may loop where TeX's does not.
 pub(crate) const BUDGET: u64 = 400_000;
@@ -173,6 +221,42 @@ impl Run<'_, '_> {
             self.trace_context().chars().take(500).collect::<String>()
         );
         Err(crate::run::Halt::Stop(self.cx.stuck(at)))
+    }
+
+    /// Whether the input stands where the run is to be cut.
+    pub(crate) fn skel_at_cut(&self) -> bool {
+        let Some(p) = self.sk_cut else {
+            return false;
+        };
+        let mut toks = 0;
+        for l in self.input.levels.iter().rev() {
+            match l.kind {
+                kind::TOKS => toks += self.input.arena.get(l.rest()).len(),
+                kind::LINE => {
+                    let s = self.input.line(*l);
+                    if s.has_more() {
+                        return toks == p.toks
+                            && p.line == s.origin.map(|o| (o.0, o.1 + s.loc.min(s.buf.len())));
+                    }
+                }
+                _ => return false,
+            }
+            if toks > p.toks {
+                return false;
+            }
+        }
+        for s in self.input.text_rest() {
+            match s {
+                crate::input::Seg::Toks(t, _) => toks += t.len(),
+                crate::input::Seg::Line(s) if s.has_more() => {
+                    return toks == p.toks
+                        && p.line == s.origin.map(|o| (o.0, o.1 + s.loc.min(s.buf.len())));
+                }
+                crate::input::Seg::Line(_) => {}
+                _ => return false,
+            }
+        }
+        toks == p.toks && p.line.is_none()
     }
 
     /// Whether what is typeset here is not part of the state: no box being
@@ -436,6 +520,9 @@ impl Run<'_, '_> {
         };
         let key = (t, place, font);
         let know = LEARNED.with_borrow(|l| l.know.get(&key).cloned());
+        if matches!(know, None | Some(Know::Learning { .. })) && !self.skel_source_level() {
+            return Ok(false);
+        }
         match know {
             Some(Know::Run) => Ok(false),
             Some(Know::Text) => {
