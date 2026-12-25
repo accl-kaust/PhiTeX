@@ -6,8 +6,9 @@
 set -u
 S=$r/summary.txt; N=${N:-100} J=${J:-8} K=${K:-4} DOCS=${DOCS:-amsldoc}; DOCS=${DOCS//,/ }
 say() { echo "$*" | tee -a "$S"; }
-CARGO_TARGET_DIR=$w/t-new cargo build -q --release -p phitex-cli > "$r/build.txt" 2>&1 || { say "build failed"; grep -A12 '^error' "$r/build.txt" | head -60; exit 1; }
-P=$w/t-new/release/phitex; B=$(mktemp -d "$w/loop-XXXXXX"); D=$B/docs; mkdir -p "$D"/{amsldoc,para4000,acm}
+T=$w/t-new; [ -z "${FEAT:-}" ] || T=$w/t-feat
+CARGO_TARGET_DIR=$T cargo build -q --release -p phitex-cli ${FEAT:+--features $FEAT} > "$r/build.txt" 2>&1 || { say "build failed"; grep -A12 '^error' "$r/build.txt" | head -60; exit 1; }
+P=$T/release/phitex; B=$(mktemp -d "$w/loop-XXXXXX"); D=$B/docs; mkdir -p "$D"/{amsldoc,para4000,acm}
 cp -r bench/amsldoc/. "$D/amsldoc/"; [ -f "$D/amsldoc/amsldoc.tex" ] || cp "$(find "$(kpsewhich -var-value TEXMFDIST)" -name amsldoc.tex | head -1)" "$D/amsldoc/"
 cp bench/para4000.tex bench/macros.tex "$D/para4000/" 2>/dev/null; cp -r ci/research/acmart/. "$D/acm/"
 for s in "$w"/bin/*/docs/*/; do [ -d "$s" ] && mkdir -p "$D/$(basename "$s")" && cp -a "$s." "$D/$(basename "$s")/"; done
