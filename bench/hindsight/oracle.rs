@@ -577,6 +577,40 @@ fn part1(g: &mut Graph, nm: &Names, quick: bool) -> Vec<(i64, String)> {
         }
     }
     println!("what more predicted pieces buy (pieces: -j2/-j4/-j8/-j16/inf ms): {}", pts.iter().map(|x| format!("{}: {}", x.0, x.2[1..].iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join("; "));
+    // the whole start state predicted at k places, equal in the text's work
+    // between them: what a skeleton that stops there gives
+    let tw: Vec<usize> = (0..g.n).filter(|&n| text[n]).collect();
+    let whole: i64 = tw.iter().map(|&n| g.t[n]).sum();
+    println!("the whole start state known at k places of the text, equal work between them (k: -j2/-j4/-j8/-j16/inf ms; fields a place needs, mean):");
+    for k in [1usize, 3, 7, 15, 31, 63, 127] {
+        let mut at = Vec::new();
+        let mut sum = 0;
+        for &n in &tw {
+            if sum >= whole * (at.len() as i64 + 1) / (k as i64 + 1) && at.len() < k {
+                at.push(n);
+            }
+            sum += g.t[n];
+        }
+        let cut = |n: usize, w: usize| {
+            let i = at.partition_point(|&p| p <= w);
+            i < at.len() && at[i] <= n
+        };
+        let mut fields: Vec<HashSet<F>> = vec![HashSet::new(); at.len()];
+        for n in 0..g.n {
+            for d in &g.deps[n] {
+                if d.can && text[n] && text[d.w as usize] {
+                    let i = at.partition_point(|&p| p <= d.w as usize);
+                    let j = at.partition_point(|&p| p <= n);
+                    for f in fields.iter_mut().take(j).skip(i) {
+                        f.insert(d.f);
+                    }
+                }
+            }
+        }
+        g.set(|n, d| text[n] && text[d.w as usize] && cut(n, d.w as usize));
+        let r = g.row(&ps);
+        println!("  {}: {} ({})", at.len(), r[1..].iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join("/"), fields.iter().map(HashSet::len).sum::<usize>() / at.len().max(1));
+    }
     // the predictions near -j8's ideal, ranked by what leaving one piece's out
     // costs, and by field
     g.set(|_, _| false);
@@ -903,7 +937,14 @@ struct Steps {
     toks: HashMap<u32, String>,
     over: u32,
     unresolved: [usize; 2],
+    /// Steps of a first use (a font loaded, a size's families set up): what
+    /// they define is the same whoever asks first, so a reader does not
+    /// need the one that did ([`Steps::first_uses`]).
+    fu: Vec<bool>,
 }
+
+const FIRST: [&str; 14] = ["define@newfont", "extract@font", "try@load@fontshape", "glb@settings", "check@mathfonts", "getanddefine@fonts", "install@mathalphabet",
+    "MT@setupfont", "MT@split@name", "select@group", "use@mathgroup", "init@series@setup", "__um_switchto_literal:", "math@fonts"];
 
 const PACK: u8 = 250;
 const FIN: u8 = 252;
@@ -942,7 +983,7 @@ fn steps(dir: &str, nodes: &[Node], nm: &mut Names) -> Steps {
         at.insert(q(i) as i64, i + 16);
         i += 16 + q(i + 8) as usize;
     }
-    let mut s = Steps { kind: Vec::new(), tok: Vec::new(), src: Vec::new(), par: Vec::new(), own: Vec::new(), dep_at: vec![0], dep: Vec::new(), close: HashMap::new(), tr: HashMap::new(), order: Vec::new(), untraced: Vec::new(), n: 0, toks, over, unresolved: [0; 2] };
+    let mut s = Steps { kind: Vec::new(), tok: Vec::new(), src: Vec::new(), par: Vec::new(), own: Vec::new(), dep_at: vec![0], dep: Vec::new(), close: HashMap::new(), tr: HashMap::new(), order: Vec::new(), untraced: Vec::new(), n: 0, toks, over, unresolved: [0; 2], fu: Vec::new() };
     let clean: Vec<&Node> = nodes.iter().filter(|n| n.clean).collect();
     let byid: HashMap<i64, &Node> = clean.iter().map(|n| (n.id, *n)).collect();
     s.n = clean.iter().filter_map(|n| at.get(&n.id)).map(|&a| u(a) as usize).sum();
@@ -1159,6 +1200,15 @@ fn steps(dir: &str, nodes: &[Node], nm: &mut Names) -> Steps {
 }
 
 impl Steps {
+    fn first_uses(&mut self) {
+        let names: HashSet<u32> = self.toks.iter().filter(|(_, v)| FIRST.contains(&v.trim_end())).map(|(&k, _)| k).collect();
+        let mut fu = vec![false; self.n + self.untraced.len()];
+        for i in 0..self.n {
+            let up = |x: u32| x != NONE && (x as usize) < i && fu[x as usize];
+            fu[i] = matches!(self.kind[i], 77 | 78 | 86 | 88) || CALLS.contains(&self.kind[i]) && names.contains(&self.tok[i]) || up(self.src[i]) || up(self.par[i]);
+        }
+        self.fu = fu;
+    }
     fn deps(&self, i: usize) -> &[u32] {
         if i >= self.n { &[] } else { &self.dep[self.dep_at[i] as usize..self.dep_at[i + 1] as usize] }
     }
@@ -1175,9 +1225,9 @@ impl Steps {
     }
     /// The steps the seeds depend on. `calls`: every conditional a macro of
     /// the slice reads itself is in it too, whatever it decided.
-    fn slice(&self, seeds: &[u32], ifs: Option<&HashMap<u32, Vec<u32>>>) -> Vec<bool> {
+    fn slice(&self, seeds: &[u32], ifs: Option<&HashMap<u32, Vec<u32>>>, rel: bool) -> Vec<bool> {
         let mut on = vec![false; self.n + self.untraced.len()];
-        let mut st: Vec<u32> = seeds.to_vec();
+        let mut st: Vec<u32> = seeds.iter().copied().filter(|&d| !(rel && self.fu[d as usize])).collect();
         while let Some(x) = st.pop() {
             let i = x as usize;
             if on[i] {
@@ -1187,7 +1237,7 @@ impl Steps {
             if i >= self.n {
                 continue;
             }
-            st.extend(self.deps(i).iter().copied().filter(|&d| !on[d as usize]));
+            st.extend(self.deps(i).iter().copied().filter(|&d| !on[d as usize] && !(rel && self.fu[d as usize])));
             if !ahead(self.kind[i]) {
                 for j in i + 1..self.inside(i) {
                     if self.par[j] == x && self.kind[j] != PACK {
@@ -1226,15 +1276,17 @@ fn main() {
     let dir = a[1].clone();
     let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let quick = a.iter().any(|x| x == "--quick");
+    let only = a.iter().any(|x| x == "--slices");
     let (l, ru, c) = (opt("--learn"), opt("--rules"), opt("--commit"));
-    std::thread::Builder::new().stack_size(16 << 30).spawn(move || run(&dir, l, ru, c, quick)).unwrap().join().unwrap();
+    std::thread::Builder::new().stack_size(16 << 30).spawn(move || run(&dir, l, ru, c, quick, only)).unwrap().join().unwrap();
 }
 
-fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<String>, quick: bool) {
+fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<String>, quick: bool, only: bool) {
     let mut nm = Names::default();
     let (nodes, hist, moved) = load(&format!("{dir}/dag"), &mut nm);
     println!("== {dir}: {} commits, {:.0} ms of them first runs, {:.0} ms reruns", hist.len(), ms(hist.iter().filter(|h| h.first).map(|h| h.run).sum()), ms(hist.iter().filter(|h| !h.first).map(|h| h.run).sum()));
     let mut want = Vec::new();
+    if !only {
     println!("-- 1. schedules (MODEL, ms; node times measured in an observe build at -j1)");
     let mut g = graph(&nodes, 0);
     want.extend(part1(&mut g, &nm, quick));
@@ -1250,12 +1302,15 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         println!("with {us} us a node for commit and check: definers waited for {:?}; text start states known {:?}", r0.iter().map(|x| x.round()).collect::<Vec<_>>(), r1.iter().map(|x| x.round()).collect::<Vec<_>>());
     }
     drop(g);
+    }
+    eprintln!("part 1 done");
     let (mut tn, _, _) = load(&format!("{dir}/tr"), &mut nm);
     index(&mut tn);
     let same = nodes.iter().zip(&tn).filter(|(a, b)| a.id == b.id && a.op == b.op).count();
-    eprintln!("part 1 done");
     println!("-- 2. slices (MODEL over a traced build: {} of {} nodes the same in both builds)", same, nodes.len());
-    let s = steps(dir, &tn, &mut nm);
+    let mut s = steps(dir, &tn, &mut nm);
+    s.first_uses();
+    let s = s;
     let byid: HashMap<i64, &Node> = tn.iter().filter(|n| n.clean).map(|n| (n.id, n)).collect();
     let pre = tn.iter().find(|n| n.clean && n.text.contains("begin{document}")).map_or(0, |n| n.ord);
     // the text layer's steps, the preamble's and the body's
@@ -1346,7 +1401,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     println!("start-state reads of the body's text runs: {} of text runs' values, {} of other layers' ({})", reads.len(), page, other.iter().take(8).map(|x| format!("{} x{}", x.0, x.1)).collect::<Vec<_>>().join(", "));
     // (the body's own part of it: reads whose definer is in the body)
     let breads: Vec<_> = reads.iter().copied().filter(|r| byid[&r.2].ord > pre).collect();
-    let sl = s.slice(&seed(&reads), None);
+    let sl = s.slice(&seed(&reads), None, false);
     println!("slice of every start-state read: {}", share(&sl));
     let mut ifs: HashMap<u32, Vec<u32>> = HashMap::new();
     for i in 0..s.n {
@@ -1354,13 +1409,14 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             ifs.entry(s.src[i]).or_default().push(i as u32);
         }
     }
-    let wide = s.slice(&seed(&reads), Some(&ifs));
-    println!("  and every conditional its macros decide: {}", share(&wide));
-    let bsl = s.slice(&seed(&breads), None);
-    println!("slice of the reads whose definer is in the body: {}", share(&bsl));
+    println!("  first uses (fonts, sizes) as relations: {}", share(&s.slice(&seed(&reads), None, true)));
+    let wide = s.slice(&seed(&reads), Some(&ifs), true);
+    println!("    and every conditional its macros decide: {}", share(&wide));
+    let bsl = s.slice(&seed(&breads), None, true);
+    println!("slice of the reads whose definer is in the body, first uses as relations (the slice used below): {}", share(&bsl));
     let want: HashSet<(i64, String)> = want.into_iter().collect();
     let iw: Vec<_> = reads.iter().copied().filter(|r| want.contains(&(r.2, nm.v[r.1 as usize].clone()))).collect();
-    println!("slice of the -j8 predictions of part 1 ({} of them in the trace): {}", iw.len(), share(&s.slice(&seed(&iw), None)));
+    println!("slice of the -j8 predictions of part 1 ({} of them in the trace): {}", iw.len(), share(&s.slice(&seed(&iw), None, true)));
     // each class and the top fields alone
     let mut bycl: HashMap<&str, Vec<(i64, F, i64)>> = HashMap::new();
     let mut byf: HashMap<F, Vec<(i64, F, i64)>> = HashMap::new();
@@ -1370,12 +1426,12 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     }
     let bt = |on: &[bool]| sum(&|i| on[i], true).1;
     let whole = bt(&bsl);
-    let mut rows: Vec<(i64, String, usize)> = bycl.iter().map(|(c, v)| (bt(&s.slice(&seed(v), None)), (*c).to_owned(), v.len())).collect();
+    let mut rows: Vec<(i64, String, usize)> = bycl.iter().map(|(c, v)| (bt(&s.slice(&seed(v), None, true)), (*c).to_owned(), v.len())).collect();
     rows.sort_by_key(|x| Reverse(x.0));
     println!("by class alone (ms of the body, reads; the union {:.0} ms, the sum {:.0}): {}", ms(whole), ms(rows.iter().map(|x| x.0).sum()), rows.iter().map(|x| format!("{} {:.1}/{}", x.1, ms(x.0), x.2)).collect::<Vec<_>>().join(", "));
     let mut fv: Vec<_> = byf.iter().collect();
     fv.sort_by_key(|x| Reverse(x.1.len()));
-    let rows: Vec<String> = fv.iter().take(if quick { 16 } else { 40 }).map(|(f, v)| format!("{} {:.1}/{}", nm.v[**f as usize], ms(bt(&s.slice(&seed(v), None))), v.len())).collect();
+    let rows: Vec<String> = fv.iter().take(if quick { 16 } else { 40 }).map(|(f, v)| format!("{} {:.1}/{}", nm.v[**f as usize], ms(bt(&s.slice(&seed(v), None, true))), v.len())).collect();
     println!("by field alone (ms of the body, reads): {}", rows.join(", "));
 
     // ---------------------------------------------------------------- 3
@@ -1447,7 +1503,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     let mut mac: HashMap<&str, [i64; 4]> = HashMap::new(); // calls, wrong, ms, slice-free ms
     for (r, body, _) in &rng {
         for i in r.clone().filter(|_| *body) {
-            if CALLS.contains(&s.kind[i]) {
+            if CALLS.contains(&s.kind[i]) && !s.fu[i] {
                 // (the time of a call inside another of the same macro is
                 // that one's)
                 let (mut j, mut k, mut again) = (i, 0, false);
@@ -1480,7 +1536,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     let table: Option<HashSet<String>> = rules.map(|p| std::fs::read_to_string(p).unwrap_or_default().lines().map(|l| l.split('\t').next().unwrap().to_owned()).collect());
     let mut sets: Vec<(&str, Rule)> = Vec::new();
     let none = || Rule { lines: false, chars: false, math: false, boxes: false, pics: false, groups: false, macros: None };
-    sets.push(("no list work (lines, packing, math lists)", Rule { lines: true, ..none() }));
+    sets.push(("no list work (lines, packing, math lists), no publication", Rule { lines: true, ..none() }));
     sets.push(("+ no characters", Rule { lines: true, chars: true, ..none() }));
     sets.push(("formulas skipped", Rule { math: true, ..none() }));
     sets.push(("boxes skipped", Rule { boxes: true, ..none() }));
@@ -1530,7 +1586,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
                 let k = s.kind[i];
                 let up = s.src[i] != NONE && skip[s.src[i] as usize] && CALLS.contains(&s.kind[s.src[i] as usize])
                     || s.par[i] != NONE && skip[s.par[i] as usize] && !ahead(s.kind[s.par[i] as usize]);
-                let own = (r.lines && k == PACK) || (r.chars && chars(k)) || (CALLS.contains(&k) && r.macros.as_ref().is_some_and(|m| m.contains(s.name(i))));
+                let own = (r.lines && (k == PACK || k == 251 || k == FIN)) || (r.chars && chars(k) && !s.close.contains_key(&(i as u32))) || (CALLS.contains(&k) && r.macros.as_ref().is_some_and(|m| m.contains(s.name(i))));
                 if own && !up {
                     spans.0 += 1;
                     spans.1 += usize::from(if CALLS.contains(&k) { bad[i] } else { bsl[i] });
@@ -1543,10 +1599,13 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         for i in 0..s.n {
             // (its nested steps come after it in number and before it in
             // effect: looked at here by their own marks)
+            if s.fu[i] {
+                continue;
+            }
             let mut x = skip[i] || s.deps(i).iter().any(|&d| bad[d as usize] && (d as usize) < i);
             if !x && !ahead(s.kind[i]) {
                 for j in i + 1..s.inside(i) {
-                    if s.kind[j] != PACK && s.par[j] as usize == i && (skip[j] || s.deps(j).iter().any(|&d| (d as usize) < i && bad[d as usize])) {
+                    if s.kind[j] != PACK && !s.fu[j] && s.par[j] as usize == i && (skip[j] || s.deps(j).iter().any(|&d| (d as usize) < i && bad[d as usize])) {
                         x = true;
                         break;
                     }
@@ -1558,7 +1617,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
         let mut allp = 0i64;
         let (mut okr, mut n_ok, mut n_all) = (0usize, 0usize, 0usize);
         let mut wrong: HashMap<F, usize> = HashMap::new();
-        let mut blame: HashMap<String, usize> = HashMap::new();
+        let mut blame: HashMap<String, (usize, String)> = HashMap::new();
         let mut at = 0;
         for (rg, body, id) in &rng {
             if !*body {
@@ -1574,8 +1633,10 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
                     ok = false;
                     *wrong.entry(breads[at].1).or_default() += 1;
                     // (one skipped step behind it)
+                    let mut way: Vec<usize> = Vec::new();
                     let mut x = *sd.iter().find(|&&d| bad[d as usize]).unwrap() as usize;
                     for _ in 0..100_000 {
+                        way.push(x);
                         if skip[x] {
                             break;
                         }
@@ -1593,7 +1654,12 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
                         }
                     }
                     let up = if s.src[x] == NONE { "source".to_owned() } else { format!("\\{}", s.name(s.src[x] as usize)) };
-                    *blame.entry(format!("{} \\{} in {up}", s.kind[x], s.name(x))).or_default() += 1;
+                    let e = blame.entry(format!("{} \\{} in {up}", s.kind[x], s.name(x))).or_insert((0, String::new()));
+                    e.0 += 1;
+                    if e.1.is_empty() {
+                        let w: Vec<String> = way.iter().take(14).map(|&y| format!("{}\\{}({})", s.kind[y], s.name(y), if s.src[y] == NONE { "-" } else { s.name(s.src[y] as usize) })).collect();
+                        e.1 = format!("{}: {}{}", nm.v[breads[at].1 as usize], w.join(" <- "), if way.len() > 14 { format!(" ... {}", way.len()) } else { String::new() });
+                    }
                 } else {
                     okr += 1;
                 }
@@ -1611,8 +1677,13 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
             100.0 * left as f64 / btot.max(1) as f64, ms(left), spans.0, spans.1, 100.0 * okr as f64 / breads.len().max(1) as f64, breads.len(), n_ok, n_all, 100.0 * okp as f64 / allp.max(1) as f64,
             wv.iter().take(8).map(|(f, c)| format!("{} x{c}", nm.v[*f as usize])).collect::<Vec<_>>().join(", "));
         let mut bv: Vec<_> = blame.into_iter().collect();
-        bv.sort_by_key(|x| Reverse(x.1));
-        println!("     behind the wrong reads: {}", bv.iter().take(10).map(|(f, c)| format!("{f} x{c}")).collect::<Vec<_>>().join(", "));
+        bv.sort_by_key(|x| Reverse(x.1.0));
+        println!("     behind the wrong reads: {}", bv.iter().take(10).map(|(f, c)| format!("{f} x{}", c.0)).collect::<Vec<_>>().join(", "));
+        if name.starts_with('H') || name.contains("table") {
+            for (_, c) in bv.iter().take(5) {
+                println!("       {}", c.1);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 4
@@ -1655,7 +1726,7 @@ fn run(dir: &str, learn: Option<String>, rules: Option<String>, commit: Option<S
     println!("  with \\advance chains as sums: longest chain {:.1} ms", ms(l2));
     let mut fr: Vec<(i64, i64, String)> = Vec::new();
     for (f, v) in fv.iter().take(if quick { 8 } else { 20 }) {
-        let mut on = s.slice(&seed(v), None);
+        let mut on = s.slice(&seed(v), None, true);
         on.truncate(s.n);
         for i in 0..s.n {
             on[i] &= bonly[i];

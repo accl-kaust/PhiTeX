@@ -21,7 +21,7 @@ fi
 rustc -O -C target-cpu=native --edition 2024 -o "$w/b/oracle" bench/hindsight/oracle.rs > "$r/oracle-build.txt" 2>&1 || { say "oracle: not built"; tail -30 "$r/oracle-build.txt"; }
 export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 PHITEX_TIME_LIMIT_SECS=1500
 doc() {
-  local d=${1%%=*} m=${1#*=} src c=$w/cache-$d wd=$w/wd-$d out=$w/dumps/$d
+  local d=${1%%=*} m=${1#*=} src; local c=$w/cache-$d wd=$w/wd-$d out=$w/dumps/$d
   case $d in
     amsldoc) src=bench/amsldoc m=amsldoc.tex ;; para4000) src=$w/d-para m=para4000.tex; mkdir -p "$src"; cp bench/para4000.tex bench/macros.tex "$src/" 2>/dev/null ;;
     acm) src=ci/research/acmart m=sample-sigconf.tex ;; grail) src=$(ls -d "$w"/bin/*/docs/grail) m=grail.tex ;;
@@ -45,5 +45,16 @@ doc() {
   fi
   [ -x "$w/b/oracle" ] && timeout 1500 "$w/b/oracle" "$out" ${ORACLE:-} --learn "$out/macros.tsv" 2> "$O/$d.err" | tee "$out/report.txt" > "$O/$d.txt"
 }
+# (LOO=1: the reports again, each with the macros that no other document's
+# slice needed a call of, bench/hindsight/loo.py: the hold-out)
+if [ -n "${LOO:-}" ]; then
+  for t in 0 0.01; do
+    python3 bench/hindsight/loo.py "$w/dumps" $t $DOCS
+    for d in $DOCS; do
+      timeout 1500 "$w/b/oracle" "$w/dumps/$d" --quick --slices --rules "$w/dumps/$d/rules.tsv" > "$O/$d-loo-$t.txt" 2> "$O/$d-loo.err" & [ -n "${PAR:-}" ] || wait
+    done; wait
+  done
+  exit 0
+fi
 for d in $DOCS; do doc "$d" & [ -n "${PAR:-}" ] || wait; done; wait
 exit 0
