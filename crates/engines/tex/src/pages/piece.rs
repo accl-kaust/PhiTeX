@@ -546,19 +546,27 @@ impl Run<'_, '_> {
             );
         }
         let int = |k: u32| v.int(i64::from(k));
-        let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
+        // (each field's digest once: its bucket and its place there, the
+        // same in every build)
+        type Stretches<'a> = &'a [(ValueId, u32, u32)];
+        let mut buckets: Vec<Vec<(u64, Stretches<'_>)>> =
+            vec![Vec::new(); super::FIRE_USED_BUCKETS];
         // (sorted by field: each field's stretches one after another)
         for of in ranges.chunk_by(|x, y| x.0 == y.0) {
-            let f = of[0].0;
-            let ks = of.iter().flat_map(|&(_, a, b)| [int(a), int(b)]).collect();
-            buckets[super::fire_used_bucket(v, f)].push((v.digest(f), v.list(vec![f, v.list(ks)])));
+            let h = v.digest(of[0].0);
+            buckets[super::fire_used_bucket(h)].push((h, of));
         }
-        // (in an order every build has: a field's id is a build's own)
         let buckets = buckets
             .into_iter()
-            .map(|mut ys: Vec<(u64, ValueId)>| {
-                ys.sort_unstable_by_key(|y| y.0);
-                v.list(ys.into_iter().map(|y| y.1).collect())
+            .map(|mut fs| {
+                if fs.len() > 1 {
+                    fs.sort_unstable_by_key(|x| x.0);
+                }
+                let flat = fs
+                    .iter()
+                    .flat_map(|x| x.1)
+                    .flat_map(|&(f, a, b)| [f, int(a), int(b)]);
+                v.list(flat.collect())
             })
             .collect();
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());

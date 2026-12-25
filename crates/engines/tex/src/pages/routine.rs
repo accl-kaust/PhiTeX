@@ -1040,10 +1040,10 @@ impl Run<'_, '_> {
             let ks = r.cx.read_path(field, super::fire_used_path(r.cx, f))?;
             Ok(ks.is_some_and(|ks| {
                 list_of(v, ks)
-                    .as_chunks::<2>()
+                    .as_chunks::<3>()
                     .0
                     .iter()
-                    .any(|&[a, b]| int_of(v, a) <= k && k <= int_of(v, b))
+                    .any(|&[g, a, b]| g == f && int_of(v, a) <= k && k <= int_of(v, b))
             }))
         };
         let mut asked = Vec::new();

@@ -5,14 +5,14 @@
 set -u
 R=$PWD; DOCS=${DOCS:-"amsldoc para4000"} TOP=${TOP:-14}
 export CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none
-for n in "$@"; do s=$w/src-$n; rm -rf "$s"; mkdir -p "$s"; git archive "$n" | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"
+rm -rf "$w/cgb"; for n in "$@"; do s=$w/src-$n; rm -rf "$s"; mkdir -p "$s"; git archive "$n" | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"
   (cd "$s" && CARGO_TARGET_DIR=$w/t-cg cargo build -q --release -p phitex-cli) > "$r/build-$n.txt" 2>&1 || { tail -30 "$r/build-$n.txt"; exit 1; }
-  mkdir -p "$w/cgb"; cp "$w/t-cg/release/phitex" "$w/cgb/$n"; done
+  mkdir -p "$w/cgb/$n"; cp "$w/t-cg/release/phitex" "$w/cgb/$n/phitex"; done  # (it goes by its own name)
 export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 TZ=UTC NO_COLOR=1 LC_ALL=C.UTF-8 PHITEX_TIME_LIMIT_SECS=3000 PHITEX_GRAPH=0
 D=$w/docs; rm -rf "$D"; mkdir -p "$D"/{amsldoc,para4000}; cp -r bench/amsldoc/. "$D/amsldoc/"; [ -f "$D/amsldoc/amsldoc.tex" ] || cp "$(find "$(kpsewhich -var-value TEXMFDIST)" -name amsldoc.tex | head -1)" "$D/amsldoc/"
 cp bench/para4000.tex bench/macros.tex "$D/para4000/"
 for d in $DOCS; do for n in "$@"; do (
-  x=$w/cg-$d-$n; rm -rf "$x"; cp -a "$D/$d" "$x"; cd "$x"; export PHITEX_CACHE_DIR=$x/cc; b=$w/cgb/$n
+  x=$w/cg-$d-$n; rm -rf "$x"; cp -a "$D/$d" "$x"; cd "$x"; export PHITEX_CACHE_DIR=$x/cc; b=$w/cgb/$n/phitex
   $b build --exact-pdf --no-synctex -j 1 $d.tex > /dev/null 2>&1
   valgrind --tool=callgrind --trace-children=yes --callgrind-out-file="$x/cg.%p" $b build --exact-pdf --no-synctex -j 1 $d.tex > "$r/$d-$n.log" 2>&1; echo "$d $n exit $?"
   # (the engine is a child of the command: the largest count)
