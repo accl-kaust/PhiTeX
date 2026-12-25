@@ -21,7 +21,7 @@
 
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use crate::api::{Cause, NodeId, OpId};
 use crate::engine::Engine;
@@ -167,9 +167,11 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if threads < 2 || !eng.front.on.load(Ordering::Acquire) || node.start_asked.swap(true, Ordering::AcqRel) {
         return false;
     }
-    let at_front = eng.front.at.load(Ordering::Acquire) == node.id.raw() + 1
-        && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::Acquire));
-    if at_front {
+    let at_front = || {
+        eng.front.at.load(Ordering::SeqCst) == node.id.raw() + 1
+            && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::SeqCst))
+    };
+    if at_front() {
         return false;
     }
     if node.start.lock().is_none() {
@@ -183,9 +185,20 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
         *node.start.lock() = None;
         return true;
     }
+    node.on_start.store(true, Ordering::SeqCst);
+    // (the front came to it since: it stands at a node not run yet and looks
+    // no more until a run ends, `walk`, which there may be none of. The start
+    // is set and then the front looked at, there the front and then the
+    // start: one of the two sees the other. Unseen, a run that goes round on
+    // its start was never told, 2 loops of `tests/start.rs` in 60)
+    fence(Ordering::SeqCst);
+    if at_front() {
+        let _one = node.start.lock();
+        node.on_start.store(false, Ordering::SeqCst);
+        return false;
+    }
     eng.front.used.fetch_add(1, Ordering::Relaxed);
     eng.front.began.lock().push(node.id);
-    node.on_start.store(true, Ordering::SeqCst);
     false
 }
 
@@ -378,12 +391,17 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 continue;
             }
             let past = crate::sched::past_frontier(eng, n, eng.frontier.load(Ordering::Acquire));
+            let stops = past || state != State::Clean;
+            if stops {
+                // (before the node is looked at, `begin`)
+                fr.at.store(id.raw() + 1, Ordering::SeqCst);
+                fence(Ordering::SeqCst);
+            }
             if !past {
                 check(eng, w, n);
                 let_go(eng, w, n);
             }
-            if past || state != State::Clean {
-                fr.at.store(id.raw() + 1, Ordering::Release);
+            if stops {
                 return;
             }
         }
