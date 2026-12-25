@@ -327,6 +327,10 @@ pub struct Options {
     /// again, two seconds and gigabytes). Stored back by
     /// [`Build::changed_pkgrecs`].
     pub pkgrec_source: Option<PkgrecSource>,
+    /// The runs kept of a package load, asked by its key as the build meets
+    /// it: what [`Build::fresh_pkgmemos`] gave. A load one of them stands
+    /// for is applied from it, not run. None: every load runs.
+    pub pkgmemo_source: Option<PkgrecSource>,
     /// The document nodes' records ([`Build::export_noderec`]): those
     /// whose own text cannot bound what they define, keyed by their
     /// text, kept per document (`crate::pkgrec`). Merged with
@@ -1209,6 +1213,7 @@ impl Default for Options {
             made_init: Vec::new(),
             pkgrec: Vec::new(),
             pkgrec_source: None,
+            pkgmemo_source: None,
             noderec: Vec::new(),
             node_records: true,
             pkg_predict: false,
@@ -2314,6 +2319,10 @@ pub struct Stats {
     /// as their own node).
     pub pkg_claimed: u64,
     pub pkg_recorded: u64,
+    /// The package loads applied from a kept run ([`Options::pkgmemo_source`]),
+    /// and those with kept runs none of which held.
+    pub pkg_applied: u64,
+    pub pkg_not_applied: u64,
     pub pkg_optimistic: u64,
     pub pkg_runs: u64,
     pub pkg_max_concurrent: usize,
@@ -7290,6 +7299,9 @@ impl Build {
         )));
         if let (Some(l), Some(b)) = (&g.loads, &g.env_base) {
             let _ = l.memos.base.set(Arc::clone(b));
+            if let Some(s) = &opts.pkgmemo_source {
+                let _ = l.memo_source.set(Arc::clone(s));
+            }
         }
         // (the loads' predictions, asked by the engine per load node)
         g.ops
@@ -8872,14 +8884,25 @@ impl Build {
         let Some(l) = &self.g.loads else {
             return Vec::new();
         };
-        let mut out = l.changed(|k| !crate::pkgrec::is_node_key(k));
-        out.extend(self.fresh_memos(l));
-        out
+        l.changed(|k| !crate::pkgrec::is_node_key(k))
     }
 
-    /// The runs of the loads that ran their commands since this was last
-    /// asked, as they are kept ([`crate::pkgmemo`]).
-    fn fresh_memos(&self, l: &crate::pkgrec::LoadHints) -> Vec<(String, Vec<u8>)> {
+    /// The runs of the package loads that ran their commands since this was
+    /// last asked, each by its load's key as the bytes
+    /// [`Options::pkgmemo_source`] gives back for it (those kept before
+    /// among them, a few a load): a later build where every read of such a
+    /// run gives the same answer applies it instead of running the load
+    /// (`crate::pkgmemo`). None without that source.
+    #[must_use]
+    pub fn fresh_pkgmemos(&self) -> Vec<(String, Vec<u8>)> {
+        let Some(l) = self
+            .g
+            .loads
+            .as_ref()
+            .filter(|l| l.memo_source.get().is_some())
+        else {
+            return Vec::new();
+        };
         let fresh = l.memos.take_fresh();
         let Some(base) = l.memos.base.get().filter(|_| !fresh.is_empty()) else {
             return Vec::new();
@@ -8893,7 +8916,10 @@ impl Build {
                 continue;
             };
             match crate::pkgmemo::make(&self.g.eng, &self.g.ops, &**base, *n) {
-                Ok(b) => out.push((crate::pkgmemo::memo_key(&key), l.memo_joined(&key, &b))),
+                Ok(b) => {
+                    let b = l.memo_joined(&key, &b);
+                    out.push((key, b));
+                }
                 Err(e) => {
                     if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
                         eprintln!("pkgmemo: load {} {key}: not kept: {e}", n.raw());
@@ -9071,6 +9097,8 @@ impl Build {
             );
         }
         if let Some(l) = &self.g.loads {
+            let applied = |i: usize| l.memos.counts[i].load(std::sync::atomic::Ordering::Relaxed);
+            (stats.pkg_applied, stats.pkg_not_applied) = (applied(0), applied(1));
             stats.pkg_recorded = l.given[0].load(std::sync::atomic::Ordering::Relaxed);
             stats.pkg_optimistic = l.given[1].load(std::sync::atomic::Ordering::Relaxed);
             stats.node_recorded = l.given[2].load(std::sync::atomic::Ordering::Relaxed);

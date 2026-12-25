@@ -388,11 +388,14 @@ pub(crate) struct LoadHints {
     pub predict: bool,
     /// The predictions given this build, by load key (loads' only).
     pub predicted: Mutex<FxHashMap<String, RecValues>>,
-    /// Loads given a record, given the optimistic hint, document nodes
-    /// given a record (counts).
     /// The loads' runs kept whole, applied where they hold
     /// ([`crate::pkgmemo`]).
     pub memos: crate::pkgmemo::Memos,
+    /// Where they are asked ([`crate::Options::pkgmemo_source`]; none: none
+    /// applied, none made).
+    pub memo_source: std::sync::OnceLock<crate::api::PkgrecSource>,
+    /// Loads given a record, given the optimistic hint, document nodes
+    /// given a record (counts).
     pub given: [std::sync::atomic::AtomicU64; 3],
 }
 
@@ -415,6 +418,7 @@ impl LoadHints {
             predict,
             predicted: Mutex::new(FxHashMap::default()),
             memos: crate::pkgmemo::Memos::default(),
+            memo_source: std::sync::OnceLock::new(),
             given: Default::default(),
         }
     }
@@ -448,15 +452,12 @@ impl LoadHints {
 
     /// The runs kept of load `key` ([`crate::pkgmemo`]).
     pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Memo>> {
-        self.memos.of(key, self.source.as_ref())
+        self.memos.of(key, self.memo_source.get())
     }
 
     /// `fresh`, a run of load `key`, as the bytes to keep with those kept.
     pub(crate) fn memo_joined(&self, key: &str, fresh: &[u8]) -> Vec<u8> {
-        let old = self
-            .source
-            .as_ref()
-            .and_then(|s| s(&crate::pkgmemo::memo_key(key)));
+        let old = self.memo_source.get().and_then(|s| s(key));
         crate::pkgmemo::joined(fresh, old.as_deref())
     }
 

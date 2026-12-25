@@ -628,3 +628,121 @@ fn records_kept_one_per_load_are_asked_per_load() {
     assert_eq!(changed[0].0, "\\usepackage{pb}");
     assert!(writes(&changed[0].1, "\\usepackage{pb}", "cs:bc"));
 }
+
+/// The loads' runs a host keeps ([`Options::pkgmemo_source`]), by key.
+type Kept = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+/// `doc` built on `threads`, the loads' kept runs given and what it ran
+/// kept after it.
+fn build_kept(d: &Path, doc: &str, kept: &Kept, threads: usize, spec: Speculation) -> Build {
+    let k = kept.clone();
+    let o = Options {
+        pkgmemo_source: Some(std::sync::Arc::new(move |key: &str| {
+            k.lock().unwrap().get(key).cloned()
+        })),
+        threads: Some(threads),
+        ..opts(d, spec, Vec::new())
+    };
+    let b = common::build(o, Some(&common::plain()), doc);
+    kept.lock().unwrap().extend(b.fresh_pkgmemos());
+    b
+}
+
+/// A load whose run was kept is applied from it, not run, wherever every
+/// read of it gives what it gave, and is run where one does not: another
+/// load before it that defines what it reads, a file of its own changed,
+/// its options written otherwise, another text after it for the token it
+/// looked at. The output is always a sequential build's, and a load that
+/// ran is applied by the build after.
+#[test]
+fn a_kept_load_is_applied_only_where_it_stands() {
+    let d = dir(
+        "kept",
+        &[
+            ("pa.sty", "\\def\\aa{A}\\newcount\\pacnt \\pacnt=3\n"),
+            // (reads what pa defines, counts on, its macro of both)
+            (
+                "pb.sty",
+                "\\newcount\\pbcnt \\pbcnt=\\pacnt \\advance\\pbcnt 4\n\\edef\\bb{\\aa\\number\\pbcnt}\n\\message{pb \\number\\count10}\n",
+            ),
+        ],
+    );
+    let def = "\\def\\usepackage{\\futurelet\\next\\up}\\def\\up{\\ifx\\next[\\let\\go\\upo\\else\\let\\go\\upn\\fi\\go}\\def\\upo[#1]{\\def\\opt{#1}\\upn}\\def\\upn#1{\\input #1.sty }\n";
+    let doc =
+        |a: &str, b: &str| format!("{def}\\usepackage{{{a}}}\n\\usepackage{b}\n\\bb x\n\\bye\n");
+    for (threads, spec) in [
+        (1, Speculation::Off),
+        (1, Speculation::Predicted),
+        (8, Speculation::Predicted),
+        (8, Speculation::All),
+    ] {
+        let at = format!("{threads} threads, {spec:?}");
+        std::fs::write(
+            d.join("pa.sty"),
+            "\\def\\aa{A}\\newcount\\pacnt \\pacnt=3\n",
+        )
+        .unwrap();
+        let kept = Kept::default();
+        let mut go = |what: &str, text: &str, applied: u64| {
+            let b = build_kept(&d, text, &kept, threads, spec);
+            same(
+                &format!("{at}: {what}"),
+                &b.output().0,
+                &sequential(&d, text),
+            );
+            assert_eq!(b.stats.pkg_applied, applied, "{at}: {what}: loads applied");
+        };
+        let base = doc("pa", "{pb}");
+        go("first", &base, 0);
+        go("the same", &base, 2);
+        // (the body after the loads: not theirs)
+        let body = base.replace("\\bb x", "\\bb y\\aa");
+        go("another body", &body, 2);
+        // pa defines another \aa, which pb reads
+        std::fs::write(
+            d.join("pa.sty"),
+            "\\def\\aa{Z}\\newcount\\pacnt \\pacnt=3\n",
+        )
+        .unwrap();
+        go("pa changed", &base, 0);
+        go("pa changed, again", &base, 2);
+        // (and back: the run kept before still stands)
+        std::fs::write(
+            d.join("pa.sty"),
+            "\\def\\aa{A}\\newcount\\pacnt \\pacnt=3\n",
+        )
+        .unwrap();
+        go("pa as it was", &base, 2);
+        // the same key, other text: blanks in an option are the option's
+        go("an option", &doc("pa", "[a b]{pb}"), 1);
+        go("an option of the same key", &doc("pa", "[ab]{pb}"), 1);
+        // the values a load reads, changed by the document before it
+        let moved = base.replace("\\usepackage{pb}", "\\pacnt=9\n\\usepackage{pb}");
+        go("a value it reads", &moved, 1);
+    }
+}
+
+/// A load that opens a file to write, or whose run is not its own alone,
+/// is not kept; the build after runs it.
+#[test]
+fn a_load_that_writes_is_not_kept() {
+    let d = dir(
+        "keptwrite",
+        &[(
+            "pw.sty",
+            "\\newwrite\\pw \\immediate\\openout\\pw=pw.out \\immediate\\write\\pw{hello}\\immediate\\closeout\\pw \\def\\ww{W}\n",
+        )],
+    );
+    let doc = format!("{DEF}\\usepackage{{pw}}\n\\ww\n\\bye\n");
+    let kept = Kept::default();
+    for i in 0..2 {
+        let b = build_kept(&d, &doc, &kept, 1, Speculation::Predicted);
+        same(&format!("build {i}"), &b.output().0, &sequential(&d, &doc));
+        assert_eq!(b.stats.pkg_applied, 0);
+        assert!(kept.lock().unwrap().is_empty(), "nothing kept");
+        assert!(
+            b.files().iter().any(|f| f.0 == "pw.out"),
+            "the file is written"
+        );
+    }
+}

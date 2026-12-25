@@ -2161,6 +2161,14 @@ impl Session {
                         as phitex_tex::PkgrecSource,
                 )
             }),
+            // (and their runs kept whole, applied where they stand)
+            pkgmemo_source: self.pkgrec_key().and_then(|n| {
+                let store = self.store.clone()?;
+                Some(
+                    Arc::new(move |key: &str| store.get(Key::Format(&n, &pkgmemo_name(key))))
+                        as phitex_tex::PkgrecSource,
+                )
+            }),
             // (the document nodes' records: the document's own)
             noderec: self
                 .noderec_kept()
@@ -3381,6 +3389,9 @@ impl Session {
                 last.1.insert(k, h);
             }
         }
+        for (k, runs) in b.fresh_pkgmemos() {
+            c.put(Key::Format(&n, &pkgmemo_name(&k)), &runs);
+        }
     }
 
     fn store_noderec(&self, b: &Build) {
@@ -4197,6 +4208,12 @@ fn wnames_of(b: &[u8]) -> Vec<String> {
 /// own loads' records only).
 fn pkgrec_name(key: &str) -> String {
     format!("pkgrecs/{:016x}", tex::Fnv::new().add(key.as_bytes()).0)
+}
+
+/// The name a package load's kept runs are stored under beside the format
+/// ([`phitex_tex::Build::fresh_pkgmemos`]).
+fn pkgmemo_name(key: &str) -> String {
+    format!("pkgmemo/{:016x}", tex::Fnv::new().add(key.as_bytes()).0)
 }
 
 /// `the main file byte N` in `s`, the engine's place in the main text

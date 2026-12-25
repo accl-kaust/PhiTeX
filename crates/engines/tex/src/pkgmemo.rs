@@ -51,12 +51,6 @@ const VARIANTS: usize = 4;
 
 const MAGIC: &[u8; 8] = b"phipkm01";
 
-/// The key a load's records are kept under, beside its [`crate::pkgrec`]
-/// one.
-pub(crate) fn memo_key(load: &str) -> String {
-    format!("m:{load}")
-}
-
 /// The contributions a load's record may hold: each is the engine's alone,
 /// or its client table's part is in the record.
 fn known_contribution(name: &str) -> bool {
@@ -112,6 +106,10 @@ pub(crate) struct Memo {
     table: FormatEnv,
     made: Made,
     node: u64,
+    /// The text it ran ([`sibling_key`] of its own arguments): its key
+    /// ([`crate::pkgrec::load_key`]) drops blanks and comments, and the
+    /// host names what it keeps by a hash of the key.
+    text: u64,
     claim: usize,
     effect: Effect,
     siblings: Vec<Sibling>,
@@ -164,6 +162,8 @@ pub(crate) fn make(
     if t.effect == Effect::Pending {
         return Err("no effect".to_owned());
     }
+    let args = eng.node_info(n).map(|i| i.args).ok_or("no node")?;
+    let text = sibling_key(v, n.raw(), &args);
     let mut w = Writer::default();
     let alias = |x: ValueId| phitex_defuse::alias_of(v, x).is_some();
     // the reads
@@ -321,6 +321,7 @@ pub(crate) fn make(
         table,
         made,
         node: n.raw(),
+        text,
         claim: t.claim,
         effect: t.effect,
         siblings,
@@ -476,8 +477,9 @@ pub(crate) fn apply(
     memos: &[Arc<Memo>],
 ) -> Result<Applied, Stop> {
     let mut last = None;
+    let text = sibling_key(cx.values(), cx.node().raw(), cx.args());
     for m in memos {
-        if m.node != cx.node().raw() {
+        if m.node != cx.node().raw() || m.text != text {
             continue;
         }
         match m.holds(cx, o, base)? {
@@ -519,7 +521,7 @@ impl Memo {
                 (self.table.name(r.f).map(str::to_owned), r.path, d)
             })
             .collect();
-        (self.node, xs)
+        (self.text, xs)
     }
 
     /// Whether every read gives what it gave, each made as the load's;
@@ -749,6 +751,7 @@ impl Memo {
         self.table.write(&mut o);
         let mut e = Out(&mut o);
         e.u(self.node);
+        e.u(self.text);
         e.n(self.claim);
         let (k, b) = match self.effect {
             Effect::None | Effect::Pending => (0, phitex_defuse::Brackets::default()),
@@ -863,6 +866,7 @@ impl Memo {
         let (table, rest) = FormatEnv::read(b)?;
         let mut d = In(rest);
         let node = d.u()?;
+        let text = d.u()?;
         let claim = d.n()?;
         let k = d.u()?;
         let b = phitex_defuse::Brackets {
@@ -978,6 +982,7 @@ impl Memo {
             table,
             made,
             node,
+            text,
             claim,
             effect,
             siblings,
@@ -1104,7 +1109,7 @@ impl Memos {
             return Vec::new();
         };
         let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
-        cell.get_or_init(|| source(&memo_key(key)).map(|b| read(&b)).unwrap_or_default())
+        cell.get_or_init(|| source(key).map(|b| read(&b)).unwrap_or_default())
             .clone()
     }
 

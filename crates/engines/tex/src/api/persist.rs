@@ -1464,6 +1464,9 @@ impl Build {
             g.env_base = Some(Arc::clone(&base));
             if let Some(l) = &g.loads {
                 let _ = l.memos.base.set(Arc::clone(&base));
+                if let Some(s) = &opts.pkgmemo_source {
+                    let _ = l.memo_source.set(Arc::clone(s));
+                }
             }
             g.eng
                 .set_env_provider(Box::new(move |v, f| base(v, f).map(Some)));
