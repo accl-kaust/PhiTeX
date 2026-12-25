@@ -566,21 +566,26 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
     }
 }
 
-/// A run at work on its start where the front stands: every node before it
-/// has committed, but it stands past the settling layer's frontier, which
-/// may be waiting for it. On a wrong start it may go round for ever, and
-/// then nothing else would move: it is told, and asks the line. Whether
+/// Nothing has ended for a while and nothing else can begin: the runs at
+/// work on their starts are told, and ask the line. The front does not come
+/// to one past the settling layer's frontier, and the layer may be waiting
+/// for it; on a wrong start it may go round for ever. (Only that a run ends
+/// rests on this, no result: a start may be checked at any time.) Whether
 /// there was one.
-pub(crate) fn check_at_front(eng: &Engine, w: &Worker, at_work: impl Iterator<Item = u64>) -> bool {
+pub(crate) fn check_at_work(eng: &Engine, w: &Worker, at_work: impl Iterator<Item = u64>) -> bool {
     if !eng.front.on.load(Ordering::Acquire) {
         return false;
     }
-    let Some(n) = front_node(eng) else { return false };
-    if !n.on_start.load(Ordering::SeqCst) || !at_work.into_iter().any(|x| x == n.id.raw() + 1) {
-        return false;
+    let mut any = false;
+    for x in at_work.filter_map(|x| x.checked_sub(1)) {
+        if let Some(n) = eng.placed_node(NodeId::from_raw(x))
+            && n.on_start.load(Ordering::SeqCst)
+        {
+            check(eng, Some(w), n);
+            any = true;
+        }
     }
-    check(eng, Some(w), n);
-    true
+    any
 }
 
 /// The evaluation's end: no start outlives it.

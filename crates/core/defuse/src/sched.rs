@@ -781,8 +781,8 @@ const fn offer_ns() -> u64 {
 /// (`Pool::keep_longest`).
 const LONG_NS: u64 = 1_000_000;
 
-/// How long a worker finds nothing to do before the run at the front of the
-/// starts is taken off its start (`start::check_at_front`).
+/// How long a worker finds nothing to do, no run ending, before the runs at
+/// work on their starts are told (`start::check_at_work`).
 const START_ALONE: Duration = Duration::from_millis(20);
 
 /// Spins before parking.
@@ -1509,7 +1509,8 @@ impl Pool {
             let released = self.release_past_only(eng, w)
                 || self.release_window_only(eng, w)
                 || (t_idle.elapsed() >= START_ALONE
-                    && crate::start::check_at_front(
+                    && self.shared.runs_now.load(Ordering::Relaxed) == runs0
+                    && crate::start::check_at_work(
                         eng,
                         w,
                         self.shared.at_work.iter().map(|s| s.load(Ordering::Relaxed)),
