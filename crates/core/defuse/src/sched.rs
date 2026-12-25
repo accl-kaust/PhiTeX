@@ -2881,10 +2881,27 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         return Ok(());
     }
     release_yielders(eng, w, node);
+    // (one expected to be claimed does not run: `start::begin`. Left
+    // `Running` until it is listed; taken meanwhile, it ends inert)
+    if crate::start::begin(eng, pool.shared.n, node) {
+        let mine = node.cas_state(State::Running, State::Dirty);
+        if mine {
+            pool.shared.done_one();
+            crate::start::advance(eng, Some(w));
+        } else {
+            node.start_kept.store(false, Ordering::SeqCst);
+            end_run(eng, pool, w, node, State::Dirty);
+        }
+        return Ok(());
+    }
     // (a quiet point let it go: nothing it waited for will come first)
     let quiet = node.held.swap(false, Ordering::AcqRel);
+    // (one on its start has the state the nodes before it leave: it waits for
+    // none of them, neither rule below)
+    let on_start = node.on_start.load(Ordering::Acquire);
     // (a long run waits for the nodes before it: `LONG_RUN_NS`)
-    if node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
+    if !on_start
+        && node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
         && node.run_record().is_some_and(|r| r.state.is_none())
         && let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_definer_before(eng, node))
     {
@@ -2899,6 +2916,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // the chain's: run sooner, it runs on the value before that one's,
     // and again. One thread takes them in order anyway)
     if !quiet
+        && !on_start
         && pool.shared.n > 1
         && (eng.holds_on.load(Ordering::Acquire)
             || eng.rerun_holds.load(Ordering::Acquire)
@@ -2923,19 +2941,6 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         && frontier_holds(eng, node, eng.frontier.load(Ordering::Acquire))
     {
         park_frontier(eng, pool, w, node);
-        return Ok(());
-    }
-    // (one expected to be claimed does not run: `start::begin`. Left
-    // `Running` until it is listed; taken meanwhile, it ends inert)
-    if crate::start::begin(eng, pool.shared.n, node) {
-        let mine = node.cas_state(State::Running, State::Dirty);
-        if mine {
-            pool.shared.done_one();
-            crate::start::advance(eng, Some(w));
-        } else {
-            node.start_kept.store(false, Ordering::SeqCst);
-            end_run(eng, pool, w, node, State::Dirty);
-        }
         return Ok(());
     }
     node.run_began
