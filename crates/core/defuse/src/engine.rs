@@ -2424,6 +2424,30 @@ impl Engine {
             .collect()
     }
 
+    /// What the records a run may take again define `f` with and
+    /// contribute to it, that are not the line's now: the ones the
+    /// nodes' last commits replaced (`Node::prior`,
+    /// `Ctx::prior_run_stands`), and the last ones of nodes out of the
+    /// line (claimed, or to run). Taken again, their values are on the
+    /// line once more: a client that keeps things outside the store by
+    /// what the line names keeps these too.
+    pub fn named_off_line(&self, f: Field) -> Vec<ValueId> {
+        let mut out = Vec::new();
+        for n in (0..self.nodes.len()).filter_map(|i| self.nodes.get(i)) {
+            let state = n.state();
+            if state == State::Gone {
+                continue;
+            }
+            let last = n.last.lock().clone().filter(|_| state != State::Clean);
+            let prior = n.prior.lock().clone();
+            for r in last.iter().chain(&prior) {
+                out.extend(r.defs.iter().filter(|d| d.f == f).map(|d| d.value));
+                out.extend(r.contribs.iter().filter(|c| c.0 == f).map(|c| c.1));
+            }
+        }
+        out
+    }
+
     pub fn live_nodes(&self) -> usize {
         (0..self.nodes.len())
             .filter(|&i| self.nodes.get(i).is_some_and(|n| n.state() != State::Gone))
