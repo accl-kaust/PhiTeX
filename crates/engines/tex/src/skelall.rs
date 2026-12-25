@@ -375,6 +375,13 @@ impl Run<'_, '_> {
         if let Some(x) = tail_value(v, &f.tail, g) {
             return x;
         }
+        // (what the routine of a page inside the group left in it: a
+        // `multicols`' `\vsize`)
+        let vsize = self
+            .ops
+            .fields
+            .get_at(v, self.cx.values_epoch(), "param:vsize");
+        let below = below.filter(|_| g != vsize);
         // (a group's `\aftergroup` tokens: its level's, `Run::unsave_extras`)
         if g == self.ops.fields.get_at(v, self.cx.values_epoch(), "ag") {
             let groups: Vec<&crate::nest::Level> = self
