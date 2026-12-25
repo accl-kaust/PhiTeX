@@ -3342,7 +3342,7 @@ impl DocFile {
                 node_args(v, &self.text, Some(&self.incr), n, loads, Some(name))
             });
             let s = n.start();
-            now.entry(v.stable_raw(a[0]))
+            now.entry(crate::run::frames_owner(v, a[0]))
                 .and_modify(|k| *k = None)
                 .or_insert(Some(lines_before(&starts, len, s)));
         }
@@ -3386,7 +3386,7 @@ pub(crate) type RestLines = Arc<std::sync::Mutex<FxHashMap<ValueId, i64>>>;
 fn rest_line(v: &Values, rest: &RestLines, n: u64) -> Option<i64> {
     rest.locked()
         .iter()
-        .find_map(|(f, &k)| (v.stable_raw(*f) == n).then_some(k))
+        .find_map(|(f, &k)| (crate::run::frames_owner(v, *f) == n).then_some(k))
 }
 
 /// [`RestLines`] for the pieces `(frames, byte)` cut of the rest of
@@ -9831,7 +9831,7 @@ impl Build {
             .rest_lines
             .locked()
             .iter()
-            .find_map(|(&f, &l)| (v.stable_raw(f) == n).then_some((f, l)))?;
+            .find_map(|(&f, &l)| (crate::run::frames_owner(v, f) == n).then_some((f, l)))?;
         let first = list_of(v, frames).first().copied()?;
         let name = str_of(v, *list_of(v, first).get(5)?);
         let bare = name.strip_prefix("./").unwrap_or(&name);
@@ -10375,7 +10375,7 @@ impl Build {
                 let shift = match whose {
                     Some(o) => doc_shifts
                         .values()
-                        .find(|(fs, _)| v.stable_raw(*fs) == o)
+                        .find(|(fs, _)| crate::run::frames_owner(v, *fs) == o)
                         .map_or(0, |&(_, d)| d),
                     None => piece_shift(&self.g.eng, &doc_shifts, node),
                 };

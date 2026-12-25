@@ -61,11 +61,10 @@ pub(crate) const FIRE_USED: &str = "pages:used";
 pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 
 /// The list of [`FIRE_USED`]'s first part that holds field `f`: by its
-/// id as every store holding it at its place has it (`Values::stable_raw`),
-/// so the lists a graph loaded holds (`crate::api::Build::load`) are those
-/// its runs make again.
+/// name's digest, the same in every build (a start holds the lists another
+/// build made, `crate::seeds`).
 pub(crate) fn fire_used_bucket(v: &Values, f: ValueId) -> usize {
-    let h = v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
+    let h = v.digest(f).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
     usize::try_from(h).unwrap_or(0)
 }
 
@@ -106,15 +105,10 @@ pub(crate) fn fire_conflict_field(v: &Values, piece: NodeId, k: u32) -> Field {
 /// running before that definition.
 pub(crate) const FIRE_LEFT: &str = "pages:left";
 
-/// [`FIRE_LEFT`]' field of `f` in `piece`: `f` by its id as every store
-/// holding it at its place has it (`Values::stable_raw`), so a graph
-/// loaded (`crate::api::Build::load`) names the field its runs read.
+/// [`FIRE_LEFT`]' field of `f` in `piece`: `f` by its name's digest, the
+/// same in every build.
 pub(crate) fn fire_left_field(v: &Values, piece: NodeId, f: Field) -> Field {
-    v.field(&format!(
-        "{FIRE_LEFT}:{}:{}",
-        piece.raw(),
-        v.stable_raw(f.0)
-    ))
+    v.field(&format!("{FIRE_LEFT}:{}:{}", piece.raw(), v.digest(f.0)))
 }
 
 /// The page of a fired page, as its finisher reads it:
