@@ -1187,7 +1187,7 @@ impl Memos {
     /// The values the records made, for a collection.
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         for ms in self.by_key.locked().values().filter_map(|c| c.get()) {
-            for m in ms.iter() {
+            for m in ms {
                 m.roots(keep);
             }
         }
