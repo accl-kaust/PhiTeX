@@ -2877,6 +2877,9 @@ fn seed_hold(eng: &Engine, pool: &Pool, w: &Worker, node: &Arc<Node>, p: &crate:
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
+        // (a clean node queued is one taken off its start: its reads of it
+        // are asked, no run made)
+        crate::start::verify(eng, w, node);
         pool.shared.done_one();
         return Ok(());
     }
@@ -2991,14 +2994,6 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     let retries0 = crate::read::retries();
     let stands = cx.last_run_stands();
-    if node.start_checked.swap(false, Ordering::AcqRel) && !first {
-        let c = if stands.is_some() {
-            &eng.front.stood
-        } else {
-            &eng.front.refuted
-        };
-        c.fetch_add(1, Ordering::Relaxed);
-    }
     // (a long run, or one not known: a thief may take the node its
     // queue holds first, `Ready::steal`)
     let long = pool.shared.n > 1 && (first || last_ns >= offer_ns());
@@ -3530,7 +3525,7 @@ pub(crate) fn settled_node(eng: &Engine, n: NodeId) -> bool {
         State::Gone | State::Inert => true,
         // (one still on its start is asked again once, `start::check`: its
         // commit then lets go who waits for it)
-        State::Clean => !x.on_start.load(Ordering::SeqCst) && x.run_record().is_some_and(|r| !r.provisional),
+        State::Clean => !crate::start::unsettled(x) && x.run_record().is_some_and(|r| !r.provisional),
         // (a run that panicked on inputs that hold, held for the
         // evaluation's decision: no commit of it comes in this pool. Waited
         // for, its readers waited again each time the quiet point let them

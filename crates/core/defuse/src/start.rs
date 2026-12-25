@@ -209,29 +209,105 @@ pub(crate) fn defers(n: &Node, wake: &Wake) -> bool {
     n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.fields.contains_key(&field))
 }
 
-/// `n` goes off its start: every read of it is the line's to answer from
-/// now on, those it made with them (its next run asks them,
-/// `Ctx::last_run_stands`; one at work is told, `sched::note_stale`, and its
-/// commit checks all it read: the commit sets `committing` and then looks
-/// at `on_start`, this the other way round).
+/// `n` goes off its start: what it read of it is the line's to answer from
+/// now on. One committed stays so, its products standing, and is queued to
+/// be asked ([`verify`]); one to run, or at work, is asked by its run: a
+/// run at work is told (`sched::note_stale`), and its commit checks all it
+/// read (the commit sets `committing` and then looks at `on_start`, this
+/// the other way round).
 pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
-    if !n.on_start.load(Ordering::Relaxed) || !n.on_start.swap(false, Ordering::SeqCst) {
+    if !n.on_start.load(Ordering::Relaxed) {
         return;
     }
-    n.start_checked.store(true, Ordering::Release);
-    crate::sched::mark_stale_now(
-        eng,
-        w,
-        n,
-        Wake {
-            by: None,
-            cause: Cause::Changed {
-                field: eng.depth_field,
-                site: None,
-            },
-            at_ns: eng.now_ns(),
-        },
-    );
+    // (before `on_start` is cleared: at no moment does it look settled)
+    n.start_checked.store(true, Ordering::SeqCst);
+    if !n.on_start.swap(false, Ordering::SeqCst) {
+        n.start_checked.store(false, Ordering::SeqCst);
+        return;
+    }
+    // (looked at after `on_start` is cleared: a run of it begun since reads
+    // the line)
+    if let (Some(w), State::Clean) = (w, n.state()) {
+        w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+        w.ready().push(eng, n);
+        w.offer();
+        return;
+    }
+    n.start_checked.store(false, Ordering::SeqCst);
+    crate::sched::mark_stale_now(eng, w, n, wake(eng, eng.depth_field));
+}
+
+fn wake(eng: &Engine, field: Field) -> Wake {
+    Wake {
+        by: None,
+        cause: Cause::Changed { field, site: None },
+        at_ns: eng.now_ns(),
+    }
+}
+
+/// A committed node taken off its start ([`check`]), taken from a queue by
+/// any worker: each read it made of a field its start has asked of the
+/// line. Where all hold it is as any clean node, no run, no commit; at the
+/// first that does not it is asked again. Its other reads were the line's
+/// all along. A change after `on_start` was cleared asks it as it would any
+/// reader, so nothing is missed between the two. One not clean any more has
+/// a run due that reads the line.
+pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    if !n.start_checked.load(Ordering::SeqCst) {
+        return;
+    }
+    let stands = verify_reads(eng, w, n);
+    // (unsettled until here, `unsettled`)
+    n.start_checked.store(false, Ordering::SeqCst);
+    if stands {
+        eng.front.stood.fetch_add(1, Ordering::Relaxed);
+    }
+    // (whatever the answer: a run that committed meanwhile let go who waited
+    // then, and one may have come to wait since)
+    crate::sched::release_waiting(eng, Some(w), n.id);
+}
+
+/// Whether `n` rests on answers of its start the line has not confirmed: to
+/// one that waits for it, it has yet to settle.
+pub(crate) fn unsettled(n: &Node) -> bool {
+    n.on_start.load(Ordering::SeqCst) || n.start_checked.load(Ordering::SeqCst)
+}
+
+fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
+    let (Some(s), Some(r)) = (n.start.lock().clone(), n.run_record()) else {
+        return false;
+    };
+    if n.state() != State::Clean {
+        return false;
+    }
+    let mut memo = crate::node::HoldMemo::default();
+    let moved = r.scope_moved(eng);
+    let bad = r.reads.iter().find(|rd| {
+        rd.kind().field().is_some_and(|f| s.fields.contains_key(&f))
+            && (!r.read_holds(eng, n, rd, moved, &mut memo) || !crate::commit::witnessed(eng, n, &r, rd))
+    });
+    if let Some(rd) = bad {
+        eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+        if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+            let v = eng.values();
+            let show =
+                |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(160).collect());
+            let now = crate::read::answer(eng, n, rd.kind(), rd.path());
+            elog!(
+                "start: node {} ({}) refuted: {} {:?} seen {} now {}",
+                n.id.raw(),
+                eng.op(n.op()).name(),
+                rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                *rd.kind(),
+                show(rd.seen()),
+                show(now)
+            );
+        }
+        let f = rd.kind().field().unwrap_or(eng.depth_field);
+        crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
+        return false;
+    }
+    true
 }
 
 /// Moves the front past every node committed from where it stands, each

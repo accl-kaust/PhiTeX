@@ -3288,29 +3288,8 @@ pub(crate) fn commit_stood(
     // (there already where the name did not move, `file_witness`); then
     // the read checked again, for a change of that field whose walk
     // passed before the witness was there)
-    let mut memo = read::FoldMemo::new();
-    for rd in r.reads.iter() {
-        if let ReadKind::Field { f, at } = *rd.kind()
-            && let Some((anchor, inclusive)) = match at {
-                Anchor::Me => Some((node.id, false)),
-                Anchor::Before(n) => Some((n, false)),
-                Anchor::AfterOwn(n) => Some((n, true)),
-                Anchor::End(_) | Anchor::Final => None,
-            }
-            && let Some(spec) = read::derived_spec(eng, rd.path())
-            && read::derived_base(eng.values(), spec) != Some(f)
-            && let Some(g) = read::derived_field_at(eng, spec, anchor, inclusive)
-            && g != f
-        {
-            file_witness(
-                eng,
-                g,
-                &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
-            );
-            if !read::holds(eng, node, &rd, &mut memo) {
-                return None;
-            }
-        }
+    if !r.reads.iter().all(|rd| witnessed(eng, node, r, &rd)) {
+        return None;
     }
     let stops = {
         let (_, mut inner) = own_write(eng, node)?;
@@ -3334,6 +3313,35 @@ pub(crate) fn commit_stood(
     *w.log.lock().wasted_by_op.entry(node.op()).or_default() += 1;
     st.commit_ns = ns(t0);
     Some(st)
+}
+
+/// A read of `node`'s standing record `r` that holds, where it is a derived
+/// one whose name moved: its witness filed on the field named now
+/// (`file_witness`), and the read asked again, for a change of that field
+/// whose walk passed before the witness was there. Whether it still holds.
+pub(crate) fn witnessed(eng: &Engine, node: &Arc<Node>, r: &RunRecord, rd: &crate::node::ReadRec) -> bool {
+    let ReadKind::Field { f, at } = *rd.kind() else {
+        return true;
+    };
+    let (anchor, inclusive) = match at {
+        Anchor::Me => (node.id, false),
+        Anchor::Before(n) => (n, false),
+        Anchor::AfterOwn(n) => (n, true),
+        Anchor::End(_) | Anchor::Final => return true,
+    };
+    if let Some(spec) = read::derived_spec(eng, rd.path())
+        && read::derived_base(eng.values(), spec) != Some(f)
+        && let Some(g) = read::derived_field_at(eng, spec, anchor, inclusive)
+        && g != f
+    {
+        file_witness(
+            eng,
+            g,
+            &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
+        );
+        return read::holds(eng, node, rd, &mut read::FoldMemo::new());
+    }
+    true
 }
 
 /// What a stale run's commit filed and did not walk (`Node::unwalked`),
