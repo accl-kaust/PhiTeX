@@ -173,7 +173,7 @@ def main():
     # graph the one before saved)
     own = (lambda j: "") if os.environ.get("EDITS_SHARED") else (lambda j: f"-{j}")
     for j in js:
-        w = Watch(rel, src, main_, f"{base}/we-{name}", j, cores, flags, {"PHITEX_CACHE_DIR": f"{base}/ec-{name}{own(j)}"}, f"{out}/{name}-j{j}.err")
+        w = Watch(rel, src, main_, f"{base}/we-{name}", j, cores, flags, {"PHITEX_CACHE_DIR": f"{base}/ec-{name}{own(j)}"}, f"{out}/{name}-j{j}-{len(res)}.err")
         time.sleep(1.5)
         first = md5(w.pdf)
         print(f"{name} -j{j}: first build {w.cold * 1e3:.0f} ms md5 {first}", flush=True)

@@ -6427,6 +6427,13 @@ fn link(
             // a page: no piece in the memo is a page written by a run
             // the engine threw away; nothing to place
             let Some(pc) = pc else {
+                if crate::exec::obs_flag!("PHITEX_LINK_WHY") {
+                    eprintln!(
+                        "link why: record {i} of {}, a page (key {}), has no piece kept",
+                        xpages.len(),
+                        v.as_int(x).unwrap_or(0).cast_unsigned()
+                    );
+                }
                 return none;
             };
             set_writer_params(&mut st, pc.wparams);
@@ -6435,6 +6442,20 @@ fn link(
             // (a page whose PDF side has not run yet: written here)
             // (its sealed lines from their pieces' units, [`lines_key`])
             let Some(h) = hashes.get(i).cloned().flatten() else {
+                if crate::exec::obs_flag!("PHITEX_LINK_WHY") {
+                    eprintln!(
+                        "link why: record {i} of {}, page {} of node {}: no units of its pieces {:?} (of {:?}, {} units)",
+                        xpages.len(),
+                        pc.pj,
+                        pc.node.cast_unsigned(),
+                        pc.pieces
+                            .iter()
+                            .filter(|p| !units.contains_key(p))
+                            .collect::<Vec<_>>(),
+                        pc.pieces,
+                        units.len()
+                    );
+                }
                 return none;
             };
             let ts = std::time::Instant::now();
