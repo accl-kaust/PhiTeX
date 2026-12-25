@@ -1,203 +1,341 @@
 # Hindsight for the skeleton: ideal schedules, slices, what can be skipped (2026-12-25, branch `par106-hindsight`)
 
-**Early version**: parts 1, 1b and 2 have numbers; part 3 (skip rules) and
-part 5 (edits) are still being measured. Every number says whether it is a
-**model** or a **measured build**. Tools: §6.
+Every number says whether it is a **model** or a **measured build**. Tools
+and jobs: §7. Where the model is optimistic: §6. This replaces the early
+version of the same day; what it had wrong is in §8.
 
-## 0. What the skeleton can use now
+## 0. What the skeleton should do, and not do
 
-1. **Start states alone are not enough; the page layer's values are part of
-   them.** Text reads a few values the output routine defines (`\count0`,
-   `\vsize`, `\maxdepth`, `\if@newlist`, `\deadcycles`, the paragraph hooks,
-   the page's marks). Grail -j8: 2842 ms with the text's own start states
-   known, 1890 ms with these too (model). Predict them with the rest.
-2. **No small set of predictions does it.** Predicting the whole start state
-   at a few places of the text (7, 15) buys 10-25%; near-ideal needs it at
-   every hundredth of the text or finer (§1.2). The skeleton must run the
-   whole text, not reach a few checkpoints.
-3. **What the start states really depend on is 7-42% of the body's run time
-   and 28-47% of the preamble's** (§2). The spec's bar of 20% of the kept
-   text's time is above the floor for amsldoc and Grail, near it for acm.
-4. **First-use font fields are relations, not state to compute**: 9 000 of
-   amsldoc's 21 900 start-state reads, 15 000 of acm's 26 500, 160 000 of
-   Grail's 188 000. Treat them as "defined, the same whoever is first". They
-   are also what makes Grail's later passes dear (§1.3).
-5. **Values read back from the `.aux` are worth as much as the start states**
-   on clean builds, and nearly all of it needs no page number (§1.3).
+1. **Skipping by rule does not reach the 20% bar.** With paragraphs, plain
+   inline formulas, pictures and a table of harmless macros learnt from
+   *other* documents skipped, 62-82% of the text's time is left on eight of
+   nine real documents (Grail: 17.5%, its pictures; §3). The floor with
+   hindsight is 1-39%, 55% for beamer (§2). The gap is macro code that turns
+   out not to matter, which no rule tried here can tell beforehand.
+2. **Do not count on every read being right.** 91-99% of the start-state
+   reads come out right without the learnt table, 83% on amsldoc, but a
+   piece needs all of its own: pieces wholly right hold 14-97% of the text's
+   time. Check each value and go on from the settled one: with errors
+   forgotten after 16 pieces amsldoc goes from 83% to 97% of reads (§3).
+3. **Never skip**: displays (labels, `\@currentlabel`, counters), boxes
+   (70-95% of reads right: they are measured), and a formula with an
+   environment, `\label`, `\footnote` or `\tag` in it.
+4. **Predict the page layer's values with the text's** (`\vsize`,
+   `\maxdepth`, `\count0`, `\if@newlist`...): Grail -j8 2672 -> 1727 ms,
+   beamer 1211 -> 962 (§1.1).
+5. **A few checkpoints are not enough**: amsldoc -j8 819 ms with none, 686
+   with 7, 508 with 31, 314 with 127, 270 with all (§1.2).
+6. **First uses (fonts) are relations, not state**: 42% of amsldoc's
+   start-state reads, 55% of acm's, 85% of Grail's.
+7. **The skeleton can itself be parallel**: the longest chain of the text's
+   slice is 1-14% of its work, 37% on the revtex paper (§4). By field it
+   does not split: the fields' slices are mostly the same code.
+8. **For edits it buys little beside a clean build** (§5): most on
+   amsldoc's paragraph and definition, nothing on Grail's paragraph.
 
 ## 1. Ideal schedules (model)
 
 Node times are measured in an observe build at -j1; a run starts at once,
 stops at a read whose true definer has not committed, and goes on when it
-has. Final pass only in 1.1 and 1.2. ms:
+has. 1.1 and 1.2 are the final pass alone. ms:
 
 ### 1.1 By what is known at the start
 
-| doc | kept work | known | -j2 | -j4 | -j8 | -j16 | unbounded |
+| doc | work | known | -j2 | -j4 | -j8 | -j16 | unbounded |
 |---|---|---|---|---|---|---|---|
-| amsldoc | 1339 | nothing | 1201 | 1197 | 1195 | 1195 | 1191 |
-| | | text's start states | 750 | 518 | 423 | 417 | 409 |
-| | | and what text reads of the page layer | 779 | 517 | 388 | 356 | 355 |
-| | | every field (page layer's own reads too) | 688 | 370 | 217 | 150 | 149 |
-| acm | 1468 | nothing | 1369 | 1367 | 1366 | 1366 | 1367 |
-| | | text's start states | 957 | 929 | 919 | 915 | 908 |
-| | | and the page layer's | 887 | 886 | 886 | 886 | 886 |
-| | | every field | 781 | 773 | 773 | 773 | 773 |
-| Grail | 7774 | nothing | 7548 | 7545 | 7544 | 7544 | 7546 |
-| | | text's start states | 4419 | 3099 | 2842 | 2831 | 2819 |
-| | | and the page layer's | 4083 | 2458 | 1890 | 1890 | 1890 |
-| | | every field | 3984 | 2280 | 1570 | 1570 | 1570 |
-| para4000 | 1244 | nothing, or the text's start states | 668 | 468 | 369 | 320 | 312 |
-| | | every field | 653 | 358 | 211 | 137 | 103 |
+| amsldoc | 923 | nothing | 824 | 820 | 819 | 819 | 817 |
+| | | text's start states | 514 | 352 | 288 | 283 | 278 |
+| | | and the page layer's values it reads | 536 | 358 | 270 | 245 | 244 |
+| | | every field | 473 | 255 | 152 | 103 | 103 |
+| acm | 1252 | nothing | 1169 | 1167 | 1167 | 1166 | 1168 |
+| | | text's | 834 | 811 | 803 | 800 | 795 |
+| | | and the page layer's | 776 | 775 | 775 | 775 | 775 |
+| | | every field | 682 | 680 | 679 | 679 | 679 |
+| Grail | 7411 | nothing | 7210 | 7207 | 7207 | 7206 | 7208 |
+| | | text's | 4234 | 3007 | 2672 | 2662 | 2649 |
+| | | and the page layer's | 3885 | 2371 | 1727 | 1727 | 1727 |
+| | | every field | 3799 | 2204 | 1429 | 1429 | 1429 |
+| course cover | 3725 | nothing | 3664 | 3660 | 3660 | 3660 | 3660 |
+| | | text's | 3008 | 2786 | 2685 | 2656 | 2525 |
+| | | and the page layer's | 2795 | 2310 | 2168 | 2117 | 2117 |
+| | | every field | 2766 | 2287 | 2135 | 2078 | 2078 |
+| para4000 | 1188 | nothing, or the text's | 633 | 440 | 345 | 298 | 294 |
+| | | every field | 619 | 335 | 193 | 122 | 95 |
 
-acm is bounded by one package load (675 ms of 1468), Grail by the class load
-(1379 ms) and the longest picture (1034 ms): part C of the design, not the
-skeleton. With a commit and check cost of 10 / 60 us a node added, -j8 with
-the text's start states known becomes 425 / 433 (amsldoc), 920 / 923 (acm),
-2844 / 2848 (Grail).
+The other five at -j8, nothing / text's / and the page layer's / every
+field: beamer talk 1684 / 1211 / 962 / 522, revtex paper 365 / 169 / 146 /
+83, book (classicthesis) 2844 / 1404 / 1008 / 679, thesis (uwthesis) 211 /
+109 / 101 / 59, tikz-cd's manual 3323 / 713 / 583 / 514.
 
-### 1.2 How many predictions
+Bounds the skeleton cannot move: acm's longest run is 590 ms (a package
+load), Grail's 1250 (the class) and 1028 (a picture), the cover's 1724.
 
-The whole start state (the page layer's values too) predicted at k places
-of the text, equal work between them, -j8 ms (fields a place needs):
+With 10 / 60 us a node for commit and check, -j8 with the text's start
+states known: amsldoc 290 / 299, acm 804 / 807, Grail 2673 / 2679, para4000
+365 / 465. Only para4000, with 6900 nodes, feels it.
 
-| k | amsldoc (~1150) | acm (~2700) | Grail (~7000) |
+### 1.2 Which predictions, how many
+
+**There is no small set.** To come within 10% of the -j8 schedule with the
+text's start states known, the greedy choice along the critical path takes
+868 of amsldoc's 1180 pieces (2154 fields), 294 of acm's 549 (3692), 751 of
+Grail's 1126 (9677). (The count is not sharp: at -j4 and -j16 amsldoc takes
+about 550.)
+
+The whole start state, the page layer's values too, at k places with equal
+work between them, -j8 ms:
+
+| k | amsldoc | acm | Grail |
 |---|---|---|---|
-| 0 | 1195 | 1366 | 7544 |
-| 7 | 998 | 1215 | 5983 |
-| 15 | 893 | 1138 | 5935 |
-| 31 | 761 | 988 | 4590 |
-| 63 | 596 | 960 | 3923 |
-| 127 | 478 | 943 | 2852 |
-| every piece | 388 | 886 | 1890 |
+| 3 | 802 | 1045 | 6147 |
+| 7 | 686 | 1037 | 5707 |
+| 15 | 605 | 969 | 5670 |
+| 31 | 508 | 905 | 4550 |
+| 63 | 395 | 834 | 4453 |
+| 126-127 | 314 | 818 | 2639 |
+| every piece | 270 | 775 | 1727 |
+| fields a place needs | 1100-1300 | 2500-3000 | 6800-7400 |
 
-Why so many: a piece stops at its *first* missing read, so between two
-places the text stays a chain, and the output routine's values tie one
-stretch to the next. Left to pick the pieces itself (the runs that would end
-too late, one after another), the oracle takes 584 of amsldoc's 1180 text
-pieces, 294 of acm's 549 and 757 of Grail's 1126 to come within 10% of the
--j8 schedule.
-
-Leaving one class of fields unpredicted, all others known, adds to the
-unbounded schedule (ms):
+One class left unpredicted, all others known, adds (ms, unbounded):
 
 | class | amsldoc | acm | Grail |
 |---|---|---|---|
-| scratch macros (`\reserved@a/c`, `\@let@token`, `\@tempa`) | 459 | 249 | 2757 |
-| the list's end and the scope (`vlist:last`, `skind`) | 399 | 189 | 342 |
-| paragraph protocol (`\everypar`, `\if@nobreak`, `\par`, `\if@inlabel`...) | 362 | 270 | 605 |
-| counters | 133 | 140 | 1395 |
-| fonts | 3 | 158 | 3163 |
-| parameters (`\hsize`...) | 29 | 139 | 1135 |
-| other macros | 256 | 245 | 4069 |
-| citations, refs (final pass, their values known) | 0 | 0 | 0 |
+| scratch macros (`\reserved@a/c`, `\@let@token`, `\@tempa`) | 312 | 208 | 2653 |
+| the list's end and scope (`vlist:last`) | 263 | 152 | 324 |
+| paragraph protocol (`\everypar`, `\if@nobreak`, `\par`) | 224 | 218 | 567 |
+| other macros | 182 | 206 | 3949 |
+| continuations | 127 | 49 | 32 |
+| counters | 97 | 118 | 1340 |
+| parameters | 18 | 114 | 1100 |
+| fonts | 2 | 131 | 3097 |
+| page | 0 | 87 | |
+| references, citations | 0 | 0 | 0 |
 
-No class can be left out. The scratch macros matter as much as any: a piece
-begins by reading what the one before left in `\reserved@c`.
+The rows do not add up: a piece stops at its first missing read, so any one
+class nearly restores the chain.
+
+Dearest single pieces to leave out (ms lost | what it reads <- from where):
+
+| doc | ms | reader | fields <- definer |
+|---|---|---|---|
+| amsldoc | 68 | a package load | `\@ifstar`, `\new@ifnextchar`, `\@tempc`... <- the load before |
+| | 23 | a package load | `\reserved@c`, `\l@ngrel@x`, hook lists <- the loads before |
+| | 14 | the text's first piece | `\reserved@c`, `\@currname`, the file stack <- the contents' piece |
+| Grail | 796 | the piece of a figure | `\hsize`, `\Hy@levelcheck`, font macros <- the piece before |
+| | 788 | a picture | a table of made boxes, font macros <- text and pictures before |
+| | 788 | another picture | two font macros, hooks <- the piece before, the preamble |
+| | 340 | another picture | the formula font, `\mathrm`... <- the preamble |
+
+Leaving single fields out everywhere: amsldoc `\reserved@c` 238 ms, then
+the file stack (`\@filelist`, `\@currname`...) about 90 each; acm
+`vlist:last` 263, `\reserved@c` 99, `\if@inlabel` 76.
 
 ### 1.3 The loop-back passes
 
-The November oracle took the final pass alone. With each pass's runs after
-the pass before (their -j1 lengths), -j8 ms:
+Each pass's runs after the pass before, -j8 ms, by which values read back
+from the `.aux` and its kin are predicted: none; those the text decides
+(label and citation texts, bookmarks); all, page numbers too.
 
-| read-back values predicted | start states | amsldoc | acm | Grail |
-|---|---|---|---|---|
-| none | waited for | 1489 | 2123 | 11524 |
-| none | known | 719 | 1363 | 5539 |
-| those the text decides (labels' and citations' texts, bookmarks) | waited for | 1379 | 1653 | 8385 |
-| the same | known | 604 | 1195 | 3572 |
-| all, page numbers too | waited for | 1311 | 1515 | 8126 |
-| all | known | 536 | 1067 | 3381 |
+| doc | waited for: none / text's / all | start states known: none / text's / all | share of the gain that needs no page |
+|---|---|---|---|
+| amsldoc | 1020 / 959 / 905 | 505 / 426 / 371 | 59% |
+| acm | 1797 / 1421 / 1303 | 1174 / 1048 / 940 | 54% |
+| Grail | 10945 / 8022 / 7767 | 5215 / 3378 / 3191 | 91% |
+| cover | 6230 / 4321 / 4254 | 5125 / 3172 / 3157 | 99% |
+| beamer | 2669 / 2762 / 2212 | 1965 / 2085 / 1410 | none |
+| revtex | 596 / 454 / 423 | 382 / 255 / 220 | 78% |
+| book | 4465 / 4036 / 3448 | 2765 / 2474 / 1884 | 33% |
+| thesis | 290 / 272 / 239 | 193 / 170 / 137 | 41% |
+| tikz-cd | 4146 / 4015 / 3949 | 1047 / 952 / 897 | 63% |
 
-- **Values computable without pages are most of it**: 1967 of the 2158 ms
-  Grail can gain at -j8 with start states known, 168 of acm's 296, 115 of
-  amsldoc's 183. Page numbers are the rest (contents lines, `lastpage`,
-  `\pageref`). A label the reader prints without its page is counted with the
-  text's.
-- The class of a rerun is that of the value read back at the head of its
-  chain of wakes. A run has one recorded cause, so a rerun with two is
-  counted under one: the "text" rows are optimistic by those.
+(Beamer's middle column is above its first: a first pass with the right
+values costs more than the one without, and its reruns follow page numbers
+all the same.) A rerun is counted under the value at the head of its chain
+of wakes; one with two causes is counted under one, so the middle columns
+are optimistic.
 
-**Grail's 4.9 s** (*measured build*: accl 57693's -j8 profile build, the
-runs on its critical path that the next pass redid: 4920 ms, 64 runs):
+**Grail's 4.9 s** (*measured*: accl 57693's -j8 profile build; the runs on
+its critical path that a later pass redid, 64 runs, 4920 ms):
 
-| ms | runs | what woke it in the next pass |
+| ms | what | woken by |
 |---|---|---|
-| 1866 | one picture | `\MT@font@list` changed |
-| 1356 | one picture | the font macro of the 8 pt bold text font changed |
-| 486 | one text piece | a write stream's contributions (`wstreams`) |
-| 447 | one continuation, three passes | `\if@newlist`, then a citation, then a label |
-| 206 | another, two passes | acro's list of pages |
-| the rest | 57 runs | citations (`\b@...`), page items, `.out` |
+| 1866 | a picture | `\MT@font@list` changed |
+| 1356 | a picture | the macro of the 8 pt bold text font |
+| 486 | a text piece | a write stream's contributions |
+| 447 | a continuation, three passes | `\if@newlist`, a citation, a label |
+| about 265 | two more continuations | acro's list of pages |
+| about 500 | 57 runs | citations, page items, bookmarks |
 
-So **3.2 of the 4.9 s are two pictures run again because the list of fonts
-used so far changed** once the `.aux` was read back: first-use fields read
-as state. Making them relations (append if absent) should remove it without
-predicting any `.aux` value, if the pictures come out the same (being
-checked; in November the first did and the second's output differed). In the
--j1 build the same two are 1034 and 784 ms.
-
-amsldoc's 690 ms on its path (199 runs): 407 ms follow the contents file
-(its lines move the page state of everything after them), 52 ms the
-bookmarks, the rest citations, labels and floats' boxes.
+**3.2 s are two pictures run again for first-use font fields.** In the
+traced -j1 build the first came out the same in definitions, contributions
+and output: reading first uses as a relation would save it. The second's
+definitions and contributions came out the same and its output did not, so
+that rerun may be needed; I have not looked at what differs. amsldoc's 690
+ms (199 runs): 407 follow the contents file, whose lines move the pages
+after it, 62 a float's box, 46 the bookmarks, about 40 citations and labels.
 
 ## 2. The slices (model over a traced build)
 
 `PHITEX_SLICE` records every command and expansion of every kept run: its
 own time, what it read and which step wrote it, the step whose token list
-it came from, the conditional it stands in, the nested expansions it used,
-and, apart from the command that caused it, the work on a whole list
-(breaking a paragraph, packing a box). The slice is everything the start
-states depend on by data or control, over all pieces and into the preamble.
+it came from, the conditional it stands in. The slice is what the start
+states depend on by data or control, back through the preamble; first uses
+are relations.
 
-| doc | steps | start-state reads | slice of the body: steps, time | slice of the preamble: time | with every conditional its macros decide |
-|---|---|---|---|---|---|
-| amsldoc | 2.7 M | 70 000 | 16.2%, **19.7%** (190 of 963 ms) | 45.8% (154 ms) | 22.9%, 47.2% |
-| acm | 4.3 M | 65 000 | 17.8%, **26.8%** (196 of 732 ms) | 47.0% (420 ms) | 30.5%, 50.5% |
-| Grail | 51.8 M | 307 000 | 2.3%, **7.2%** (642 of 8956 ms) | 26.4% (745 ms) | 7.0%, 27.0% |
-| cover | 30 M | 27 000 | 38.6%, **42.0%** (1969 of 4686 ms) | 28.2% (506 ms) | 47.9%, 30.7% |
-| revtex paper | | | 29.4%, **43.8%** (233 ms) | 36.6% (84 ms) | |
-| beamer talk | | | 27.3%, **33.8%** (431 ms) | 35.3% (303 ms) | |
-| book (classicthesis) | | | 16.9%, **21.5%** (554 ms) | 39.3% (731 ms) | |
-| thesis (uwthesis) | | | 15.9%, **16.8%** (42 ms) | 30.1% (11 ms) | |
-| tikz-cd's manual | | | 31.7%, **36.4%** (1819 ms) | 27.8% (348 ms) | |
+| doc | body: slice's share of steps, time | with every conditional its macros decide: time | preamble: time | the same |
+|---|---|---|---|---|
+| amsldoc | 13.3%, 17.4% (126 of 726 ms) | **21.4%** | 42.0% | 43.8% |
+| acm | 9.9%, 20.4% (115 of 566) | **23.2%** | 45.9% | 49.1% |
+| Grail | 1.7%, 5.8% (518 of 8860) | **6.3%** | 24.7% | 25.8% |
+| cover | 0.5%, 1.1% (52 of 4602) | **1.3%** | 26.0% | 28.9% |
+| para4000 | 15.3%, 6.6% (52) | **6.6%** | | |
+| beamer | 25.9%, 31.4% (359 of 1141) | **55.4%** | 35.9% | 37.2% |
+| revtex | 22.2%, 36.8% (105 of 286) | **39.0%** | 36.0% | 38.1% |
+| book | 11.8%, 16.9% (384 of 2271) | **19.0%** | 38.4% | 39.6% |
+| thesis | 11.1%, 12.7% (26 of 205) | **16.4%** | 29.3% | 30.9% |
+| tikz-cd | 20.1%, 25.2% (1122 of 4448) | **35.3%** | 25.6% | 27.9% |
 
-- The last column is the honest floor for an interpreter: the plain slice
-  leaves out a conditional that turned out to change nothing, which only
-  hindsight knows.
-- Outside the slice almost whole: run set-up and publication (12-24% of the
-  text's time on amsldoc, acm, Grail), paragraphs' characters, line
-  breaking on amsldoc and Grail, box packing. **On acm 19 of 33 ms of line
-  breaking is needed**: something reads a depth or a height it makes.
-- **The slice splits**: its longest chain is 5.7-7.4x shorter than its work
-  (amsldoc 37 of 278 ms, acm 39 of 222, Grail 123 of 874, the output
-  routines' steps among it). So the skeleton itself can run in parallel, per
-  field rather than per stretch of text. Counters kept as sums hardly
-  matter: 298 of amsldoc's 21 900 reads.
+The bold column is the floor for an interpreter: the plain slice drops a
+conditional that decided nothing, which only hindsight knows. With first
+uses as state it is up to 6 points more (acm 26.3%, revtex 43.3%).
 
-## 5. Where the model is optimistic
+Of the output routines' own steps, 30-50% of the time is in the slice
+(amsldoc 57 of 122 ms, Grail 132 of 414, beamer 504 of 1117).
 
-- Dependences in a cycle are dropped (amsldoc 2093, acm 939, Grail 217, all
-  between the output routines and the items around them).
-- Commit and check costs are left out but for the rows that say so.
-- A predicted value is there at time 0: the skeleton's own time is not in
-  any schedule.
-- The slice misses: a category code changed inside the run (read through a
+## 3. What can be skipped (model)
+
+Time outside the slice, ms: publication and run set-up amsldoc 170 of 726,
+Grail 832 of 8860; assignments 84 and 1838; conditionals (amsldoc) 88; macro
+calls 72 and 1738; line breaking only 17 and 40, box packing 6 and 16.
+**Typesetting is not where the time is**, except in pictures.
+
+Rules that need no knowledge of the document. A read counts as right if no
+skipped step is in its slice, which is stricter than an equal value. *H* =
+no publication, paragraphs' characters and line breaking, inline formulas
+with no environment, label or note in them, pictures. *Table* = the macros
+called 30 times or more in at least two of the **other nine** documents and
+never needed there (535-921 macros); so each table row is a hold-out.
+
+| doc | time left: floor (§2) | no publication alone | H | H + table | reads right, H | H + table |
+|---|---|---|---|---|---|---|
+| amsldoc | 21% | 77% | 66% | 62% | 83.2% | 83.2% |
+| acm | 23% | 82% | 67% | 64% | 94.8% | 94.8% |
+| Grail | 6% | 91% | 18% | 17.5% | 96.3% | 95.1% |
+| cover | 1% | 90% | 89% | 82% | 99.8% | 99.3% |
+| beamer | 55% | 88% | 80% | 70% | 95.8% | 95.8% |
+| revtex | 39% | 85% | 73% | 70% | 91.1% | 91.0% |
+| book | 19% | 85% | 82% | 79% | 94.9% | **62.0%** |
+| thesis | 16% | 79% | 70% | 67% | 98.4% | 98.4% |
+| tikz-cd | 35% | 87% | 84% | 75% | 90.1% | 90.1% |
+| para4000 | 7% | 69% | 11% | 11% | 100% | 100% |
+
+- **The table is not worth it**: 1-12 points of time, and on the book it
+  takes the reads right from 95% to 62%. A looser one (macros needed in up
+  to 1% of their calls) leaves 54-80% and gets 55-95% of reads right.
+- H was shaped while looking at these documents (the exception for
+  environments in formulas came from amsldoc's errors); only the table is a
+  true hold-out.
+- **Wrong values spread, then die**: a wrong `\par` or `\if@nobreak` is
+  taken over by piece after piece. If the skeleton goes on from settled
+  values, so that a mistake is forgotten 64 / 16 pieces later, H gets
+  amsldoc 89 / 97% of reads right, acm 98.7 / 99.4, Grail 98.8 / 99.5,
+  revtex 92 / 95, tikz-cd 95 / 98. Pieces wholly right then hold 69% of
+  amsldoc's time and 90% of Grail's at 16. That assumes settled values come
+  at that distance, which is the scheduler's to show.
+- Pictures alone: 21.5% of Grail's time is left, every read right.
+- What breaks H: amsldoc, `\ignorespaces` after `\end` looking past the
+  skipped paragraph; Grail, `$` toggles; the book, characters at a
+  paragraph's end.
+- **Boxes must not be skipped** though it pays most (beamer 18% left,
+  tikz-cd 16%, cover 23%): 70-95% of reads right.
+
+## 4. The slice's shape (model)
+
+| doc | the text's slice, ms | its longest chain | with the output routines' steps |
+|---|---|---|---|
+| amsldoc | 126 | 17 | 183 / 21 (8.7x) |
+| acm | 115 | 14 | 135 / 24 (5.7x) |
+| Grail | 518 | 35 | 650 / 40 (16x) |
+| cover | 52 | 5 | 69 / 18 (3.9x) |
+| beamer | 359 | 3 | 863 / 91 (9.5x) |
+| revtex | 105 | 39 | 124 / 39 (3.1x) |
+| book | 384 | 11 | 537 / 47 (12x) |
+| thesis | 26 | 2 | 37 / 4 (8.3x) |
+| tikz-cd | 1122 | 82 | 1167 / 82 (14x) |
+
+- It splits along the text, not by field: amsldoc's eight classes need 509
+  ms one by one and 126 together. One shared slice, cut by dependence.
+- **Closed forms are not worth building for this**: counters as sums and
+  appends are 298 of amsldoc's 21908 reads, 438 of Grail's 188002, and
+  taking `\advance` as a sum moves amsldoc's chain from 21.0 to 20.9 ms.
+
+## 5. Ideal edits
+
+A paragraph put into the middle, a `\section`, a letter put into the
+preamble's most used short definition. Model: the edit's own runs, -j8.
+Measured: release build in one watch session, wall from the event, median
+of three.
+
+| edit | runs' work | ideal -j8: waited for / start states known / read-back too | unbounded, both known | measured -j1 / -j8 / -j16 |
+|---|---|---|---|---|
+| amsldoc paragraph | 162 | 111 / 45 / 45 | 33 | 162 / (155) / (154) |
+| amsldoc heading | 196 | 124 / 101 / 96 | 88 | 204 / 143 / 141 |
+| amsldoc definition | 398 | 261 / 164 / 147 | 143 | 466 / 360 / 369 |
+| Grail paragraph | 53 | 51 / 50 / 50 | 50 | 55 / 61 / 59 |
+| Grail heading | 758 | 590 / 536 / 519 | 519 | 699 / 588 / 600 |
+| Grail definition, first time | 3590 | 3271 / 1883 / 1937 | 1937 | 3429 / - / - |
+| the same again (pictures kept) | | | | 778 / 515 / 545 |
+
+- Today's -j8 is near the ideal for runs that wait for definers. More comes
+  from predicted start states only where many pieces rerun side by side
+  (amsldoc's paragraph 111 -> 45, its definition 261 -> 164).
+- Grail's heading is bounded by a few long runs (output routines,
+  continuations), its paragraph by one chain of 50 ms.
+- The numbers in brackets include builds that **failed**, see below.
+
+**A bug met on the way.** On amsldoc, some builds after an edit end with
+"PhiTeX made no output file for the 44 pages shipped: the pages' writers ran
+before every page had finished": the old PDF stays, or a wrong one is on
+disk after the edit is taken back, and the next process starts failed from
+the saved cache. @@BUG@@
+
+## 6. Where the model is optimistic
+
+- Dependences in a cycle are dropped (amsldoc 2093, acm 939, book 1801,
+  tikz-cd 9414, Grail 217).
+- Commit and check cost nothing but in the rows that say so.
+- A predicted value is there at time 0: the skeleton's own time is in no
+  schedule.
+- The slice misses a category code changed inside the run (read through a
   cache), what a step skipped by a false conditional would have written
-  (the last column of §2 covers the macros of the slice), and 0.1-0.3% of
-  dependences that could not be resolved. It has too much where a scan's
-  look ahead reads a token it puts back.
-- Shares of time are over a traced build (1.1-1.4x the untraced text time,
-  the clock's own cost taken off).
+  (§2's bold column covers the slice's own macros), and 0.1-0.7% of
+  dependences that were not resolved. It has too much where a look ahead
+  puts a token back.
+- Shares of time are over a traced build, the clock's cost taken off.
+- Node times come from jobs alone on their own cores, other jobs on the
+  node: from one dump to the next totals moved by up to 45%, shares by one
+  or two points. Trust the ratios more than the ms.
 
-## 6. Tools
+## 7. Tools, and what was checked
 
-- `PHITEX_HINDSIGHT=<file>` (observe): ported from branch `hindsight`; now
-  with the loop-back pass of each commit and the read-back values that moved.
-- `PHITEX_SLICE=1` with it (observe; `crates/engines/tex/src/slice.rs`): the
-  steps, to `<file>.slice` and `<file>.names`. PDFs are byte-identical with
-  and without it on all ten documents.
-- `bench/hindsight/trace.sh` (accl job), `oracle.rs` (the model, one file, no
-  crate), `loo.py` (rules learnt from the other documents),
-  `nextpass.py` (later passes on a build's critical path, from
-  bench/intermed's logs).
+- `PHITEX_HINDSIGHT=<file>` (observe): ported from branch `hindsight`, with
+  the pass of each commit and the read-back values that moved.
+  `PHITEX_SLICE=1` with it (`crates/engines/tex/src/slice.rs`): the steps.
+- `bench/hindsight/`: `trace.sh` (dumps, reports), `oracle.rs` (the model),
+  `loo.py` (hold-out tables), `nextpass.py` (§1.3's measured table),
+  `edits.sh`, `edits.py` (§5), `cross.sh`, `lostpdf.sh`, `check.sh`.
+- Jobs: 57754 (dumps, §§1-2, 4), 57763 (rules), 57773 and 57764 (edits),
+  57766 (cross-check), 57693 (the measured baseline, not mine).
+- All ten documents' PDFs have one md5 in the warm, dumped and traced builds
+  of a job. November's `hindsight.py` on the same dumps gives the same -j8
+  ideal: para4000 345 / 346 ms, amsldoc 819 / 819, acm 1167 / 1167.
+- @@CHECK@@
+
+## 8. What the early version had wrong
+
+- "Nearly all" of the read-back values' worth needs no page number: true of
+  Grail and the cover only (§1.3).
+- The cover's slice was 42%: every assignment had been chained through
+  `\afterassignment`'s empty cell. It is 1%.
+- Relations for first uses would save both of Grail's pictures: shown for
+  one.
