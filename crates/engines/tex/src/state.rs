@@ -2423,10 +2423,13 @@ impl State {
         base: usize,
         v: &Values,
     ) -> Option<Option<Option<ValueId>>> {
-        let s = self.save.get(base..)?.iter().find(|s| s.loc == loc)?;
-        if self.slot_ref(loc)?.ginert > s.at {
-            return None;
-        }
+        // (a global definition undoes the saves made before it)
+        let from = self.slot_ref(loc)?.ginert;
+        let s = self
+            .save
+            .get(base..)?
+            .iter()
+            .find(|s| s.loc == loc && s.at >= from)?;
         Some(
             (s.prev.flags & LOADED != 0 || s.prev.kind != K_ABSENT)
                 .then(|| self.encode(&s.prev, v)),

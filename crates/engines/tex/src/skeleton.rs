@@ -474,7 +474,7 @@ impl<'a> Whole<'a> {
                 continue;
             };
             let mut bad = 0;
-            for (r, &x) in truth[i].iter().zip(&b.values) {
+            for (j, (r, &x)) in truth[i].iter().zip(&b.values).enumerate() {
                 if !r.here {
                     continue;
                 }
@@ -501,12 +501,19 @@ impl<'a> Whole<'a> {
                 };
                 let _ = writeln!(
                     o,
-                    "W\t1\t{i}\t{}\t{}\t{by}\t{}\t{}\t{}",
+                    "W\t1\t{i}\t{}\t{}\t{by}\t{}\t{}\t{}\t{}",
                     n.raw(),
                     name(),
                     r.by.map_or(-1, |b| i64::try_from(b.raw()).unwrap_or(-1)),
                     show(v, r.whole),
-                    show(v, x)
+                    show(v, x),
+                    b.inner
+                        .get(j)
+                        .map_or("", |&y| if eng.skel_plain(y) == r.whole {
+                            "inner"
+                        } else {
+                            "neither"
+                        }),
                 );
             }
             let _ = writeln!(o, "R\t1\t{i}\t{}\t{}\t{bad}", n.raw(), truth[i].len() - bad);

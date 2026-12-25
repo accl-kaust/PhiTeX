@@ -38,6 +38,8 @@ pub(crate) struct Boundary {
     pub at: usize,
     /// The values of the fields asked for ([`Feed::want`]).
     pub values: Vec<Option<ValueId>>,
+    /// The same inside the piece's own groups, where it has any.
+    pub inner: Vec<Option<ValueId>>,
     /// The groups open, outermost first.
     pub groups: Vec<i64>,
     /// What changed since the boundary before.
@@ -343,6 +345,12 @@ impl Run<'_, '_> {
             .and_then(|w| w.get(at))
             .map(|fs| fs.iter().map(|&g| self.skel_value(&f, g, below)).collect())
             .unwrap_or_default();
+        let inner = match f.want.as_ref().and_then(|w| w.get(at)) {
+            Some(fs) if below.is_some() => {
+                fs.iter().map(|&g| self.skel_value(&f, g, None)).collect()
+            }
+            _ => Vec::new(),
+        };
         let mut groups: Vec<i64> = self
             .nest
             .iter()
@@ -353,6 +361,7 @@ impl Run<'_, '_> {
         f.out.push(Boundary {
             at,
             values,
+            inner,
             groups,
             delta,
             ns: u64::try_from(f.t0.elapsed().as_nanos()).unwrap_or(u64::MAX),
