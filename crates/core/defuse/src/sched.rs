@@ -2974,7 +2974,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     let retries0 = crate::read::retries();
     let stands = cx.last_run_stands();
-    if node.start_checked.swap(false, Ordering::AcqRel) {
+    if node.start_checked.swap(false, Ordering::AcqRel) && !first {
         let c = if stands.is_some() {
             &eng.front.stood
         } else {

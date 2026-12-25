@@ -149,7 +149,13 @@ fn a_right_start_never_runs_its_reader_again() {
                 "seed {seed} -j{n}: a run made again"
             );
             let (used, stood, refuted) = t.eng.starts_checked();
-            assert_eq!((used, refuted), (stood, 0), "seed {seed} -j{n}");
+            // (one checked while its first run was at work is checked by that
+            // run's commit, and counted in neither)
+            assert!(
+                refuted == 0 && stood <= used,
+                "seed {seed} -j{n}: {used} {stood} {refuted}"
+            );
+            assert!(n == 1 || used > 0, "seed {seed} -j{n}: no start used");
             assert!(t.eng.check_invariants().is_empty(), "seed {seed} -j{n}");
         }
     }
