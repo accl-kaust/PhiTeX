@@ -34,7 +34,7 @@ for d in $DOCS; do
         m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10); n=$(sed -n 's/^starts:.*nodes, \([0-9]*\) runs.*/\1/p' "$w/wd/err.txt" | head -1); c=$(grep -ac "^end-check" "$w/wd/err.txt")
         echo "$i $e $m5 ${n:-0} $c" >> "$w0/res.txt"
         if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
-          k=$r/$d-j$J-${v//[^A-Za-z0-9]/_}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null
+          x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null
           say "BAD $d j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
         fi); done
     }
