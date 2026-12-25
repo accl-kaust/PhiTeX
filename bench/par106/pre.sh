@@ -36,7 +36,7 @@ warm() {  # (PHITEX_GRAPH=sync: the kept runs written before the command returns
 gone() { while pgrep -x phitex > /dev/null; do sleep 0.05; done; }
 one() {  # DOC J BIN CASE LOG
   local d=$1 j=$2 b=$3 m; gone; m=$(mof $d); rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; rm -f "$w/wd/${m%.tex}.pdf"; cp -a "$w/c-$d-$b" "$w/cc"
-  [ $4 = norec ] && find "$w/cc" -type d \( -name '*.pkgrecs' -o -name '*.pkgmemo' \) -prune -exec rm -rf {} +
+  [ $4 = norec ] || [ $4 = bnorec ] && find "$w/cc" -type d \( -name '*.pkgrecs' -o -name '*.pkgmemo' \) -prune -exec rm -rf {} +
   (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc ${ENVS:-} bash -c 'TIMEFORMAT="%R %U %S"; time taskset -c '"$cores"' timeout 650 '"$w/b/$b/phitex"' build --exact-pdf --no-synctex -j '"$j $m"' > out.txt 2> err.txt' 2> t.txt; echo $? > e.txt)
   say "$4 $d j$j $(tail -1 "$w/wd/t.txt" | cut -d' ' -f1) exit $(cat "$w/wd/e.txt") md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"
   [ "${5:--}" = - ] || cp "$w/wd/err.txt" "$O/$5"
@@ -44,8 +44,8 @@ one() {  # DOC J BIN CASE LOG
 ALL=""; for d in $DOCS; do doc $d; empty $d; ALL="$ALL $d ${d}0"; done
 for d in $ALL; do for b in base new; do warm $d $b; done; done
 find "$w/c-acm-new" -name "*" -type f -path '*.pkgmemo*' -printf "%s %f\n" 2>/dev/null | sort -rn | head -4 >> "$S"
-for i in $(seq $REPS); do for d in $ALL; do for j in $JS; do one $d $j base base; one $d $j new norec; one $d $j new new; done; done; done
+for i in $(seq $REPS); do for d in $ALL; do for j in $JS; do one $d $j base base; one $d $j base bnorec; one $d $j new norec; one $d $j new new; done; done; done
 for d in $ALL; do for b in basepo newpo; do warm $d $b; for j in 1 8; do ENVS="PHITEX_PKG_STATS=1 PHITEX_PKG_TRACE=1 PHITEX_TEX_TIME=1" one $d $j $b $b $d-$b-j$j.err; grep -ha "^PKG\|^pkgmemo" "$O/$d-$b-j$j.err" | cut -c1-260 >> "$S"; done; done; done
 echo >> "$S"; echo "medians, s (min-max); md5s" >> "$S"
-awk '($1=="base"||$1=="norec"||$1=="new")&&$6==0{k=$2" "$3; a[k" "$1]=a[k" "$1]" "$4; ks[k]=1; m[k" "$8]=1} END{for(k in ks){l=k; for(c in z)delete z[c]; split("base norec new",cs," "); for(i=1;i<=3;i++){n=split(a[k" "cs[i]],v," "); asort(v); l=l"  "cs[i]" "v[int((n+1)/2)]" ("v[1]"-"v[n]")"} s=""; for(x in m){split(x,q," "); if(q[1]" "q[2]==k)s=s" "q[3]} print l"  md5"s}}' "$S" | sort >> "$S"
+awk '($1=="base"||$1=="bnorec"||$1=="norec"||$1=="new")&&$6==0{k=$2" "$3; a[k" "$1]=a[k" "$1]" "$4; ks[k]=1; m[k" "$8]=1} END{for(k in ks){l=k; for(c in z)delete z[c]; split("bnorec norec base new",cs," "); for(i=1;i<=4;i++){n=split(a[k" "cs[i]],v," "); asort(v); l=l"  "cs[i]" "v[int((n+1)/2)]" ("v[1]"-"v[n]")"} s=""; for(x in m){split(x,q," "); if(q[1]" "q[2]==k)s=s" "q[3]} print l"  md5"s}}' "$S" | sort >> "$S"
 exit 0

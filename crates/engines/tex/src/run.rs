@@ -7954,7 +7954,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// its own still read, or no text after it taken but blanks): one
     /// node, not cut. Gone on into the text after it (a conditional it
     /// stands in, a macro its class left open), it is a piece of the
-    /// document like another, cut where one is. (`\\documentclass` looks
+    /// document like another, cut where one is. (`\documentclass` looks
     /// at the line after it for its date before it reads the class: that
     /// line is given back at the load's end, taken only to look.)
     pub(crate) fn load_alone(&mut self) -> bool {
