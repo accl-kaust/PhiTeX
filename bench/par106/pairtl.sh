@@ -1,7 +1,8 @@
 #!/bin/bash
 # pairtl.sh CLASS [LAYOUT]: the timeline (PHITEX_TEX_TIME) of the first build
 # of pairs.py's document B after A, -j1, the base (BASE_REV) and this tree in
-# turn, REPS times: the median of each phase, ms, and the wall seen from
+# turn, REPS times
+# (NOREC=1: with no document built before it): the median of each phase, ms, and the wall seen from
 # outside with (wall) and without (nograph) the graph kept.
 set -u
 S=$r/summary.txt; . bench/par106/common.sh; export SOURCE_DATE_EPOCH=1700000000 FORCE_SOURCE_DATE=1 LC_ALL=C.UTF-8
@@ -19,7 +20,8 @@ for v in ("base", "new"):
     b = f"{bins}/{v}/phitex"
     f = formats(b, v)[CLASSES[cls][1]]
     kept[v] = c = fresh(f, f"{W}/k-{v}")
-    build(b, c, cls, "a", env={"PHITEX_GRAPH": "sync"})
+    if not os.environ.get("NOREC"):
+        build(b, c, cls, "a", env={"PHITEX_GRAPH": "sync"})
 t, wall = collections.defaultdict(lambda: collections.defaultdict(list)), collections.defaultdict(list)
 for i in range(int(reps)):
     for v in ("base", "new") if i % 2 else ("new", "base"):

@@ -40,6 +40,8 @@ CLASSES = {
     "article-xe": (r"\documentclass{article}", 1),
     "acmart-xe": (r"\documentclass[sigconf]{acmart}", 1),
 }
+if os.environ.get("CLASSES"):
+    CLASSES = {k: v for k, v in CLASSES.items() if k in os.environ["CLASSES"].split()}
 
 
 LAYOUT = os.environ.get("LAYOUT", "other")
@@ -96,11 +98,18 @@ def build(b, cache, name, which, j=8, env=None, cores=None):
     if CLASSES[name][1]:
         e["FONTCONFIG_FILE"] = os.path.abspath("scripts/xetex/fonts.conf")
     cmd = (["taskset", "-c", cores] if cores else []) + [b, "build", "--exact-pdf", "--no-synctex", "--engine", "xelatex" if CLASSES[name][1] else "pdflatex", "-j", str(j), m]
-    t = time.monotonic()
-    p = subprocess.run(cmd, cwd=d, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    t = time.monotonic() - t
+    # (its words to a file: a pipe stays open until the worker that keeps
+    # the graph after the command has returned ends, and that was timed)
+    err = f"{W}/err.txt"
+    with open(err, "wb") as f:
+        t = time.monotonic()
+        subprocess.run(cmd, cwd=d, env=e, stdout=subprocess.DEVNULL, stderr=f)
+        t = time.monotonic() - t
+    if "PHITEX_GRAPH" in e:
+        while subprocess.run(["pgrep", "-x", "phitex"], stdout=subprocess.DEVNULL).returncode == 0:
+            time.sleep(0.02)
     pdf = f"{d}/{m[:-4]}.pdf"
-    return t, hashlib.md5(open(pdf, "rb").read()).hexdigest()[:10] if os.path.exists(pdf) else None, p.stderr.decode("utf-8", "replace")
+    return t, hashlib.md5(open(pdf, "rb").read()).hexdigest()[:10] if os.path.exists(pdf) else None, open(err, errors="replace").read()
 
 
 def fresh(fmt, to):
