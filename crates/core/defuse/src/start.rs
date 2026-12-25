@@ -184,6 +184,8 @@ pub(crate) struct Front {
     /// start does, and a node before them was not settled ([`verify`]).
     early: crate::lock::Mx<Vec<NodeId>>,
     early_n: std::sync::atomic::AtomicUsize,
+    /// The front stands at a node that waits for one before it to settle.
+    stands: AtomicBool,
     /// The node (raw id plus one) a quiet point asks for good.
     decide: AtomicU64,
     /// The runs committed (none that stood), and how many as the last quiet
@@ -229,6 +231,7 @@ impl Front {
             asking: crate::lock::Mx::new(Vec::new()),
             early: crate::lock::Mx::new(Vec::new()),
             early_n: std::sync::atomic::AtomicUsize::new(0),
+            stands: AtomicBool::new(false),
             decide: AtomicU64::new(0),
             failed: crate::lock::Mx::new(Vec::new()),
             commits: AtomicU64::new(0),
@@ -256,6 +259,9 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     let at_front = || {
         eng.front.at.load(Ordering::SeqCst) == node.id.raw() + 1
             && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::SeqCst))
+            // (the front goes past a node as soon as it asks: what one asked
+            // left on the line may be wrong yet, and a run on it wasted)
+            && final_before(eng, node)
     };
     if at_front() {
         return false;
@@ -378,6 +384,17 @@ fn settled_before(eng: &Engine, n: &Node) -> bool {
     !asking.iter().any(|&id| id != n.id && eng.node(id).pos_hint() < at)
 }
 
+/// [`settled_before`], for a node the front stands at: where it is not, the
+/// next node settled has the front look again.
+fn final_before(eng: &Engine, n: &Node) -> bool {
+    if settled_before(eng, n) {
+        return true;
+    }
+    eng.front.stands.store(true, Ordering::SeqCst);
+    // (settled between the two looks: none after would look)
+    settled_before(eng, n)
+}
+
 /// `n` on its start again, to be asked once every node before it is settled
 /// ([`ask_again`]). A start is confirmed as soon as the line says the same;
 /// it is refuted only by the final text. Refuted by what the text above held
@@ -447,7 +464,12 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     if stands == Some(true) {
         eng.front.stood.fetch_add(1, Ordering::Relaxed);
     }
-    ask_again(eng, w, false);
+    // (a node the front stands at may wait for just this, `final_before`)
+    if eng.front.stands.swap(false, Ordering::SeqCst) {
+        advance(eng, Some(w));
+    } else {
+        ask_again(eng, w, false);
+    }
     // (whatever the answer: a run that committed meanwhile let go who waited
     // then, and one may have come to wait since)
     crate::sched::release_waiting(eng, Some(w), n.id);
@@ -655,6 +677,11 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 fr.at.store(id.raw() + 1, Ordering::SeqCst);
                 fence(Ordering::SeqCst);
             }
+            // (one at work on its start goes on until the text before it is
+            // settled: `verify` looks here again then)
+            if !past && stops && n.on_start.load(Ordering::SeqCst) && !final_before(eng, n) {
+                return;
+            }
             if !past {
                 check(eng, w, n);
                 let_go(eng, w, n);
@@ -753,6 +780,7 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.early.lock().clear();
     eng.front.early_n.store(0, Ordering::Release);
     eng.front.decide.store(0, Ordering::Release);
+    eng.front.stands.store(false, Ordering::Release);
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
     eng.front.finals.write().clear();
