@@ -250,6 +250,14 @@ pub enum Step {
     /// before the reader's placer, and one the association list `overlay`,
     /// read at the reader, has a key for does not pass.
     Names(ValueId),
+    /// Whether a first use stands ([`crate::Ctx::note_first_use`]), `spec`
+    /// the list `[list, projection, key, values]`: where what `projection`
+    /// gives of field `list` has key `key`, each `[field, then, else]` of
+    /// `values` holds `then`; where not, `else` (each `[]` for no value,
+    /// `[x]`; `else` the unit value: whatever it holds), all read where the
+    /// reader reads. A path's first step, its input ignored, filed on `list`
+    /// and on each field of `values`.
+    FirstUse(ValueId),
     Each(PathId),
     Indices(ValueId),
     Keys(ValueId),

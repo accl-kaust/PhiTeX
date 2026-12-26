@@ -40,6 +40,7 @@ mod etex;
 mod exec;
 mod expand;
 mod fields;
+mod firstuse;
 mod fmtenv;
 mod fonts;
 mod getnext;

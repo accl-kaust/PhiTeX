@@ -1102,6 +1102,57 @@ impl<'a> Ctx<'a> {
         Ok(Some(x == Some(v.bool(true))))
     }
 
+    /// Records that my run stands whether or not `key` is a key of what
+    /// `proj` gives of field `list` reaching me (a guard's question, not
+    /// read): it made each `values` field `[field, then, else]` hold `then`
+    /// as the first use of `key` does, so where the key is there each must
+    /// hold `then` as it reaches me, and where it is not, `else`, what the
+    /// first use was made on (none: it does not depend on it). A first use
+    /// that comes to be made before me, or goes from there, leaves me
+    /// standing. Whether it holds now ([`Step::FirstUse`]).
+    #[allow(clippy::type_complexity, reason = "a value or its absence, or either")]
+    pub fn note_first_use(
+        &mut self,
+        list: Field,
+        proj: crate::ProjId,
+        key: ValueId,
+        values: &[(Field, Option<ValueId>, Option<Option<ValueId>>)],
+    ) -> Result<bool, Stop> {
+        self.check()?;
+        let v = self.values();
+        let one = |x: Option<ValueId>| v.list(x.into_iter().collect());
+        let entries = values
+            .iter()
+            .map(|&(f, then, other)| v.list(vec![f.0, one(then), other.map_or(ValueId::UNIT, one)]))
+            .collect();
+        let spec = v.list(vec![list.0, v.int(i64::from(proj.0)), key, v.list(entries)]);
+        let p = self.eng.path(&[Step::FirstUse(spec)]);
+        let (at, anchor) = self.here();
+        for f in std::iter::once(list).chain(values.iter().map(|x| x.0)) {
+            // (checked at the commit whatever the fields' change counts say)
+            self.ep = u64::MAX;
+            self.record(ReadKind::Field { f, at: anchor }, p, Some(v.bool(true)));
+        }
+        let eng = self.eng;
+        Ok(read::on_one_layout(eng, || read::first_use_stands(eng, p, at, false)) == Some(true))
+    }
+
+    /// Forgets my reads of `f` from my read `from` on ([`Ctx::reads_len`]),
+    /// for a client that records what it depends on of them otherwise
+    /// ([`Ctx::note_first_use`]). False, nothing forgotten, where I read `f`
+    /// before that.
+    pub fn unread_since(&mut self, from: usize, f: Field) -> bool {
+        let of_f = |r: &ReadRec| matches!(r.kind(), ReadKind::Field { f: g, .. } if *g == f);
+        if self.product.reads[..from.min(self.product.reads.len())]
+            .iter()
+            .any(of_f)
+        {
+            return false;
+        }
+        self.unread(f);
+        true
+    }
+
     /// A derived read (`Step::Derived`): the field named `prefix`, the
     /// digits of `v + j`, `suffix`, where `v` is the integer value of
     /// `base` (0 where none) reaching me, read where it reaches me and
