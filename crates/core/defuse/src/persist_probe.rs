@@ -577,6 +577,7 @@ impl Engine {
                     Step::Rank(x) => (15, u64::from(t.put(x))),
                     Step::Ranks(x) => (16, u64::from(t.put(x))),
                     Step::Distinct => (17, 0),
+                    Step::Names(x) => (18, u64::from(t.put(x))),
                 };
                 misc.push(tag);
                 put(&mut misc, x);

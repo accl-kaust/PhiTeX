@@ -1062,8 +1062,22 @@ pub(crate) const CLIST_NOT: &str = "\u{1}not a list";
 pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
     // (kept per value: every reader of a list the engine asks again
     // answers through it, a whole list decoded each time otherwise)
-    static MEMO: OnceLock<crate::hints::Shards<(u64, ValueId, ValueId)>> = OnceLock::new();
-    let memo = MEMO.get_or_init(Default::default);
+    static MEMO: Kept = OnceLock::new();
+    kept_by_value(&MEMO, x, v, clist_items)
+}
+
+/// A projection's answers by the value asked: the store's epoch, the value
+/// and the answer.
+type Kept = OnceLock<crate::hints::Shards<(u64, ValueId, ValueId)>>;
+
+/// `make`'s answer for `x`, from `memo` where it holds one.
+fn kept_by_value(
+    memo: &'static Kept,
+    x: ValueId,
+    v: &Values,
+    make: fn(ValueId, &Values) -> ValueId,
+) -> ValueId {
+    let memo = memo.get_or_init(Default::default);
     let k = x.raw() ^ v.epoch().rotate_left(32);
     if let Some(&(i, y, r)) = memo.of(k).get(&k)
         && i == v.epoch()
@@ -1071,7 +1085,7 @@ pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
     {
         return r;
     }
-    let r = clist_items(x, v);
+    let r = make(x, v);
     let mut m = memo.of(k);
     if m.len() > 1 << 12 {
         m.clear();
@@ -1084,15 +1098,24 @@ pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
 /// it (`\\xdef\\x{\\x...}`, [`crate::run::Run::append_def`]): `0` where it
 /// cannot (not a macro; one with parameters, `\\outer` or `\\protected`; a
 /// body holding a brace, a parameter or an active character), else
-/// `[tail, names]`: `tail` 1 where the body is empty or ends with a comma
+/// `[tail, names, fields]`: `tail` 1 where the body is empty or ends with a comma
 /// (its comma-list items are those before plus the appended ones), 2
 /// otherwise; `names` the control sequences the body holds, each once in
 /// a fixed order (a list of one-token lists), whose meanings decide
 /// whether its expansion is itself
-/// (microtype's list of fonts: font identifiers, which do not expand). A
+/// (microtype's list of fonts: font identifiers, which do not expand);
+/// `fields` those names' meanings' fields, in the same order. A
 /// pure projection for the engine: a list grown by appends of names it
 /// holds keeps its answer, and its appenders stand.
 pub(crate) fn append_projection(x: ValueId, v: &Values) -> ValueId {
+    // (kept per value, as [`clist_projection`]: every appender of a list is
+    // asked again as it grows, each through this more than once)
+    static MEMO: Kept = OnceLock::new();
+    kept_by_value(&MEMO, x, v, append_made)
+}
+
+/// [`append_projection`]'s answer, made.
+fn append_made(x: ValueId, v: &Values) -> ValueId {
     let Mean::Macro(m) = Mean::decode(v, Some(x)) else {
         return v.int(0);
     };
@@ -1114,8 +1137,13 @@ pub(crate) fn append_projection(x: ValueId, v: &Values) -> ValueId {
         Some(t) if t.cat() == Some(12) && t.chr() == u32::from(b',') => 1,
         Some(_) => 2,
     };
+    let fields = names
+        .iter()
+        .filter_map(Tok::field_name)
+        .map(|n| v.field(&n).0)
+        .collect();
     let names = names.iter().map(|t| toks_value(v, &[*t])).collect();
-    v.list(vec![v.int(tail), v.list(names)])
+    v.list(vec![v.int(tail), v.list(names), v.list(fields)])
 }
 
 /// The engine's append (`phitex_defuse::Rel::Append`): the macro reaching

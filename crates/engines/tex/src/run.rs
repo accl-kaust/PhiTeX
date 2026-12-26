@@ -1053,6 +1053,10 @@ pub(crate) struct Run<'c, 'a> {
     /// ([`Run::append_def`]). The run's first other touch of the location
     /// reads that value and makes the definition ([`Run::append_force`]).
     pub appending: Vec<(Loc, Vec<Tok>)>,
+    /// The tails of the lists whose base the run has read
+    /// ([`Run::append_base`]): asked again at each font a run with an append
+    /// pending selects, and answered by the reads made the first time.
+    pub append_bases: Vec<(Loc, i64)>,
     /// A `\\csname` whose name the run had not touched, its §372 look-up
     /// put off ([`Run::csname_force`]): the location and the token. The
     /// command after it dispatched alone may assign it globally, which
@@ -1540,6 +1544,7 @@ impl<'c, 'a> Run<'c, 'a> {
             defer_hit: None,
             rb: None,
             appending: Vec::new(),
+            append_bases: Vec::new(),
             csname_defer: Vec::new(),
             class_member: crate::FxHashMap::default(),
             appending_vals: Vec::new(),
@@ -4371,6 +4376,18 @@ impl<'c, 'a> Run<'c, 'a> {
     /// holds (none expands: its expansion is its body): its tail (1 ending
     /// with a comma or empty, 2 otherwise), or None.
     fn append_base(&mut self, l: Loc) -> R<Option<i64>> {
+        if let Some(b) = self.append_bases.iter().find(|b| b.0 == l) {
+            return Ok(Some(b.1));
+        }
+        let tail = self.append_base_read(l)?;
+        if let Some(t) = tail {
+            self.append_bases.push((l, t));
+        }
+        Ok(tail)
+    }
+
+    /// [`Run::append_base`], read.
+    fn append_base_read(&mut self, l: Loc) -> R<Option<i64>> {
         use phitex_defuse::Step;
         let v = self.v;
         let f = self.loc_field(l);
@@ -4400,13 +4417,16 @@ impl<'c, 'a> Run<'c, 'a> {
             return Ok(None);
         };
         // (the names, each checked not to expand; the run then depends on
-        // the list holding none it did not check, `Step::Within`, not on
-        // which: a name's first append moving later, or going, leaves it
-        // standing)
+        // the list holding none that expands where it reads, not on which:
+        // a name's first append moving later, or going, leaves it standing,
+        // and so does another's before it, `Ctx::read_names`: read as no
+        // name but those checked, each picture that used a font first ran
+        // again when the one before it had)
         let names_p = self.cx.path(&[proj, Step::Index(1)]);
         let mut seen = self.cx.peek_path(f, names_p)?;
         for _ in 0..2 {
             let names = seen.map(|x| list_of(v, x)).unwrap_or_default();
+            let mut known = Vec::with_capacity(names.len());
             for &n in &names {
                 for t in crate::val::toks_of(v, Some(n)) {
                     if !self.does_not_expand(t, Some((f, names_p, n)))? {
@@ -4421,8 +4441,23 @@ impl<'c, 'a> Run<'c, 'a> {
                         }
                         return Ok(None);
                     }
+                    if let Some(tl) = self.mean_loc(t) {
+                        known.push(self.loc_field_peek(tl));
+                    }
                 }
             }
+            match self
+                .cx
+                .read_names(f, self.ops.append_proj, 2, &known, self.ops.class_proj)?
+            {
+                Some(true) => return Ok(Some(int_of(v, tail))),
+                Some(false) => {
+                    seen = self.cx.read_path(f, names_p)?;
+                    continue;
+                }
+                None => {}
+            }
+            // (a list the picture's figure holds)
             let within = self
                 .cx
                 .path(&[proj, Step::Index(1), Step::Within(v.list(names))]);

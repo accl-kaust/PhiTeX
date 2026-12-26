@@ -1,0 +1,15 @@
+% play.tex: all that rec.tex found, set up at once: what comes after is
+% never the first to use it. \fuonly: fonts, tips (default both).
+\makeatletter
+\def\fu@font#1/#2/#3/#4/#5\@nil{\begingroup
+  \fontencoding{#1}\edef\f@family{#2}\edef\f@series{#3}\edef\f@shape{#4}\fontsize{#5}{#5}\selectfont\endgroup}
+\def\fufont#1{\fu@font#1\@nil}
+\def\fulist#1{\@for\fu@x:=#1\do{\ifx\fu@x\@empty\else\expandafter\fu@font\fu@x\@nil\fi}}
+\def\fu@def#1#2#3{\expandafter\gdef\csname pgf@ar@#1@#2\endcsname{#3}}
+\def\futip#1#2#3#4#5#6#7#8{%
+  \expandafter\gdef\csname#1\endcsname{#2}\gdef\pgf@arrow@id@count{#2}%
+  \fu@def{saves}{#2}{#3}\fu@def{hull}{#2}{#4}\fu@def{ends}{#2}{#5}\fu@def{visual}{#2}{#6}\fu@def{inst@code}{#2}{#7}\fu@def{cache}{#2}{#8}}
+\ifdefined\funofonts \def\fufont#1{}\def\fulist#1{}\fi
+\ifdefined\funotips \def\futip#1#2#3#4#5#6#7#8{}\fi
+\input{firstuse.rec}%
+\makeatother
