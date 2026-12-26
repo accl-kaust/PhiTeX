@@ -313,9 +313,10 @@ pub(crate) struct Node {
     /// settle (`sched::hold_for`). A node of a chain, or one that never ran,
     /// is listed in `Engine::movers`.
     pub(crate) moves: AtomicBool,
-    /// A read the last run kept of the run before it had moved by its commit,
-    /// which asked it again for that: the run that comes is not woken by the
-    /// answer it parked on (`RunProduct::on_park`), though it be of that field.
+    /// A read of a range the last run had an answer to moved since, or one it
+    /// kept of the run before it had by its commit: the run that comes is not
+    /// woken by the answer it parked on (`RunProduct::on_park`), though it be
+    /// of that field.
     pub(crate) kept_moved: AtomicBool,
     /// Its text was replaced, or it was asked to run again, by the client
     /// (`Engine::replace`, `Engine::refresh_where`) and it has not
