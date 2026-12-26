@@ -72,8 +72,6 @@ pub(crate) struct Trail {
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
     may: MayTell,
-    /// The fields it says nothing of any more ([`unforeseen`]).
-    gone: Lock<crate::values::FxHashSet<Field>>,
 }
 
 /// The nodes that wait for the guide, by the piece they are of. While it runs
@@ -112,16 +110,11 @@ impl Trail {
         f != eng.depth_field && (self.may)(eng, f)
     }
 
-    /// Whether starts answer reads of `f` still.
-    pub(crate) fn tells(&self, eng: &Engine, f: Field) -> bool {
-        self.has(eng, f) && !self.gone.read().contains(&f)
-    }
-
     /// `f` where piece `k` begins: as the guide said, else as it stands
     /// before the guide's own beginning, which nothing the guide ran
     /// changed.
     pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
-        if !self.tells(eng, f) {
+        if !self.has(eng, f) {
             return None;
         }
         if let Some(l) = self.shard(f).read().get(&f) {
@@ -521,34 +514,6 @@ fn pass(eng: &Engine, w: &Worker, t: &Trail, k: u32) {
     }
 }
 
-/// A node of the settling layer (a page's output routine, which the guide does
-/// not run) has committed `defs`: of a field it gave a value the guide nowhere
-/// says, starts say nothing any more; it is read from the line. (Only what is
-/// read from now on: a start's check asks every read the start ever answered,
-/// [`crate::start::Start::touches`].)
-pub(crate) fn unforeseen(eng: &Engine, defs: &[(Field, ValueId)]) {
-    if !eng.front.on.load(Ordering::Acquire) {
-        return;
-    }
-    let Some(t) = eng.guide.trail.read().clone() else {
-        return;
-    };
-    for &(f, x) in defs.iter().filter(|d| t.has(eng, d.0)) {
-        let said = |l: &Line| l.iter().any(|e| e.1 == Some(x));
-        if t.gone.read().contains(&f) || t.shard(f).read().get(&f).is_some_and(said) {
-            continue;
-        }
-        // (said as it stood before the text)
-        if crate::read::reaching_at(eng, f, t.base, false).is_some_and(|r| r.value == Some(x)) {
-            continue;
-        }
-        if crate::sched::run_log() {
-            elog!("unforeseen: {}", eng.values().render(f.0));
-        }
-        t.gone.write().insert(f);
-    }
-}
-
 /// Runs the guide on `w` if it is ready and no other has taken it.
 pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
     let g = &eng.guide;
@@ -607,7 +572,6 @@ impl Engine {
             key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,
-            gone: Lock::new(crate::values::FxHashSet::default()),
         }));
         *g.run.write() = Some(Arc::from(run));
         for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {
