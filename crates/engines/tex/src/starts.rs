@@ -1,0 +1,498 @@
+//! A build's starts as bytes (docs/spec-settled-checks.md): the state each
+//! node of its text began from in the end, by which the next clean build of a
+//! like text runs its nodes before the text above them has run
+//! ([`phitex_defuse::Engine::set_starts`]). Kept per document beside its
+//! graph, and of use where that is not: made by another version of the
+//! engine, removed, or of a format since built anew. Nothing here is trusted:
+//! a start that is wrong costs a run.
+//!
+//! The bytes: [`MAGIC`]; the names of the fields; the values, each once, a
+//! list by its elements' places (`crate::seeds::Table`); what the build's read
+//! back fields ended on; the nodes' ids by their names
+//! ([`phitex_defuse::NamedId`]) and where in its file each piece of text
+//! stood; the symbols by number; each distinct triple of a field, its value
+//! and the node that defined it; and each node's start, its triples by place
+//! (the nodes of one text share most of what they read: 1.2 M reads of
+//! amsldoc's are 0.2 M triples). A build goes over the bytes once, and makes a
+//! node's start, and the values in it no other had, as the node begins, on the
+//! worker that runs it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use phitex_defuse::{Defined, Engine, Field, FxHashMap, NamedId, NodeId, Start, ValueId, Values};
+
+use crate::seeds::{NONE, Rd, Symbol, Table, len32, put_u32};
+use crate::val::{field_name, int_of, list_of};
+
+/// Any change of what the bytes say, or of what a value or a field means to
+/// the engine, needs no other magic: a start it makes wrong is found so.
+/// One of how they are laid out does.
+const MAGIC: &[u8; 8] = b"PXSTART1";
+
+/// What a build leaves ([`encode`]).
+pub(crate) struct Left {
+    pub(crate) starts: Vec<(u64, Start)>,
+    pub(crate) finals: Vec<(Field, Option<ValueId>)>,
+    pub(crate) ids: (Vec<NamedId>, u64),
+    pub(crate) syms: Vec<Symbol>,
+    /// Where the text of each piece of a file's begins ([`place`]).
+    pub(crate) places: Vec<(u64, i64)>,
+}
+
+impl Left {
+    pub(crate) fn of(eng: &Engine, syms: Vec<Symbol>) -> Left {
+        let ids = eng.ids_out();
+        let v = eng.values();
+        let place_of = |id: u64| Some((id, place(v, &eng.node_info(NodeId::from_raw(id))?.args)?));
+        Left {
+            starts: eng.starts_out(),
+            finals: eng.finals_out(),
+            places: ids.0.iter().filter_map(|x| place_of(x.2)).collect(),
+            ids,
+            syms,
+        }
+    }
+}
+
+/// The byte of its file the text of a node with `args` begins at: its first
+/// line's (`crate::run::slice_args_in_file`).
+fn place(v: &Values, args: &[ValueId]) -> Option<i64> {
+    let xs = list_of(v, *list_of(v, *args.first()?).first()?);
+    is_line(v, &xs).then(|| int_of(v, xs[LINE_AT]))
+}
+
+/// Where a line's frame says at which byte of its file it is.
+const LINE_AT: usize = 6;
+
+fn is_line(v: &Values, xs: &[ValueId]) -> bool {
+    xs.len() > LINE_AT && v.with_str(xs[0], |k| k == "s") == Some(true)
+}
+
+struct Out<'a> {
+    v: &'a Values,
+    vals: Table<'a>,
+    names: FxHashMap<Field, u32>,
+    name_bytes: Vec<u8>,
+    triples: FxHashMap<(Field, Defined), u32>,
+    triple_bytes: Vec<u8>,
+}
+
+impl Out<'_> {
+    fn name(&mut self, f: Field) -> u32 {
+        let n = len32(self.names.len());
+        *self.names.entry(f).or_insert_with(|| {
+            let name = field_name(self.v, f);
+            put_u32(&mut self.name_bytes, len32(name.len()));
+            self.name_bytes.extend_from_slice(name.as_bytes());
+            n
+        })
+    }
+
+    fn val(&mut self, x: Option<ValueId>) -> u32 {
+        x.map_or(NONE, |x| self.vals.put(x))
+    }
+
+    fn triple(&mut self, f: Field, (x, by): Defined) -> u32 {
+        if let Some(&i) = self.triples.get(&(f, (x, by))) {
+            return i;
+        }
+        let (n, y) = (self.name(f), self.val(x));
+        put_u32(&mut self.triple_bytes, n);
+        put_u32(&mut self.triple_bytes, y);
+        put_u32(&mut self.triple_bytes, id32(by));
+        let i = len32(self.triples.len());
+        self.triples.insert((f, (x, by)), i);
+        i
+    }
+}
+
+fn id32(n: Option<NodeId>) -> u32 {
+    n.map_or(NONE, |n| u32::try_from(n.raw()).unwrap_or(NONE))
+}
+
+fn node32(x: u32) -> Option<NodeId> {
+    (x != NONE).then(|| NodeId::from_raw(u64::from(x)))
+}
+
+pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
+    let mut o = Out {
+        v,
+        vals: Table::new(v),
+        names: FxHashMap::default(),
+        name_bytes: Vec::new(),
+        triples: FxHashMap::default(),
+        triple_bytes: Vec::new(),
+    };
+    let mut rest = Vec::new();
+    put_u32(&mut rest, len32(left.finals.len()));
+    for &(f, x) in &left.finals {
+        let (n, y) = (o.name(f), o.val(x));
+        put_u32(&mut rest, n);
+        put_u32(&mut rest, y);
+    }
+    let small = |x: u64| u32::try_from(x).unwrap_or(NONE);
+    put_u32(&mut rest, small(left.ids.1));
+    put_u32(&mut rest, len32(left.ids.0.len()));
+    for &(placer, name, id) in &left.ids.0 {
+        put_u32(&mut rest, small(placer));
+        rest.extend_from_slice(&name.to_le_bytes());
+        put_u32(&mut rest, small(id));
+    }
+    put_u32(&mut rest, len32(left.places.len()));
+    for &(id, at) in &left.places {
+        put_u32(&mut rest, small(id));
+        put_u32(&mut rest, u32::try_from(at).unwrap_or(NONE));
+    }
+    let syms = crate::seeds::syms_value(v, &left.syms);
+    let syms = o.val(Some(syms));
+    put_u32(&mut rest, syms);
+    let mut starts = Vec::new();
+    for (id, s) in &left.starts {
+        put_u32(&mut starts, small(*id));
+        if s.is_claimed() {
+            put_u32(&mut starts, NONE);
+            continue;
+        }
+        put_u32(&mut starts, len32(s.len()));
+        for (f, x) in s.iter() {
+            let i = o.triple(f, x);
+            put_u32(&mut starts, i);
+        }
+        let at: Vec<_> = s.iter_at().collect();
+        put_u32(&mut starts, len32(at.len()));
+        for (f, n, own, x) in at {
+            let i = o.triple(f, x);
+            put_u32(&mut starts, i);
+            put_u32(&mut starts, id32(Some(n)));
+            starts.push(u8::from(own));
+        }
+    }
+    let mut out = Vec::with_capacity(
+        o.name_bytes.len()
+            + o.vals.out.len()
+            + rest.len()
+            + o.triple_bytes.len()
+            + starts.len()
+            + 64,
+    );
+    out.extend_from_slice(MAGIC);
+    put_u32(&mut out, len32(o.names.len()));
+    out.extend_from_slice(&o.name_bytes);
+    put_u32(&mut out, o.vals.n);
+    out.extend_from_slice(&o.vals.out);
+    out.extend_from_slice(&rest);
+    put_u32(&mut out, len32(o.triples.len()));
+    out.extend_from_slice(&o.triple_bytes);
+    put_u32(&mut out, len32(left.starts.len()));
+    out.extend_from_slice(&starts);
+    out
+}
+
+/// The bytes gone over: where each name, value, triple and start is, and what
+/// was made of them so far.
+pub(crate) struct Kept {
+    bytes: Arc<[u8]>,
+    names: Vec<u32>,
+    vals: Vec<u32>,
+    triples: usize,
+    starts: FxHashMap<u32, u32>,
+    places: FxHashMap<u32, i64>,
+    finals: Vec<(u32, u32)>,
+    ids: (Vec<NamedId>, u64),
+    syms: u32,
+    /// The value made of each, its raw id plus one, and of each name.
+    made: Vec<AtomicU64>,
+    made_names: Vec<AtomicU64>,
+}
+
+pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
+    let mut r = Rd(&bytes, 0);
+    if r.0.get(..MAGIC.len())? != MAGIC {
+        return None;
+    }
+    r.1 = MAGIC.len();
+    let many = |r: &mut Rd<'_>| -> Option<usize> {
+        // (no more of anything than there are bytes: a length gone wrong
+        // reserves nothing)
+        r.u32().map(|n| n as usize).filter(|&n| n <= r.0.len())
+    };
+    let nn = many(&mut r)?;
+    let mut names = Vec::with_capacity(nn);
+    for _ in 0..nn {
+        names.push(len32(r.1));
+        let l = r.u32()?;
+        r.skip(l as usize)?;
+    }
+    let nv = many(&mut r)?;
+    let mut vals = Vec::with_capacity(nv);
+    for _ in 0..nv {
+        vals.push(len32(r.1));
+        crate::seeds::skip_value(&mut r)?;
+    }
+    let nf = many(&mut r)?;
+    let mut finals = Vec::with_capacity(nf);
+    for _ in 0..nf {
+        finals.push((r.u32()?, r.u32()?));
+    }
+    let had = u64::from(r.u32()?);
+    let ni = many(&mut r)?;
+    let mut ids = Vec::with_capacity(ni);
+    for _ in 0..ni {
+        ids.push((u64::from(r.u32()?), r.u64()?, u64::from(r.u32()?)));
+    }
+    let np = many(&mut r)?;
+    let mut places = FxHashMap::default();
+    places.reserve(np);
+    for _ in 0..np {
+        places.insert(r.u32()?, i64::from(r.u32()?));
+    }
+    let syms = r.u32()?;
+    let nt = many(&mut r)?;
+    let triples = r.1;
+    r.skip(12 * nt)?;
+    let ns = many(&mut r)?;
+    let mut starts = FxHashMap::default();
+    starts.reserve(ns);
+    for _ in 0..ns {
+        let id = r.u32()?;
+        starts.insert(id, len32(r.1));
+        let n = r.u32()?;
+        if n != NONE {
+            r.skip(4 * n as usize)?;
+            let at = r.u32()?;
+            r.skip(9 * at as usize)?;
+        }
+    }
+    (r.1 == bytes.len()).then_some(())?;
+    let zeros = |n: usize| (0..n).map(|_| AtomicU64::new(0)).collect();
+    Some(Kept {
+        made: zeros(nv),
+        made_names: zeros(nn),
+        names,
+        vals,
+        triples,
+        starts,
+        places,
+        finals,
+        ids: (ids, had),
+        syms,
+        bytes,
+    })
+}
+
+impl Kept {
+    pub(crate) fn ids(&self) -> (&[NamedId], u64) {
+        (&self.ids.0, self.ids.1)
+    }
+
+    pub(crate) fn syms(&self, v: &Values) -> Vec<Symbol> {
+        self.value(v, self.syms)
+            .map_or_else(Vec::new, |x| crate::seeds::syms_of(v, x))
+    }
+
+    pub(crate) fn finals(&self, v: &Values) -> Vec<(Field, Option<ValueId>)> {
+        self.finals
+            .iter()
+            .filter_map(|&(n, x)| Some((self.field(v, n)?, self.opt(v, x)?)))
+            .collect()
+    }
+
+    /// The start of the node of id `n` with `args`, and the text of its file
+    /// moved since: what is left of a piece's lines ([`cont_moved`]) says
+    /// where in the file they are.
+    pub(crate) fn start(&self, eng: &Engine, n: NodeId, args: &[ValueId]) -> Option<Arc<Start>> {
+        let v = eng.values();
+        let &at = self.starts.get(&u32::try_from(n.raw()).ok()?)?;
+        let mut r = Rd(&self.bytes, at as usize);
+        let k = r.u32()?;
+        if k == NONE {
+            return Some(Arc::new(Start::claimed()));
+        }
+        let mut own = Vec::with_capacity(k as usize);
+        for _ in 0..k {
+            own.push(self.triple(v, r.u32()?)?);
+        }
+        let k = r.u32()?;
+        let mut there = Vec::with_capacity(k as usize);
+        for _ in 0..k {
+            let (f, x) = self.triple(v, r.u32()?)?;
+            there.push((f, node32(r.u32()?)?, r.u8()? != 0, x));
+        }
+        // (a cut piece's rest, `[flags, piece, k]`, reads what the cut left)
+        if let [_, piece, _] = *args
+            && let Some(by) = self.moved_by(eng, int_of(v, piece)).filter(|&by| by != 0)
+        {
+            for (f, x) in &mut own {
+                if v.with_str(f.0, |s| s.starts_with("cont:")) == Some(true) {
+                    x.0 = x.0.map(|x| cont_moved(v, x, by));
+                }
+            }
+        }
+        Some(Arc::new(Start::defined(own).with_at(there)))
+    }
+
+    /// How far the text of node `n`, or of the piece it is the rest of, has
+    /// moved in its file.
+    fn moved_by(&self, eng: &Engine, n: i64) -> Option<i64> {
+        let v = eng.values();
+        let mut n = NodeId::from_raw(u64::try_from(n).ok()?);
+        // (a rest's rest, and so on)
+        for _ in 0..self.starts.len() {
+            let args = eng.node_info(n)?.args;
+            if let Some(at) = place(v, &args) {
+                return Some(at - self.places.get(&id32(Some(n)))?);
+            }
+            let [_, piece, _] = args[..] else { return None };
+            n = NodeId::from_raw(u64::try_from(int_of(v, piece)).ok()?);
+        }
+        None
+    }
+
+    fn triple(&self, v: &Values, i: u32) -> Option<(Field, Defined)> {
+        let mut r = Rd(&self.bytes, self.triples + 12 * i as usize);
+        let (n, x, by) = (r.u32()?, r.u32()?, r.u32()?);
+        Some((self.field(v, n)?, (self.opt(v, x)?, node32(by))))
+    }
+
+    fn field(&self, v: &Values, i: u32) -> Option<Field> {
+        let made = self.made_names.get(i as usize)?;
+        if let Some(raw) = made.load(Ordering::Acquire).checked_sub(1) {
+            return Some(Field(ValueId::from_raw(raw)));
+        }
+        let mut r = Rd(&self.bytes, *self.names.get(i as usize)? as usize);
+        let l = r.u32()? as usize;
+        let f = v.field(std::str::from_utf8(self.bytes.get(r.1..r.1 + l)?).ok()?);
+        made.store(f.0.raw() + 1, Ordering::Release);
+        Some(f)
+    }
+
+    /// No value (`NONE`) or the value at `i`; `None`: bytes that say nothing.
+    #[allow(
+        clippy::option_option,
+        reason = "no value is an answer, bad bytes none"
+    )]
+    fn opt(&self, v: &Values, i: u32) -> Option<Option<ValueId>> {
+        if i == NONE {
+            return Some(None);
+        }
+        self.value(v, i).map(Some)
+    }
+
+    fn value(&self, v: &Values, i: u32) -> Option<ValueId> {
+        crate::seeds::value_at(
+            &self.bytes,
+            &self.vals,
+            v,
+            i,
+            &|k| {
+                let raw = self.made.get(k as usize)?.load(Ordering::Acquire);
+                raw.checked_sub(1).map(ValueId::from_raw)
+            },
+            &|k, x| {
+                self.made[k as usize].store(x.raw() + 1, Ordering::Release);
+            },
+        )
+    }
+
+    /// What it made, for a collection to keep.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        for m in self.made.iter().chain(&self.made_names) {
+            if let Some(raw) = m.load(Ordering::Acquire).checked_sub(1) {
+                keep(ValueId::from_raw(raw));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is written is what is read, in another store; bytes cut short or
+    /// changed say nothing and end.
+    #[test]
+    fn starts_are_read_as_written() {
+        let (a, b) = (Values::new(), Values::new());
+        let node = |i: u64| Some(NodeId::from_raw(i));
+        let of = |v: &Values| {
+            let deep = v.list(vec![
+                v.int(3),
+                v.str("x"),
+                v.list(vec![v.str("y"), ValueId::UNIT]),
+            ]);
+            let f = |n: &str| v.field(n);
+            Left {
+                starts: vec![
+                    (
+                        4,
+                        Start::defined([
+                            (f("p"), (Some(deep), node(2))),
+                            (f("q"), (None, None)),
+                            (f("r"), (Some(v.int(-1)), node(3))),
+                        ])
+                        .with_at([(
+                            f("p"),
+                            NodeId::from_raw(2),
+                            true,
+                            (Some(deep), node(2)),
+                        )]),
+                    ),
+                    (5, Start::claimed()),
+                    (6, Start::defined([(f("p"), (Some(deep), node(2)))])),
+                ],
+                finals: vec![(f("z"), Some(deep)), (f("w"), None)],
+                ids: (vec![(0, 77, 4), (5, u64::MAX, 6)], 9),
+                syms: vec![(1, 4, 2, None), (0, 5, 0, Some(("a".into(), "b".into())))],
+                places: vec![(4, 100)],
+            }
+        };
+        let bytes = encode(&a, &of(&a));
+        let (k, want) = (index(bytes.clone().into()).expect("read"), of(&b));
+        let eng = Engine::new();
+        // (its own store: compared as made there)
+        let there = of(eng.values());
+        for (id, s) in &there.starts {
+            let got = k.start(&eng, NodeId::from_raw(*id), &[]).expect("a start");
+            assert_eq!(*got, *s, "node {id}");
+        }
+        assert!(k.start(&eng, NodeId::from_raw(7), &[]).is_none());
+        let k = index(bytes.clone().into()).expect("read");
+        assert_eq!(k.finals(&b), want.finals);
+        assert_eq!(k.syms(&b), want.syms);
+        assert_eq!(k.ids(), (&want.ids.0[..], 9));
+        for n in 0..bytes.len() {
+            assert!(index(bytes[..n].into()).is_none(), "cut at {n}");
+            let mut bad = bytes.clone();
+            bad[n] ^= 0x41;
+            if let Some(k) = index(bad.into()) {
+                let _ = (k.finals(&b), k.syms(&b));
+                for id in 4..7 {
+                    let _ = k.start(&eng, NodeId::from_raw(id), &[]);
+                }
+            }
+        }
+    }
+}
+
+/// A cut piece's continuation (`crate::pages::piece::Run::cont_encode`) with
+/// its lines `by` bytes further on in their file.
+fn cont_moved(v: &Values, x: ValueId, by: i64) -> ValueId {
+    let mut c = list_of(v, x);
+    let Some(cont) = c.first_mut() else { return x };
+    let mut parts = list_of(v, *cont);
+    let Some(frames) = parts.first_mut() else {
+        return x;
+    };
+    let moved = list_of(v, *frames).into_iter().map(|f| {
+        let mut xs = list_of(v, f);
+        if !is_line(v, &xs) {
+            return f;
+        }
+        xs[LINE_AT] = v.int(int_of(v, xs[LINE_AT]) + by);
+        v.list(xs)
+    });
+    *frames = v.list(moved.collect());
+    *cont = v.list(parts);
+    v.list(c)
+}

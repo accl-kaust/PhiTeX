@@ -1450,7 +1450,7 @@ impl Engine {
             return None;
         }
         let r = n.run_record()?;
-        let mut m: FxHashMap<Field, Option<ValueId>> = FxHashMap::default();
+        let mut m: FxHashMap<Field, crate::start::Defined> = FxHashMap::default();
         let mut there = Vec::new();
         let last = r.reads.iter().filter_map(|rd| match *rd.kind() {
             crate::node::ReadKind::Field { f, at } => Some((f, at)),
@@ -1480,10 +1480,10 @@ impl Engine {
                 continue;
             }
             if let Some(x) = read::reaching_at(self, f, at, false) {
-                m.insert(f, x.value);
+                m.insert(f, (x.value, x.by));
             }
         }
-        Some(crate::start::Start::new(m).with_at(there))
+        Some(crate::start::Start::defined(m).with_at(there))
     }
 
     /// Notes from here what every run reads, not each node's last alone, for
@@ -1515,8 +1515,8 @@ impl Engine {
     /// ([`crate::Start`], docs/spec-settled-checks.md): `p` is asked at each
     /// node's first run of the next evaluation, and dropped at its end.
     /// `held`: those it may give, whose values a collection keeps meanwhile.
-    pub fn set_starts(&self, p: Box<crate::start::StartProvider>, held: Vec<Arc<crate::start::Start>>) {
-        *self.front.held.write() = held;
+    pub fn set_starts(&self, p: Box<crate::start::StartProvider>, held: Box<crate::start::StartRoots>) {
+        *self.front.held.write() = Some(held);
         *self.front.given.write() = Some(Arc::from(p));
         self.front.on.store(true, Ordering::Release);
     }
@@ -1537,6 +1537,7 @@ impl Engine {
     /// nothing kept of them was found. With [`Engine::set_starts`].
     pub fn set_ids(&self, ids: &[NamedId], n: u64) {
         *self.front.ids.write() = Some(Arc::new(crate::names::Ids::new(ids)));
+        self.front.had.store(n, Ordering::Release);
         let taken = self.nodes.len();
         let all = usize::try_from(n).unwrap_or(0);
         if all > taken {
@@ -2583,8 +2584,8 @@ impl Engine {
             | Step::Ranks(x) => keep(x),
             _ => {}
         };
-        for s in self.front.held.read().iter() {
-            s.roots(keep);
+        if let Some(held) = self.front.held.read().as_ref() {
+            held(keep);
         }
         for (f, &x) in self.front.finals.read().iter() {
             keep(f.0);

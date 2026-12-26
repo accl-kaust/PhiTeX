@@ -340,7 +340,7 @@ impl<'a> Ctx<'a> {
     /// The definition of `f` reaching where my reads are made (`at`,
     /// [`Ctx::here`]): my start's, where it has the field, else the line's.
     fn reach(&mut self, f: Field, at: NodeId) -> Result<Reaching, Stop> {
-        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, f)) {
+        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, self.me, f)) {
             // (no change count: the line has yet to say what reaches me)
             self.ep = u64::MAX;
             self.from_start = true;
@@ -1017,7 +1017,7 @@ impl<'a> Ctx<'a> {
         let r = match self
             .start
             .as_ref()
-            .and_then(|s| s.look(self.eng, f))
+            .and_then(|s| s.look(self.eng, self.me, f))
             .filter(|_| at == self.here().0)
         {
             Some(value) => Reaching {

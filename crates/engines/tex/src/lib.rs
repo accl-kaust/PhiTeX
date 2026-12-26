@@ -70,6 +70,7 @@ mod scan;
 mod seeds;
 mod shell;
 mod showbox;
+mod starts;
 mod state;
 mod tcx;
 pub mod timeline;

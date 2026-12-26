@@ -4596,13 +4596,8 @@ impl Graph {
                 if r.is_ok()
                     && let Some(p) = crate::exec::env_str!("PHITEX_STARTS_OUT")
                 {
-                    let b = crate::seeds::encode_starts(
-                        self.eng.values(),
-                        &self.eng.starts_out(),
-                        &self.eng.finals_out(),
-                        &self.eng.ids_out(),
-                        &self.ops.syms.snapshot(),
-                    );
+                    let left = crate::starts::Left::of(&self.eng, self.ops.syms.snapshot());
+                    let b = crate::starts::encode(self.eng.values(), &left);
                     if let Err(e) = std::fs::write(p, b) {
                         eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
                     }
@@ -7442,23 +7437,23 @@ impl Build {
         // (`PHITEX_STARTS_IN=<file>`, a measure: the states an earlier
         // build's nodes started from, each checked once)
         if doc
-            && let Some(ix) = crate::exec::env_str!("PHITEX_STARTS_IN")
+            && let Some(k) = crate::exec::env_str!("PHITEX_STARTS_IN")
                 .and_then(|p| std::fs::read(p).ok())
-                .and_then(crate::seeds::index)
+                .and_then(|b| crate::starts::index(b.into()))
         {
-            let given = ix.starts(g.eng.values());
-            let all = given.starts;
-            if !crate::exec::env_flag!("PHITEX_STARTS_NOFINALS") {
-                g.eng.set_finals(given.finals);
-            }
-            g.eng.set_ids(&given.ids.0, given.ids.1);
+            let (k, v) = (Arc::new(k), g.eng.values());
+            g.eng.set_finals(k.finals(v));
+            let (ids, had) = k.ids();
+            g.eng.set_ids(ids, had);
             // (they name nodes by those ids)
             if g.ops.syms.counts() == (0, 0) {
-                g.ops.syms.restore(given.syms);
+                g.ops.syms.restore(k.syms(v));
             }
-            let held = all.values().cloned().collect();
-            g.eng
-                .set_starts(Box::new(move |_, n, _, _| all.get(&n.raw()).cloned()), held);
+            let kept = k.clone();
+            g.eng.set_starts(
+                Box::new(move |e, n, _, args| k.start(e, n, args)),
+                Box::new(move |keep| kept.roots(keep)),
+            );
         }
         g.eng.set_unseeded(
             crate::seeds::UNSEEDED

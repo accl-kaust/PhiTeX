@@ -143,7 +143,7 @@ fn give(t: &Text, tb: Table) {
             Arc::new(Start::new(fs))
         })
     };
-    t.eng.set_starts(Box::new(p), Vec::new());
+    t.eng.set_starts(Box::new(p), Box::new(|_| {}));
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn a_start_wrong_about_a_claim_is_caught() {
                     let flip = wrong != 0 && mix(seed ^ 5, i).is_multiple_of(wrong);
                     (is != flip).then(|| Arc::new(Start::claimed()))
                 };
-                t.eng.set_starts(Box::new(p), Vec::new());
+                t.eng.set_starts(Box::new(p), Box::new(|_| {}));
                 t.eng.evaluate(n).expect("evaluates");
                 assert_eq!(states(&t), taken, "seed {seed} wrong {wrong} -j{n}");
                 assert_eq!(outs(&t), want, "seed {seed} wrong {wrong} -j{n}");
@@ -415,7 +415,7 @@ fn given_loop_back_values_are_checked() {
                 }
                 (h >> 1).cast_signed()
             };
-            t.eng.set_starts(Box::new(|_, _, _, _| None), Vec::new());
+            t.eng.set_starts(Box::new(|_, _, _, _| None), Box::new(|_| {}));
             t.eng
                 .set_finals((0..8).map(|i| (f(i), Some(v.int(if wrong && i % 2 == 0 { 7 } else { made(i) })))));
             t.eng.evaluate(n).expect("evaluates");
@@ -489,7 +489,7 @@ fn a_start_at_another_node_is_checked() {
                     Arc::new(Start::new([depth]).with_at([(v.field("at"), first, true, (Some(v.int(said)), Some(by)))]))
                 })
             };
-            t.eng.set_starts(Box::new(p), Vec::new());
+            t.eng.set_starts(Box::new(p), Box::new(|_| {}));
             t.eng.evaluate(n).expect("evaluates");
             let want = v.list(vec![v.int(made), v.int(first.raw().cast_signed()), v.int(0)]);
             let what = format!("value {value} definer {definer} -j{n}");
@@ -555,7 +555,7 @@ fn a_run_on_its_start_is_held_by_nothing_it_was_given() {
                 let v = e.values();
                 (given && op == id).then(|| Arc::new(Start::new([(v.field("f"), Some(v.int(made)))])))
             };
-            t.eng.set_starts(Box::new(p), Vec::new());
+            t.eng.set_starts(Box::new(p), Box::new(|_| {}));
             t.eng.evaluate(*n).expect("evaluates");
             assert_eq!(t.eng.output(r), t.eng.output(slow), "given {given} -j{n}");
             if given {
@@ -666,5 +666,54 @@ fn a_node_pushed_takes_the_id_an_earlier_build_gave_the_same_one() {
         assert_eq!(now[xs.len()..], was[old.len()..], "{n}: the two pushed alone");
         e.evaluate(4).expect("evaluates");
         assert!(e.check_invariants().is_empty(), "{n}");
+    }
+}
+
+/// One node's definition that the earlier build had otherwise makes every
+/// start after it wrong in one field: each is put right by what that node
+/// left as soon as it is settled, and runs once more, at once and on the rest
+/// of its start; none waits for the text above it.
+#[test]
+fn a_start_is_put_right_by_who_defined_it() {
+    for n in &THREADS[1..] {
+        let t = text(17, 0, 1, 0);
+        let (u, v) = (t.eng.new_unit(), t.eng.values());
+        let f = v.field("len");
+        // (slow: every reader runs on its start before it ends)
+        let set = t.eng.push(u, t.id, vec![v.int(1), v.int(3_000_000), f.0]);
+        let nodes: Vec<NodeId> = (0..64)
+            .map(|i| {
+                t.eng
+                    .push(u, t.id, vec![v.int(i), v.int(20_000), v.field(&format!("o{i}")).0, f.0])
+            })
+            .collect();
+        let id = t.id;
+        let p = move |e: &Engine, m: NodeId, op: OpId, _: &[ValueId]| {
+            let v = e.values();
+            (op == id && m != set)
+                .then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(12_345)), Some(set)))])))
+        };
+        t.eng.set_starts(Box::new(p), Box::new(|_| {}));
+        t.eng.evaluate(*n).expect("evaluates");
+        let want = text(17, 0, 1, 0);
+        let (u, w) = (want.eng.new_unit(), want.eng.values());
+        want.eng
+            .push(u, want.id, vec![w.int(1), w.int(3_000_000), w.field("len").0]);
+        let same: Vec<NodeId> = (0..64)
+            .map(|i| {
+                let o = w.field(&format!("o{i}"));
+                want.eng
+                    .push(u, want.id, vec![w.int(i), w.int(20_000), o.0, w.field("len").0])
+            })
+            .collect();
+        want.eng.evaluate(1).expect("evaluates");
+        for (a, b) in nodes.iter().zip(&same) {
+            let int = |e: &Engine, n: NodeId| e.output(n).and_then(|x| e.values().as_int(x));
+            assert_eq!(int(&t.eng, *a), int(&want.eng, *b), "-j{n}");
+        }
+        let runs = t.op.runs.load(Ordering::SeqCst);
+        assert!(runs <= 1 + 2 * 64, "-j{n}: {runs} runs");
+        assert_eq!(t.eng.unheld(), Vec::<String>::new(), "-j{n}");
+        assert!(t.eng.check_invariants().is_empty(), "-j{n}");
     }
 }

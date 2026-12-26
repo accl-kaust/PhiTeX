@@ -12,12 +12,10 @@
 
 use std::sync::Arc;
 
-use phitex_defuse::{
-    Brackets, Field, FxHashMap, Locality, NamedId, NodeId, Seed, Start, Value, ValueId, Values,
-};
+use phitex_defuse::{Brackets, Field, FxHashMap, Locality, Seed, Value, ValueId, Values};
 
 const MAGIC: &[u8; 8] = b"PXSEED02";
-const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 const T_UNIT: u8 = 0;
 const T_BOOL: u8 = 1;
@@ -28,16 +26,25 @@ const T_NIL: u8 = 5;
 const T_SEQ: u8 = 6;
 
 /// The values' table being written: each distinct value's place.
-struct Table<'a> {
+pub(crate) struct Table<'a> {
     v: &'a Values,
     at: FxHashMap<ValueId, u32>,
-    out: Vec<u8>,
-    n: u32,
+    pub(crate) out: Vec<u8>,
+    pub(crate) n: u32,
 }
 
-impl Table<'_> {
+impl<'a> Table<'a> {
+    pub(crate) fn new(v: &'a Values) -> Table<'a> {
+        Table {
+            v,
+            at: FxHashMap::default(),
+            out: Vec::new(),
+            n: 0,
+        }
+    }
+
     /// `x`'s place, written after its elements' where new.
-    fn put(&mut self, x: ValueId) -> u32 {
+    pub(crate) fn put(&mut self, x: ValueId) -> u32 {
         if let Some(&i) = self.at.get(&x) {
             return i;
         }
@@ -99,22 +106,17 @@ impl Table<'_> {
     }
 }
 
-fn len32(n: usize) -> u32 {
+pub(crate) fn len32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-fn put_u32(out: &mut Vec<u8>, x: u32) {
+pub(crate) fn put_u32(out: &mut Vec<u8>, x: u32) {
     out.extend_from_slice(&x.to_le_bytes());
 }
 
 /// The seeds as bytes.
 pub(crate) fn encode(v: &Values, seeds: &[(u64, Seed)]) -> Vec<u8> {
-    let mut t = Table {
-        v,
-        at: FxHashMap::default(),
-        out: Vec::new(),
-        n: 0,
-    };
+    let mut t = Table::new(v);
     let mut names: FxHashMap<Field, u32> = FxHashMap::default();
     let mut name_bytes: Vec<u8> = Vec::new();
     let mut entries: Vec<u8> = Vec::new();
@@ -152,35 +154,27 @@ pub(crate) fn encode(v: &Values, seeds: &[(u64, Seed)]) -> Vec<u8> {
 }
 
 /// A reader of bytes.
-struct Rd<'a>(&'a [u8], usize);
+pub(crate) struct Rd<'a>(pub(crate) &'a [u8], pub(crate) usize);
 
 impl Rd<'_> {
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         let x = *self.0.get(self.1)?;
         self.1 += 1;
         Some(x)
     }
-    fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         let b = self.0.get(self.1..self.1 + 4)?;
         self.1 += 4;
         Some(u32::from_le_bytes(b.try_into().ok()?))
     }
-    fn u64(&mut self) -> Option<u64> {
+    pub(crate) fn u64(&mut self) -> Option<u64> {
         let b = self.0.get(self.1..self.1 + 8)?;
         self.1 += 8;
         Some(u64::from_le_bytes(b.try_into().ok()?))
     }
-    fn skip(&mut self, n: usize) -> Option<()> {
+    pub(crate) fn skip(&mut self, n: usize) -> Option<()> {
         (self.1 + n <= self.0.len()).then(|| self.1 += n)
     }
-}
-
-/// What [`encode_starts`] wrote, its values in this build's store.
-pub(crate) struct Given {
-    pub(crate) starts: FxHashMap<u64, Arc<Start>>,
-    pub(crate) finals: Vec<(Field, Option<ValueId>)>,
-    pub(crate) ids: (Vec<NamedId>, u64),
-    pub(crate) syms: Vec<Symbol>,
 }
 
 /// The seeds' bytes indexed: where each name, value and key's entry
@@ -213,20 +207,7 @@ pub(crate) fn index(bytes: Vec<u8>) -> Option<Index> {
     let mut vals = Vec::with_capacity(nv as usize);
     for _ in 0..nv {
         vals.push(len32(r.1));
-        match r.u8()? {
-            T_UNIT | T_NIL => {}
-            T_BOOL => r.skip(1)?,
-            T_INT => r.skip(8)?,
-            T_STR => {
-                let l = r.u32()?;
-                r.skip(l as usize)?;
-            }
-            T_LIST | T_SEQ => {
-                let l = r.u32()?;
-                r.skip(4 * l as usize)?;
-            }
-            _ => return None,
-        }
+        skip_value(&mut r)?;
     }
     let ne = r.u32()?;
     let mut keys = FxHashMap::default();
@@ -281,124 +262,98 @@ impl Index {
         })
     }
 
-    /// Every start, its values made in `v`, each value once (the starts
-    /// share most of what they hold).
-    pub(crate) fn starts(&self, v: &Values) -> Given {
-        let mut memo: FxHashMap<u32, ValueId> = FxHashMap::default();
-        let mut all: FxHashMap<u64, Arc<Start>> = FxHashMap::default();
-        let mut finals = Vec::new();
-        let (mut ids, mut n) = (Vec::new(), 0);
-        let mut syms = Vec::new();
-        for &k in self.keys.keys() {
-            let Some(s) = self.seed_with(v, k, &mut memo) else {
-                continue;
-            };
-            if k == IDS {
-                let xs = s.defs.first().map(|d| v.get(d.1));
-                if let Some(Value::List(xs)) = xs.as_deref() {
-                    let u = |x: &ValueId| v.as_int(*x).unwrap_or(0).cast_unsigned();
-                    n = xs.first().map_or(0, u);
-                    ids = xs
-                        .get(1..)
-                        .unwrap_or_default()
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .map(|[p, name, id]| (u(p), u(name), u(id)))
-                        .collect();
-                }
-                continue;
-            }
-            if k == SYMS {
-                syms = s.defs.first().map_or_else(Vec::new, |d| syms_of(v, d.1));
-                continue;
-            }
-            let claimed = s.output.is_some();
-            let fs = s
-                .defs
-                .into_iter()
-                .map(|(f, x, l)| (f, (l == Locality::Local).then_some(x)));
-            if k == FINALS {
-                finals = fs.collect();
-            } else if claimed {
-                all.insert(k & !NODE, Arc::new(Start::claimed()));
-            } else {
-                let (mut own, mut at) = (Vec::new(), Vec::new());
-                for (f, x) in fs {
-                    match of_at_field(v, f) {
-                        Some((f, n, after)) => {
-                            let e = x.map_or_else(Vec::new, |x| crate::val::list_of(v, x));
-                            let by = e.first().and_then(|&b| v.as_int(b)).unwrap_or(0);
-                            let by = by.cast_unsigned().checked_sub(1).map(NodeId::from_raw);
-                            at.push((f, n, after, (e.get(1).copied(), by)));
-                        }
-                        None => own.push((f, x)),
-                    }
-                }
-                all.insert(k & !NODE, Arc::new(Start::new(own).with_at(at)));
-            }
-        }
-        Given {
-            starts: all,
-            finals,
-            ids: (ids, n),
-            syms,
-        }
-    }
-
     /// Value `i` of the table made in `v`.
     fn value(&self, v: &Values, i: u32, memo: &mut FxHashMap<u32, ValueId>) -> Option<ValueId> {
-        if let Some(&x) = memo.get(&i) {
-            return Some(x);
-        }
-        // (iterative, elements first, as written)
-        let mut stack: Vec<(u32, bool)> = vec![(i, false)];
-        while let Some((j, done)) = stack.pop() {
-            if memo.contains_key(&j) {
-                continue;
-            }
-            let mut r = Rd(&self.bytes, *self.vals.get(j as usize)? as usize);
-            let tag = r.u8()?;
-            let x = match tag {
-                T_UNIT => ValueId::UNIT,
-                T_NIL => ValueId::NIL,
-                T_BOOL => v.bool(r.u8()? != 0),
-                T_INT => v.int(i64::from_le_bytes(r.0.get(r.1..r.1 + 8)?.try_into().ok()?)),
-                T_STR => {
-                    let l = r.u32()? as usize;
-                    v.str(std::str::from_utf8(r.0.get(r.1..r.1 + l)?).ok()?)
-                }
-                T_LIST | T_SEQ => {
-                    let l = r.u32()?;
-                    let mut es = Vec::with_capacity(l as usize);
-                    for _ in 0..l {
-                        es.push(r.u32()?);
-                    }
-                    if !done {
-                        stack.push((j, true));
-                        stack.extend(
-                            es.iter()
-                                .filter(|e| !memo.contains_key(e))
-                                .map(|&e| (e, false)),
-                        );
-                        continue;
-                    }
-                    let xs: Vec<ValueId> = es
-                        .iter()
-                        .map(|e| memo.get(e).copied())
-                        .collect::<Option<_>>()?;
-                    if tag == T_LIST {
-                        v.list(xs)
-                    } else {
-                        seq_of(v, &xs)
-                    }
-                }
-                _ => return None,
-            };
-            memo.insert(j, x);
-        }
-        memo.get(&i).copied()
+        let memo = std::cell::RefCell::new(memo);
+        value_at(
+            &self.bytes,
+            &self.vals,
+            v,
+            i,
+            &|k| memo.borrow().get(&k).copied(),
+            &|k, x| {
+                memo.borrow_mut().insert(k, x);
+            },
+        )
     }
+}
+
+/// One value of the table passed over.
+pub(crate) fn skip_value(r: &mut Rd<'_>) -> Option<()> {
+    match r.u8()? {
+        T_UNIT | T_NIL => Some(()),
+        T_BOOL => r.skip(1),
+        T_INT => r.skip(8),
+        T_STR => {
+            let l = r.u32()?;
+            r.skip(l as usize)
+        }
+        T_LIST | T_SEQ => {
+            let l = r.u32()?;
+            r.skip(4 * l as usize)
+        }
+        _ => None,
+    }
+}
+
+/// Value `i` of the table in `bytes`, each value where `vals` says, made in
+/// `v`: `had` gives those made before, `made` takes each made.
+pub(crate) fn value_at(
+    bytes: &[u8],
+    vals: &[u32],
+    v: &Values,
+    i: u32,
+    had: &dyn Fn(u32) -> Option<ValueId>,
+    made: &dyn Fn(u32, ValueId),
+) -> Option<ValueId> {
+    if let Some(x) = had(i) {
+        return Some(x);
+    }
+    // (iterative, elements first, as written)
+    let mut stack: Vec<(u32, bool)> = vec![(i, false)];
+    while let Some((j, done)) = stack.pop() {
+        if had(j).is_some() {
+            continue;
+        }
+        let mut r = Rd(bytes, *vals.get(j as usize)? as usize);
+        let tag = r.u8()?;
+        let x = match tag {
+            T_UNIT => ValueId::UNIT,
+            T_NIL => ValueId::NIL,
+            T_BOOL => v.bool(r.u8()? != 0),
+            T_INT => v.int(r.u64()?.cast_signed()),
+            T_STR => {
+                let l = r.u32()? as usize;
+                v.str(std::str::from_utf8(r.0.get(r.1..r.1 + l)?).ok()?)
+            }
+            T_LIST | T_SEQ => {
+                let l = r.u32()?;
+                let mut es = Vec::new();
+                for _ in 0..l {
+                    // (written after its elements: none is of itself)
+                    es.push(r.u32().filter(|&e| e < j)?);
+                }
+                if !done {
+                    stack.push((j, true));
+                    stack.extend(
+                        es.iter()
+                            .filter(|&&e| had(e).is_none())
+                            .map(|&e| (e, false)),
+                    );
+                    continue;
+                }
+                let xs: Vec<ValueId> = es.iter().map(|&e| had(e)).collect::<Option<_>>()?;
+                if tag == T_LIST {
+                    v.list(xs)
+                } else {
+                    seq_of(v, &xs)
+                }
+            }
+            _ => return None,
+        };
+        made(j, x);
+    }
+    had(i)
 }
 
 /// The sequence of `xs`, balanced.
@@ -421,111 +376,26 @@ pub(crate) fn across() -> bool {
         || crate::exec::env_str!("PHITEX_STARTS_IN").is_some()
 }
 
-/// In the key of a node's start: the rest is the node's id.
-const NODE: u64 = 1 << 63;
-/// The key the values read back are under, among the starts'.
-const FINALS: u64 = 0x6669_6e61_6c73;
-/// And the ids of the placed nodes, one field of that name.
-const IDS: u64 = 0x0069_6473;
-/// And the symbols by their numbers (`crate::defer::SymTable`), one field of
-/// that name: a macro holds a symbol by its number, which a build gives in
-/// the order its runs meet them.
-const SYMS: u64 = 0x7379_6d73;
-
 /// A symbol as [`crate::defer::SymTable::snapshot`] has it.
 pub(crate) type Symbol = (i32, u64, i32, Option<(Box<str>, Box<str>)>);
 
-/// Before the name of a field a start gives at another node: the node's id,
-/// `<` before it or `>` after its own definitions, and the field's name.
-const AT: char = '\u{1}';
-
-fn at_field(v: &Values, f: Field, n: NodeId, own: bool) -> Field {
-    let side = if own { '>' } else { '<' };
-    v.field(&format!(
-        "{AT}{}{side}{}",
-        n.raw(),
-        crate::val::field_name(v, f)
-    ))
-}
-
-fn of_at_field(v: &Values, f: Field) -> Option<(Field, NodeId, bool)> {
-    v.with_str(f.0, |s| {
-        let s = s.strip_prefix(AT)?;
-        let i = s.find(['<', '>'])?;
-        let n = NodeId::from_raw(s[..i].parse().ok()?);
-        Some((s[i + 1..].to_owned(), n, s.as_bytes()[i] == b'>'))
-    })
-    .flatten()
-    .map(|(name, n, own)| (v.field(&name), n, own))
-}
-
-/// Each node's start state as bytes (docs/spec-settled-checks.md §1, a
-/// measure): the seeds' encoding, the start's fields as definitions, a
-/// field with no value one of locality 1, a node to be claimed one with an
-/// output; and what the loop-back reads end on.
-pub(crate) fn encode_starts(
-    v: &Values,
-    starts: &[(u64, Start)],
-    finals: &[(Field, Option<ValueId>)],
-    (ids, n): &(Vec<NamedId>, u64),
-    syms: &[Symbol],
-) -> Vec<u8> {
-    let defs = |fs: &mut dyn Iterator<Item = (Field, Option<ValueId>)>| {
-        fs.map(|(f, x)| match x {
-            Some(x) => (f, x, Locality::Local),
-            None => (f, ValueId::UNIT, Locality::Global),
-        })
-        .collect::<Vec<_>>()
-    };
-    let mut xs: Vec<(u64, Seed)> = starts
-        .iter()
-        .map(|(k, s)| {
-            let seed = Seed {
-                defs: defs(&mut s.iter().chain(
-                    // (the definer's id plus one, then the value)
-                    s.iter_at().map(|(f, n, own, (x, by))| {
-                        let by = v.int(by.map_or(0, |b| b.raw() + 1).cast_signed());
-                        let e = v.list(std::iter::once(by).chain(x).collect());
-                        (at_field(v, f, n, own), Some(e))
-                    }),
-                )),
-                brackets: None,
-                output: s.is_claimed().then_some(ValueId::UNIT),
-            };
-            (*k | NODE, seed)
-        })
-        .collect();
-    let fin = Seed {
-        defs: defs(&mut finals.iter().copied()),
-        brackets: None,
-        output: None,
-    };
-    xs.push((FINALS, fin));
-    let int = |x: u64| v.int(x.cast_signed());
-    let mut ids_: Vec<ValueId> = vec![int(*n)];
-    ids_.extend(ids.iter().flat_map(|&(p, k, id)| [int(p), int(k), int(id)]));
-    let ids_ = Seed {
-        defs: vec![(v.field("ids"), v.list(ids_), Locality::Local)],
-        brackets: None,
-        output: None,
-    };
-    xs.push((IDS, ids_));
+/// The symbols as a value ([`syms_of`]): a macro holds a symbol by its
+/// number, which a build gives in the order its runs meet them.
+pub(crate) fn syms_value(v: &Values, syms: &[Symbol]) -> ValueId {
     let syms = syms.iter().map(|(reg, node, j, name)| {
-        let mut e = vec![v.int(i64::from(*reg)), int(*node), v.int(i64::from(*j))];
+        let mut e = vec![
+            v.int(i64::from(*reg)),
+            v.int(node.cast_signed()),
+            v.int(i64::from(*j)),
+        ];
         e.extend(name.iter().flat_map(|(a, b)| [v.str(a), v.str(b)]));
         v.list(e)
     });
-    let syms = Seed {
-        defs: vec![(v.field("syms"), v.list(syms.collect()), Locality::Local)],
-        brackets: None,
-        output: None,
-    };
-    xs.push((SYMS, syms));
-    encode(v, &xs)
+    v.list(syms.collect())
 }
 
-/// The symbols [`encode_starts`] wrote.
-fn syms_of(v: &Values, x: ValueId) -> Vec<Symbol> {
+/// The symbols of [`syms_value`].
+pub(crate) fn syms_of(v: &Values, x: ValueId) -> Vec<Symbol> {
     let small = |x: ValueId| v.as_int(x).and_then(|i| i32::try_from(i).ok());
     crate::val::list_of(v, x)
         .into_iter()

@@ -38,7 +38,8 @@ pub type Defined = (Option<ValueId>, Option<NodeId>);
 /// out is read from the line.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    fields: FxHashMap<Field, Option<ValueId>>,
+    /// Each field's value and the node that defined it.
+    fields: FxHashMap<Field, Defined>,
     /// What reaches other nodes than its own place, where it reads there
     /// (`At::Before`, `At::AfterOwn`, the last flag), and the node that
     /// defined it, which such a read gives too.
@@ -53,6 +54,17 @@ pub struct Start {
 impl Start {
     #[must_use]
     pub fn new(fields: impl IntoIterator<Item = (Field, Option<ValueId>)>) -> Start {
+        Start {
+            fields: fields.into_iter().map(|(f, x)| (f, (x, None))).collect(),
+            ..Start::default()
+        }
+    }
+
+    /// [`Start::new`], with who defined each: once that node has run, what it
+    /// makes now is the better guess ([`current`]); once it is settled with
+    /// another value, the start is wrong for certain ([`certain`]).
+    #[must_use]
+    pub fn defined(fields: impl IntoIterator<Item = (Field, Defined)>) -> Start {
         Start {
             fields: fields.into_iter().collect(),
             ..Start::default()
@@ -86,7 +98,7 @@ impl Start {
 
     #[must_use]
     pub fn get(&self, f: Field) -> Option<Option<ValueId>> {
-        self.fields.get(&f).copied()
+        self.fields.get(&f).map(|x| x.0)
     }
 
     #[must_use]
@@ -99,7 +111,7 @@ impl Start {
         self.fields.is_empty()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (Field, Option<ValueId>)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (Field, Defined)> + '_ {
         self.fields.iter().map(|(&f, &x)| (f, x))
     }
 
@@ -110,15 +122,18 @@ impl Start {
 
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         let at = self.iter_at().map(|(f, _, _, x)| (f, x.0));
-        for (f, x) in self.iter().chain(at) {
+        for (f, x) in self.iter().map(|(f, x)| (f, x.0)).chain(at) {
             keep(f.0);
             x.into_iter().for_each(&mut *keep);
         }
     }
 
-    /// What the node reads of `f` where it stands, where the start says.
-    pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
-        self.has(eng, f).then(|| self.get(f)).flatten()
+    /// What node `me` reads of `f` where it stands, where the start says.
+    pub(crate) fn look(&self, eng: &Engine, me: &Node, f: Field) -> Option<Option<ValueId>> {
+        if !self.has(eng, f) {
+            return None;
+        }
+        self.fields.get(&f).map(|&x| current(eng, me, f, x))
     }
 
     /// Whether it answers a read of `f` where the node stands. Never the
@@ -160,6 +175,45 @@ impl Start {
             Anchor::End(_) | Anchor::Final => false,
         }
     }
+}
+
+/// What a start says of `f`, `x` as `by` left it: what that node leaves there
+/// now, where it has run; or what a node the earlier build did not have left
+/// after it, before `me` ([`Front::fresh`]). A relation's value rests on its
+/// input, which may not be in: the start's stands.
+fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueId> {
+    let mut d = by.and_then(|b| eng.placed_node(b));
+    if eng.front.has_fresh.load(Ordering::Acquire)
+        && let Some(ns) = eng.front.fresh.read().get(&f)
+    {
+        let at = me.pos_hint();
+        for n in ns.iter().map(|&n| eng.node(n)) {
+            if n.pos_hint() < at && d.is_none_or(|d| d.pos_hint() < n.pos_hint()) {
+                d = Some(n);
+            }
+        }
+    }
+    let Some(d) = d.filter(|d| d.id != me.id && d.state() == State::Clean) else {
+        return x;
+    };
+    match own_def(eng, d, f) {
+        Some((y, false)) => Some(y),
+        _ => x,
+    }
+}
+
+/// What `d` defines of `f`, committed, where it stands, and whether that is a
+/// relation's value.
+fn own_def(eng: &Engine, d: &Node, f: Field) -> Option<(ValueId, bool)> {
+    let seg = eng.seg(d.seg_hint());
+    let inner = seg.inner.read();
+    let p = d.pos_hint();
+    if inner.nodes.get(&p) != Some(&d.id) {
+        return None;
+    }
+    let e = inner.defs.get(&f)?.get(&p).filter(|e| e.by == d.id)?;
+    let r = crate::read::Reaching::of(&e.plain(&eng.values));
+    (!r.provisional).then_some((r.value?, e.rel.is_some()))
 }
 
 /// How far down the line every node has committed, and the counts of the
@@ -206,15 +260,23 @@ pub(crate) struct Front {
     /// The ids an earlier build gave its nodes: a value that names a node
     /// names the same one here (`Engine::set_ids`).
     pub(crate) ids: crate::lock::Lock<Option<Arc<crate::names::Ids>>>,
+    /// The ids an earlier build gave: a node of another is one it had not.
+    pub(crate) had: AtomicU64,
+    /// What the text's nodes it had not define, by field ([`current`]).
+    pub(crate) has_fresh: AtomicBool,
+    pub(crate) fresh: crate::lock::Lock<FxHashMap<Field, Vec<NodeId>>>,
     /// The nodes that wait to be claimed, let go as the front reaches one.
     kept: crate::lock::Mx<Vec<NodeId>>,
-    /// The starts it may give, a collection's roots.
-    pub(crate) held: crate::lock::Lock<Vec<Arc<Start>>>,
+    /// The values it may give yet, a collection's roots.
+    pub(crate) held: crate::lock::Lock<Option<Box<StartRoots>>>,
 }
 
 /// The start of the node of this id, with these operation and arguments,
 /// where the client has one (`Engine::set_starts`).
 pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
+
+/// Gives a collection the values a [`StartProvider`] has made and may give.
+pub type StartRoots = dyn Fn(&mut dyn FnMut(ValueId)) + Send + Sync;
 
 impl Front {
     /// `rec`, node `n`'s run in: its reads noted, where asked.
@@ -259,10 +321,13 @@ impl Front {
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
             given: crate::lock::Lock::new(None),
-            held: crate::lock::Lock::new(Vec::new()),
+            held: crate::lock::Lock::new(None),
             finals: crate::lock::Lock::new(FxHashMap::default()),
             kept: crate::lock::Mx::new(Vec::new()),
             ids: crate::lock::Lock::new(None),
+            had: AtomicU64::new(u64::MAX),
+            has_fresh: AtomicBool::new(false),
+            fresh: crate::lock::Lock::new(FxHashMap::default()),
         }
     }
 }
@@ -429,6 +494,20 @@ pub(crate) const HAND_OVER: u8 = 2;
 /// `n`, on its start, has committed: checked now where it was told at work
 /// and ended before it looked.
 pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    if n.id.raw() >= eng.front.had.load(Ordering::Acquire)
+        && eng.op(n.op()).text()
+        && let Some(r) = n.run_record()
+        && !r.defs.is_empty()
+    {
+        let mut m = eng.front.fresh.write();
+        for d in &r.defs {
+            let ns = m.entry(d.f).or_default();
+            if !ns.contains(&n.id) {
+                ns.push(n.id);
+            }
+        }
+        eng.front.has_fresh.store(true, Ordering::Release);
+    }
     if n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER {
         check(eng, Some(w), n);
     }
@@ -595,6 +674,10 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
         return;
     }
     let stands = verify_reads(eng, w, n);
+    if stands.is_none() && correct(eng, w, n) {
+        ask_again(eng, w, false);
+        return;
+    }
     // (unsettled until here, `unsettled`. One put back is another's to take
     // off its start at once: its flag is not touched here after)
     if stands.is_some() || !put_back(eng, n) {
@@ -612,6 +695,91 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     // (whatever the answer: a run that committed meanwhile let go who waited
     // then, and one may have come to wait since)
     crate::sched::release_waiting(eng, Some(w), n.id);
+}
+
+/// How often a node's start is put right ([`correct`]): what the line says
+/// for certain is no guess, but a node that moves past the front may take it
+/// back.
+const CORRECTIONS: u32 = 8;
+
+/// `n`, whose start the line does not confirm while text before it is to
+/// settle, runs again at once on its start put right, where the line says
+/// otherwise for certain: a length set anew in the preamble is wrong in the
+/// start of every paragraph as soon as the preamble is done. Waited for, each
+/// ran only when all before it had, one after another.
+fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
+    let (Some(s), Some(r)) = (n.start.lock().clone(), n.run_record()) else {
+        return false;
+    };
+    if n.start_fixes.load(Ordering::Relaxed) >= CORRECTIONS {
+        return false;
+    }
+    let mut memo = crate::node::HoldMemo::default();
+    let moved = r.scope_moved(eng);
+    let mut settled: FxHashMap<NodeId, bool> = FxHashMap::default();
+    let mut to: FxHashMap<Field, Defined> = FxHashMap::default();
+    for rd in r.reads.iter() {
+        if let ReadKind::Field { f, at: Anchor::Me } = *rd.kind()
+            && !to.contains_key(&f)
+            && let Some(&(_, by)) = s.fields.get(&f)
+            && s.has(eng, f)
+            && !r.read_holds(eng, n, &rd, moved, &mut memo)
+            && let Some(x) = certain(eng, n, f, by, &mut settled)
+        {
+            to.insert(f, x);
+        }
+    }
+    let Some(&f) = to.keys().next() else {
+        return false;
+    };
+    let mut new = (*s).clone();
+    new.fields.extend(to);
+    {
+        let mut start = n.start.lock();
+        if n.state() != State::Clean {
+            return false;
+        }
+        *start = Some(Arc::new(new));
+        n.start_fixes.fetch_add(1, Ordering::Relaxed);
+        // (as `put_back`)
+        n.on_start.store(true, Ordering::SeqCst);
+        n.start_checked.store(false, Ordering::SeqCst);
+        let mut early = eng.front.early.lock();
+        early.push(n.id);
+        eng.front.early_n.store(early.len(), Ordering::SeqCst);
+    }
+    eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+    crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
+    true
+}
+
+/// What reaches `n` of `f`, and from where, if no node before `n` can say
+/// otherwise any more: it comes from a settled node standing no earlier than
+/// `by`, which defined it in the earlier build; or that one is settled and
+/// defines it no longer.
+fn certain(
+    eng: &Engine,
+    n: &Node,
+    f: Field,
+    by: Option<NodeId>,
+    settled: &mut FxHashMap<NodeId, bool>,
+) -> Option<Defined> {
+    let r = crate::read::reaching_at(eng, f, n.id, false).filter(|r| !r.provisional)?;
+    // (one the earlier build had and no run has placed yet may still come)
+    let was = match by {
+        Some(b) => Some(eng.placed_node(b)?),
+        None => None,
+    };
+    let now = r.by.and_then(|b| eng.placed_node(b));
+    let last = match (now, was) {
+        (Some(d), Some(b)) if d.pos_hint() < b.pos_hint() => b,
+        (Some(d), _) => d,
+        (None, b) => b?,
+    };
+    let ok = *settled.entry(last.id).or_insert_with(|| {
+        last.state() == State::Clean && !unsettled(last) && last.run_record().is_some() && settled_before(eng, last)
+    });
+    ok.then_some((r.value, r.by))
 }
 
 /// Whether `n` rests on answers of its start the line has not confirmed: to
@@ -927,9 +1095,12 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.decide.store(0, Ordering::Release);
     eng.front.stands.store(false, Ordering::Release);
     *eng.front.given.write() = None;
-    eng.front.held.write().clear();
+    *eng.front.held.write() = None;
     eng.front.finals.write().clear();
     *eng.front.ids.write() = None;
+    eng.front.had.store(u64::MAX, Ordering::Release);
+    eng.front.has_fresh.store(false, Ordering::Release);
+    eng.front.fresh.write().clear();
     eng.front.kept.lock().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {
@@ -944,6 +1115,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_asked.store(false, Ordering::Release);
             n.start_kept.store(false, Ordering::Release);
             n.start_went.store(false, Ordering::Release);
+            n.start_fixes.store(0, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }

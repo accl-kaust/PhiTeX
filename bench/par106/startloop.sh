@@ -11,7 +11,7 @@ set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
 say() { echo "$*" | tee -a "$S"; }
 CARGO_TARGET_DIR=$w/t-${LOGS:+po}rel cargo build -q --release -p phitex-cli ${LOGS:+--features phitex-tex/profile,phitex-tex/observe} > "$r/build.txt" 2>&1 || { tail -30 "$r/build.txt"; exit 1; }
-rm -rf "$w/b" "$w"/c-* "$w/docs"; mkdir -p "$w/b"; cp "$w/t-${LOGS:+po}rel/release/phitex" "$w/b/phitex"
+rm -rf "$w/b" "$w"/first-* "$w"/c-* "$w/docs"; mkdir -p "$w/b"; cp "$w/t-${LOGS:+po}rel/release/phitex" "$w/b/phitex"
 D=$w/docs; mkdir -p "$D"/{amsldoc,para4000,acm}
 cp -r bench/amsldoc/. "$D/amsldoc/"; [ -f "$D/amsldoc/amsldoc.tex" ] || cp "$(find "$(kpsewhich -var-value TEXMFDIST)" -name amsldoc.tex | head -1)" "$D/amsldoc/"
 cp bench/para4000.tex bench/macros.tex "$D/para4000/" 2>/dev/null; cp -r ci/research/acmart/. "$D/acm/"
@@ -39,7 +39,7 @@ for de in $(for d in $DOCS; do for k in ${EDIT:--}; do echo $d/$k; done; done); 
         if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
           x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-${EDIT:+$EDIT-}j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
           say "BAD $d${EDIT:+ $EDIT} j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
-        elif [ ! -e "$r/$d${EDIT:+-$EDIT}-line.gz" ]; then gzip -c "$w/wd/err.txt" > "$r/$d${EDIT:+-$EDIT}-err.gz"; gzip -c "$w/line.txt" > "$r/$d${EDIT:+-$EDIT}-line.gz"
+        elif mkdir "$w0/first-$d-${EDIT:-none}" 2>/dev/null; then gzip -c "$w/wd/err.txt" > "$r/$d${EDIT:+-$EDIT}-err.gz"; gzip -c "$w/line.txt" > "$r/$d${EDIT:+-$EDIT}-line.gz"
         fi); done
     }
     rm -f "$w/res.txt"; for k in $(seq ${PAR:-1}); do one $k & done; wait
