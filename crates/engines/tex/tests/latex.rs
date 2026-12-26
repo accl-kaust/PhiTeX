@@ -4483,7 +4483,7 @@ fn font_list_append(name: &str, head: fn(bool) -> &'static str) {
 /// \let\csname pgf@sys@id@keylist@<ref>\endcsname\pgfutil@empty`) reads
 /// nothing of it: whatever §372 found, the binding after the `\let` is the
 /// same global one. So too where the assignment looks names up itself
-/// (TikZ's `\expandafter\xdef\csname tikz@dcl@coord@<name>\endcsname
+/// (`TikZ`'s `\expandafter\xdef\csname tikz@dcl@coord@<name>\endcsname
 /// {\csname ...`: the second look-up made the first, and each picture ran
 /// again on the coordinate the one before it left). A paragraph put first that
 /// defines the names globally runs no later paragraph again; a `\csname` met otherwise (tested, shown,
