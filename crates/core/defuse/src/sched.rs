@@ -2945,7 +2945,7 @@ fn on_last_pass(pool: &Pool, node: &Node) -> bool {
     k < ahead_a_pass()
 }
 
-const AHEAD_A_PASS: u64 = 1;
+const AHEAD_A_PASS: u64 = 3;
 fn ahead_a_pass() -> u64 {
     static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *F.get_or_init(|| {

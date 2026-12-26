@@ -1222,8 +1222,10 @@ impl Run<'_, '_> {
         let Some(gave) = gave else {
             if crate::exec::obs_flag!("PHITEX_SCAN_TRACE") {
                 eprintln!(
-                    "pages {}: rest waits for page {}:{}'s give-back: {}",
+                    "pages {}: rest waits (guesses {} held {} missed, later {later}) for page {}:{}'s give-back: {}",
                     me.raw(),
+                    hits.load(ordering),
+                    misses.load(ordering),
                     r.key.piece.raw(),
                     r.key.nth,
                     match out {
