@@ -1368,18 +1368,17 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
 /// The evaluation's end: no start outlives it.
 pub(crate) fn end(eng: &Engine) {
     line_out(eng);
-    line_out(eng);
-    if !eng.front.on.swap(false, Ordering::AcqRel) {
-        return;
-    }
-    report_failed(eng);
     // (`PHITEX_END_CHECK=1`, a check: every read of every clean node asked
-    // again, `Engine::unheld`)
+    // again, `Engine::unheld`, of any build)
     if std::env::var_os("PHITEX_END_CHECK").is_some() {
         for l in eng.unheld() {
             eprintln!("end-check: {l}");
         }
     }
+    if !eng.front.on.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    report_failed(eng);
     eng.front.at.store(0, Ordering::Release);
     eng.front.passed.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
