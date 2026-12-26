@@ -51,6 +51,11 @@ pub fn active() -> bool {
     LINE.locked().is_some()
 }
 
+/// When the timeline going on began.
+pub(crate) fn start() -> Option<Instant> {
+    LINE.locked().as_ref().map(|l| l.start)
+}
+
 /// The phase `name` ends now (its time: since the last phase ended).
 pub fn lap(name: &str) {
     with(|l| {
@@ -80,6 +85,15 @@ pub fn end(label: &str) {
         Duration::from_micros(300)
     };
     let total = l.last - l.start;
+    // (and where each lies, for `bench/par106/serial.py`)
+    if min.is_zero() {
+        crate::exec::flush_later();
+        let mut at = Duration::ZERO;
+        for (name, d, _) in l.rows.iter().filter(|r| !r.2) {
+            eprintln!("lap: {:.3} {:.3} {name}", ms(at), ms(at + *d));
+            at += *d;
+        }
+    }
     let mut out = format!("timeline ({label}): {:.2} ms from its start\n", ms(total));
     let mut small = (Duration::ZERO, 0usize);
     // (a note is shown under the phase it was made in: the next lap)

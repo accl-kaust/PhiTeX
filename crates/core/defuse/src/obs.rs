@@ -158,6 +158,24 @@ pub fn lock_lines() -> Vec<(String, u64)> {
     crate::lock::site_lines()
 }
 
+/// (`profile`, `PHITEX_RUN_TIMES`) The engine's own work outside the
+/// operations' runs: what, from when, till when.
+static TASKS: Mx<Vec<(&'static str, std::time::Instant, std::time::Instant)>> = Mx::new(Vec::new());
+
+/// `name` was at work since `from` ([`TASKS`]).
+pub(crate) fn task(name: &'static str, from: std::time::Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if enabled() && *ON.get_or_init(|| std::env::var_os("PHITEX_RUN_TIMES").is_some()) {
+        let now = std::time::Instant::now();
+        TASKS.lock().push((name, from, now));
+    }
+}
+
+/// The engine's work noted since this was last asked ([`task`]).
+pub fn take_tasks() -> Vec<(&'static str, std::time::Instant, std::time::Instant)> {
+    std::mem::take(&mut *TASKS.lock())
+}
+
 /// (`profile`) A commit's time under its segment's lock by part, reported
 /// for one that held it past a millisecond.
 pub(crate) struct Laps {

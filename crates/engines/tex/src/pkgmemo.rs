@@ -1441,8 +1441,19 @@ impl Memos {
             return Vec::new();
         };
         let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
-        cell.get_or_init(|| source(key).map(|b| read(&b)).unwrap_or_default())
-            .clone()
+        cell.get_or_init(|| {
+            let t0 = std::time::Instant::now();
+            let b = source(key);
+            let t1 = t0.elapsed();
+            let ms = b.as_ref().map(|b| read(b)).unwrap_or_default();
+            crate::timeline::note(
+                &format!("a load's records, {} bytes: read", b.map_or(0, |b| b.len())),
+                t1,
+            );
+            crate::timeline::note("a load's records: decoded", t0.elapsed().saturating_sub(t1));
+            ms
+        })
+        .clone()
     }
 
     /// The loads applied, and those with records none of which held.
@@ -1521,7 +1532,13 @@ pub(crate) fn predicted(
     let m = memos
         .iter()
         .find(|m| m.text == sibling_key(v, m.node, args, m.placed))?;
-    Some(m.predicted(v))
+    let t0 = std::time::Instant::now();
+    let ds = m.predicted(v);
+    crate::timeline::note(
+        &format!("a load's record: {} definitions predicted", ds.len()),
+        t0.elapsed(),
+    );
+    Some(ds)
 }
 
 /// (observe) Field `f`, whose answer refuses a record: the answer now.

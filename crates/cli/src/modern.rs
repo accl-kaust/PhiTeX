@@ -1038,6 +1038,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
     // phitex.toml's `inputs` come first on TEXINPUTS as the rc files see
     // it: a .latexmkrc that sets TEXINPUTS outright is over them)
     let exact = o.exact_latexmk || cfg.latexmk.as_deref() == Some("exact");
+    phitex_tex::timeline::lap("target: phitex.toml");
     let start = toml_inputs.map(|(dirs, base)| {
         let base = base.to_string_lossy();
         let mut v: Vec<String> = dirs
@@ -1048,6 +1049,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
         v.join(":")
     });
     let rc = config::latexmkrc(&started, start.as_deref());
+    phitex_tex::timeline::lap("target: the .latexmkrc files");
     // (what a change of rereads: the rc files read, those latexmk run here
     // would read if they were there, phitex.toml, the user's)
     let mut config_files: Vec<PathBuf> = rc.read.iter().map(|f| started.join(f)).collect();
@@ -1216,6 +1218,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
         text = read(&file, false)?;
         program = config::magic_comments(&text).0;
     }
+    phitex_tex::timeline::lap("target: the main file's head");
     // (where the engine was named, for an error that says which to fix)
     let named = o
         .engine
@@ -1289,6 +1292,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
             tex::engine(if latex { "pdflatex" } else { "pdftex" })?
         }
     };
+    phitex_tex::timeline::lap("target: the engine");
     if let Some(out) = o.output {
         engine = engine.with_output(out)?;
     }
@@ -1344,6 +1348,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
                 .to_owned(),
         );
     }
+    phitex_tex::timeline::lap("target: whether TeX Live is there");
     Ok(Target {
         file,
         engine,
@@ -1547,6 +1552,7 @@ pub fn report(
     {
         ui.error(f);
     }
+    phitex_tex::timeline::lap("report: the log's text");
     // (the engine's places when it gave them, else the transcript's)
     let placed = crate::problems::rendered(s, r, false, st.color, o.verbose > 0 || ui.verbose > 0);
     if placed.is_empty() {
@@ -1586,9 +1592,11 @@ pub fn report(
             )));
         }
     }
+    phitex_tex::timeline::lap("report: the errors rendered");
     // (the problems as `phitex session problems` has them: the engine's,
     // each at its file and line, one count for both)
     let problems = phitex_live::watch::diagnostics(s, r, &log.display().to_string());
+    phitex_tex::timeline::lap("report: the problems placed");
     let warned: Vec<&Value> = problems
         .iter()
         .filter(|p| p["severity"] == "warning")
@@ -1649,6 +1657,7 @@ pub fn report(
             .collect();
         if !layout.is_empty() {
             let labels = layout_labels(s, &layout);
+            phitex_tex::timeline::lap("report: the layout's labels");
             ui.line(&st.dim(&if labels.is_empty() {
                 format!(
                     "  see the pages: phitex png {} --page N draws one as a PNG",
@@ -1967,6 +1976,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     if let Some(done) = worker {
         let held = s.lock_graph();
         done_with(Path::new(&done), code);
+        phitex_tex::timeline::lap("cli: the exit status told");
         s.flush_records();
         let _ = s.save_graph_locked();
         drop(held);

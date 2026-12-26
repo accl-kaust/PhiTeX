@@ -1284,6 +1284,7 @@ impl Pool {
                 extra.extend(sh.panicked_roots.lock().iter().copied());
                 let floor = self.limits.collect_at_bytes.unwrap_or(u64::MAX);
                 let collected = eng.collect_at_barrier(extra);
+                crate::obs::task("collection", t);
                 let stood = collected
                     .as_ref()
                     .map_or_else(|| eng.values().payload_bytes(), |c| c.bytes_after);
@@ -1685,6 +1686,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 let mut seen: crate::values::FxHashSet<NodeId> = crate::values::FxHashSet::default();
                 let mut memo = crate::read::FoldMemo::new();
                 let mut k = 0u64;
+                let t_held = Instant::now();
                 for (n, wake) in held {
                     if !seen.insert(n) {
                         continue;
@@ -1734,6 +1736,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                         k += 1;
                     }
                 }
+                crate::obs::task("held", t_held);
                 if k > 0 {
                     Worker::add(&w.held_fired, k);
                     Worker::add(&w.held_passes, 1);
@@ -1811,7 +1814,9 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 w.ready_all(eng, &rel);
                 continue;
             }
+            let t_finals = Instant::now();
             let (k, pass) = crate::commit::publish_finals(eng, w);
+            crate::obs::task("finals", t_finals);
             if run_log() {
                 elog!("quiet: {} re-asked {k} pass {pass}", log_clock(Instant::now()));
             }
@@ -3233,6 +3238,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             }
             *node.parked_on.lock() = product.parked_on;
             // (commits under way at once, `Report::commits_at_once`)
+            let t_commit = Instant::now();
             let at_once = eng.committing.fetch_add(1, Ordering::Relaxed) + 1;
             eng.commit_peak.fetch_max(at_once, Ordering::Relaxed);
             let im_was = crate::obs::im_committing(n.raw() + 1);
@@ -3243,6 +3249,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             .unwrap_or_else(|| commit(eng, w, node, product));
             crate::obs::im_committing(im_was);
             eng.committing.fetch_sub(1, Ordering::Relaxed);
+            crate::obs::task("commit", t_commit);
             // (nothing committed: the record the run kept is gone, and the
             // node runs again, as after a stop; taken, it stays inert)
             if st.void {
