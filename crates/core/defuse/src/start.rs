@@ -277,6 +277,8 @@ pub(crate) struct Front {
     pub(crate) on: AtomicBool,
     /// The node the cursor stands at (raw id plus one; 0: the line's first).
     at: AtomicU64,
+    /// The last node it went past (raw id plus one; 0: none), told as it goes.
+    passed: AtomicU64,
     /// A worker moves it (one at a time, none waits), and it is to be
     /// looked at again.
     moving: AtomicBool,
@@ -362,6 +364,7 @@ impl Front {
         Front {
             on: AtomicBool::new(false),
             at: AtomicU64::new(0),
+            passed: AtomicU64::new(0),
             moving: AtomicBool::new(false),
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
@@ -538,7 +541,7 @@ impl Doubts {
         };
         let Some(first) = first.filter(|&d| {
             eng.placed_node(d)
-                .is_none_or(|d| d.state() == State::Gone || (is_settled(d) && settled_before(eng, d)))
+                .is_none_or(|d| d.state() == State::Gone || is_final(eng, d))
         }) else {
             return Vec::new();
         };
@@ -549,9 +552,21 @@ impl Doubts {
     }
 }
 
-/// `n` has committed, and rests on nothing of a start.
-fn is_settled(n: &Node) -> bool {
-    n.state() == State::Clean && !unsettled(n) && n.run_record().is_some()
+/// `n` is as it will be: it has committed and rests on nothing of a start, the
+/// front has been past it, so every node before it has committed and been
+/// asked, and none of those runs again.
+fn is_final(eng: &Engine, n: &Node) -> bool {
+    n.state() == State::Clean
+        && !unsettled(n)
+        && n.run_record().is_some()
+        && eng
+            .front
+            .passed
+            .load(Ordering::Acquire)
+            .checked_sub(1)
+            .and_then(|i| eng.placed_node(NodeId::from_raw(i)))
+            .is_some_and(|last| n.pos_hint() <= last.pos_hint())
+        && settled_before(eng, n)
 }
 
 /// Queues the nodes in doubt that can be told now ([`Doubts::due`]): any
@@ -952,9 +967,7 @@ fn certain(
         (Some(d), _) => d,
         (None, b) => b.ok_or(None)?,
     };
-    let ok = *settled
-        .entry(last.id)
-        .or_insert_with(|| is_settled(last) && settled_before(eng, last));
+    let ok = *settled.entry(last.id).or_insert_with(|| is_final(eng, last));
     if ok && !r.provisional {
         Ok((r.value, r.by))
     } else {
@@ -1184,6 +1197,7 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             if stops {
                 return;
             }
+            fr.passed.store(id.raw() + 1, Ordering::Release);
         }
         ids.clear();
         if let Some(n) = last {
@@ -1269,6 +1283,7 @@ pub(crate) fn end(eng: &Engine) {
     }
     line_out(eng);
     eng.front.at.store(0, Ordering::Release);
+    eng.front.passed.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
     eng.front.began.lock().clear();
