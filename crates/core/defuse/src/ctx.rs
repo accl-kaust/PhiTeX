@@ -500,13 +500,25 @@ impl<'a> Ctx<'a> {
         self.eng.front.on.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Whether a loop-back pass went before this one, others at work beside me.
+    #[must_use]
+    pub fn after_first_pass(&self) -> bool {
+        self.worker.is_some_and(|w| w.shared.n > 1 && w.shared.passes() > 0)
+    }
+
     /// Whether I may go on on a guess of my own of what a node has not made
     /// yet: where this evaluation is given starts, until one was wrong
     /// ([`Ctx::guess_missed`]). As a start, wrong once at most: a guess made
     /// again after each miss has no end.
     #[must_use]
     pub fn may_guess(&self) -> bool {
-        self.starts_given() && !self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire)
+        self.starts_given() && !self.guess_was_wrong()
+    }
+
+    /// Whether a guess I went on was wrong ([`Ctx::guess_missed`]).
+    #[must_use]
+    pub fn guess_was_wrong(&self) -> bool {
+        self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// A guess I went on was wrong: I make none again in this evaluation.

@@ -2932,14 +2932,28 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
 }
 
 /// Whether `node`, about to run, is let run past the frontier on what the last
-/// pass left there: once a pass, a node with a committed run.
+/// pass left there: [`AHEAD_A_PASS`] times a pass, a node with a committed run.
 fn on_last_pass(pool: &Pool, node: &Node) -> bool {
     let pass = pool.shared.passes();
-    pass > 0
-        && node.committed()
-        && !node.held_settled.load(Ordering::Acquire)
-        && node.ahead_pass.swap(pass, Ordering::AcqRel) != pass
-        && std::env::var_os("PHITEX_LAST_PASS").is_none_or(|x| x != "0")
+    if pass == 0 || !node.committed() || node.held_settled.load(Ordering::Acquire) {
+        return false;
+    }
+    let was = node.ahead_pass.load(Ordering::Acquire);
+    let k = if was >> 16 == pass { was & 0xffff } else { 0 };
+    node.ahead_pass
+        .store(pass << 16 | (k + 1).min(0xffff), Ordering::Release);
+    k < ahead_a_pass()
+}
+
+const AHEAD_A_PASS: u64 = 1;
+fn ahead_a_pass() -> u64 {
+    static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("PHITEX_AHEAD_PASS")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(AHEAD_A_PASS)
+    })
 }
 
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {

@@ -1160,8 +1160,16 @@ impl Run<'_, '_> {
         // build.
         // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
         let given = self.cx.may_guess() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
+        // (nor in a later pass, the text run whole in the one before: pages
+        // moved by what was read back are made anew, one by one, each after
+        // the one before's routine had run)
+        let later = holds
+            && self.cx.after_first_pass()
+            && !self.cx.guess_was_wrong()
+            && !crate::exec::env_flag!("PHITEX_LATER_OFF");
         let trusted = beside
             && (given
+                || later
                 || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
