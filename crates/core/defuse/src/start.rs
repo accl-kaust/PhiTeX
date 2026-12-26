@@ -177,29 +177,83 @@ impl Start {
     }
 }
 
-/// What a start says of `f`, `x` as `by` left it: what that node leaves there
-/// now, where it has run; or what a node the earlier build did not have left
-/// after it, before `me` ([`Front::fresh`]). A relation's value rests on its
-/// input, which may not be in: the start's stands.
-fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueId> {
-    let mut d = by.and_then(|b| eng.placed_node(b));
-    if eng.front.has_fresh.load(Ordering::Acquire)
-        && let Some(ns) = eng.front.fresh.read().get(&f)
-    {
-        let at = me.pos_hint();
-        for n in ns.iter().map(|&n| eng.node(n)) {
-            if n.pos_hint() < at && d.is_none_or(|d| d.pos_hint() < n.pos_hint()) {
-                d = Some(n);
-            }
+/// The definitions committed that are not what the starts say of them
+/// ([`committed`]), by field: a node of the text the earlier build had made
+/// another, or one it had not made it. None in a text unedited, and a read
+/// finds that by one load.
+pub(crate) struct Moved {
+    shards: Box<[MovedShard]>,
+}
+
+/// How many fields of the shard's have such a definition, and which node's.
+struct MovedShard {
+    n: std::sync::atomic::AtomicUsize,
+    by: crate::lock::Lock<Vec<(Field, NodeId)>>,
+}
+
+impl Moved {
+    fn new() -> Moved {
+        Moved {
+            shards: (0..1024)
+                .map(|_| MovedShard {
+                    n: std::sync::atomic::AtomicUsize::new(0),
+                    by: crate::lock::Lock::new(Vec::new()),
+                })
+                .collect(),
         }
     }
-    let Some(d) = d.filter(|d| d.id != me.id && d.state() == State::Clean) else {
-        return x;
-    };
-    match own_def(eng, d, f) {
-        Some((y, false)) => Some(y),
-        _ => x,
+
+    fn shard(&self, f: Field) -> &MovedShard {
+        let h = f.0.raw().wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54;
+        &self.shards[usize::try_from(h).unwrap_or(0) % self.shards.len()]
     }
+
+    fn add(&self, f: Field, n: NodeId) {
+        let s = self.shard(f);
+        let mut by = s.by.write();
+        if !by.contains(&(f, n)) {
+            by.push((f, n));
+            s.n.store(by.len(), Ordering::Release);
+        }
+    }
+
+    fn clear(&self) {
+        for s in self.shards.iter().filter(|s| s.n.swap(0, Ordering::AcqRel) != 0) {
+            s.by.write().clear();
+        }
+    }
+
+    /// The last such definition of `f` before `me`, if it stands no earlier
+    /// than `by`, which the start has it from.
+    fn last(&self, eng: &Engine, f: Field, me: &Node, by: Option<NodeId>) -> Option<Arc<Node>> {
+        let s = self.shard(f);
+        if s.n.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let from = by.and_then(|b| eng.placed_node(b)).map(|b| b.pos_hint());
+        let at = me.pos_hint();
+        let by = s.by.read();
+        by.iter()
+            .filter(|x| x.0 == f)
+            .map(|x| eng.node(x.1))
+            .filter(|n| n.pos_hint() < at && from.is_none_or(|p| p <= n.pos_hint()))
+            .max_by_key(|n| n.pos_hint())
+            .cloned()
+    }
+}
+
+/// What a start says of `f`, `x` as `by` left it: what that node, or one after
+/// it, before `me`, left there now, where that is another value ([`Moved`]). A
+/// relation's value rests on its input, which may not be in: the start's
+/// stands.
+fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueId> {
+    eng.front
+        .moved
+        .last(eng, f, me, by)
+        .filter(|d| d.id != me.id && d.state() == State::Clean)
+        .and_then(|d| own_def(eng, &d, f))
+        .filter(|y| !y.1)
+        .map_or(x, |y| Some(y.0))
 }
 
 /// What `d` defines of `f`, committed, where it stands, and whether that is a
@@ -254,7 +308,7 @@ pub(crate) struct Front {
     pub(crate) wide: AtomicBool,
     pub(crate) ever: crate::lock::Mx<FxHashMap<NodeId, FxHashSet<(Field, Anchor)>>>,
     /// Who gives a node its start at its first run, if anyone.
-    pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
+    pub(crate) given: crate::lock::Lock<Option<Arc<dyn Starts>>>,
     /// What the loop-back reads (`At::Final`) begin from, by field.
     pub(crate) finals: crate::lock::Lock<FxHashMap<Field, Option<ValueId>>>,
     /// The ids an earlier build gave its nodes: a value that names a node
@@ -262,21 +316,24 @@ pub(crate) struct Front {
     pub(crate) ids: crate::lock::Lock<Option<Arc<crate::names::Ids>>>,
     /// The ids an earlier build gave: a node of another is one it had not.
     pub(crate) had: AtomicU64,
-    /// What the text's nodes it had not define, by field ([`current`]).
-    pub(crate) has_fresh: AtomicBool,
-    pub(crate) fresh: crate::lock::Lock<FxHashMap<Field, Vec<NodeId>>>,
+    pub(crate) moved: Moved,
     /// The nodes that wait to be claimed, let go as the front reaches one.
     kept: crate::lock::Mx<Vec<NodeId>>,
-    /// The values it may give yet, a collection's roots.
-    pub(crate) held: crate::lock::Lock<Option<Box<StartRoots>>>,
 }
 
-/// The start of the node of this id, with these operation and arguments,
-/// where the client has one (`Engine::set_starts`).
-pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
+/// Who has the starts (`Engine::set_starts`).
+pub trait Starts: Send + Sync {
+    /// The start of the node of this id, with these arguments, if there is one.
+    fn start(&self, eng: &Engine, n: NodeId, op: OpId, args: &[ValueId]) -> Option<Arc<Start>>;
 
-/// Gives a collection the values a [`StartProvider`] has made and may give.
-pub type StartRoots = dyn Fn(&mut dyn FnMut(ValueId)) + Send + Sync;
+    /// Of what node `n` defines now, what the starts say it defined otherwise.
+    fn moved(&self, _eng: &Engine, _n: NodeId, _defs: Vec<(Field, ValueId)>) -> Vec<(Field, ValueId)> {
+        Vec::new()
+    }
+
+    /// The values it may give yet, for a collection to keep.
+    fn roots(&self, _keep: &mut dyn FnMut(ValueId)) {}
+}
 
 impl Front {
     /// `rec`, node `n`'s run in: its reads noted, where asked.
@@ -321,13 +378,11 @@ impl Front {
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
             given: crate::lock::Lock::new(None),
-            held: crate::lock::Lock::new(None),
             finals: crate::lock::Lock::new(FxHashMap::default()),
             kept: crate::lock::Mx::new(Vec::new()),
             ids: crate::lock::Lock::new(None),
             had: AtomicU64::new(u64::MAX),
-            has_fresh: AtomicBool::new(false),
-            fresh: crate::lock::Lock::new(FxHashMap::default()),
+            moved: Moved::new(),
         }
     }
 }
@@ -351,7 +406,7 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     }
     if node.start.lock().is_none() {
         let given = eng.front.given.read().clone();
-        let Some(s) = given.and_then(|g| g(eng, node.id, node.op(), &node.args())) else {
+        let Some(s) = given.and_then(|g| g.start(eng, node.id, node.op(), &node.args())) else {
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 let v = eng.values();
                 let args: Vec<String> = node
@@ -494,19 +549,21 @@ pub(crate) const HAND_OVER: u8 = 2;
 /// `n`, on its start, has committed: checked now where it was told at work
 /// and ended before it looked.
 pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
-    if n.id.raw() >= eng.front.had.load(Ordering::Acquire)
-        && eng.op(n.op()).text()
+    if eng.front.on.load(Ordering::Acquire)
+        && w.shared.n > 1
         && let Some(r) = n.run_record()
-        && !r.defs.is_empty()
     {
-        let mut m = eng.front.fresh.write();
-        for d in &r.defs {
-            let ns = m.entry(d.f).or_default();
-            if !ns.contains(&n.id) {
-                ns.push(n.id);
-            }
+        let mut defs: Vec<(Field, ValueId)> = Vec::new();
+        defs.extend(r.defs.iter().filter(|d| d.rel.is_none()).map(|d| (d.f, d.value)));
+        if n.id.raw() < eng.front.had.load(Ordering::Acquire) {
+            let given = eng.front.given.read().clone();
+            defs = given.map_or_else(Vec::new, |g| g.moved(eng, n.id, defs));
+        } else if !eng.op(n.op()).text() {
+            defs.clear();
         }
-        eng.front.has_fresh.store(true, Ordering::Release);
+        for (f, _) in defs {
+            eng.front.moved.add(f, n.id);
+        }
     }
     if n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER {
         check(eng, Some(w), n);
@@ -1104,12 +1161,10 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.decide.store(0, Ordering::Release);
     eng.front.stands.store(false, Ordering::Release);
     *eng.front.given.write() = None;
-    *eng.front.held.write() = None;
     eng.front.finals.write().clear();
     *eng.front.ids.write() = None;
     eng.front.had.store(u64::MAX, Ordering::Release);
-    eng.front.has_fresh.store(false, Ordering::Release);
-    eng.front.fresh.write().clear();
+    eng.front.moved.clear();
     eng.front.kept.lock().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {

@@ -1514,10 +1514,8 @@ impl Engine {
     /// Gives the text's nodes the states they start from
     /// ([`crate::Start`], docs/spec-settled-checks.md): `p` is asked at each
     /// node's first run of the next evaluation, and dropped at its end.
-    /// `held`: those it may give, whose values a collection keeps meanwhile.
-    pub fn set_starts(&self, p: Box<crate::start::StartProvider>, held: Box<crate::start::StartRoots>) {
-        *self.front.held.write() = Some(held);
-        *self.front.given.write() = Some(Arc::from(p));
+    pub fn set_starts(&self, p: Arc<dyn crate::start::Starts>) {
+        *self.front.given.write() = Some(p);
         self.front.on.store(true, Ordering::Release);
     }
 
@@ -2584,8 +2582,8 @@ impl Engine {
             | Step::Ranks(x) => keep(x),
             _ => {}
         };
-        if let Some(held) = self.front.held.read().as_ref() {
-            held(keep);
+        if let Some(g) = self.front.given.read().as_ref() {
+            g.roots(keep);
         }
         for (f, &x) in self.front.finals.read().iter() {
             keep(f.0);

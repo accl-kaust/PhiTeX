@@ -121,8 +121,8 @@ def main():
 
     warm, graph, starts = {}, f"{base}/graph-{name}", f"{base}/starts-{name}"
     for w, b in (("dev", dev), ("new", new)):
-        one(b, 8, None, None, {"PHITEX_GRAPH": "0"})
-        warm[w] = f"{base}/warm-{w}-{name}"; shutil.rmtree(warm[w], ignore_errors=True); shutil.copytree(cc, warm[w], symlinks=True)
+        one(b, 8, None, None, {})  # (its worker keeps the package loads, with a graph alone)
+        warm[w] = f"{base}/warm-{w}-{name}"; shutil.rmtree(warm[w], ignore_errors=True); shutil.copytree(cc, warm[w], symlinks=True, ignore=shutil.ignore_patterns("graph*"))
         shutil.rmtree(warm[w] + "-bare", ignore_errors=True); shutil.copytree(cc, warm[w] + "-bare", symlinks=True, ignore=shutil.ignore_patterns("docs"))
     one(dev, 8, warm["dev"], None, {"PHITEX_GRAPH": "sync"})
     shutil.rmtree(graph, ignore_errors=True); shutil.copytree(cc, graph, symlinks=True)
@@ -131,7 +131,7 @@ def main():
     for rep in range(reps):
         for j in js:
             for kind in [None] + list(texts):
-                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {"PHITEX_GRAPH": "0"}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {"PHITEX_GRAPH": "0"})):
+                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})):
                     if how not in hows:
                         continue
                     d, e, m, log = one(b, j, cache, kind, env)

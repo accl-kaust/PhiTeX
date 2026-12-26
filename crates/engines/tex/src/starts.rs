@@ -20,7 +20,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use phitex_defuse::{Defined, Engine, Field, FxHashMap, NamedId, NodeId, Start, ValueId, Values};
+use phitex_defuse::{
+    Defined, Engine, Field, FxHashMap, NamedId, NodeId, OpId, Start, Starts, ValueId, Values,
+};
 
 use crate::seeds::{NONE, Rd, Symbol, Table, len32, put_u32};
 use crate::val::{field_name, int_of, list_of};
@@ -75,7 +77,8 @@ struct Out<'a> {
     names: FxHashMap<Field, u32>,
     name_bytes: Vec<u8>,
     triples: FxHashMap<(Field, Defined), u32>,
-    triple_bytes: Vec<u8>,
+    /// Definer, name, value.
+    triple_rows: Vec<[u32; 3]>,
 }
 
 impl Out<'_> {
@@ -98,9 +101,7 @@ impl Out<'_> {
             return i;
         }
         let (n, y) = (self.name(f), self.val(x));
-        put_u32(&mut self.triple_bytes, n);
-        put_u32(&mut self.triple_bytes, y);
-        put_u32(&mut self.triple_bytes, id32(by));
+        self.triple_rows.push([id32(by), n, y]);
         let i = len32(self.triples.len());
         self.triples.insert((f, (x, by)), i);
         i
@@ -122,7 +123,7 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
         names: FxHashMap::default(),
         name_bytes: Vec::new(),
         triples: FxHashMap::default(),
-        triple_bytes: Vec::new(),
+        triple_rows: Vec::new(),
     };
     let mut rest = Vec::new();
     put_u32(&mut rest, len32(left.finals.len()));
@@ -172,7 +173,7 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
         o.name_bytes.len()
             + o.vals.out.len()
             + rest.len()
-            + o.triple_bytes.len()
+            + 16 * o.triple_rows.len()
             + starts.len()
             + 64,
     );
@@ -182,8 +183,12 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
     put_u32(&mut out, o.vals.n);
     out.extend_from_slice(&o.vals.out);
     out.extend_from_slice(&rest);
-    put_u32(&mut out, len32(o.triples.len()));
-    out.extend_from_slice(&o.triple_bytes);
+    put_u32(&mut out, len32(o.triple_rows.len()));
+    out.extend(o.triple_rows.iter().flatten().flat_map(|x| x.to_le_bytes()));
+    // (by definer, for [`Kept::moved`])
+    let mut by: Vec<u32> = (0..len32(o.triple_rows.len())).collect();
+    by.sort_unstable_by_key(|&i| (o.triple_rows[i as usize][0], i));
+    out.extend(by.iter().flat_map(|x| x.to_le_bytes()));
     put_u32(&mut out, len32(left.starts.len()));
     out.extend_from_slice(&starts);
     out
@@ -196,6 +201,7 @@ pub(crate) struct Kept {
     names: Vec<u32>,
     vals: Vec<u32>,
     triples: usize,
+    n_triples: usize,
     starts: FxHashMap<u32, u32>,
     places: FxHashMap<u32, i64>,
     finals: Vec<(u32, u32)>,
@@ -250,7 +256,7 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
     let syms = r.u32()?;
     let nt = many(&mut r)?;
     let triples = r.1;
-    r.skip(12 * nt)?;
+    r.skip(16 * nt)?;
     let ns = many(&mut r)?;
     let mut starts = FxHashMap::default();
     starts.reserve(ns);
@@ -272,6 +278,7 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
         names,
         vals,
         triples,
+        n_triples: nt,
         starts,
         places,
         finals,
@@ -298,10 +305,16 @@ impl Kept {
             .collect()
     }
 
+    /// The `i`-th triple in the order of their definers.
+    fn by_definer(&self, i: usize) -> Option<(u32, u32)> {
+        let i = Rd(&self.bytes, self.triples + 12 * self.n_triples + 4 * i).u32()?;
+        Some((i, Rd(&self.bytes, self.triples + 12 * i as usize).u32()?))
+    }
+
     /// The start of the node of id `n` with `args`, and the text of its file
     /// moved since: what is left of a piece's lines ([`cont_moved`]) says
     /// where in the file they are.
-    pub(crate) fn start(&self, eng: &Engine, n: NodeId, args: &[ValueId]) -> Option<Arc<Start>> {
+    fn start_of(&self, eng: &Engine, n: NodeId, args: &[ValueId]) -> Option<Arc<Start>> {
         let v = eng.values();
         let &at = self.starts.get(&u32::try_from(n.raw()).ok()?)?;
         let mut r = Rd(&self.bytes, at as usize);
@@ -351,7 +364,7 @@ impl Kept {
 
     fn triple(&self, v: &Values, i: u32) -> Option<(Field, Defined)> {
         let mut r = Rd(&self.bytes, self.triples + 12 * i as usize);
-        let (n, x, by) = (r.u32()?, r.u32()?, r.u32()?);
+        let (by, n, x) = (r.u32()?, r.u32()?, r.u32()?);
         Some((self.field(v, n)?, (self.opt(v, x)?, node32(by))))
     }
 
@@ -394,9 +407,36 @@ impl Kept {
             },
         )
     }
+}
 
-    /// What it made, for a collection to keep.
-    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+impl Starts for Kept {
+    fn start(&self, eng: &Engine, n: NodeId, _: OpId, args: &[ValueId]) -> Option<Arc<Start>> {
+        self.start_of(eng, n, args)
+    }
+
+    fn moved(&self, eng: &Engine, n: NodeId, defs: Vec<(Field, ValueId)>) -> Vec<(Field, ValueId)> {
+        let me = id32(Some(n));
+        let at = |i: usize| self.by_definer(i).map_or(NONE, |x| x.1);
+        let (mut a, mut b) = (0, self.n_triples);
+        while a < b {
+            let m = usize::midpoint(a, b);
+            if at(m) < me { a = m + 1 } else { b = m }
+        }
+        let mut said: FxHashMap<Field, ValueId> = FxHashMap::default();
+        for i in a..self.n_triples {
+            let Some((t, _)) = self.by_definer(i).filter(|x| x.1 == me) else {
+                break;
+            };
+            if let Some((f, (Some(x), _))) = self.triple(eng.values(), t) {
+                said.insert(f, x);
+            }
+        }
+        defs.into_iter()
+            .filter(|(f, x)| said.get(f).is_some_and(|y| y != x))
+            .collect()
+    }
+
+    fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         for m in self.made.iter().chain(&self.made_names) {
             if let Some(raw) = m.load(Ordering::Acquire).checked_sub(1) {
                 keep(ValueId::from_raw(raw));
@@ -475,10 +515,12 @@ mod tests {
         // (its own store: compared as made there)
         let there = of(eng.values());
         for (id, s) in &there.starts {
-            let got = k.start(&eng, NodeId::from_raw(*id), &[]).expect("a start");
+            let got = k
+                .start_of(&eng, NodeId::from_raw(*id), &[])
+                .expect("a start");
             assert_eq!(*got, *s, "node {id}");
         }
-        assert!(k.start(&eng, NodeId::from_raw(7), &[]).is_none());
+        assert!(k.start_of(&eng, NodeId::from_raw(7), &[]).is_none());
         let k = index(bytes.clone().into()).expect("read");
         assert_eq!(k.finals(&b), want.finals);
         assert_eq!(k.syms(&b), want.syms);
@@ -490,7 +532,7 @@ mod tests {
             if let Some(k) = index(bad.into()) {
                 let _ = (k.finals(&b), k.syms(&b));
                 for id in 4..7 {
-                    let _ = k.start(&eng, NodeId::from_raw(id), &[]);
+                    let _ = k.start_of(&eng, NodeId::from_raw(id), &[]);
                 }
             }
         }

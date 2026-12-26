@@ -6,8 +6,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use phitex_defuse::{
-    At, Cause, Ctx, Engine, Field, FieldAt, NodeId, NodeState, OpId, Operation, Start, Stop, ValueId, Values,
+    At, Cause, Ctx, Engine, Field, FieldAt, NodeId, NodeState, OpId, Operation, Start, Starts, Stop, ValueId, Values,
 };
+
+/// Starts given by a function.
+struct By<F>(F);
+
+impl<F: Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync> Starts for By<F> {
+    fn start(&self, e: &Engine, n: NodeId, op: OpId, args: &[ValueId]) -> Option<Arc<Start>> {
+        self.0(e, n, op, args)
+    }
+}
 
 const THREADS: [usize; 5] = [1, 2, 4, 8, 16];
 
@@ -143,7 +152,7 @@ fn give(t: &Text, tb: Table) {
             Arc::new(Start::new(fs))
         })
     };
-    t.eng.set_starts(Box::new(p), Box::new(|_| {}));
+    t.eng.set_starts(Arc::new(By(p)));
 }
 
 #[test]
@@ -363,7 +372,7 @@ fn a_start_wrong_about_a_claim_is_caught() {
                     let flip = wrong != 0 && mix(seed ^ 5, i).is_multiple_of(wrong);
                     (is != flip).then(|| Arc::new(Start::claimed()))
                 };
-                t.eng.set_starts(Box::new(p), Box::new(|_| {}));
+                t.eng.set_starts(Arc::new(By(p)));
                 t.eng.evaluate(n).expect("evaluates");
                 assert_eq!(states(&t), taken, "seed {seed} wrong {wrong} -j{n}");
                 assert_eq!(outs(&t), want, "seed {seed} wrong {wrong} -j{n}");
@@ -415,7 +424,7 @@ fn given_loop_back_values_are_checked() {
                 }
                 (h >> 1).cast_signed()
             };
-            t.eng.set_starts(Box::new(|_, _, _, _| None), Box::new(|_| {}));
+            t.eng.set_starts(Arc::new(By(|_: &Engine, _, _, _: &[ValueId]| None)));
             t.eng
                 .set_finals((0..8).map(|i| (f(i), Some(v.int(if wrong && i % 2 == 0 { 7 } else { made(i) })))));
             t.eng.evaluate(n).expect("evaluates");
@@ -489,7 +498,7 @@ fn a_start_at_another_node_is_checked() {
                     Arc::new(Start::new([depth]).with_at([(v.field("at"), first, true, (Some(v.int(said)), Some(by)))]))
                 })
             };
-            t.eng.set_starts(Box::new(p), Box::new(|_| {}));
+            t.eng.set_starts(Arc::new(By(p)));
             t.eng.evaluate(n).expect("evaluates");
             let want = v.list(vec![v.int(made), v.int(first.raw().cast_signed()), v.int(0)]);
             let what = format!("value {value} definer {definer} -j{n}");
@@ -555,7 +564,7 @@ fn a_run_on_its_start_is_held_by_nothing_it_was_given() {
                 let v = e.values();
                 (given && op == id).then(|| Arc::new(Start::new([(v.field("f"), Some(v.int(made)))])))
             };
-            t.eng.set_starts(Box::new(p), Box::new(|_| {}));
+            t.eng.set_starts(Arc::new(By(p)));
             t.eng.evaluate(*n).expect("evaluates");
             assert_eq!(t.eng.output(r), t.eng.output(slow), "given {given} -j{n}");
             if given {
@@ -693,7 +702,7 @@ fn a_start_is_put_right_by_who_defined_it() {
             (op == id && m != set)
                 .then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(12_345)), Some(set)))])))
         };
-        t.eng.set_starts(Box::new(p), Box::new(|_| {}));
+        t.eng.set_starts(Arc::new(By(p)));
         t.eng.evaluate(*n).expect("evaluates");
         let want = text(17, 0, 1, 0);
         let (u, w) = (want.eng.new_unit(), want.eng.values());

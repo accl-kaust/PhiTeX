@@ -20,7 +20,7 @@ one() {  # DOC J REV TAG [env...]
   while pgrep -f "^$b " > /dev/null; do sleep 0.05; done; [ $tag = warm ] && { rm -rf "$c"; cp -a "$w/cc" "$c"; }
   echo "$tag $d j$j $n $(tail -1 "$w/time.txt") $(md5sum < "$w/wd/${m%.tex}.pdf" | cut -c1-10) $(grep -a '^starts' "$w/wd/err.txt" | tr -d ,)" >> "$r/runs.txt"
 }
-for d in $DOCS; do for n in "$@"; do one $d 8 $n warm PHITEX_GRAPH=0; one $d 1 $n out PHITEX_STARTS_OUT=$w/rs-$d-$n; done; done
-for i in $(seq $REPS); do for d in $DOCS; do for j in $JS; do for n in "$@"; do one $d $j $n plain PHITEX_GRAPH=0; one $d $j $n starts PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/rs-$d-$n; done; done; done; done
+for d in $DOCS; do for n in "$@"; do one $d 8 $n warm; find "$w/rc-$d-$n" -name "graph*" -delete; one $d 1 $n out PHITEX_STARTS_OUT=$w/rs-$d-$n; done; done
+for i in $(seq $REPS); do for d in $DOCS; do for j in $JS; do for n in "$@"; do one $d $j $n plain; one $d $j $n starts PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w/rs-$d-$n; done; done; done; done
 awk '$1=="plain"||$1=="starts"{k=$2" "$1" "$3" "$4; v[k]=v[k]" "$5; m[$2]=m[$2]" "$6; c[k]=$15} END{for(k in v){n=split(v[k],x," "); asort(x); print k, x[int((n+1)/2)], "min", x[1], "runs", c[k]}}' "$r/runs.txt" | sort | tee -a "$S"
 awk '{print $2, $6}' "$r/runs.txt" | sort | uniq -c | tee -a "$S"

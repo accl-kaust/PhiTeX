@@ -7449,11 +7449,7 @@ impl Build {
             if g.ops.syms.counts() == (0, 0) {
                 g.ops.syms.restore(k.syms(v));
             }
-            let kept = k.clone();
-            g.eng.set_starts(
-                Box::new(move |e, n, _, args| k.start(e, n, args)),
-                Box::new(move |keep| kept.roots(keep)),
-            );
+            g.eng.set_starts(k);
         }
         g.eng.set_unseeded(
             crate::seeds::UNSEEDED
