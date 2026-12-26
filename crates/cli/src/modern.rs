@@ -5,6 +5,7 @@
 //! a document session (`session.rs`), to the cross-run fixpoint,
 //! BibTeX and makeindex included; the terminal is `ui.rs`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1340,6 +1341,9 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
     // (TeX Live asked for, none here: said, with the way to Shelf; never
     // a switch to it on our own, one source a run)
     // (`clean` reads no TeX file: it needs none)
+    // (its `ls-R` databases as the cache keeps them, as the session's: not
+    // parsed for this question alone, 13 ms)
+    phitex_kpse::set_db_cache(Some(tex::cache_dir().join("kpse")));
     if files == tex::Files::TexLive && o.command != Some(Command::Clean) && !tex::has_texlive() {
         return Err(
             "no TeX Live found on this machine (kpathsea finds no texmf.cnf); \
@@ -1700,17 +1704,20 @@ pub fn report(
 /// `[h]`. In their order, each once.
 fn layout_labels(s: &Session, layout: &[&Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    // (each file read and looked through once, not once a warning)
+    let mut files: BTreeMap<&str, Option<(String, Vec<Env>)>> = BTreeMap::new();
     for p in layout {
         let Some(file) = p["file"].as_str() else {
             continue;
         };
-        let Some(text) = s
-            .source(file)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-        else {
+        let read = files.entry(file).or_insert_with(|| {
+            let text = String::from_utf8_lossy(&s.source(file)?).into_owned();
+            let envs = environments(&text);
+            Some((text, envs))
+        });
+        let Some((text, envs)) = read else {
             continue;
         };
-        let envs = environments(&text);
         let found: Vec<String> = match p["line"].as_u64() {
             Some(line) => {
                 let at = text
@@ -1761,7 +1768,9 @@ fn environments(text: &str) -> Vec<Env> {
     let mut open: Vec<(String, usize)> = Vec::new();
     let b = text.as_bytes();
     let mut i = 0;
-    while i < b.len() {
+    // (only a `%` or a backslash begins anything)
+    while let Some(k) = text[i..].find(['%', '\\']) {
+        i += k;
         if b[i] == b'%' && (i == 0 || b[i - 1] != b'\\') {
             i = text[i..].find('\n').map_or(b.len(), |k| i + k);
             continue;
@@ -1783,7 +1792,7 @@ fn environments(text: &str) -> Vec<Env> {
                 label: None,
             });
         }
-        i += rest.chars().next().map_or(1, char::len_utf8);
+        i += 1;
     }
     let labels: Vec<(usize, String)> = text
         .match_indices("\\label{")
