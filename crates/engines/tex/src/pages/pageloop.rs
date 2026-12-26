@@ -1180,6 +1180,11 @@ impl Run<'_, '_> {
                 // counted held or missed)
                 if let Some(o) = page_out_parts(v, x).filter(|o| o.1 == r.page) {
                     self.ops.give_back_guesses[usize::from(o.0 != r.guess)].fetch_add(1, ordering);
+                    if o.0 == r.guess {
+                        self.ops.give_back_streak.fetch_add(1, ordering);
+                    } else {
+                        self.ops.give_back_streak.store(0, ordering);
+                    }
                     if o.0 != r.guess {
                         if crate::exec::obs_flag!("PHITEX_SCAN_TRACE") {
                             let show =
