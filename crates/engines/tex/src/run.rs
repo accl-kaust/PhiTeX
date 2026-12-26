@@ -254,6 +254,8 @@ pub(crate) struct Ops {
     pub held: std::sync::Arc<std::sync::RwLock<Vec<ValueId>>>,
     /// [`crate::Options::node_records`].
     pub node_rec: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// No edit follows this build ([`crate::Options::one_build`]).
+    pub one_build: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The class projection of meanings ([`crate::val::class_projection`],
     /// registered with the engine): a lookup that only stores its token
     /// reads the name's class, not its meaning ([`Run::class_lookup`]).

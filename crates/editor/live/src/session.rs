@@ -631,6 +631,8 @@ pub struct Session {
     /// A watch's session: no log laid out after a build (`--log`: with
     /// the exact file when idle, [`Session::write_log`]).
     pub watching: bool,
+    /// The host builds once and ends ([`phitex_tex::Options::one_build`]).
+    pub one_build: bool,
     /// The build gives its PDF as the link's layout, written live
     /// (XeTeX's pages that changed written again after the base's, not
     /// folded again), for a viewer that keeps it as update sections in
@@ -854,6 +856,7 @@ impl Session {
             absorb: Absorb::default(),
             absorbed_at: None,
             watching: false,
+            one_build: false,
             view_layout: false,
             synctex: Mutex::default(),
             synctex_due: std::sync::atomic::AtomicBool::new(false),
@@ -2180,6 +2183,7 @@ impl Session {
                 .flatten()
                 .unwrap_or_default(),
             node_records: self.job.node_records,
+            one_build: self.one_build,
             // (a recorded node's outputs predicted from its record,
             // so its readers run ahead on them)
             pkg_predict: true,

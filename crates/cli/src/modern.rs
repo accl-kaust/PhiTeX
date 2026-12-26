@@ -1873,6 +1873,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
         }
     };
     s.keep_graphs(t.graph);
+    s.one_build = true;
     // (a package that could not be had, `--shelf`: said)
     {
         let ui = std::sync::Mutex::new(ui.clone());

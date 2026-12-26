@@ -3416,6 +3416,7 @@ pub(crate) fn page_alone(
         origins: false,
         pngs: None,
         threads: 1,
+        keep: false,
     };
     let mut alone = Alone {
         base: &pc.base_in,
@@ -5587,6 +5588,9 @@ pub(crate) struct EndFields {
     pub pngs: Option<Arc<phitex_pdf::StreamMemo>>,
     /// The build's threads, for the fonts' programs.
     pub threads: usize,
+    /// Whether a link after this one may go on from it
+    /// ([`crate::Options::one_build`]: none comes).
+    pub keep: bool,
 }
 
 /// The records between two of the link's kept states ([`LinkMemo`]), at
@@ -6125,7 +6129,7 @@ pub(crate) fn finish_exact(
     changed: Option<&FxHashSet<i64>>,
     cmds: &CmdMemo,
 ) -> Linked {
-    let out = link(v, f, xpages, units, changed, cmds, true, None);
+    let out = link(v, f, xpages, units, changed, cmds, f.keep, None);
     if crate::exec::obs_flag!("PHITEX_LINK_CHECK") {
         // (the file linked from the last link's records, and from the
         // start: the same bytes)
@@ -6866,7 +6870,7 @@ fn link(
     // (a page's file of its own, [`page_alone`], neither keeps one nor
     // finds one kept: its state is its own, and its digest, every object
     // formatted, would cost the page more than its tail)
-    let key = alone.is_none().then(|| st.digest());
+    let key = memo.then(|| st.digest());
     let t1 = std::time::Instant::now();
     let kept = key.and_then(|k| tails().locked().get(&k).cloned());
     let tail = match kept {

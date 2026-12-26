@@ -1121,6 +1121,7 @@ impl Build {
         g.ops.fin_predict.store(opts.finisher_predictions, Relaxed);
         g.ops.origins.store(opts.origins, Relaxed);
         g.ops.node_rec.store(opts.node_records, Relaxed);
+        g.ops.one_build.store(opts.one_build, Relaxed);
         (*g.ops.out_ok.locked()).clone_from(&opts.out_name_ok);
         if let Some(s) = &opts.analyses {
             let _ = g.ops.hints.store.set(s.clone());

@@ -340,6 +340,11 @@ pub struct Options {
     /// is recorded as a package load is (`crate::pkgrec::is_recorded`):
     /// off, its runs record nothing and [`Self::noderec`] is not read.
     pub node_records: bool,
+    /// The host makes this one build and no edit of it (`phitex build`,
+    /// whose process ends): the link keeps nothing for a next one, the
+    /// writer's state every so many records above all (17 ms of acmart's
+    /// sample). An edit made all the same is linked from the start.
+    pub one_build: bool,
     /// Whether the records carry the values each load published, and a
     /// load whose key matches is given them as the prediction of its
     /// outputs (also `PHITEX_PKG_PREDICT=1`).
@@ -1216,6 +1221,7 @@ impl Default for Options {
             pkgmemo_source: None,
             noderec: Vec::new(),
             node_records: true,
+            one_build: false,
             pkg_predict: false,
             finisher_predictions: true,
             shell_escape: 2,
@@ -3721,6 +3727,7 @@ impl Graph {
             fmt_made: Arc::default(),
             held: Arc::default(),
             node_rec: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            one_build: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pdf_cmds: Arc::default(),
             xe,
             tcx: Arc::default(),
@@ -7309,6 +7316,9 @@ impl Build {
         g.ops
             .node_rec
             .store(opts.node_records, std::sync::atomic::Ordering::Relaxed);
+        g.ops
+            .one_build
+            .store(opts.one_build, std::sync::atomic::Ordering::Relaxed);
         (*g.ops.out_ok.locked()).clone_from(&opts.out_name_ok);
         if let Some(s) = &opts.analyses {
             let _ = g.ops.hints.store.set(s.clone());
