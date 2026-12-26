@@ -327,6 +327,8 @@ pub(crate) struct Node {
     /// Kept once and let go by the front: kept again, a quiet point's alone
     /// to let go (`start::let_go`).
     pub(crate) start_went: AtomicBool,
+    /// Queued for its start to be put right (`start::ask_doubts`).
+    pub(crate) start_doubt: AtomicBool,
     /// How often its start was put right (`start::correct`).
     pub(crate) start_fixes: AtomicU32,
     /// A run of it at work on its start is asked for the line
@@ -472,6 +474,7 @@ impl Node {
             start_asked: AtomicBool::new(false),
             start_kept: AtomicBool::new(false),
             start_went: AtomicBool::new(false),
+            start_doubt: AtomicBool::new(false),
             start_fixes: AtomicU32::new(0),
             start_told: std::sync::atomic::AtomicU8::new(0),
             guess_missed: AtomicBool::new(false),

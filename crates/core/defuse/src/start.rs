@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use crate::api::{Cause, NodeId, OpId};
 use crate::engine::Engine;
 use crate::node::{Anchor, Node, ReadKind, ReadRec, State, Wake};
-use crate::order::SegId;
+use crate::order::{Pos, SegId};
 use crate::sched::Worker;
 use crate::values::{Field, FxHashMap, FxHashSet, ValueId};
 
@@ -317,6 +317,7 @@ pub(crate) struct Front {
     /// The ids an earlier build gave: a node of another is one it had not.
     pub(crate) had: AtomicU64,
     pub(crate) moved: Moved,
+    pub(crate) doubts: Doubts,
     /// The nodes that wait to be claimed, let go as the front reaches one.
     kept: crate::lock::Mx<Vec<NodeId>>,
 }
@@ -383,6 +384,7 @@ impl Front {
             ids: crate::lock::Lock::new(None),
             had: AtomicU64::new(u64::MAX),
             moved: Moved::new(),
+            doubts: Doubts::new(),
         }
     }
 }
@@ -478,12 +480,97 @@ pub(crate) fn of(node: &Node) -> Option<Arc<Start>> {
 }
 
 /// Whether `wake` asks `n` for a field its start answers: not asked now, it
-/// is checked once (`check`).
+/// is checked once (`check`), and looked at as soon as who asked is settled
+/// ([`Doubts`]).
 pub(crate) fn defers(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     let (Cause::Changed { field, .. } | Cause::Rebind { field, .. }) = wake.cause else {
         return false;
     };
-    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.touches(eng, field))
+    let given = n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.touches(eng, field));
+    if given
+        && n.state() == State::Clean
+        && let Some(by) = wake.by
+    {
+        eng.front.doubts.add(by, n.id);
+    }
+    given
+}
+
+/// The nodes on their starts that a change of what those say would have asked,
+/// by the node to be settled for the start to be wrong for certain
+/// ([`correct`]). Left to the front, which stops at the first node running
+/// again, each long picture after a package's new register ran again only when
+/// the one before it had (Grail, 2.7 s of 6.7).
+pub(crate) struct Doubts {
+    n: std::sync::atomic::AtomicUsize,
+    of: crate::lock::Mx<FxHashMap<NodeId, FxHashSet<NodeId>>>,
+}
+
+impl Doubts {
+    fn new() -> Doubts {
+        Doubts {
+            n: std::sync::atomic::AtomicUsize::new(0),
+            of: crate::lock::Mx::new(FxHashMap::default()),
+        }
+    }
+
+    fn add(&self, by: NodeId, n: NodeId) {
+        let mut of = self.of.lock();
+        of.entry(by).or_default().insert(n);
+        self.n.store(of.len(), Ordering::Release);
+    }
+
+    fn clear(&self) {
+        self.of.lock().clear();
+        self.n.store(0, Ordering::Release);
+    }
+
+    /// The nodes that waited for the first of those they wait for, if that is
+    /// settled now; none where it is not, or none waits.
+    fn due(&self, eng: &Engine) -> Vec<NodeId> {
+        if self.n.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
+        let first = {
+            let of = self.of.lock();
+            let at = |n: &NodeId| eng.placed_node(*n).map_or(Pos(0), |n| n.pos_hint());
+            of.keys().copied().min_by_key(at)
+        };
+        let Some(first) = first.filter(|&d| {
+            eng.placed_node(d)
+                .is_none_or(|d| d.state() == State::Gone || (is_settled(d) && settled_before(eng, d)))
+        }) else {
+            return Vec::new();
+        };
+        let mut of = self.of.lock();
+        let due = of.remove(&first);
+        self.n.store(of.len(), Ordering::Release);
+        due.into_iter().flatten().collect()
+    }
+}
+
+/// `n` has committed, and rests on nothing of a start.
+fn is_settled(n: &Node) -> bool {
+    n.state() == State::Clean && !unsettled(n) && n.run_record().is_some()
+}
+
+/// Queues the nodes in doubt that can be told now ([`Doubts::due`]): any
+/// worker asks each ([`verify`]).
+fn ask_doubts(eng: &Engine, w: &Worker) {
+    loop {
+        let due = eng.front.doubts.due(eng);
+        if due.is_empty() {
+            return;
+        }
+        for n in due.into_iter().filter_map(|n| eng.placed_node(n)) {
+            if n.state() == State::Clean && n.on_start.load(Ordering::SeqCst) {
+                n.start_doubt.store(true, Ordering::SeqCst);
+                w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+                w.ready().push(eng, n);
+                w.offer();
+            }
+        }
+    }
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
@@ -727,11 +814,15 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
 /// reader, so nothing is missed between the two. One not clean any more has
 /// a run due that reads the line.
 pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    if n.start_doubt.swap(false, Ordering::SeqCst) && n.on_start.load(Ordering::SeqCst) {
+        correct(eng, w, n, true);
+        return;
+    }
     if !n.start_checked.load(Ordering::SeqCst) {
         return;
     }
     let stands = verify_reads(eng, w, n);
-    if stands.is_none() && correct(eng, w, n) {
+    if stands.is_none() && correct(eng, w, n, false) {
         ask_again(eng, w, false);
         return;
     }
@@ -748,6 +839,7 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
         advance(eng, Some(w));
     } else {
         ask_again(eng, w, false);
+        ask_doubts(eng, w);
     }
     // (whatever the answer: a run that committed meanwhile let go who waited
     // then, and one may have come to wait since)
@@ -763,8 +855,11 @@ const CORRECTIONS: u32 = 8;
 /// settle, runs again at once on its start put right, where the line says
 /// otherwise for certain: a length set anew in the preamble is wrong in the
 /// start of every paragraph as soon as the preamble is done. Waited for, each
-/// ran only when all before it had, one after another.
-fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
+/// ran only when all before it had, one after another. `whole`: only if
+/// nothing else of it is open; else it is asked again once the node that
+/// leaves it open is settled (a package's registers move what twenty of the
+/// preamble's nodes define: one run for all, not one for each).
+fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
     let (Some(s), Some(r)) = (n.start.lock().clone(), n.run_record()) else {
         return false;
     };
@@ -790,9 +885,22 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
             && let Some(&(_, by)) = s.fields.get(&f)
             && s.has(eng, f)
             && !r.read_holds(eng, n, &rd, moved, &mut memo)
-            && let Some(x) = certain(eng, place, f, by, &mut settled)
         {
-            to.insert(f, x);
+            match certain(eng, place, f, by, &mut settled) {
+                Ok(x) => {
+                    to.insert(f, x);
+                }
+                Err(open) if whole => {
+                    // (one settled already leaves it open otherwise: the
+                    // front asks. Waited for, it would be due at once)
+                    let waits = |d: &NodeId| *d != n.id && !settled.get(d).copied().unwrap_or(false);
+                    if let Some(d) = open.filter(waits) {
+                        eng.front.doubts.add(d, n.id);
+                    }
+                    return false;
+                }
+                Err(_) => {}
+            }
         }
     }
     let Some(&f) = to.keys().next() else {
@@ -822,30 +930,36 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
 /// What reaches node `n` of `f`, and from where, if no node before it can say
 /// otherwise any more: it comes from a settled node standing no earlier than
 /// `by`, which defined it in the earlier build; or that one is settled and
-/// defines it no longer.
+/// defines it no longer. Else the node to be settled first, if it is known.
 fn certain(
     eng: &Engine,
     n: NodeId,
     f: Field,
     by: Option<NodeId>,
     settled: &mut FxHashMap<NodeId, bool>,
-) -> Option<Defined> {
-    let r = crate::read::reaching_at(eng, f, n, false).filter(|r| !r.provisional)?;
+) -> Result<Defined, Option<NodeId>> {
+    let Some(r) = crate::read::reaching_at(eng, f, n, false) else {
+        return Err(None);
+    };
     // (one the earlier build had and no run has placed yet may still come)
     let was = match by {
-        Some(b) => Some(eng.placed_node(b)?),
+        Some(b) => Some(eng.placed_node(b).ok_or(None)?),
         None => None,
     };
     let now = r.by.and_then(|b| eng.placed_node(b));
     let last = match (now, was) {
         (Some(d), Some(b)) if d.pos_hint() < b.pos_hint() => b,
         (Some(d), _) => d,
-        (None, b) => b?,
+        (None, b) => b.ok_or(None)?,
     };
-    let ok = *settled.entry(last.id).or_insert_with(|| {
-        last.state() == State::Clean && !unsettled(last) && last.run_record().is_some() && settled_before(eng, last)
-    });
-    ok.then_some((r.value, r.by))
+    let ok = *settled
+        .entry(last.id)
+        .or_insert_with(|| is_settled(last) && settled_before(eng, last));
+    if ok && !r.provisional {
+        Ok((r.value, r.by))
+    } else {
+        Err(Some(last.id))
+    }
 }
 
 /// Whether `n` rests on answers of its start the line has not confirmed: to
@@ -1016,6 +1130,9 @@ pub(crate) fn advance(eng: &Engine, w: Option<&Worker>) {
         }
         fr.moving.store(false, Ordering::SeqCst);
     }
+    if let Some(w) = w {
+        ask_doubts(eng, w);
+    }
 }
 
 fn walk(eng: &Engine, w: Option<&Worker>) {
@@ -1165,6 +1282,7 @@ pub(crate) fn end(eng: &Engine) {
     *eng.front.ids.write() = None;
     eng.front.had.store(u64::MAX, Ordering::Release);
     eng.front.moved.clear();
+    eng.front.doubts.clear();
     eng.front.kept.lock().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {
@@ -1180,6 +1298,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_kept.store(false, Ordering::Release);
             n.start_went.store(false, Ordering::Release);
             n.start_fixes.store(0, Ordering::Release);
+            n.start_doubt.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }
