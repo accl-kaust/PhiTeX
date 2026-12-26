@@ -1286,16 +1286,22 @@ impl State {
         self.taint_read.get()
     }
 
+    /// `loc` put in the write log ([`State::log_writes`]).
+    #[cold]
+    fn log_write(&mut self, loc: Loc) {
+        let k = self.wlog_k;
+        let s = self.slot(loc);
+        if s.wlog != k {
+            s.wlog = k;
+            self.wlog.push(loc);
+        }
+    }
+
     /// A change of `loc` may come: the generations it bumps.
     #[inline]
     fn changing(&mut self, loc: Loc) {
         if self.wlog_on {
-            let k = self.wlog_k;
-            let s = self.slot(loc);
-            if s.wlog != k {
-                s.wlog = k;
-                self.wlog.push(loc);
-            }
+            self.log_write(loc);
         }
         self.any_gen = new_cat_gen();
         if (loc as usize).wrapping_sub(crate::fields::FONT0)

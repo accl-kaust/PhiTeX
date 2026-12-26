@@ -75,11 +75,8 @@ impl Run<'_, '_> {
                 }
                 self.watchdog()?;
             }
-            if self.sk && self.cmds + self.exps - self.sk_since > crate::skelrun::budget() {
-                return self.skel_give_up();
-            }
-            if !self.sk_watch.is_empty() {
-                self.skel_ended();
+            if self.sk {
+                self.skel_before()?;
             }
             let src = crate::skeleton::prof() && self.skel_source_level();
             self.rd.no_pull = true;
@@ -123,14 +120,8 @@ impl Run<'_, '_> {
             if self.pic_here() && self.pic_begin()? {
                 return self.ck();
             }
-            if self.feed.is_some()
-                && crate::skelrun::mode() != crate::skelrun::Mode::All
-                && self.skel_pic()?
-            {
-                return self.ck();
-            }
             // (the skeleton: what leaves no state left out, `crate::skelrun`)
-            if self.sk && self.skel_command()? {
+            if self.sk && self.skel_instead()? {
                 return self.ck();
             }
             if self.cur.cmd > cmd::MAX_COMMAND {

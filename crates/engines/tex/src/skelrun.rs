@@ -355,6 +355,27 @@ pub(crate) fn budget() -> u64 {
 }
 
 impl Run<'_, '_> {
+    /// Before each command of a run of the skeleton.
+    #[cold]
+    pub(crate) fn skel_before(&mut self) -> R<()> {
+        if self.cmds + self.exps - self.sk_since > budget() {
+            return self.skel_give_up();
+        }
+        if !self.sk_watch.is_empty() {
+            self.skel_ended();
+        }
+        Ok(())
+    }
+
+    /// The command just fetched, done the skeleton's way; false: run it.
+    #[cold]
+    pub(crate) fn skel_instead(&mut self) -> R<bool> {
+        if self.feed.is_some() && mode() != Mode::All && self.skel_pic()? {
+            return Ok(true);
+        }
+        self.skel_command()
+    }
+
     /// The run went past its budget ([`BUDGET`]).
     #[cold]
     pub(crate) fn skel_give_up(&mut self) -> R<()> {
