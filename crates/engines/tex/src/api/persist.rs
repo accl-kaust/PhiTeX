@@ -523,6 +523,16 @@ impl Build {
         self.save_more(&mut self.save_start(), stop)
     }
 
+    /// What each node of the build began from, for the next clean build of a
+    /// like text ([`crate::Options::starts`], docs/spec-settled-checks.md): of
+    /// use where the build's graph is not, by another version of the engine
+    /// say. With [`crate::Options::keep_starts`].
+    #[must_use]
+    pub fn starts(&self) -> Vec<u8> {
+        let left = crate::starts::Left::of(&self.g.eng, self.g.ops.syms.snapshot());
+        crate::starts::encode(self.g.eng.values(), &left)
+    }
+
     /// A save of the build ([`Build::save`]) to be made in slices
     /// ([`Build::save_more`]), between which the caller may do other work
     /// as long as nothing changes the build: no evaluation, no edit. (The

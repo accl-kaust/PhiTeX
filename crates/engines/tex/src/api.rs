@@ -331,6 +331,14 @@ pub struct Options {
     /// it: what [`Build::fresh_pkgmemos`] gave. A load one of them stands
     /// for is applied from it, not run. None: every load runs.
     pub pkgmemo_source: Option<PkgrecSource>,
+    /// The starts an earlier build of a like text left ([`Build::starts`]),
+    /// of any version of the engine: with two threads or more the build's
+    /// nodes run on them before the text above them has, each checked once;
+    /// with any, what its loop-backs ended on is where they begin.
+    /// They change how long it takes, never what it makes.
+    pub starts: Option<Arc<[u8]>>,
+    /// [`Build::starts`] will be asked: what that needs is kept.
+    pub keep_starts: bool,
     /// The document nodes' records ([`Build::export_noderec`]): those
     /// whose own text cannot bound what they define, keyed by their
     /// text, kept per document (`crate::pkgrec`). Merged with
@@ -1214,6 +1222,10 @@ impl Default for Options {
             pkgrec: Vec::new(),
             pkgrec_source: None,
             pkgmemo_source: None,
+            starts: crate::exec::env_str!("PHITEX_STARTS_IN")
+                .and_then(|p| std::fs::read(p).ok())
+                .map(Into::into),
+            keep_starts: crate::exec::env_str!("PHITEX_STARTS_OUT").is_some(),
             noderec: Vec::new(),
             node_records: true,
             pkg_predict: false,
@@ -4570,9 +4582,6 @@ impl Graph {
                         }
                     });
                 }
-                if crate::exec::env_str!("PHITEX_STARTS_OUT").is_some() {
-                    self.eng.note_reads();
-                }
                 let mut r = self.eng.evaluate_absorbing(n, edits);
                 // (the seeds were the first evaluation's: from now on each
                 // node's last run is its own)
@@ -7431,13 +7440,11 @@ impl Build {
             g.eng
                 .set_seeds(Some(Box::new(move |v: &Values, k: u64| ix.seed(v, k))));
         }
-        // (`PHITEX_STARTS_IN=<file>`, a measure: the states an earlier
-        // build's nodes started from, each checked once)
-        if doc
-            && let Some(k) = crate::exec::env_str!("PHITEX_STARTS_IN")
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| crate::starts::index(b.into()))
-        {
+        // (the states an earlier build's nodes started from, each checked
+        // once. On one thread every node runs on the line: what its loop-backs
+        // ended on is of use still)
+        g.eng.keep_first_runs(doc && opts.keep_starts);
+        if doc && let Some(k) = opts.starts.clone().and_then(crate::starts::index) {
             let (k, v) = (Arc::new(k), g.eng.values());
             g.eng.set_finals(k.finals(v));
             let (ids, had) = k.ids();

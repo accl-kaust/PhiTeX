@@ -1971,12 +1971,14 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
         let _ = s.save_graph_locked();
         drop(held);
         s.flush_runs(&|| false);
+        let _ = s.save_starts();
     } else {
         let _ = s.save_graph();
         // (a build that waits for its save waits for these too; one that
         // keeps no graph has no moment that is not its caller's: none)
         if t.graph {
             s.flush_runs(&|| false);
+            let _ = s.save_starts();
         }
         phitex_tex::timeline::lap("cli: the graph saved");
         graph_notes(&s, o, ui);

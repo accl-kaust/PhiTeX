@@ -355,6 +355,18 @@ impl Records {
         self.store.put_durable_owned(Key::Doc("graph"), bytes);
     }
 
+    /// The starts the document's last build left
+    /// ([`phitex_tex::Build::starts`]): unstamped, a build of any version of
+    /// the engine takes them.
+    #[must_use]
+    pub fn starts(&self) -> Option<Vec<u8>> {
+        self.store.get(Key::Doc("starts"))
+    }
+
+    pub fn put_starts(&self, bytes: Vec<u8>) {
+        self.store.put_durable_owned(Key::Doc("starts"), bytes);
+    }
+
     /// The persisted graph's file removed (refused).
     pub fn remove_graph(&self) {
         self.store.remove(Key::Doc("graph"));

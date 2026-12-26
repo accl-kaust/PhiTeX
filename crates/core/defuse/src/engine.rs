@@ -1456,9 +1456,14 @@ impl Engine {
             crate::node::ReadKind::Field { f, at } => Some((f, at)),
             _ => None,
         });
-        // (and what its runs before read, where noted: a first run elsewhere
+        // (and what its first run read, where kept: a first run elsewhere
         // may go as the first did here)
-        let ever = self.front.ever.lock().get(&n.id).cloned().unwrap_or_default();
+        let first = self.front.first.lock().get(&n.id).cloned();
+        let ever = first.iter().flat_map(|r| r.reads.iter());
+        let ever = ever.filter_map(|rd| match *rd.kind() {
+            crate::node::ReadKind::Field { f, at } => Some((f, at)),
+            _ => None,
+        });
         for (f, at) in last.chain(ever) {
             // (at another node, what reaches there and from which)
             let (p, own) = match at {
@@ -1486,13 +1491,15 @@ impl Engine {
         Some(crate::start::Start::defined(m).with_at(there))
     }
 
-    /// Notes from here what every run reads, not each node's last alone, for
+    /// Keeps from here the record of each node's first run where it runs again
+    /// (`on`; else none, and those kept are dropped), for
     /// [`Engine::starts_out`]: a file loaded by commands on a node's first
     /// run is loaded from its record on the next, whose reads are fewer, and
     /// a first run given a start of those stood at the first name it lacked
     /// until the preamble was done (Grail's picture 534, 0.7 s, after it).
-    pub fn note_reads(&self) {
-        self.front.wide.store(true, Ordering::Release);
+    pub fn keep_first_runs(&self, on: bool) {
+        self.front.first.lock().clear();
+        self.front.keep_first.store(on, Ordering::Release);
     }
 
     /// The start state of each live node its last run read
@@ -2177,6 +2184,10 @@ impl Engine {
         if self.repair.swap(false, Ordering::AcqRel) {
             self.repair_line();
         }
+        // (an edit's: the first runs of the text before it say little of its)
+        if self.epoch.load(Ordering::Acquire) > 0 && !self.anew.load(Ordering::Acquire) {
+            self.keep_first_runs(false);
+        }
         loop {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
             // (PHITEX_CLEAN_HOLDS=1, a measure: the edit's holds on a
@@ -2678,8 +2689,8 @@ impl Engine {
         self.monoids.read().by_field.keys().for_each(|f| keep(f.0));
         self.shapes.read().keys().for_each(|(_, f)| keep(f.0));
         keep(self.depth_field.0);
-        for (f, _) in self.front.ever.lock().values().flatten() {
-            keep(f.0);
+        for r in self.front.first.lock().values() {
+            r.roots(keep);
         }
         // (what marked nodes settled with, not taken yet: an output since
         // superseded on its node is in the client's next take)

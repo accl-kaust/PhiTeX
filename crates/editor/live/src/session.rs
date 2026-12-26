@@ -811,6 +811,14 @@ pub fn threads(given: Option<usize>) -> usize {
         .unwrap_or(1)
 }
 
+/// Whether a session keeps its builds' starts beside their graph and takes
+/// them where it has no graph ([`Session::save_starts`]): `PHITEX_STARTS=0`,
+/// not.
+fn starts_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PHITEX_STARTS").is_none_or(|x| x != "0"))
+}
+
 impl Session {
     /// A session for `job`, its main file's text `text` (TeX's
     /// characters), on `host`, keeping what it keeps in `store`, writing
@@ -1535,6 +1543,29 @@ impl Session {
         self.save_graph_locked()
     }
 
+    /// What each node of the build began from saved beside its graph
+    /// ([`phitex_tex::Build::starts`]), for a clean build where that graph is
+    /// of no use. As the session ends: it stops for nothing, so an edit would
+    /// wait for it. A line for `-v`, where graphs are kept and the build is new.
+    pub fn save_starts(&self) -> Option<String> {
+        let (b, store) = (self.build.as_ref()?, self.store.as_ref()?);
+        if !self.graph_on || !self.graph_quiet || self.graph_same || !starts_on() {
+            return None;
+        }
+        let t = Instant::now();
+        let bytes = b.starts();
+        let (n, made) = (bytes.len(), t.elapsed());
+        store.put_starts(bytes);
+        let l = format!(
+            "starts: saved {:.1} MB in {:.0} ms (encoded {:.0})",
+            mb(n),
+            t.elapsed().as_secs_f64() * 1e3,
+            made.as_secs_f64() * 1e3
+        );
+        self.note_graph(l.clone());
+        Some(l)
+    }
+
     /// About how many bytes the build's persisted graph takes encoded
     /// (none: no build): 64 bytes a value its store holds, over the 44-54
     /// measured (amsldoc, acm, Grail, para4000: docs/spec-persisted-graph.md
@@ -2179,6 +2210,7 @@ impl Session {
             // (a recorded node's outputs predicted from its record,
             // so its readers run ahead on them)
             pkg_predict: true,
+            keep_starts: self.graph_on && starts_on() || Options::default().keep_starts,
             origins: self.job.origins || self.job.synctex,
             ..Options::default()
         };
@@ -2251,6 +2283,17 @@ impl Session {
                     }
                     Err(e) => {
                         self.note_graph(format!("graph: not loaded: {e}"));
+                        let mut p = p;
+                        if starts_on() && p.opts.starts.is_none() {
+                            let kept = self.store.as_ref().and_then(crate::host::Records::starts);
+                            p.opts.starts = kept.map(Into::into);
+                        }
+                        if let Some(b) = &p.opts.starts {
+                            self.note_graph(format!(
+                                "starts: {:.1} MB of an earlier build",
+                                mb(b.len())
+                            ));
+                        }
                         prep = Some(p);
                     }
                 },

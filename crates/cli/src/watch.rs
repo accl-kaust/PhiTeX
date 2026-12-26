@@ -2578,6 +2578,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         // step 3: saved as the watch ends, its build quiet)
         let _ = s.save_graph();
         s.flush_runs(&|| false);
+        let _ = s.save_starts();
         modern::graph_notes(s, o, ui);
         if let Some(u) = &s.updates()
             && let Err(e) = session::compact(u)

@@ -10,6 +10,9 @@ preamble, two of the text; the sites found by shape), at each -j, median s:
   graph  DEV, a new process on the graph the unedited build saved
   clean  DEV, a new process with no graph
   start  NEW, a new process on the starts the unedited build wrote
+  kept, unkept  NEW as it is by default, after a build of the unedited text by
+         the command line whose graph was then lost, its starts there or
+         turned off (PHITEX_STARTS=0)
   bare, cleanbare  start and clean without the document's own records (the
          names it writes and reads back), as in a cache that never saw it
 and for `start` how many nodes began on a start and how many of those stood.
@@ -127,11 +130,15 @@ def main():
     one(dev, 8, warm["dev"], None, {"PHITEX_GRAPH": "sync"})
     shutil.rmtree(graph, ignore_errors=True); shutil.copytree(cc, graph, symlinks=True)
     one(new, 1, warm["new"], None, {"PHITEX_STARTS_OUT": starts})
+    for l in one(new, 8, warm["new"], None, {"PHITEX_GRAPH": "sync"})[3].splitlines():
+        if l.startswith(("graph:", "starts:")) or " saved " in l:
+            print(f"{name}: {l}", flush=True)
+    print(f"{name}: kept for it:", *(f"{f} {os.path.getsize(os.path.join(d, f)) / 1e6:.1f} MB" for d, _, fs in os.walk(cc) for f in fs if f in ("graph", "starts")), flush=True)
     print(f"{name}: starts {os.path.getsize(starts) / 1e6:.1f} MB", flush=True)
     for rep in range(reps):
         for j in js:
             for kind in [None] + list(texts):
-                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})):
+                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})):
                     if how not in hows:
                         continue
                     d, e, m, log = one(b, j, cache, kind, env)
@@ -139,7 +146,7 @@ def main():
                     if e:
                         err[kind, how, j] = err.get((kind, how, j), 0) + 1
                     passes[kind, how, j] = " ".join(re.findall(r"pass \d+: ([\d.]+) s", log))
-                    if how in ("start", "bare"):
+                    if how in ("start", "bare", "kept"):
                         x = re.search(r"^starts: used (\d+), confirmed (\d+), refuted (\d+); (\d+) nodes, (\d+) runs", log, re.M)
                         if x:
                             said[kind, j] = [int(y) for y in x.groups()]
