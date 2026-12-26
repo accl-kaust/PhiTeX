@@ -985,7 +985,7 @@ pub(crate) fn line_out(eng: &Engine) {
                     n.start_checked.load(Ordering::SeqCst),
                     n.start_kept.load(Ordering::SeqCst),
                     n.held_panic.load(Ordering::SeqCst),
-                    n.parked_on.lock()
+                    n.parked_on.lock().map(|f| v.render(f.0))
                 );
                 if let Some(r) = n.run_record() {
                     let mut memo = crate::read::FoldMemo::new();
