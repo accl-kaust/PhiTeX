@@ -733,8 +733,19 @@ pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
             },
         );
     }
-    if told || (n.on_start.load(Ordering::SeqCst) && behind(eng, n)) {
+    if told {
         check(eng, Some(w), n);
+    } else if n.on_start.load(Ordering::SeqCst) && behind(eng, n) {
+        // (once the text and the settling layer before it are done, as the
+        // front would: `ask_again`, which the walk after this commit calls)
+        let _one = n.start.lock();
+        if n.on_start.load(Ordering::SeqCst) {
+            let mut early = eng.front.early.lock();
+            if !early.contains(&n.id) {
+                early.push(n.id);
+                eng.front.early_n.store(early.len(), Ordering::SeqCst);
+            }
+        }
     }
 }
 
@@ -942,6 +953,12 @@ fn put_back(eng: &Engine, n: &Arc<Node>) -> bool {
     true
 }
 
+/// Whether `n` stands past the settling layer's frontier: what the layer makes
+/// before it may be still to come, and the front does not go there (`walk`).
+fn past(eng: &Engine, n: &Node) -> bool {
+    crate::sched::past_frontier(eng, n, eng.frontier.load(Ordering::SeqCst))
+}
+
 /// Asks the first of the nodes put back again, where every node before it is
 /// settled, or for good at a quiet point (`quiet`), where nothing is on its
 /// way. Looked at as a node settles, by the worker that did it.
@@ -960,7 +977,7 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
             .iter()
             .copied()
             .min_by_key(|&id| eng.node(id).pos_hint())
-            .filter(|&id| quiet || settled_before(eng, eng.node(id)));
+            .filter(|&id| quiet || (!past(eng, eng.node(id)) && settled_before(eng, eng.node(id))));
         early.retain(|&id| Some(id) != first);
         fr.early_n.store(early.len(), Ordering::SeqCst);
         first
