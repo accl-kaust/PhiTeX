@@ -650,6 +650,8 @@ pub struct Session {
     /// Whether the session keeps its graph between sessions
     /// ([`crate::graph`]: `PHITEX_GRAPH=1`, [`Session::keep_graphs`]).
     graph_on: bool,
+    /// Whether it keeps its build's starts beside it ([`Session::keep_starts`]).
+    starts_on: bool,
     /// The session's first build may take the graph the document's last
     /// session saved: until it ran.
     graph_first: bool,
@@ -811,14 +813,6 @@ pub fn threads(given: Option<usize>) -> usize {
         .unwrap_or(1)
 }
 
-/// Whether a session keeps its builds' starts beside their graph and takes
-/// them where it has no graph ([`Session::save_starts`]): `PHITEX_STARTS=0`,
-/// not.
-fn starts_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PHITEX_STARTS").is_none_or(|x| x != "0"))
-}
-
 impl Session {
     /// A session for `job`, its main file's text `text` (TeX's
     /// characters), on `host`, keeping what it keeps in `store`, writing
@@ -864,6 +858,7 @@ impl Session {
             lines: LineMarks::default(),
             graph_check: None,
             graph_on: crate::graph::on(),
+            starts_on: false,
             graph_first: true,
             graph_notes: Mutex::default(),
             graph_quiet: false,
@@ -1081,6 +1076,14 @@ impl Session {
         } else if self.outside.is_none() {
             self.outside = Some(Arc::default());
         }
+    }
+
+    /// Whether the session, where it keeps its graph, keeps beside it what each
+    /// node began from ([`Session::save_starts`], which its host calls as the
+    /// session ends), and its first build, with no graph to load, takes what an
+    /// earlier session kept. `PHITEX_STARTS=0`: never.
+    pub fn keep_starts(&mut self, on: bool) {
+        self.starts_on = on && std::env::var_os("PHITEX_STARTS").is_none_or(|x| x != "0");
     }
 
     /// The first build made from the start: no persisted graph loaded
@@ -1549,7 +1552,7 @@ impl Session {
     /// wait for it. A line for `-v`, where graphs are kept and the build is new.
     pub fn save_starts(&self) -> Option<String> {
         let (b, store) = (self.build.as_ref()?, self.store.as_ref()?);
-        if !self.graph_on || !self.graph_quiet || self.graph_same || !starts_on() {
+        if !self.graph_on || !self.graph_quiet || self.graph_same || !self.starts_on {
             return None;
         }
         let t = Instant::now();
@@ -2210,7 +2213,7 @@ impl Session {
             // (a recorded node's outputs predicted from its record,
             // so its readers run ahead on them)
             pkg_predict: true,
-            keep_starts: self.graph_on && starts_on() || Options::default().keep_starts,
+            keep_starts: self.graph_on && self.starts_on || Options::default().keep_starts,
             origins: self.job.origins || self.job.synctex,
             ..Options::default()
         };
@@ -2284,7 +2287,7 @@ impl Session {
                     Err(e) => {
                         self.note_graph(format!("graph: not loaded: {e}"));
                         let mut p = p;
-                        if starts_on() && p.opts.starts.is_none() {
+                        if self.starts_on && p.opts.starts.is_none() {
                             let kept = self.store.as_ref().and_then(crate::host::Records::starts);
                             p.opts.starts = kept.map(Into::into);
                         }

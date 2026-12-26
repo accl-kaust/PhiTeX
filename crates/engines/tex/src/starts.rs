@@ -6,7 +6,7 @@
 //! engine, removed, or of a format since built anew. Nothing here is trusted:
 //! a start that is wrong costs a run.
 //!
-//! The bytes: [`MAGIC`]; the names of the fields; the values, each once, a
+//! The bytes: [`MAGIC`] and a hash of the rest; the names of the fields; the values, each once, a
 //! list by its elements' places (`crate::seeds::Table`); what the build's read
 //! back fields ended on; the nodes' ids by their names
 //! ([`phitex_defuse::NamedId`]) and where in its file each piece of text
@@ -31,6 +31,11 @@ use crate::val::{field_name, int_of, list_of};
 /// the engine, needs no other magic: a start it makes wrong is found so.
 /// One of how they are laid out does.
 const MAGIC: &[u8; 8] = b"PXSTART1";
+
+/// The bytes before the payload: the magic and the payload's hash, seeded
+/// [`SUM`].
+const HEAD: usize = MAGIC.len() + 8;
+const SUM: u64 = 0x7374_6172_7473;
 
 /// What a build leaves ([`encode`]).
 pub(crate) struct Left {
@@ -178,6 +183,7 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
             + 64,
     );
     out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&[0; 8]);
     put_u32(&mut out, len32(o.names.len()));
     out.extend_from_slice(&o.name_bytes);
     put_u32(&mut out, o.vals.n);
@@ -191,6 +197,8 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
     out.extend(by.iter().flat_map(|x| x.to_le_bytes()));
     put_u32(&mut out, len32(left.starts.len()));
     out.extend_from_slice(&starts);
+    let sum = phitex_defuse::hash_bytes(SUM, &out[HEAD..]);
+    out[MAGIC.len()..HEAD].copy_from_slice(&sum.to_le_bytes());
     out
 }
 
@@ -217,7 +225,12 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
     if r.0.get(..MAGIC.len())? != MAGIC {
         return None;
     }
+    // (what is no start costs a run; what is no node's id, or no length, is not
+    // to be met: a file with a byte lost is none)
     r.1 = MAGIC.len();
+    if r.u64()? != phitex_defuse::hash_bytes(SUM, r.0.get(HEAD..)?) {
+        return None;
+    }
     let many = |r: &mut Rd<'_>| -> Option<usize> {
         // (no more of anything than there are bytes: a length gone wrong
         // reserves nothing)
@@ -529,12 +542,7 @@ mod tests {
             assert!(index(bytes[..n].into()).is_none(), "cut at {n}");
             let mut bad = bytes.clone();
             bad[n] ^= 0x41;
-            if let Some(k) = index(bad.into()) {
-                let _ = (k.finals(&b), k.syms(&b));
-                for id in 4..7 {
-                    let _ = k.start_of(&eng, NodeId::from_raw(id), &[]);
-                }
-            }
+            assert!(index(bad.into()).is_none(), "changed at {n}");
         }
     }
 }

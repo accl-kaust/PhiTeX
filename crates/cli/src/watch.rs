@@ -2021,6 +2021,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         });
     spin.done();
     s.keep_graphs(t.graph);
+    s.keep_starts(t.graph);
     if std::mem::take(&mut kept.clean) {
         s.build_clean();
     }

@@ -1298,6 +1298,81 @@ mod tests {
         assert_eq!(seen[3], seen[5]);
     }
 
+    /// What a session's build kept beside its graph (`Session::save_starts`)
+    /// is taken by the next session where the graph is gone: the text the same,
+    /// edited, or the bytes not what they were, the PDF is a clean build's.
+    #[test]
+    fn starts_kept_are_taken_where_the_graph_is_gone() {
+        let page = |n: usize| {
+            format!(
+                "\\advance\\count1 by {n} \\hbox{{\\vrule width {n}pt height \\count1pt}}\\penalty-10000\n\n"
+            )
+        };
+        let text = |more: &str| {
+            let pages: String = (1..40).map(page).collect();
+            format!(
+                "\\catcode`\\{{=1 \\catcode`\\}}=2 \\vsize=100pt \\hsize=100pt \\output={{\\shipout\\box255}}\n\n{more}{pages}\\end\n"
+            )
+        };
+        let build = |text: &str, store: &Arc<Graphs>, on: bool| {
+            let mut s = Session::new(
+                crate::session::Job {
+                    threads: Some(4),
+                    ..job()
+                },
+                Arc::from(text),
+                Arc::new(Disk::default()),
+                Some(store.clone() as Arc<dyn crate::host::Store>),
+                Arc::new(Memory::default()),
+                Arc::new(Status::default()),
+            );
+            s.keep_graphs(true);
+            s.keep_starts(on);
+            let r = s.build();
+            assert!(r.internal.is_none(), "{:?}", r.internal);
+            s.wait_streamed();
+            let pdf = r.main_output().map(|(_, b)| b.to_vec()).unwrap_or_default();
+            assert!(pdf.len() > 100);
+            (s, pdf)
+        };
+        let store = Arc::new(Graphs::default());
+        let key = |k| format!("{:?}", crate::host::Key::Doc(k));
+        let (s, first) = build(&text(""), &store, true);
+        let took = |s: &Session| {
+            s.graph_notes()
+                .iter()
+                .any(|l| l.contains("of an earlier build"))
+        };
+        assert!(!took(&s));
+        assert!(s.save_starts().is_some_and(|l| l.contains("saved")));
+        drop(s);
+        let kept = lock(&store.0).get(&key("starts")).cloned().expect("kept");
+        for more in ["", "\\advance\\count1 by 3 \\vskip 1pt\n\n"] {
+            let clean = build(&text(more), &Arc::new(Graphs::default()), false).1;
+            assert_eq!(
+                more.is_empty(),
+                clean == first,
+                "the edit reached the pages"
+            );
+            for change in [0u8, 1, 2] {
+                let mut bytes = kept.clone();
+                match change {
+                    0 => {}
+                    1 => bytes.truncate(kept.len() / 2),
+                    _ => bytes.iter_mut().skip(40).step_by(97).for_each(|b| *b ^= 5),
+                }
+                let store = Arc::new(Graphs::default());
+                lock(&store.0).insert(key("starts"), bytes);
+                let (s, pdf) = build(&text(more), &store, true);
+                assert!(took(&s));
+                assert!(
+                    pdf == clean,
+                    "bytes {change} of an edit {more:?}: another PDF"
+                );
+            }
+        }
+    }
+
     /// A save given up (`Session::save_graph_until`: what a host that
     /// saves at idle does when an edit comes, the wasm core) stores
     /// nothing, at any point it is stopped, and the build stands as it
