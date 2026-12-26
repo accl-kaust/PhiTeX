@@ -792,3 +792,62 @@ fn a_start_is_not_put_right_by_what_a_closed_scope_held() {
         assert_eq!(t.eng.unheld(), Vec::<String>::new(), "-j{n}");
     }
 }
+
+/// The starts a build leaves are what reaches each node: given to a build of
+/// the same text, every one stands. (A debug build asks each answer of the
+/// line twice, `Reach`.) Among groups too, where a close brings back what the
+/// text before the group left.
+#[test]
+fn the_starts_a_build_leaves_are_right() {
+    let build = |given: Option<Vec<(u64, Start)>>, n: usize| {
+        let t = text(23, 0, 1, 0);
+        let id = t.eng.register(Arc::new(Local));
+        let (u, v) = (t.eng.new_unit(), t.eng.values());
+        let f = |i: u64| v.field(&format!("f{i}")).0;
+        for i in 0..400u64 {
+            let r = mix(23, i);
+            match r % 8 {
+                // (a group that sets a field for one node in it)
+                0 if i > 6 => {
+                    for (k, open) in [(0, true), (1, false)] {
+                        if k == 1 {
+                            t.eng.push(
+                                u,
+                                t.id,
+                                vec![v.int(i.cast_signed()), v.int(50), f(20 + i), f((r >> 8) % 6)],
+                            );
+                        }
+                        t.eng.push(u, id, vec![f((r >> 8) % 6), v.int(7), v.bool(open)]);
+                    }
+                }
+                _ => {
+                    let mut a = vec![v.int(i.cast_signed()), v.int(50), f(if i < 6 { i } else { r % 6 })];
+                    if i >= 6 {
+                        a.extend((0..3).map(|j| f(mix(r, j) % 6)));
+                    }
+                    t.eng.push(u, t.id, a);
+                }
+            }
+        }
+        if let Some(xs) = given {
+            let xs: std::collections::HashMap<u64, Start> = xs.into_iter().collect();
+            t.eng
+                .set_starts(Arc::new(By(move |_: &Engine, m: NodeId, _, _: &[ValueId]| {
+                    xs.get(&m.raw()).cloned().map(Arc::new)
+                })));
+        }
+        t.eng.evaluate(n).expect("evaluates");
+        t
+    };
+    let first = build(None, 1);
+    let left = first.eng.starts_out();
+    assert!(left.len() > 400);
+    for n in THREADS {
+        // (the values, integers and lists of them, are named alike in both stores)
+        let t = build(Some(left.clone()), n);
+        let (used, _, refuted) = t.eng.starts_checked();
+        assert_eq!(refuted, 0, "-j{n}: {used} used");
+        assert_eq!(t.eng.starts_out().len(), left.len(), "-j{n}");
+        assert_eq!(t.eng.unheld(), Vec::<String>::new(), "-j{n}");
+    }
+}

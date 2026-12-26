@@ -1423,7 +1423,7 @@ impl Engine {
         if std::env::var_os("PHITEX_ANEW_STARTS").is_some() {
             for i in 0..self.nodes.len() {
                 if let Some(n) = self.nodes.get(i).filter(|n| n.state() == State::Dirty) {
-                    *n.start.lock() = self.start_of(n).map(Arc::new);
+                    *n.start.lock() = self.start_of(n, &mut Reach::default()).map(Arc::new);
                 }
             }
             self.front.on.store(true, Ordering::Release);
@@ -1440,7 +1440,7 @@ impl Engine {
     /// read where what reaches it is read, with the value there now. None
     /// for the layer's fold and a node run only at quiet points, whose runs
     /// are given none.
-    pub(crate) fn start_of(&self, n: &Node) -> Option<crate::start::Start> {
+    pub(crate) fn start_of(&self, n: &Node, reach: &mut Reach) -> Option<crate::start::Start> {
         let op = self.op(n.op());
         // (`PHITEX_STARTS_TEXT=1`, a measure: nor for a finisher)
         if op.works_at_frontier()
@@ -1484,7 +1484,11 @@ impl Engine {
             if f == self.depth_field || m.contains_key(&f) {
                 continue;
             }
-            if let Some(x) = read::reaching_at(self, f, at, false) {
+            if at == n.id {
+                if let Some(x) = reach.at(self, f, n) {
+                    m.insert(f, x);
+                }
+            } else if let Some(x) = read::reaching_at(self, f, at, false) {
                 m.insert(f, (x.value, x.by));
             }
         }
@@ -1505,17 +1509,21 @@ impl Engine {
     /// The start state of each live node its last run read
     /// ([`Engine::start_of`]), by the node's id ([`Engine::ids_out`]).
     pub fn starts_out(&self) -> Vec<(u64, crate::start::Start)> {
-        (0..self.nodes.len())
-            .filter_map(|i| {
-                let n = self.nodes.get(i)?;
+        let mut out = Vec::new();
+        let mut reach = Reach::default();
+        for sid in self.order.all() {
+            let ids: Vec<NodeId> = self.seg(sid).inner.read().nodes.values().copied().collect();
+            for n in ids.into_iter().filter_map(|n| self.placed_node(n)) {
                 let s = match n.state() {
-                    State::Clean => self.start_of(n)?,
-                    State::Inert => crate::start::Start::claimed(),
-                    _ => return None,
+                    State::Clean => self.start_of(n, &mut reach),
+                    State::Inert => Some(crate::start::Start::claimed()),
+                    _ => None,
                 };
-                Some((n.id.raw(), s))
-            })
-            .collect()
+                out.extend(s.map(|s| (n.id.raw(), s)));
+                reach.past(n);
+            }
+        }
+        out
     }
 
     /// Gives the text's nodes the states they start from
@@ -3527,4 +3535,38 @@ fn stale_audit_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::obs::enabled()
         && *ON.get_or_init(|| std::env::var_os("PHITEX_STALE_AUDIT").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// What reaches each node of the line of the fields it read, asked in the
+/// line's order ([`Engine::starts_out`]): the answer for a field stands for
+/// the nodes after until one defines it, or one ends a scope, which may bring
+/// back any. The nodes of a text read much the same fields, a million times in
+/// all, few of them defined between.
+#[derive(Default)]
+pub(crate) struct Reach {
+    had: FxHashMap<Field, Option<crate::start::Defined>>,
+}
+
+impl Reach {
+    /// What reaches `n` of `f`; `n` the node the line has been asked up to.
+    fn at(&mut self, eng: &Engine, f: Field, n: &Node) -> Option<crate::start::Defined> {
+        let ask = || reaching_at(eng, f, n.id, false).map(|x| (x.value, x.by));
+        let x = *self.had.entry(f).or_insert_with(ask);
+        debug_assert_eq!(x, ask(), "{} at node {}", eng.values.render(f.0), n.id.raw());
+        x
+    }
+
+    /// `n`'s own definitions and brackets passed.
+    fn past(&mut self, n: &Node) {
+        if n.state() != State::Clean {
+            return;
+        }
+        if n.has_brackets.load(Ordering::Acquire) {
+            self.had.clear();
+        } else if let Some(r) = n.run_record() {
+            for d in &r.defs {
+                self.had.remove(&d.f);
+            }
+        }
+    }
 }
