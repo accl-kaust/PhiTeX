@@ -338,7 +338,15 @@ pub(crate) fn keep(eng: &Engine, node: &Node) {
 
 /// Lets go a node kept ([`keep`]). (One still `Running`, its
 /// worker about to put it back, is left: that worker moves the front after.)
-fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
+/// By the front once (`front`): the line before one kept again is not what the
+/// front took it for. A node moved to where the front has been is asked at a
+/// quiet point alone, and a run that met there a node named by that one's wrong
+/// start, on the line nowhere, was let go and lost again for ever, no quiet
+/// point coming (amsldoc at -j8, on the starts of its text a command shorter).
+fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, front: bool) {
+    if front && n.start_kept.load(Ordering::SeqCst) && n.start_went.swap(true, Ordering::SeqCst) {
+        return;
+    }
     if n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty && n.start_kept.swap(false, Ordering::SeqCst) {
         crate::sched::requeue(eng, w, n);
     }
@@ -823,7 +831,7 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             }
             if !past {
                 check(eng, w, n);
-                let_go(eng, w, n);
+                let_go(eng, w, n, true);
             }
             if stops {
                 return;
@@ -892,7 +900,7 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
         }
         for id in std::mem::take(&mut *eng.front.kept.lock()) {
             if let Some(n) = eng.placed_node(id) {
-                let_go(eng, Some(w), n);
+                let_go(eng, Some(w), n, false);
             }
         }
     }
@@ -939,6 +947,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_checked.store(false, Ordering::Release);
             n.start_asked.store(false, Ordering::Release);
             n.start_kept.store(false, Ordering::Release);
+            n.start_went.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }
