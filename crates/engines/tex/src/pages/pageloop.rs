@@ -1164,8 +1164,11 @@ impl Run<'_, '_> {
         // moved by what was read back are made anew, one by one, each after
         // the one before's routine had run. The last few guesses held: those
         // the first pass missed, with little to go on, say nothing of these)
-        let later = self.ops.give_back_streak.load(ordering) >= 4
-            && self.cx.after_first_pass()
+        let later = (if crate::exec::env_flag!("PHITEX_X4") {
+            holds
+        } else {
+            self.ops.give_back_streak.load(ordering) >= 4
+        }) && self.cx.after_first_pass()
             && !self.cx.guess_was_wrong();
         let trusted = beside
             && (given
@@ -2094,7 +2097,8 @@ impl Run<'_, '_> {
             // time: a two-column routine keeps the first column, one dead
             // cycle, and ships with the second, page after page)
             .filter(|_| {
-                last.is_none_or(|x| list_of(v, x).get(2).is_some_and(|&d| int_of(v, d) > 0))
+                crate::exec::env_flag!("PHITEX_X2")
+                    || last.is_none_or(|x| list_of(v, x).get(2).is_some_and(|&d| int_of(v, d) > 0))
             })
             .and_then(|p| step_rtn(v, p.1));
         if in_material {
@@ -2115,7 +2119,13 @@ impl Run<'_, '_> {
                 None if ordinary || output_penalty == END_PENALTY => markers(),
                 None => Some(self.rtn_guess(hint, key.1))
                     .filter(|&x| x != empty())
-                    .unwrap_or_else(markers),
+                    .unwrap_or_else(|| {
+                        if crate::exec::env_flag!("PHITEX_X3") {
+                            empty()
+                        } else {
+                            markers()
+                        }
+                    }),
             }
         }
     }
