@@ -1774,7 +1774,8 @@ impl<'a> Ctx<'a> {
     /// hands it, which the placer defines anew where only keys the child
     /// never read moved). False where that node has not run, or where a
     /// read of `f` is not a path on its value alone (a derived or guarded
-    /// read, answered with another field). Not recorded, a peek.
+    /// read, answered with another field; a names read is asked with `x`
+    /// its overlay). Not recorded, a peek.
     pub fn placed_reads_hold(&mut self, i: usize, f: Field, x: ValueId) -> bool {
         let Some(c) = self.placed_node_id(i) else {
             return false;
@@ -1786,15 +1787,16 @@ impl<'a> Ctx<'a> {
         let eng = self.eng;
         let plain = |p: PathId| {
             p == PathId::WHOLE
-                || eng.path_steps(p).is_some_and(|s| {
-                    !s.iter()
-                        .any(|x| matches!(x, Step::Derived(_) | Step::Member(_) | Step::Names(_)))
-                })
+                || eng
+                    .path_steps(p)
+                    .is_some_and(|s| !s.iter().any(|x| matches!(x, Step::Derived(_) | Step::Member(_))))
         };
         r.reads.of_field(f).all(|rd| {
             matches!(rd.kind(), ReadKind::Field { .. })
-                && plain(rd.path())
-                && read::apply_path(eng, Some(x), rd.path()) == rd.seen()
+                && read::names_over(eng, c, rd.path(), x).map_or_else(
+                    || plain(rd.path()) && read::apply_path(eng, Some(x), rd.path()) == rd.seen(),
+                    |b| rd.seen() == Some(eng.values().bool(b)),
+                )
         })
     }
 

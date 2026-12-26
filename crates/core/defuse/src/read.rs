@@ -829,6 +829,13 @@ pub(crate) fn found_fields(
         .map_or_else(Vec::new, |(gs, _)| gs.into_iter().filter(|&g| g != f).collect())
 }
 
+/// What a names read through `p` of `me`, recorded on its overlay, would
+/// answer with the overlay `x`; none for another path.
+pub(crate) fn names_over(eng: &Engine, me: NodeId, p: PathId, x: ValueId) -> Option<bool> {
+    let s = names_spec(eng, p).filter(|s| s.overlay.is_some())?;
+    Some(on_one_layout(eng, || s.answer(eng, me, me, false, Some(x))))
+}
+
 /// A names read's spec (`Step::Names`).
 struct Names {
     list: Field,
@@ -890,8 +897,9 @@ impl Names {
         Some((gs, at))
     }
 
-    /// The read's answer.
-    fn answer(&self, eng: &Engine, me: NodeId, anchor: NodeId, inclusive: bool) -> bool {
+    /// The read's answer, the overlay's value where it is given in place of
+    /// the one reaching `me`.
+    fn answer(&self, eng: &Engine, me: NodeId, anchor: NodeId, inclusive: bool, over: Option<ValueId>) -> bool {
         let v = eng.values();
         let Some((gs, at)) = self.fields_at(eng, me, anchor, inclusive) else {
             return false;
@@ -1030,7 +1038,7 @@ pub(crate) fn through_at(
     inclusive: bool,
 ) -> Option<ValueId> {
     if let Some(s) = names_spec(eng, p) {
-        return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive)));
+        return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive, None)));
     }
     let Some(spec) = derived_spec(eng, p) else {
         return through(eng, r, p);
