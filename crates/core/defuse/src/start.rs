@@ -202,6 +202,8 @@ impl Start {
 /// finds that by one load.
 pub(crate) struct Moved {
     shards: Box<[MovedShard]>,
+    /// Whether there is any.
+    some: AtomicBool,
 }
 
 /// How many fields of the shard's have such a definition, and which node's.
@@ -219,6 +221,7 @@ impl Moved {
                     by: crate::lock::Lock::new(Vec::new()),
                 })
                 .collect(),
+            some: AtomicBool::new(false),
         }
     }
 
@@ -232,11 +235,13 @@ impl Moved {
         let mut by = s.by.write();
         if !by.contains(&(f, n)) {
             by.push((f, n));
-            s.n.store(by.len(), Ordering::Release);
+            s.n.store(by.len(), Ordering::SeqCst);
+            self.some.store(true, Ordering::SeqCst);
         }
     }
 
     fn clear(&self) {
+        self.some.store(false, Ordering::SeqCst);
         for s in self.shards.iter().filter(|s| s.n.swap(0, Ordering::AcqRel) != 0) {
             s.by.write().clear();
         }
@@ -639,19 +644,97 @@ fn ask_doubts(eng: &Engine, w: &Worker) {
             return;
         }
         for n in due.into_iter().filter_map(|n| eng.placed_node(n)) {
-            // (queued for it already: one entry for one doubt. The second was
-            // taken for that of a check made since, and two workers verified
-            // the node at once)
-            if n.state() == State::Clean
-                && n.on_start.load(Ordering::SeqCst)
-                && !n.start_doubt.swap(true, Ordering::SeqCst)
-            {
-                w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
-                w.ready().push(eng, n);
-                w.offer();
-            }
+            ask_doubt(eng, w, n);
         }
     }
+}
+
+/// `n`, committed on its start, queued for any worker to ask what of the start
+/// is wrong for certain ([`verify`]).
+fn ask_doubt(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    // (queued for it already: one entry for one doubt. The second was taken for
+    // that of a check made since, and two workers verified the node at once)
+    if n.state() == State::Clean && n.on_start.load(Ordering::SeqCst) && !n.start_doubt.swap(true, Ordering::SeqCst) {
+        w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+        w.ready().push(eng, n);
+        w.offer();
+    }
+}
+
+/// Where read `rd` of `n` is answered by what reaches the node: the field, and
+/// the node whose place it is asked at (a picture reads before its placer:
+/// [`Start::answers`]).
+fn asked_at(n: &Node, rd: &ReadRec) -> Option<(Field, NodeId)> {
+    match *rd.kind() {
+        ReadKind::Field { f, at: Anchor::Me } => Some((f, n.id)),
+        ReadKind::Field {
+            f,
+            at: Anchor::Before(p),
+        } if n.parent == Some(p) => Some((f, p)),
+        _ => None,
+    }
+}
+
+/// Whether a run on its start read a field some node before it has defined
+/// otherwise than the start says ([`Moved`]). Its reads were on file nowhere
+/// while it was at work, so nobody woke it for them: Grail's picture 685, 0.8 s,
+/// on a box number a package had moved 0.6 s before it ended, was found wrong
+/// 1.3 s after, at a quiet point, and each picture after it later still.
+fn read_moved(eng: &Engine, n: &Node, s: &Start, mut reads: impl Iterator<Item = ReadRec>) -> bool {
+    let moved = &eng.front.moved;
+    s.by && moved.some.load(Ordering::SeqCst)
+        && reads.any(|rd| {
+            asked_at(n, &rd)
+                .is_some_and(|(f, place)| s.has(eng, f) && moved.any(eng, f, eng.node(place), &mut |_| true))
+        })
+}
+
+/// A run at work on its start asks, at a step of its own (`Ctx::tick`), whether
+/// that is wrong for certain in what it has read: put right, and begun again
+/// now, not once it has ended (true: it is to stop).
+pub(crate) fn correct_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads: &[ReadRec]) -> bool {
+    let Some(s) = of(n) else { return false };
+    if n.start_fixes.load(Ordering::Relaxed) >= CORRECTIONS || !read_moved(eng, n, &s, reads.iter().cloned()) {
+        return false;
+    }
+    let mut settled: FxHashMap<NodeId, bool> = FxHashMap::default();
+    let mut to: FxHashMap<Field, Defined> = FxHashMap::default();
+    let mut asked: FxHashSet<(Field, crate::api::PathId)> = FxHashSet::default();
+    for rd in reads {
+        let Some((f, place)) = asked_at(n, rd) else { continue };
+        // (one that finds its fields rests on more than this one: its commit
+        // asks)
+        if rd.path() == crate::read::SITE
+            || crate::read::finds_fields(eng, rd.path())
+            || !asked.insert((f, rd.path()))
+            || !eng.front.moved.any(eng, f, eng.node(place), &mut |_| true)
+        {
+            continue;
+        }
+        let Some(&(_, by)) = s.fields.get(&f) else { continue };
+        if let Ok(x) = certain(eng, place, f, by, &mut settled)
+            && crate::read::apply_path(eng, x.0, rd.path()) != rd.seen()
+        {
+            to.insert(f, x);
+        }
+    }
+    let Some(&f) = to.keys().next() else {
+        return false;
+    };
+    let mut new = (*s).clone();
+    new.fields.extend(to);
+    {
+        let mut start = n.start.lock();
+        if !n.on_start.load(Ordering::SeqCst) {
+            return false;
+        }
+        *start = Some(Arc::new(new));
+        n.start_fixes.fetch_add(1, Ordering::Relaxed);
+    }
+    note(n, "put right at work");
+    eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+    crate::sched::mark_dirty_now(eng, w, n, wake(eng, f));
+    true
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
@@ -758,6 +841,10 @@ pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
                 eng.front.early_n.store(early.len(), Ordering::SeqCst);
             }
         }
+    } else if let (Some(s), Some(r)) = (of(n), n.run_record())
+        && read_moved(eng, n, &s, r.reads.iter())
+    {
+        ask_doubt(eng, w, n);
     }
 }
 
@@ -1080,16 +1167,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
     let mut settled: FxHashMap<NodeId, bool> = FxHashMap::default();
     let mut to: FxHashMap<Field, Defined> = FxHashMap::default();
     for rd in r.reads.iter() {
-        // (a picture reads before its placer: `Start::answers`)
-        let place = match *rd.kind() {
-            ReadKind::Field { f, at: Anchor::Me } => Some((f, n.id)),
-            ReadKind::Field {
-                f,
-                at: Anchor::Before(p),
-            } if n.parent == Some(p) => Some((f, p)),
-            _ => None,
-        };
-        let Some((f, place)) = place else { continue };
+        let Some((f, place)) = asked_at(n, &rd) else { continue };
         let names = crate::read::names_list(eng, rd.path()).is_some();
         if !(s.has(eng, f) && (names || !to.contains_key(&f))) || r.read_holds(eng, n, &rd, moved, &mut memo) {
             continue;
@@ -1400,7 +1478,20 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 let_go(eng, w, n, true);
             }
             if stops {
+                if crate::sched::run_log() {
+                    note(
+                        n,
+                        if past {
+                            "front stops at, past the layer"
+                        } else {
+                            "front stops at"
+                        },
+                    );
+                }
                 return;
+            }
+            if n.on_start.load(Ordering::SeqCst) {
+                note(n, "front leaves on its start");
             }
             fr.passed.store(id.raw() + 1, Ordering::Release);
         }

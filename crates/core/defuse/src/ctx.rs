@@ -96,6 +96,9 @@ pub struct Ctx<'a> {
     pub(crate) goes_on: bool,
     /// Its checks so far ([`Ctx::tick`]).
     ticks: u64,
+    /// The step at which it next asks whether its start is wrong
+    /// (`start::correct_at_work`).
+    next_right: u64,
     /// The reads `unread` took out, each by its index in the reads as
     /// they were then, in order: a point's count of reads made before it
     /// ([`Ctx::reads_made`]) taken before them is moved to the record's
@@ -200,6 +203,7 @@ impl<'a> Ctx<'a> {
             first_definers: None,
             goes_on: false,
             ticks: 0,
+            next_right: LONG_RUN_TICKS,
             before_placer: None,
             overlay: None,
             passes_before: Vec::new(),
@@ -2925,6 +2929,13 @@ impl<'a> Ctx<'a> {
             Worker::add(&w.ticks, 1);
         }
         self.ticks += 1;
+        // (an eighth further on each time: a scan of the reads so far)
+        if self.ticks >= self.next_right && self.start.is_some() {
+            self.next_right = self.ticks + (self.ticks >> 3).max(LONG_RUN_TICKS);
+            if crate::start::correct_at_work(self.eng, self.worker, self.me, &self.product.reads) {
+                return Err(stop());
+            }
+        }
         if crate::obs::enabled() && self.ticks == 1 << 20 {
             crate::sched::endless_dump(self.eng, self.worker, self.me);
         }
