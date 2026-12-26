@@ -14,5 +14,7 @@ for d in ${DOCS//,/ }; do
   for j in 1 $J; do for i in $(seq $REPS); do echo "$(grep -a '^run: ' "$O/$d-$j-$i.err" | sed 's/.*\tt [0-9]* \([0-9]*\) .*/\1/' | sort -n | tail -1) $i"; done | sort -n | sed -n "$(((REPS+1)/2))p" | cut -d' ' -f2 > "$O/mid-$j"; done
   a=$O/$d-1-$(cat "$O/mid-1").err b=$O/$d-$J-$(cat "$O/mid-$J").err; gzip -c "$a" > "$O/$d-1.gz"; gzip -c "$b" > "$O/$d-$J.gz"; rm -f "$O/$d"-*.err
   say; say "=== $d"; python3 bench/par106/split.py "$O/$d-1.gz" "$O/$d-$J.gz" 2>&1 | tee -a "$S"; python3 bench/par106/shape.py "$O/$d-$J.gz" 2>&1 | tee -a "$S"
+  # (OFF=1: and without ENVS, on the same cores)
+  if [ -n "${OFF:-}" ]; then K=$ENVS; ENVS=A=1; for i in $(seq $REPS); do one $J $d-off-$i; done; ENVS=$K; for i in $(seq $REPS); do echo "$(grep -a '^run: ' "$O/$d-off-$i.err" | sed 's/.*\tt [0-9]* \([0-9]*\) .*/\1/' | sort -n | tail -1) $i"; done | sort -n | sed -n "$(((REPS+1)/2))p" | cut -d' ' -f2 > "$O/mid-off"; gzip -c "$O/$d-off-$(cat "$O/mid-off").err" > "$O/$d-off.gz"; rm -f "$O/$d"-off-*.err; python3 bench/par106/split.py "$O/$d-1.gz" "$O/$d-off.gz" 2>&1 | head -12 | tee -a "$S"; python3 bench/par106/shape.py "$O/$d-off.gz" 2>&1 | tee -a "$S"; fi
 done
 exit 0
