@@ -123,15 +123,6 @@ pub struct Ctx<'a> {
 /// are never looked at, and a run that goes on for ever is looked at a
 /// logarithmic number of times and after each re-ask.
 const LONG_RUN_TICKS: u64 = 64;
-fn long_run_ticks() -> u64 {
-    static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *F.get_or_init(|| {
-        std::env::var("PHITEX_LONG_TICKS")
-            .ok()
-            .and_then(|x| x.parse().ok())
-            .unwrap_or(LONG_RUN_TICKS)
-    })
-}
 
 /// A run's placements by operation and arguments.
 type PlacedKeys = FxHashMap<(OpId, Arc<[ValueId]>), NodeId>;
@@ -2997,7 +2988,7 @@ impl<'a> Ctx<'a> {
         if crate::obs::enabled() && crate::sched::STALLED.load(std::sync::atomic::Ordering::Relaxed) {
             self.tell_stall();
         }
-        if self.ticks >= long_run_ticks()
+        if self.ticks >= LONG_RUN_TICKS
             && (self.ticks.is_power_of_two() || self.me.stale.load(std::sync::atomic::Ordering::Acquire))
         {
             self.recheck()?;
