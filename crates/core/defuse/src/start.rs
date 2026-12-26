@@ -765,9 +765,9 @@ pub(crate) fn alone(eng: &Engine, at_work: impl Iterator<Item = u64>, alone: std
 /// worker would do for the starts, done by that run at a step of its own
 /// (`Ctx::tick`): with every worker on a guess that goes round there is no idle
 /// one, and what would tell those runs waits for a worker for ever. The checks
-/// queued are made; the first run of all, where all are on their starts, is
-/// told as by [`alone`], to read the line if it still goes on after `over`; and
-/// a node kept for the front that stands before them all is let go. No run is
+/// queued are made; a node kept for the front that stands before all at work is
+/// let go; with none, the first of them, where all are on their starts, is
+/// told as by [`alone`], to read the line where it has gone on `over`. No run is
 /// given up for it, and it is done a logarithmic number of times a run.
 pub(crate) fn beside(eng: &Engine, w: &Worker, over: bool) {
     let sh = &w.shared;
@@ -778,14 +778,20 @@ pub(crate) fn beside(eng: &Engine, w: &Worker, over: bool) {
         verify(eng, w, eng.node(id));
         sh.done_one();
     }
-    let at_work = || sh.at_work.iter().map(|s| s.load(Ordering::SeqCst));
-    tell_first(eng, at_work(), if over { HAND_OVER } else { ASK });
     let place = |id: NodeId| eng.placed_node(id).map(|n| (n.pos_hint(), n));
-    let first = at_work()
-        .filter_map(|x| x.checked_sub(1))
-        .filter_map(|x| place(NodeId::from_raw(x)))
-        .map(|x| x.0)
-        .min();
+    // (as for an idle worker, only where nothing can begin before the first of
+    // them: asked with the text before it still to run, a right start was
+    // refuted by what the line did not say yet)
+    let Some(at_work) = crate::sched::all_at_work(sh) else {
+        return;
+    };
+    let first = at_work.iter().map(|&x| place(NodeId::from_raw(x)).map(|x| x.0));
+    let Some(first) = first.collect::<Option<Vec<_>>>().and_then(|x| x.into_iter().min()) else {
+        return;
+    };
+    if crate::sched::queued_before(eng, sh, first) {
+        return;
+    }
     let kept = {
         let kept = eng.front.kept.lock();
         let still = kept.iter().filter_map(|&id| place(id));
@@ -793,11 +799,13 @@ pub(crate) fn beside(eng: &Engine, w: &Worker, over: bool) {
             .filter(|(_, n)| n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty)
             .min_by_key(|x| x.0)
     };
-    if let (Some(at), Some((p, n))) = (first, kept)
-        && p < at
-    {
+    // (let go, it is what the line lacks: nobody is told before it has run)
+    if let Some((_, n)) = kept.filter(|x| x.0 < first) {
         let_go(eng, Some(w), n, false);
+        return;
     }
+    let raw = at_work.into_iter().map(|x| x + 1);
+    tell_first(eng, raw, if over { HAND_OVER } else { ASK });
 }
 
 /// Tells the first on the line of the runs at work, if all are on their starts.

@@ -2501,6 +2501,36 @@ pub(crate) fn take_checks(eng: &Engine, sh: &Shared) -> Vec<NodeId> {
     out
 }
 
+/// The nodes at work, by their raw ids, where every worker started is at one:
+/// none is between two, about to begin one no queue holds. (One not started
+/// yet is started for what is queued, `Worker::offer`; with nothing queued it
+/// may never be.)
+pub(crate) fn all_at_work(sh: &Shared) -> Option<Vec<u64>> {
+    let now = || -> Vec<u64> {
+        let ids = sh.at_work.iter().map(|s| s.load(Ordering::SeqCst).checked_sub(1));
+        ids.flatten().collect()
+    };
+    let x = now();
+    (x.len() == sh.spawned.load(Ordering::SeqCst) && now() == x).then_some(x)
+}
+
+/// Whether a node to run that stands before `at` waits for a worker.
+pub(crate) fn queued_before(eng: &Engine, sh: &Shared, at: crate::order::Pos) -> bool {
+    sh.ready.iter().any(|r| {
+        if r.len.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let q = r.heap.lock();
+        let ids = q
+            .placed
+            .iter()
+            .map(|x| (x.0).3)
+            .chain(q.at_frontier.iter().map(|x| (x.0).2));
+        let mut ids = ids.filter_map(|x| eng.placed_node(NodeId::from_raw(x)));
+        ids.any(|n| n.state() == State::Dirty && n.pos_hint() < at)
+    })
+}
+
 /// (profile, `PHITEX_ENDLESS=1`) `me`'s run has gone on for 2^20 of its steps:
 /// what is at work and what waits for a worker, once a process. `stall_dump`
 /// is an idle worker's; with every worker in such a run there is none.
