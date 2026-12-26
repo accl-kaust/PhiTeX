@@ -5485,10 +5485,6 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
         stops: Vec::new(),
         hole: was_hole,
     });
-    if remove {
-        // (and what a commit of it still under way was to walk)
-        (changed_defs, changed_contribs) = take_walking(node);
-    }
     let mut ix = IndexOps::default();
     if let Some(r) = &rec {
         for d in &r.defs {
@@ -5515,10 +5511,13 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
             }
         }
     }
-    changed_defs.sort_unstable();
-    changed_defs.dedup();
-    changed_contribs.sort_unstable();
-    changed_contribs.dedup();
+    if remove {
+        // (and what a commit of it still under way was to walk; its own walked
+        // in the order its run made them, as they always were)
+        let (walks, ranges) = take_walking(node);
+        add_missing(&mut changed_defs, walks);
+        add_missing(&mut changed_contribs, ranges);
+    }
     lap.lap("defs");
     lap.report(
         node.id.0,
@@ -6417,6 +6416,15 @@ fn take_walking(n: &Node) -> (Vec<Field>, Vec<Field>) {
     (of(false), of(true))
 }
 
+/// `more`, those not in `fs` yet, after them.
+fn add_missing(fs: &mut Vec<Field>, more: Vec<Field>) {
+    if more.is_empty() {
+        return;
+    }
+    let mut had: FxHashSet<Field> = fs.iter().copied().collect();
+    fs.extend(more.into_iter().filter(|&f| had.insert(f)));
+}
+
 impl<'a> Walking<'a> {
     fn new(node: &'a Node) -> Walking<'a> {
         static TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -6912,9 +6920,7 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     unwalked.extend(walks);
     unwalked.sort_unstable();
     unwalked.dedup();
-    contribs.extend(ranges);
-    contribs.sort_unstable();
-    contribs.dedup();
+    add_missing(&mut contribs, ranges);
     m.pos.store(0, Ordering::Release);
     // (the walks of others that stopped here, `stop_at`, go on from here:
     // taken now, its label gone first, so that one that stops at it from
