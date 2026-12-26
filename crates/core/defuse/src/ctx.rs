@@ -2897,6 +2897,9 @@ impl<'a> Ctx<'a> {
         if self.ticks >= LONG_RUN_TICKS
             && (self.ticks.is_power_of_two() || self.me.stale.load(std::sync::atomic::Ordering::Acquire))
         {
+            if let Some(w) = self.worker {
+                crate::start::beside(self.eng, w, self.ticks >= LONG_RUN_TICKS << 4);
+            }
             self.recheck()?;
         }
         Ok(())

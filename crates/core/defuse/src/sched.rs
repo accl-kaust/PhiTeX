@@ -66,7 +66,7 @@ pub(crate) struct Shared {
     block_busy: Vec<AtomicBool>,
     /// Queue entries plus running nodes; zero ends the evaluation.
     pub(crate) outstanding: AtomicUsize,
-    idle: AtomicUsize,
+    pub(crate) idle: AtomicUsize,
     /// Counts the wakes: a worker that looked for work outside the park's
     /// lock rests only if none came since it looked.
     wakes: AtomicU64,
@@ -202,7 +202,7 @@ impl Shared {
     /// that decides what the quiet point does, the caller's; waking them
     /// all had each thread of the pool off its core at every quiet point
     /// for nothing.
-    fn done_one(&self) {
+    pub(crate) fn done_one(&self) {
         if self.outstanding.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.wakes.fetch_add(1, Ordering::SeqCst);
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2470,6 +2470,35 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
         }
     }
     eprint!("{out}");
+}
+
+/// The entries of nodes queued for their check alone (`start::verify`), taken
+/// from every queue: each is the caller's to make and to count done.
+pub(crate) fn take_checks(eng: &Engine, sh: &Shared) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for r in &sh.ready {
+        if r.len.load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        let had = out.len();
+        let mut stays = |raw: u64| {
+            let id = NodeId::from_raw(raw);
+            let check = eng.placed_node(id).is_some_and(|n| {
+                n.state() == State::Clean
+                    && (n.start_checked.load(Ordering::SeqCst) || n.start_doubt.load(Ordering::SeqCst))
+            });
+            if check {
+                out.push(id);
+            }
+            !check
+        };
+        let mut q = r.heap.lock();
+        q.placed.retain(|x| stays((x.0).3));
+        q.at_frontier.retain(|x| stays((x.0).2));
+        drop(q);
+        r.len.fetch_sub(out.len() - had, Ordering::Relaxed);
+    }
+    out
 }
 
 /// (profile, `PHITEX_ENDLESS=1`) `me`'s run has gone on for 2^20 of its steps:

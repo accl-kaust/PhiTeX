@@ -494,11 +494,18 @@ pub(crate) fn keep(eng: &Engine, node: &Node) {
 /// quiet point alone, and a run that met there a node named by that one's wrong
 /// start, on the line nowhere, was let go and lost again for ever, no quiet
 /// point coming (amsldoc at -j8, on the starts of its text a command shorter).
+/// Once let go, not once come to: one still `Running` then was taken for gone
+/// already when its worker moved the front, and stood `Dirty` for ever, every
+/// worker on a guess past it (`a_run_lost_on_a_wrong_start_is_taken_off_it` at
+/// -j2, 1 loop in 20).
 fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, front: bool) {
-    if front && n.start_kept.load(Ordering::SeqCst) && n.start_went.swap(true, Ordering::SeqCst) {
+    if n.state() != State::Dirty || (front && n.start_went.load(Ordering::SeqCst)) {
         return;
     }
-    if n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty && n.start_kept.swap(false, Ordering::SeqCst) {
+    if n.start_kept.swap(false, Ordering::SeqCst) {
+        if front {
+            n.start_went.store(true, Ordering::SeqCst);
+        }
         crate::sched::requeue(eng, w, n);
     }
 }
@@ -744,9 +751,52 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
 /// still alone after [`ENDLESS`] reads the line. (Only that a run ends rests
 /// on this, no result: a start may be checked at any time.)
 pub(crate) fn alone(eng: &Engine, at_work: impl Iterator<Item = u64>, alone: std::time::Duration) {
-    if !eng.front.on.load(Ordering::Acquire) || alone < ALONE {
+    if eng.front.on.load(Ordering::Acquire) && alone >= ALONE {
+        tell_first(eng, at_work, if alone < ENDLESS { ASK } else { HAND_OVER });
+    }
+}
+
+/// Where every worker is at work and a run has gone on for long, what an idle
+/// worker would do for the starts, done by that run at a step of its own
+/// (`Ctx::tick`): with every worker on a guess that goes round there is no idle
+/// one, and what would tell those runs waits for a worker for ever. The checks
+/// queued are made; the first run of all, where all are on their starts, is
+/// told as by [`alone`], to read the line if it still goes on after `over`; and
+/// a node kept for the front that stands before them all is let go. No run is
+/// given up for it, and it is done a logarithmic number of times a run.
+pub(crate) fn beside(eng: &Engine, w: &Worker, over: bool) {
+    let sh = &w.shared;
+    if !eng.front.on.load(Ordering::Acquire) || sh.n == 1 || sh.idle.load(Ordering::SeqCst) > 0 {
         return;
     }
+    for id in crate::sched::take_checks(eng, sh) {
+        verify(eng, w, eng.node(id));
+        sh.done_one();
+    }
+    let at_work = || sh.at_work.iter().map(|s| s.load(Ordering::SeqCst));
+    tell_first(eng, at_work(), if over { HAND_OVER } else { ASK });
+    let place = |id: NodeId| eng.placed_node(id).map(|n| (n.pos_hint(), n));
+    let first = at_work()
+        .filter_map(|x| x.checked_sub(1))
+        .filter_map(|x| place(NodeId::from_raw(x)))
+        .map(|x| x.0)
+        .min();
+    let kept = {
+        let kept = eng.front.kept.lock();
+        let still = kept.iter().filter_map(|&id| place(id));
+        still
+            .filter(|(_, n)| n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty)
+            .min_by_key(|x| x.0)
+    };
+    if let (Some(at), Some((p, n))) = (first, kept)
+        && p < at
+    {
+        let_go(eng, Some(w), n, false);
+    }
+}
+
+/// Tells the first on the line of the runs at work, if all are on their starts.
+fn tell_first(eng: &Engine, at_work: impl Iterator<Item = u64>, told: u8) {
     let mut first: Option<&Arc<Node>> = None;
     for x in at_work.filter_map(|x| x.checked_sub(1)) {
         let Some(n) = eng.placed_node(NodeId::from_raw(x)) else {
@@ -760,8 +810,7 @@ pub(crate) fn alone(eng: &Engine, at_work: impl Iterator<Item = u64>, alone: std
         }
     }
     if let Some(n) = first {
-        n.start_told
-            .fetch_max(if alone < ENDLESS { ASK } else { HAND_OVER }, Ordering::SeqCst);
+        n.start_told.fetch_max(told, Ordering::SeqCst);
     }
 }
 
