@@ -614,8 +614,13 @@ fn ask_doubts(eng: &Engine, w: &Worker) {
             return;
         }
         for n in due.into_iter().filter_map(|n| eng.placed_node(n)) {
-            if n.state() == State::Clean && n.on_start.load(Ordering::SeqCst) {
-                n.start_doubt.store(true, Ordering::SeqCst);
+            // (queued for it already: one entry for one doubt. The second was
+            // taken for that of a check made since, and two workers verified
+            // the node at once)
+            if n.state() == State::Clean
+                && n.on_start.load(Ordering::SeqCst)
+                && !n.start_doubt.swap(true, Ordering::SeqCst)
+            {
                 w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
                 w.ready().push(eng, n);
                 w.offer();
