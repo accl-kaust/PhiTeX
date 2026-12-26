@@ -719,12 +719,21 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
     let mut settled: FxHashMap<NodeId, bool> = FxHashMap::default();
     let mut to: FxHashMap<Field, Defined> = FxHashMap::default();
     for rd in r.reads.iter() {
-        if let ReadKind::Field { f, at: Anchor::Me } = *rd.kind()
+        // (a picture reads before its placer: `Start::answers`)
+        let place = match *rd.kind() {
+            ReadKind::Field { f, at: Anchor::Me } => Some((f, n.id)),
+            ReadKind::Field {
+                f,
+                at: Anchor::Before(p),
+            } if n.parent == Some(p) => Some((f, p)),
+            _ => None,
+        };
+        if let Some((f, place)) = place
             && !to.contains_key(&f)
             && let Some(&(_, by)) = s.fields.get(&f)
             && s.has(eng, f)
             && !r.read_holds(eng, n, &rd, moved, &mut memo)
-            && let Some(x) = certain(eng, n, f, by, &mut settled)
+            && let Some(x) = certain(eng, place, f, by, &mut settled)
         {
             to.insert(f, x);
         }
@@ -753,18 +762,18 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>) -> bool {
     true
 }
 
-/// What reaches `n` of `f`, and from where, if no node before `n` can say
+/// What reaches node `n` of `f`, and from where, if no node before it can say
 /// otherwise any more: it comes from a settled node standing no earlier than
 /// `by`, which defined it in the earlier build; or that one is settled and
 /// defines it no longer.
 fn certain(
     eng: &Engine,
-    n: &Node,
+    n: NodeId,
     f: Field,
     by: Option<NodeId>,
     settled: &mut FxHashMap<NodeId, bool>,
 ) -> Option<Defined> {
-    let r = crate::read::reaching_at(eng, f, n.id, false).filter(|r| !r.provisional)?;
+    let r = crate::read::reaching_at(eng, f, n, false).filter(|r| !r.provisional)?;
     // (one the earlier build had and no run has placed yet may still come)
     let was = match by {
         Some(b) => Some(eng.placed_node(b)?),
