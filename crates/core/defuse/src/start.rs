@@ -630,9 +630,13 @@ impl Doubts {
         {
             note(d, "first in doubt");
         }
+        // (gone, or claimed since: it will never be settled, and the node that
+        // has its text asks on. Waited for, it held every doubt after it to the
+        // quiet point: Grail with a package more, 1.7 s)
         let Some(first) = first.filter(|&d| {
-            eng.placed_node(d)
-                .is_none_or(|d| d.state() == State::Gone || is_final(eng, d))
+            eng.placed_node(d).is_none_or(|d| {
+                matches!(d.state(), State::Gone | State::Inert | State::RunningInert) || is_final(eng, d)
+            })
         }) else {
             return Vec::new();
         };
@@ -1273,8 +1277,12 @@ fn certain(
     };
     // (one the earlier build had and no run has placed yet may still come)
     let was = match by {
+        // (after the reader now, or its text another's: it defines nothing here)
         Some(b) if astray(eng, eng.node(n), Some(b)) => None,
-        Some(b) => Some(eng.placed_node(b).ok_or(None)?),
+        Some(b) => {
+            let b = eng.placed_node(b).ok_or(None)?;
+            (!matches!(b.state(), State::Inert | State::RunningInert)).then_some(b)
+        }
         None => None,
     };
     let now = r.by.and_then(|b| eng.placed_node(b));
