@@ -452,6 +452,21 @@ impl<'a> Ctx<'a> {
     fn there(&self, n: Option<NodeId>) -> bool {
         let ok = n.is_none_or(|n| self.eng.placed_node(n).is_some());
         if !ok {
+            if crate::sched::run_log() {
+                elog!(
+                    "lost: node {} ({}) on its start {} names node {} not on the line, read {} last {:?}",
+                    self.me.id.raw(),
+                    self.eng.op(self.me.op()).name(),
+                    self.start.is_some(),
+                    n.map_or(0, NodeId::raw),
+                    self.product.reads.len(),
+                    self.product.reads.iter().next_back().map(|rd| (
+                        rd.kind().field().map(|f| self.values().render(f.0)),
+                        rd.seen()
+                            .map(|x| self.values().render(x).chars().take(300).collect::<String>())
+                    ))
+                );
+            }
             self.lost.set(true);
         }
         ok
