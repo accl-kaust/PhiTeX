@@ -7496,7 +7496,11 @@ impl Build {
                 .and_then(crate::seeds::index)
         {
             let given = ix.starts(g.eng.values());
-            let all = given.starts;
+            let mut all = given.starts;
+            // (`PHITEX_STARTS_FINALS=1`: its loop-back values alone)
+            if crate::exec::env_flag!("PHITEX_STARTS_FINALS") {
+                all.clear();
+            }
             if !crate::exec::env_flag!("PHITEX_STARTS_NOFINALS") {
                 g.eng.set_finals(given.finals);
             }

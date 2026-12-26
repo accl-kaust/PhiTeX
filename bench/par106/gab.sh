@@ -1,5 +1,6 @@
 #!/bin/bash
 # gab.sh: clean builds, alternating on one node: BASE's binary (base), this tree's
+# (STARTS=1: a finished build's starts and loop-backs kept, @ in ENVS.)
 # (new), it with the guide (feed) and it with each of ENVS="A=1,B=2" (v0, v1, ...). KINDS, DOCS, JS, REPS.
 set -u
 R=$PWD; O=$r/log; mkdir -p "$O"; S=$r/summary.txt; BASE=${BASE:-ce81c2aaf}
@@ -38,14 +39,14 @@ one() {  # DOC J BIN KIND LOG [env...]
   [ "$log" = - ] || gzip -c "$u/wd/err.txt" > "$O/$log.gz"
 }
 bins=new; case " $KINDS " in *" base "*) bins="base new" ;; esac; [ -z "${LOGS:-}" ] || bins="$bins po"
-for d in $DOCS; do for b in $bins; do one $d 8 $b warm - PHITEX_GRAPH=sync; done; done
+for d in $DOCS; do for b in $bins; do one $d 8 $b warm - PHITEX_GRAPH=sync; done; [ -z "${STARTS:-}" ] || one $d 8 new starts - PHITEX_STARTS_OUT=$w/st-$d; done
 IFS=';,' read -ra vs <<< "$ENVS"
 for i in $(seq $REPS); do for d in $DOCS; do for j in $JS; do
   ks=$KINDS; [ $((i % 2)) = 0 ] && ks=$(echo $KINDS | tr ' ' '\n' | tac | tr '\n' ' ')
   for k in $ks; do case $k in base) one $d $j base base - ;; new) one $d $j new new - ;; feed) one $d $j new feed - PHITEX_GUIDE=1 ;; esac; done
-  for k in "${!vs[@]}"; do one $d $j new "v$k" - ${vs[$k]//+/ }; done
+  for k in "${!vs[@]}"; do e=${vs[$k]//+/ }; one $d $j new "v$k" - ${e//@/$w/st-$d}; done
 done; done; done
 [ -z "${LOGS:-}" ] || for d in $DOCS; do one $d ${LOGJ:-8} po log $d PHITEX_GUIDE=1 PHITEX_STANDS_TRACE=1 PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1; done
 say; say "medians, s"
-awk '/ wall /&&$1!="warm"&&$1!="log"{k=$2" "$3" "$1; if($8!=0){f[k]++; v[k]=v[k]""; next} v[k]=v[k]" "$5; m[$2]=m[$2]" "$10} END{for(k in v){n=split(v[k],x," "); for(i=2;i<=n;i++){t=x[i]+0;for(j=i-1;j>0&&x[j]+0>t;j--)x[j+1]=x[j];x[j+1]=t} print k, x[int((n+1)/2)], "min", x[1], "max", x[n], "n", n, "failed", f[k]+0} for(d in m){n=split(m[d],x," "); delete u; for(i=1;i<=n;i++)u[x[i]]++; l=""; for(y in u)l=l" "y"x"u[y]; print "md5", d, l}}' "$S" | sort | tee -a "$S"
+awk '/ wall /&&$1!="warm"&&$1!="log"&&$1!="starts"{k=$2" "$3" "$1; if($8!=0){f[k]++; v[k]=v[k]""; next} v[k]=v[k]" "$5; m[$2]=m[$2]" "$10} END{for(k in v){n=split(v[k],x," "); for(i=2;i<=n;i++){t=x[i]+0;for(j=i-1;j>0&&x[j]+0>t;j--)x[j+1]=x[j];x[j+1]=t} print k, x[int((n+1)/2)], "min", x[1], "max", x[n], "n", n, "failed", f[k]+0} for(d in m){n=split(m[d],x," "); delete u; for(i=1;i<=n;i++)u[x[i]]++; l=""; for(y in u)l=l" "y"x"u[y]; print "md5", d, l}}' "$S" | sort | tee -a "$S"
 echo "builds over 1.8x their kind's median: $(awk '/ wall /&&$1!="warm"{print $2" "$3" "$1, $5}' "$S" | sort -k1,3 -k4n | awk '{k=$1" "$2" "$3; if(k!=p){n=0;p=k} n++; v[k" "n]=$4; c[k]=n} END{for(k in c){m=v[k" "int((c[k]+1)/2)]; for(i=1;i<=c[k];i++) if(v[k" "i]>1.8*m) x++} print x+0}')" | tee -a "$S"
