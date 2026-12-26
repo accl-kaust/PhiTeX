@@ -1865,6 +1865,9 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             }
             // (every piece has run: a guide has nothing left to give)
             eng.guide.enough();
+            if std::env::var_os("PHITEX_STARTS_STAY").is_none() {
+                crate::start::first_pass_done(eng);
+            }
             let t_finals = Instant::now();
             let (k, pass) = crate::commit::publish_finals(eng, w);
             crate::obs::task("finals", t_finals);

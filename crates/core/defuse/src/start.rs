@@ -994,10 +994,10 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
 
 /// The evaluation's end: no start outlives it.
 pub(crate) fn end(eng: &Engine) {
-    if !eng.front.on.swap(false, Ordering::AcqRel) {
-        return;
+    if eng.front.on.load(Ordering::Acquire) {
+        report_failed(eng);
+        leave(eng);
     }
-    report_failed(eng);
     // (`PHITEX_END_CHECK=1`, a check: every read of every clean node asked
     // again, `Engine::unheld`)
     if std::env::var_os("PHITEX_END_CHECK").is_some() {
@@ -1006,6 +1006,22 @@ pub(crate) fn end(eng: &Engine) {
         }
         eprintln!("end-checked");
     }
+}
+
+/// The line is quiet and about to publish what the loop-back reads: a guide's
+/// starts were the first pass's, and the engine goes on as with none. (Every
+/// later pass asks only what moved, on the last pass's state; kept, the
+/// starts' own rules, the page loop's guesses among them, slowed Grail's
+/// later passes by more than the first had gained.)
+pub(crate) fn first_pass_done(eng: &Engine) {
+    if eng.front.on.load(Ordering::Acquire) && eng.guide.trail.read().is_some() {
+        leave(eng);
+    }
+}
+
+/// Every start checked, nothing at work: none is used from here on.
+fn leave(eng: &Engine) {
+    eng.front.on.store(false, Ordering::Release);
     eng.guide.clear();
     eng.front.at.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
