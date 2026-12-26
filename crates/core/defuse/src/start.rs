@@ -188,7 +188,7 @@ impl Start {
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
         f != eng.depth_field
             && match &self.trail {
-                Some(OnTrail(t, ..)) => t.has(eng, f),
+                Some(OnTrail(t, _, over)) => t.tells(eng, f) || over.as_ref().is_some_and(|o| o.contains_key(&f)),
                 None => self.fields.contains_key(&f),
             }
     }
@@ -203,7 +203,15 @@ impl Start {
 
     /// Whether it may answer some read of `f`: such a read is asked of the
     /// line once, when the node is taken off it.
+    /// (Also one a guide said something of once, [`crate::guide::unforeseen`].)
     pub(crate) fn touches(&self, eng: &Engine, f: Field) -> bool {
+        self.has(eng, f)
+            || self.at_fields.contains(&f)
+            || self.trail.as_ref().is_some_and(|OnTrail(t, ..)| t.has(eng, f))
+    }
+
+    /// Whether it answers reads of `f` now.
+    fn tells(&self, eng: &Engine, f: Field) -> bool {
         self.has(eng, f) || self.at_fields.contains(&f)
     }
 
@@ -433,7 +441,7 @@ pub(crate) fn defers(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     let (Cause::Changed { field, .. } | Cause::Rebind { field, .. }) = wake.cause else {
         return false;
     };
-    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.touches(eng, field))
+    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.tells(eng, field))
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
