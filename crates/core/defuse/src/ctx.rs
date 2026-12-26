@@ -2891,7 +2891,7 @@ impl<'a> Ctx<'a> {
             Worker::add(&w.ticks, 1);
         }
         self.ticks += 1;
-        if crate::obs::enabled() && self.ticks == 1 << 24 {
+        if crate::obs::enabled() && self.ticks == 1 << 20 {
             crate::sched::endless_dump(self.eng, self.worker, self.me);
         }
         if self.ticks >= LONG_RUN_TICKS

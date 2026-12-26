@@ -2472,7 +2472,7 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
     eprint!("{out}");
 }
 
-/// (profile, `PHITEX_ENDLESS=1`) `me`'s run has gone on for 2^24 of its steps:
+/// (profile, `PHITEX_ENDLESS=1`) `me`'s run has gone on for 2^20 of its steps:
 /// what is at work and what waits for a worker, once a process. `stall_dump`
 /// is an idle worker's; with every worker in such a run there is none.
 pub(crate) fn endless_dump(eng: &Engine, w: Option<&Worker>, me: &Node) {
