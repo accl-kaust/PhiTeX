@@ -740,6 +740,52 @@ fn a_kept_load_is_applied_only_where_it_stands() {
     }
 }
 
+/// A kept run is refused only by reads made once the text before its load
+/// has run: a piece right before the loads, still at work as they are first
+/// tried, defines what each reads (nothing predicts it: it is counted up to),
+/// and all are applied in every build, whenever it ends. (Grail's class ran
+/// its 2.2 M commands in some builds: the piece above it had committed
+/// between the read that refused its record and the question whether any
+/// text was still to run.)
+#[test]
+fn a_kept_load_is_judged_once_the_text_before_it_has_run() {
+    let names = ["qa", "qb", "qc", "qd", "qe", "qf"];
+    let files: Vec<(String, String)> = names
+        .iter()
+        .map(|n| {
+            let body = format!("\\edef\\{n}{{{n}\\number\\zcnt}}\\global\\advance\\tally 1\n");
+            (format!("{n}.sty"), body)
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(n, b)| (&**n, &**b)).collect();
+    let d = dir("keptwaits", &refs);
+    let loads: String = names.map(|n| format!("\\usepackage{{{n}}}\n")).concat();
+    let uses: String = names.map(|n| format!("\\{n}\\ ")).concat();
+    // (the runs past each node's first: a load that ended with nothing
+    // where its text had to be waited for took back what it was predicted
+    // to define, and ran again. 12 a build then, 6 now, the page loop's)
+    let mut again = 0;
+    for turns in [1, 40, 400, 100_000] {
+        let doc = format!(
+            "{DEF}\\newcount\\zcnt \\newcount\\tally\n\\loop \\advance\\zcnt 1 \\ifnum\\zcnt<{turns} \\repeat\n{loads}\n{uses}\\number\\tally\n\n\\bye\n"
+        );
+        let want = sequential(&d, &doc);
+        let kept = Kept::default();
+        build_kept(&d, &doc, &kept, 1, Speculation::Predicted);
+        for i in 0..40 {
+            let b = build_kept(&d, &doc, &kept, 8, Speculation::Predicted);
+            same(&format!("{turns} turns, build {i}"), &b.output().0, &want);
+            assert_eq!(
+                b.stats.pkg_applied,
+                names.len() as u64,
+                "{turns} turns, build {i}: loads applied"
+            );
+            again += b.stats.runs - b.stats.nodes_run;
+        }
+    }
+    assert!(again < 160 * 9, "{again} runs again in 160 builds");
+}
+
 /// A load that opens a file to write, or whose run is not its own alone,
 /// is not kept; the build after runs it.
 #[test]

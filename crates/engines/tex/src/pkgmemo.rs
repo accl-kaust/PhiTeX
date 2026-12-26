@@ -679,8 +679,6 @@ pub(crate) enum Applied {
     /// No record holds here; the first read that did not, of the last one
     /// tried (for the trace).
     No(Option<Field>),
-    /// None holds yet, some text before the load still to run.
-    Waits,
     /// (`PHITEX_MEMO_CHECK`) One holds, and the load is to run all the
     /// same, for the two to be compared.
     Check(Arc<Memo>),
@@ -1556,11 +1554,14 @@ fn why_not(cx: &Ctx<'_>, f: Field, kind: &str, now: Option<ValueId>) {
 }
 
 /// The load of `cx` applied from a record of it, if one holds
-/// ([`Applied::Yes`]: the run is over). One that has records none of which
-/// holds waits for the text before it to have run once, where some has
-/// not: read before that, a record is judged on what is still to come, and
-/// a load run for nothing costs what the record saves
-/// ([`Applied::Waits`]).
+/// ([`Applied::Yes`]: the run is over). Whether none holds is judged only by
+/// reads made once all the text before the load has run: read before that, a
+/// record is judged on what is still to come, and a load run for nothing
+/// costs what the record saves (Grail's class: 1.3 s, a piece two lines
+/// above it committing between the read that refused its record and the
+/// question whether any text was still to run). Where some has not run, the
+/// load stops until it has, what it is predicted to define left standing:
+/// the loads after it apply their records on that.
 pub(crate) fn load(
     cx: &mut Ctx<'_>,
     o: &Ops,
@@ -1573,7 +1574,21 @@ pub(crate) fn load(
         l.memos.runs(n);
         return Ok(Applied::No(None));
     };
-    let got = apply(cx, o, &**base, &memos)?;
+    let got = loop {
+        // (asked before the reads: what they find is final only then. The
+        // question is no read of the load's, should a record hold)
+        let ran = cx.hole_before()?.is_none();
+        if !ran {
+            cx.begin_again(0);
+        }
+        let got = apply(cx, o, &**base, &memos)?;
+        if ran || !matches!(got, Applied::No(_)) {
+            break got;
+        }
+        if let Some(h) = cx.hole_before()? {
+            return Err(cx.wait_for_hole(h, true));
+        }
+    };
     match got {
         Applied::Yes => {
             l.memos.end(cx.node().raw(), true);
@@ -1583,11 +1598,7 @@ pub(crate) fn load(
             l.memos.runs(n);
         }
         Applied::No(f) => {
-            if cx.hole_before()?.is_some() {
-                cx.keep_last_at_hole();
-                return Ok(Applied::Waits);
-            }
-            // (and for one asked to run again since)
+            // (the text asked to run again since)
             cx.wait_text_before()?;
             l.memos.end(cx.node().raw(), false);
             l.memos.runs(n);
@@ -1602,7 +1613,6 @@ pub(crate) fn load(
                 );
             }
         }
-        Applied::Waits => {}
     }
     Ok(got)
 }
