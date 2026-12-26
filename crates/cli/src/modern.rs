@@ -1855,7 +1855,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
         }
     };
     s.keep_graphs(t.graph);
-    s.keep_starts(t.graph);
+    s.keep_starts(t.graph && starts_asked());
     // (a package that could not be had, `--shelf`: said)
     {
         let ui = std::sync::Mutex::new(ui.clone());
@@ -2494,6 +2494,14 @@ pub fn main(args: &[String]) -> ! {
             unreachable!()
         }
     }
+}
+
+/// Whether builds keep their starts and take an earlier build's
+/// (`Session::keep_starts`): `PHITEX_STARTS=1`. Not by default while the cause
+/// of two failed builds of an earlier state of them, in thousands at -j16, is
+/// not known (docs/spec-settled-checks.md).
+pub(crate) fn starts_asked() -> bool {
+    std::env::var_os("PHITEX_STARTS").is_some_and(|x| x == "1")
 }
 
 #[cfg(test)]

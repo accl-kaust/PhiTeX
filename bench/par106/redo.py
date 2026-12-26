@@ -10,9 +10,9 @@ preamble, two of the text; the sites found by shape), at each -j, median s:
   graph  DEV, a new process on the graph the unedited build saved
   clean  DEV, a new process with no graph
   start  NEW, a new process on the starts the unedited build wrote
-  kept, unkept  NEW as it is by default, after a build of the unedited text by
+  kept, unkept  NEW with PHITEX_STARTS=1, after a build of the unedited text by
          the command line whose graph was then lost, its starts there or
-         turned off (PHITEX_STARTS=0)
+         turned off (as by default)
   bare, cleanbare  start and clean without the document's own records (the
          names it writes and reads back), as in a cache that never saw it
 and for `start` how many nodes began on a start and how many of those stood.
@@ -133,7 +133,7 @@ def main():
 
     warm, graph, starts = {}, f"{base}/graph-{name}", f"{base}/starts-{name}"
     for w, b in (("dev", dev), ("new", new)):
-        one(b, 8, None, None, {})  # (its worker keeps the package loads, with a graph alone)
+        one(b, 8, None, None, {"PHITEX_STARTS": "1"})  # (its worker keeps the package loads, with a graph alone)
         warm[w] = f"{base}/warm-{w}-{name}"; shutil.rmtree(warm[w], ignore_errors=True); shutil.copytree(cc, warm[w], symlinks=True, ignore=shutil.ignore_patterns("graph*"))
         shutil.rmtree(warm[w] + "-bare", ignore_errors=True); shutil.copytree(cc, warm[w] + "-bare", symlinks=True, ignore=shutil.ignore_patterns("docs"))
         kept[warm[w]] = {g: open(g, "rb").read() for g in glob.glob(f"{warm[w]}/docs/*/starts")}
@@ -141,14 +141,14 @@ def main():
     one(dev, 8, None, None, {"PHITEX_GRAPH": "sync"})
     shutil.rmtree(graph, ignore_errors=True); shutil.copytree(cc, graph, symlinks=True)
     one(new, 1, warm["new"], None, {"PHITEX_STARTS_OUT": starts})
-    for l in one(new, 8, warm["new"], None, {"PHITEX_GRAPH": "sync"})[3].splitlines():
+    for l in one(new, 8, warm["new"], None, {"PHITEX_GRAPH": "sync", "PHITEX_STARTS": "1"})[3].splitlines():
         if " saved " in l:
             print(f"{name}: {l}", flush=True)
     print(f"{name}: starts {os.path.getsize(starts) / 1e6:.1f} MB", flush=True)
     for rep in range(reps):
         for j in js:
             for kind in [None] + list(texts):
-                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})):
+                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {"PHITEX_STARTS": "1"}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})):
                     if how not in hows:
                         continue
                     d, e, m, log = one(b, j, cache, kind, env)

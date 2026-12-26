@@ -1081,9 +1081,9 @@ impl Session {
     /// Whether the session, where it keeps its graph, keeps beside it what each
     /// node began from ([`Session::save_starts`], which its host calls as the
     /// session ends), and its first build, with no graph to load, takes what an
-    /// earlier session kept. `PHITEX_STARTS=0`: never.
+    /// earlier session kept. Its default: not.
     pub fn keep_starts(&mut self, on: bool) {
-        self.starts_on = on && std::env::var_os("PHITEX_STARTS").is_none_or(|x| x != "0");
+        self.starts_on = on;
     }
 
     /// The first build made from the start: no persisted graph loaded
