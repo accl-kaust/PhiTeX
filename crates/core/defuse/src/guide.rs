@@ -306,6 +306,13 @@ impl GuideCx<'_> {
         let i = usize::try_from(k).unwrap_or(usize::MAX);
         if let (Some(b), Some(&n)) = (self.trail.begun.get(i), self.trail.nodes.get(i)) {
             b.store(at + 1, Ordering::Release);
+            if crate::sched::run_log() {
+                elog!(
+                    "guide-piece: {k} node {} t {}",
+                    n.raw(),
+                    crate::sched::log_clock(std::time::Instant::now())
+                );
+            }
             offer(self.eng, self.w, n);
             // (what waits in a piece it has left, at a place it did not name)
             self.trail.came.fetch_max(k + 1, Ordering::SeqCst);
