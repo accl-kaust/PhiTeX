@@ -765,6 +765,31 @@ impl Memo {
             .collect()
     }
 
+    /// The values of [`Memo::predicted`] made in `v` on `threads` threads,
+    /// each made once whoever asks first (17,700 definitions of acmart's
+    /// class, 49 ms on one). By the table's nodes in their order, a list's
+    /// parts before it, up to the last a definition has: by definition, the
+    /// threads met at the values many of them share, each making them all.
+    pub(crate) fn warm(&self, v: &Values, threads: usize) {
+        const PART: usize = 1024;
+        let last = self.defs.iter().map(|(f, _, d)| match d {
+            Def::Is(x) | Def::Append(x) => *f.max(x),
+            Def::Add(_) => *f,
+        });
+        let n = last.max().map_or(0, |k| k as usize + 1);
+        let t0 = std::time::Instant::now();
+        crate::exec::Fan::for_each(&mut crate::exec::Inner(threads), n.div_ceil(PART), &|i| {
+            for k in i * PART..((i + 1) * PART).min(n) {
+                self.table
+                    .value(v, u32::try_from(k).unwrap_or(0), &self.made);
+            }
+        });
+        crate::timeline::note(
+            &format!("a load's record warmed: {n} nodes in"),
+            t0.elapsed(),
+        );
+    }
+
     /// The values made of it so far, for a collection.
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         self.made.roots(keep);
