@@ -4,7 +4,7 @@
 # with no start; the log and the engine's reports of those that failed are kept.
 # Every build is asked at its end for reads that hold no more (PHITEX_END_CHECK),
 # and a wrong PDF is kept, with the right one, and the line as it ended
-# (PHITEX_END_LINE: compare with DOC-line.gz, a right build's). PAR=n: n builds at a time.
+# (PHITEX_END_LINE: compare with DOC-line.gz, a right build's; its log DOC-err.gz). PAR=n: n builds at a time.
 # EDIT="kind ...": the text edited (redo.py; - for not) after its starts were written.
 # LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
@@ -39,7 +39,7 @@ for de in $(for d in $DOCS; do for k in ${EDIT:--}; do echo $d/$k; done; done); 
         if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
           x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-${EDIT:+$EDIT-}j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
           say "BAD $d${EDIT:+ $EDIT} j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
-        elif [ ! -e "$r/$d${EDIT:+-$EDIT}-line.gz" ]; then gzip -c "$w/line.txt" > "$r/$d${EDIT:+-$EDIT}-line.gz"
+        elif [ ! -e "$r/$d${EDIT:+-$EDIT}-line.gz" ]; then gzip -c "$w/wd/err.txt" > "$r/$d${EDIT:+-$EDIT}-err.gz"; gzip -c "$w/line.txt" > "$r/$d${EDIT:+-$EDIT}-line.gz"
         fi); done
     }
     rm -f "$w/res.txt"; for k in $(seq ${PAR:-1}); do one $k & done; wait
