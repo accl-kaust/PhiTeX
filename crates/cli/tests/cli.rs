@@ -3667,6 +3667,94 @@ fn watch_saves_its_graph_after_the_first_build() {
     assert_eq!(again["nodes_run"], 0, "{again}");
 }
 
+/// `phitex build` tells its exit status before its worker has saved the
+/// graph and the records: the worker killed at any point after that, and
+/// the document edited, the next build is a clean build's, byte for byte.
+/// (The worker is run here by hand, with the file it tells its status in.)
+#[cfg(unix)]
+#[test]
+fn a_worker_killed_after_its_word_leaves_the_next_build_right() {
+    let _one = one();
+    let bin = Path::new(env!("CARGO_BIN_EXE_phitex"));
+    let doc = |n: usize| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\\section{{One}}\\label{{one}}Edit {n}, section~\\ref{{one}}, page~\\pageref{{two}}.\n\\clearpage\\section{{Two}}\\label{{two}}Words.\n\\end{{document}}\n"
+        )
+    };
+    let dir = scratch("worker-killed");
+    let clean = scratch("worker-killed-clean");
+    for (n, wait) in [0u64, 0, 2, 5, 10, 20, 40, 80].into_iter().enumerate() {
+        std::fs::write(dir.join("doc.tex"), doc(n)).expect("the document");
+        let done = dir.join(format!("done-{n}"));
+        let mut worker = command(bin, &dir)
+            .args(["build", "doc.tex"])
+            .env("PHITEX_GRAPH", "1")
+            .env("PHITEX_CACHE_DIR", dir.join("cache"))
+            .env("PHITEX_GRAPH_DONE", &done)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the worker runs");
+        while !done.exists() {
+            assert!(
+                worker.try_wait().expect("the worker").is_none() || done.exists(),
+                "the worker ended without a word"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(std::fs::read_to_string(&done).expect("its word"), "0");
+        std::thread::sleep(Duration::from_millis(wait));
+        let _ = worker.kill();
+        let _ = worker.wait();
+        let got = std::fs::read(dir.join("doc.pdf")).expect("the PDF");
+        let _ = std::fs::remove_dir_all(&clean);
+        std::fs::create_dir_all(&clean).expect("the clean build's folder");
+        std::fs::write(clean.join("doc.tex"), doc(n)).expect("the document");
+        let out = command(bin, &clean)
+            .args(["build", "doc.tex"])
+            .env("PHITEX_GRAPH", "0")
+            .output()
+            .expect("phitex runs");
+        assert!(out.status.success());
+        let want = std::fs::read(clean.join("doc.pdf")).expect("the clean PDF");
+        assert!(
+            got == want,
+            "build {n}, after a worker killed: {}",
+            first_difference(&got, &want)
+        );
+    }
+}
+
+/// `graph = false` in the settings, which the worker alone reads: the
+/// build ends with its own status, and nothing of a graph is kept.
+#[test]
+fn a_build_told_to_keep_no_graph_ends_as_any() {
+    let _one = one();
+    let bin = Path::new(env!("CARGO_BIN_EXE_phitex"));
+    let dir = scratch("no-graph");
+    std::fs::write(dir.join("phitex.toml"), "graph = false\n").expect("the settings");
+    for (text, code) in [("Hello.", 0), ("\\undefinedcommand", 1)] {
+        std::fs::write(
+            dir.join("doc.tex"),
+            format!("\\documentclass{{article}}\n\\begin{{document}}\n{text}\n\\end{{document}}\n"),
+        )
+        .expect("the document");
+        let mut c = command(bin, &dir);
+        c.env_remove("PHITEX_GRAPH");
+        let out = c
+            .args(["build", "-v", "doc.tex"])
+            .output()
+            .expect("phitex runs");
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("graph: saved"));
+    }
+}
+
 /// The exit statuses, as pdflatex's: 1 for a file that is not there, an
 /// unknown command or a document with errors, 0 for `--help`.
 #[test]

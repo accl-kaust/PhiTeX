@@ -1903,7 +1903,9 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     }
     // (the records the build changed, stored once it is done: by a worker
     // of `build_detached` once it has said so, below)
-    let worker = std::env::var_os(GRAPH_DONE);
+    // (a worker whose settings keep no graph leaves nothing to do after its
+    // caller has gone, and ends as any build does)
+    let worker = std::env::var_os(GRAPH_DONE).filter(|_| t.graph);
     if worker.is_none() {
         s.flush_records();
         phitex_tex::timeline::lap("cli: the records stored");
@@ -2004,23 +2006,20 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
 /// report said.
 const GRAPH_DONE: &str = "PHITEX_GRAPH_DONE";
 
-/// `phitex build` keeping its graph (`PHITEX_GRAPH=1`,
+/// `phitex build`, where its graph may be kept (the default, `graph` in
+/// `phitex.toml`, which the worker reads;
 /// docs/spec-persisted-graph.md §6: the save off the build's wall): the
 /// build in a worker, this program again with the same arguments and
 /// [`GRAPH_DONE`] (its terminal this one's), which saves the graph after
 /// it has told its exit status; this process exits with that status at
-/// once. None: no worker could be started (the build runs here).
+/// once, or as the worker ends where it keeps no graph. None: no worker
+/// could be started (the build runs here).
 fn build_detached() -> Option<i32> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let done = std::env::temp_dir().join(format!("phitex-graph-{}-{nanos:x}", std::process::id()));
     let mut cmd = std::process::Command::new(std::env::current_exe().ok()?);
-    // (from where this one started: its target resolved, this process
-    // is in the build's folder, and the arguments name files from there)
-    if let Some(d) = STARTED_IN.get() {
-        cmd.current_dir(d);
-    }
     let mut child = cmd
         .args(std::env::args_os().skip(1))
         .env(GRAPH_DONE, &done)
@@ -2417,6 +2416,19 @@ pub fn main(args: &[String]) -> ! {
     if command == Command::Upgrade {
         std::process::exit(crate::upgrade::upgrade(&ui, o.no_confirm));
     }
+    // (a build keeping its graph runs in a worker, which says all a build
+    // says: this process nothing, and it finds nothing out either, the
+    // settings and the main file read there alone, once, not here first,
+    // the worker begun only then: 15 ms of every build, 50 of one whose
+    // main file is 3 MB)
+    if command == Command::Build
+        && phitex_live::graph::env() != Some(false)
+        && !phitex_live::graph::sync()
+        && std::env::var_os(GRAPH_DONE).is_none()
+        && let Some(code) = build_detached()
+    {
+        std::process::exit(code);
+    }
     // (a folder watch's session: its folder watch said them)
     if !o.lsp && !o.json && !o.quiet && !ui.relay {
         crate::news::once(&ui);
@@ -2475,16 +2487,6 @@ pub fn main(args: &[String]) -> ! {
         ui.error(&e);
         std::process::exit(crate::EXIT_USAGE);
     });
-    // (a build keeping its graph runs in a worker, which says all a
-    // build says, the target's warnings first: this process nothing)
-    if command == Command::Build
-        && t.graph
-        && !phitex_live::graph::sync()
-        && std::env::var_os(GRAPH_DONE).is_none()
-        && let Some(code) = build_detached()
-    {
-        std::process::exit(code);
-    }
     for n in &t.notes {
         ui.note(n);
     }
