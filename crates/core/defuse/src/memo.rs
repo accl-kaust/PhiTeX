@@ -127,7 +127,7 @@ impl Engine {
                     Step::Rank(x) => (13, 0, Some(x)),
                     Step::Ranks(x) => (14, 0, Some(x)),
                     Step::Distinct => (15, 0, None),
-                    Step::Member(_) | Step::Names(_) | Step::FirstUse(_) | Step::Each(_) => return None,
+                    Step::Member(_) | Step::Names(_) | Step::Each(_) => return None,
                 })
             })
             .collect()

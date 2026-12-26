@@ -663,10 +663,7 @@ impl Run<'_, '_> {
         if item.is_empty() || !item.iter().all(plain) || list.len() != 1 || !list[0].is_cs() {
             return false;
         }
-        let has = match self.lift(|r| match r.first_use_ask(list[0], &item, "ifMT@inlist@")? {
-            Some(h) => Ok(Some(h)),
-            None => r.clist_has(list[0], &item),
-        }) {
+        let has = match self.lift(|r| r.clist_has(list[0], &item)) {
             None => return true,
             Some(None) => return false,
             Some(Some(h)) => h,
@@ -982,8 +979,7 @@ impl Run<'_, '_> {
 
     /// `pass_text` (§494): to the `\or`, `\else` or `\fi` at this level.
     /// A halt is raised, never returned.
-    /// The tokens it read.
-    pub(crate) fn pass_text(&mut self) -> u64 {
+    pub(crate) fn pass_text(&mut self) {
         self.in_skip = true;
         // (§494: `skip_line:=line`, for §336's message)
         self.skip_from = self.line_mark();
@@ -1029,7 +1025,6 @@ impl Run<'_, '_> {
             }
         }
         self.in_skip = false;
-        n
     }
 
     /// [`Run::pass_text`] at the end of the run's input. At the end of all
@@ -1398,9 +1393,6 @@ impl Run<'_, '_> {
             self.muts += 1;
             self.conds.pop();
             self.if_codes.truncate(self.conds.len());
-            if self.first_use.is_some() {
-                self.first_use_fi();
-            }
         }
         Ok(())
     }
@@ -1412,7 +1404,6 @@ impl Run<'_, '_> {
         self.conds.push(IF_CODE);
         let save = self.conds.len();
         crate::etex::if_begin(self, self.cur.chr);
-        let test = self.cur.tok;
         let negate = self.cur.chr >= crate::etex::UNLESS_CODE;
         let this_if = self.cur.chr % crate::etex::UNLESS_CODE;
         let b = match this_if {
@@ -1556,19 +1547,12 @@ impl Run<'_, '_> {
         };
         if b != negate {
             self.change_if_limit(ELSE_CODE, save);
-            if self.first_use.is_some() {
-                self.first_use_if(test, None);
-            }
             return Ok(());
         }
         // §500
-        let mut asked = self.first_use.is_some();
         loop {
-            let n = self.pass_text();
+            self.pass_text();
             self.ck()?;
-            if std::mem::take(&mut asked) {
-                self.first_use_if(test, Some(n));
-            }
             if !self.has_cur_cond(save) {
                 // the input ended
                 break;

@@ -247,9 +247,6 @@ impl Run<'_, '_> {
     /// back (§282); the level is returned with its list.
     pub(crate) fn pop_level(&mut self) -> Option<Level> {
         self.muts += 1;
-        if self.first_use.is_some() {
-            self.first_use_close();
-        }
         let l = self.nest.pop()?;
         // (a paragraph is no group: its definitions are the level's below)
         if l.group != 0 {

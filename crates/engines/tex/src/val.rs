@@ -1170,7 +1170,7 @@ pub(crate) fn append_items(input: Option<ValueId>, items: ValueId, v: &Values) -
         _ => Vec::new(),
     };
     for x in v.with_list(items, <[ValueId]>::to_vec).unwrap_or_default() {
-        crate::firstuse::append_to(&mut body, &toks_of(v, Some(x)));
+        body.extend(toks_of(v, Some(x)));
     }
     Mean::Macro(Rc::new(Macro::new(0, Vec::new(), Rc::from(body)))).encode(v)
 }

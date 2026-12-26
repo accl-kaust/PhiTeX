@@ -476,25 +476,6 @@ pub(crate) enum Pub {
     Append(ValueId),
 }
 
-/// The table at a point ([`State::mark`]).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Mark {
-    stamp: u64,
-    metas: usize,
-    steps: u64,
-}
-
-/// A location defined globally since a [`Mark`]: its value now, what the
-/// run had read of it before it first defined it (none: it had not), and
-/// whether it had defined it before the mark.
-pub(crate) struct Global {
-    pub loc: Loc,
-    pub now: Option<ValueId>,
-    #[allow(clippy::option_option)]
-    pub read: Option<Option<ValueId>>,
-    pub before: bool,
-}
-
 /// One publication: the location, what, where, and whether it is a
 /// continuation's carried binding, published only where it differs from
 /// the value reaching the run (rule 2, checked by the run with a read).
@@ -3126,68 +3107,6 @@ pub(crate) struct ContState {
 }
 
 impl State {
-    /// The table as it is now, for [`State::globals_since`] and
-    /// [`State::steps_as_at`].
-    pub(crate) fn mark(&self) -> Mark {
-        Mark {
-            stamp: self.stamp,
-            metas: self.metas.len(),
-            steps: self.steps_sum(),
-        }
-    }
-
-    /// The global steps of registers not read, as one number.
-    fn steps_sum(&self) -> u64 {
-        use std::hash::{Hash as _, Hasher as _};
-        let mut h = phitex_defuse::FxHasher::default();
-        for &l in &self.touched {
-            if let Some(s) = self.slot_ref(l)
-                && s.mapped == MAP_GLOBAL
-            {
-                (l, s.map.keep, s.map.add).hash(&mut h);
-            }
-        }
-        h.finish()
-    }
-
-    /// Whether every register's global steps are as they were at `m`.
-    pub(crate) fn steps_as_at(&self, m: Mark) -> bool {
-        self.steps_sum() == m.steps
-    }
-
-    /// Whether the run holds anything at `loc`: read, given, bound or
-    /// stepped.
-    pub(crate) fn touched_at_all(&self, loc: Loc) -> bool {
-        self.slot_ref(loc).is_some_and(|s| {
-            s.meta != 0 || s.mapped != MAP_NONE || s.sym || s.e.flags & LOADED != 0
-        })
-    }
-
-    /// The locations defined globally since `m`, a group open then closing
-    /// now; none where one was last defined locally in it, which hides the
-    /// global binding here.
-    pub(crate) fn globals_since(&mut self, m: Mark, v: &Values) -> Option<Vec<Global>> {
-        let mut out = Vec::new();
-        for i in 0..self.metas.len() {
-            let loc = self.metas[i].loc;
-            if self.slot_ref(loc).is_none_or(|s| s.ginert <= m.stamp) {
-                continue;
-            }
-            let x = &self.metas[i];
-            let Some((val, Locality::Global)) = x.publ else {
-                return None;
-            };
-            let (read, before) = (x.eng, i < m.metas);
-            out.push(Global {
-                loc,
-                now: self.encode(&val, v),
-                read,
-                before,
-            });
-        }
-        Some(out)
-    }
-
     /// The registers the run has stepped without reading or defining
     /// them (a map that adds, `State::add`): `(loc, steps, global)` each,
     /// in the order touched. A child reading before the run

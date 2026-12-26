@@ -211,8 +211,6 @@ pub(crate) struct Ops {
     /// A test's hook into this build's pictures
     /// ([`crate::Options::pic_hook`]).
     pub pic_hook: std::sync::Arc<std::sync::OnceLock<crate::pic::PicHook>>,
-    /// The first uses this build met ([`crate::firstuse`]).
-    pub first_uses: std::sync::Arc<std::sync::Mutex<crate::firstuse::FirstUses>>,
     /// The commands a run does before it may be cut at its text's end
     /// ([`crate::Options::cut_min`], `crate::cut`).
     pub cut_min: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -1055,8 +1053,6 @@ pub(crate) struct Run<'c, 'a> {
     /// ([`Run::append_def`]). The run's first other touch of the location
     /// reads that value and makes the definition ([`Run::append_force`]).
     pub appending: Vec<(Loc, Vec<Tok>)>,
-    /// The first use's block the run is in ([`crate::firstuse`]).
-    pub first_use: Option<Box<crate::firstuse::Block>>,
     /// The tails of the lists whose base the run has read
     /// ([`Run::append_base`]): asked again at each font a run with an append
     /// pending selects, and answered by the reads made the first time.
@@ -1549,7 +1545,6 @@ impl<'c, 'a> Run<'c, 'a> {
             rb: None,
             appending: Vec::new(),
             append_bases: Vec::new(),
-            first_use: None,
             csname_defer: Vec::new(),
             class_member: crate::FxHashMap::default(),
             appending_vals: Vec::new(),
@@ -1996,7 +1991,6 @@ impl<'c, 'a> Run<'c, 'a> {
     /// continuation carried that it publishes again (rule 2: one equal to
     /// it is none). A stop here runs the node again from its start.
     pub(crate) fn prepare_publication(&mut self) -> R<()> {
-        self.first_use_cut()?;
         // (a page parameter this run set and no item of it carried: its
         // marker at the run's end, its reads the run's)
         if self.st.take_page_params() {
@@ -4368,7 +4362,6 @@ impl<'c, 'a> Run<'c, 'a> {
             self.define_cs_owned(p, m, true);
             return Ok(true);
         }
-        let rest = self.first_use_append(l, rest);
         match self.appending.iter_mut().find(|x| x.0 == l) {
             Some(x) => x.1.extend_from_slice(&rest),
             None => self.appending.push((l, rest)),
@@ -4548,7 +4541,7 @@ impl<'c, 'a> Run<'c, 'a> {
             crate::val::Mean::Macro(m) => m.body.to_vec(),
             _ => Vec::new(),
         };
-        crate::firstuse::append_to(&mut body, &rest);
+        body.extend_from_slice(&rest);
         let m = crate::val::Mean::Macro(Rc::new(crate::val::Macro::new(
             0,
             Vec::new(),
@@ -6555,7 +6548,10 @@ impl<'c, 'a> Run<'c, 'a> {
             .appending
             .iter()
             .find(|x| x.0 == l && x.1.iter().all(plain))
-            .map(|x| crate::firstuse::appended_has(&x.1, item));
+            .map(|x| {
+                x.1.split(|t| t.cat() == Some(12) && t.chr() == u32::from(b','))
+                    .any(|i| i == item)
+            });
         if let Some(found) = appended {
             if found {
                 return Ok(Some(true));

@@ -660,7 +660,7 @@ pub(crate) fn step(eng: &Engine, v: Option<ValueId>, s: Step) -> Option<ValueId>
             }))
         }
         // (answered at a position only, `through_at`)
-        Step::Derived(_) | Step::Names(_) | Step::FirstUse(_) => None,
+        Step::Derived(_) | Step::Names(_) => None,
         // (a guard, checked by `holds`: the value itself)
         Step::Member(_) => v,
         Step::Each(_) | Step::Indices(_) | Step::Keys(_) | Step::Rank(_) | Step::Ranks(_) | Step::Distinct => {
@@ -781,12 +781,8 @@ pub(crate) fn client_path(eng: &Engine, p: PathId) -> bool {
     p != PathId::WHOLE
         && p != SITE
         && eng.path_steps(p).is_some_and(|s| {
-            s.iter().any(|x| {
-                matches!(
-                    x,
-                    Step::Proj(_) | Step::Derived(_) | Step::Member(_) | Step::Names(_) | Step::FirstUse(_)
-                )
-            })
+            s.iter()
+                .any(|x| matches!(x, Step::Proj(_) | Step::Derived(_) | Step::Member(_) | Step::Names(_)))
         })
 }
 
@@ -831,40 +827,6 @@ pub(crate) fn found_fields(
     names_spec(eng, p)
         .and_then(|s| s.fields_at(eng, me, anchor, inclusive))
         .map_or_else(Vec::new, |(gs, _)| gs.into_iter().filter(|&g| g != f).collect())
-}
-
-/// A first use's answer at `anchor` (`Step::FirstUse`); none for another path.
-pub(crate) fn first_use_stands(eng: &Engine, p: PathId, anchor: NodeId, inclusive: bool) -> Option<bool> {
-    if p == PathId::WHOLE || p == SITE {
-        return None;
-    }
-    let Step::FirstUse(spec) = *eng.path_steps(p)?.first()? else {
-        return None;
-    };
-    let v = eng.values();
-    let list_of = |x| v.with_list(x, <[ValueId]>::to_vec).unwrap_or_default();
-    let [list, proj, key, values] = list_of(spec)[..] else {
-        return Some(false);
-    };
-    let Some(proj) = v.as_int(proj).and_then(|i| u16::try_from(i).ok()).map(ProjId) else {
-        return Some(false);
-    };
-    // (an alias holds no value of its own here: only a read follows one)
-    let at = |f: ValueId| {
-        let x = reaching_at(eng, Field(f), anchor, inclusive)?.value;
-        x.is_none_or(|x| alias_of(v, x).is_none()).then_some(x)
-    };
-    let Some(x) = at(list) else {
-        return Some(false);
-    };
-    let used = step(eng, step(eng, x, Step::Proj(proj)), Step::Has(key)) == Some(v.bool(true));
-    Some(list_of(values).into_iter().all(|e| {
-        let [f, then, other] = list_of(e)[..] else {
-            return false;
-        };
-        let want = if used { then } else { other };
-        want == ValueId::UNIT || at(f).is_some_and(|x| list_of(want).first().copied() == x)
-    }))
 }
 
 /// What a names read through `p` of `me`, recorded on its overlay, would
@@ -1075,9 +1037,6 @@ pub(crate) fn through_at(
     anchor: NodeId,
     inclusive: bool,
 ) -> Option<ValueId> {
-    if let Some(b) = first_use_stands(eng, p, anchor, inclusive) {
-        return Some(eng.values().bool(b));
-    }
     if let Some(s) = names_spec(eng, p) {
         return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive, None)));
     }
