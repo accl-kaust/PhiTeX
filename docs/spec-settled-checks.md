@@ -153,9 +153,12 @@ The bar was 0.5 of the own -j1 for Grail and acm at -j8, and -j16 faster than
 -j8 wherever work is left. Grail meets the first, acm does not. At -j16 acm,
 amsldoc and para4000 are 3, 4 and 12% faster, Grail 2% slower.
 
-What bounds acm: on an earlier commit (accl 58063, no kept loads) one run of its
-preamble took 621 ms, the link 77, the last page's finisher 50 and the process
-itself about 85. Not measured again with kept loads.
+What bounds acm at -j8 (one traced build of 58727, 777 ms of wall): from the first
+run's begin to the last one's end 486 ms, and so about 290 outside all runs (what
+that is was not looked into); inside, one run of the preamble, 180, and the link,
+79, alone at work. Those three make 0.47 of the own -j1. The rest is the pages,
+each finisher on the one before. Grail, 3158 ms of runs: one run of its preamble,
+1574, and 1171 ms with one run at work.
 
 **Why right starts were refuted**, each fixed where the start or the check was
 made: values holding ids of the process that made them (lines' owners,
