@@ -4495,6 +4495,65 @@ fn font_list_append(name: &str, head: fn(bool) -> &'static str) {
     }
 }
 
+/// An append to a list (`\xdef\L{\L\fb,}`) expands a name of it the
+/// paragraph itself has made a macro: one the list held, one a paragraph put
+/// first adds, and one redefined between two appends of one paragraph.
+/// Every edited PDF equals a cold build's, at one and eight threads, and the
+/// list is TeX's.
+#[test]
+fn an_append_expands_a_name_its_own_paragraph_made_a_macro() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("latexmk/append-own");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    // (`plain`: the same lists written out, no append)
+    let doc = |first: bool, plain: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\gdef\\L{}\\gdef\\M{}\
+             \\font\\fa=cmr10 \\font\\fb=cmr12 \\font\\fc=cmr8\n\\begin{document}\n",
+        );
+        s.push_str(match (first, plain) {
+            (true, false) => "First \\xdef\\L{\\L\\fa,}\\xdef\\M{\\M\\fa,}named.\n\n",
+            (true, true) => "First named.\n\n",
+            (false, _) => "First unnamed.\n\n",
+        });
+        s.push_str(match (first, plain) {
+            (_, false) => "Own {\\def\\fa{x}\\xdef\\L{\\L\\fb,}}words.\n\n",
+            (true, true) => "Own {\\gdef\\L{x,\\fb,}}words.\n\n",
+            (false, true) => "Own {\\gdef\\L{\\fb,}}words.\n\n",
+        });
+        s.push_str(match (first, plain) {
+            (_, false) => {
+                "Twice {\\xdef\\M{\\M\\fb,}\\def\\fa{x}\\def\\fb{y}\\xdef\\M{\\M\\fc,}}words.\n\n"
+            }
+            (true, true) => "Twice {\\gdef\\M{x,y,\\fc,}}words.\n\n",
+            (false, true) => "Twice {\\gdef\\M{y,\\fc,}}words.\n\n",
+        });
+        s.push_str("The lists: \\meaning\\L; \\meaning\\M.\n\n\\end{document}\n");
+        s
+    };
+    let mut bad = Vec::new();
+    for threads in [1, 8] {
+        let opts = || Options {
+            fixpoint: true,
+            threads: Some(threads),
+            ..pdf_opts("appendown", &dir)
+        };
+        let mut b = common::build(opts(), Some(&prelude(true)), &doc(false, false));
+        for first in [true, false, true] {
+            b.edit(&doc(first, false));
+            let cold = common::build(opts(), Some(&prelude(true)), &doc(first, false));
+            let want = common::build(opts(), Some(&prelude(true)), &doc(first, true));
+            if common::first_difference(&cold.output().0, &want.output().0).is_some() {
+                bad.push(format!("-j{threads} first {first}: cold is not TeX's"));
+            }
+            if common::first_difference(&b.output().0, &cold.output().0).is_some() {
+                bad.push(format!("-j{threads} first {first}: edited is not cold's"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// A `\csname` whose control sequence the next command assigns globally
 /// (pgf's `\pgfsys@invalidate@currentid`: `\expandafter\global\expandafter
 /// \let\csname pgf@sys@id@keylist@<ref>\endcsname\pgfutil@empty`) reads
