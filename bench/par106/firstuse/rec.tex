@@ -5,7 +5,7 @@
 \newwrite\fu@w \immediate\openout\fu@w=firstuse.rec\relax
 \let\fu@dnf\define@newfont
 \def\define@newfont{\immediate\write\fu@w{\@backslashchar fufont{\f@encoding/\f@family/\f@series/\f@shape/\f@size}}\fu@dnf}
-\AtEndDocument{\@ifundefined{MT@font@list}{}{\immediate\write\fu@w{\@backslashchar fulist{\MT@font@list}}}}
+\AtEndDocument{\@ifundefined{MT@font@list}{}{{\escapechar\m@ne\immediate\write\fu@w{\@backslashchar fulist{\MT@font@list}}}}}
 \@ifundefined{pgf@arrows@instantiate}{}{%
   \let\fu@inst\pgf@arrows@instantiate
   \def\fu@one#1{{\expandafter\expandafter\expandafter\unexpanded\expandafter\expandafter\expandafter{\csname pgf@ar@#1@\pgf@arrow@id\endcsname}}}%
