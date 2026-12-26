@@ -163,6 +163,11 @@ impl Drop for ClearSpawner<'_> {
 }
 
 impl Shared {
+    /// The loop-back's passes beyond the first so far.
+    pub(crate) fn passes(&self) -> u64 {
+        self.passes.load(Ordering::Relaxed)
+    }
+
     /// One more worker at work: the lowest-numbered at rest, the one whose
     /// thread ran most lately and whose caches are the warmest (a condition
     /// shared by all woke the one that had waited longest, so an edit's 200
@@ -2923,6 +2928,17 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
     crate::read::open_definer_before(eng, node, &r).or_else(|| crate::read::derived_target_open(eng, node, &r))
 }
 
+/// Whether `node`, about to run, is let run past the frontier on what the last
+/// pass left there: once a pass, a node with a committed run.
+fn on_last_pass(pool: &Pool, node: &Node) -> bool {
+    let pass = pool.shared.passes();
+    pass > 0
+        && node.committed()
+        && !node.held_settled.load(Ordering::Acquire)
+        && node.ahead_pass.swap(pass, Ordering::AcqRel) != pass
+        && std::env::var_os("PHITEX_LAST_PASS").is_none_or(|x| x != "0")
+}
+
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
@@ -2980,6 +2996,13 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
         return Ok(());
+    }
+    // (after the first pass what stands past the frontier is a whole state,
+    // the last pass's, and most of it is this one's: a node that ran then
+    // runs on it once a pass, and waits for the frontier only where that was
+    // wrong)
+    if pool.shared.n > 1 && on_last_pass(pool, node) {
+        node.frontier_pass.store(true, Ordering::Release);
     }
     // (one that stopped at the frontier before: not begun past it, where
     // it would stop again and its run be thrown away; the end of a Grail

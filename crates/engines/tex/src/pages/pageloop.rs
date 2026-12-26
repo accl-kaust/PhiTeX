@@ -1205,7 +1205,9 @@ impl Run<'_, '_> {
         // run again for 66 pages)
         if gave.is_some()
             && self.rest_on_guess
-            && (self.ops.spec_window.load(ordering) || self.cx.starts_given())
+            && (self.ops.spec_window.load(ordering)
+                || self.cx.starts_given()
+                || self.cx.after_first_pass())
         {
             let f = r.key.field(v, PAGE_OUT);
             let x = crate::pages::page_out_value(v, r.key.piece, r.key.nth, r.guess, r.page);

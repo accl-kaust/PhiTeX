@@ -209,6 +209,9 @@ pub(crate) struct Node {
     /// fields are not held at the frontier, which stays where the layer
     /// set it.
     pub(crate) frontier_pass: AtomicBool,
+    /// The pass of the loop-back (`Shared::passes`) it was last let run past
+    /// the frontier in, on what the pass before left there (`sched::work`).
+    pub(crate) ahead_pass: AtomicU64,
     /// Its last run stopped until the frontier passes it, whatever else
     /// there is to run (`Ctx::wait_settled`): no pass lets it go.
     pub(crate) held_settled: AtomicBool,
@@ -439,6 +442,7 @@ impl Node {
             held_window: AtomicBool::new(false),
             window_pass: AtomicBool::new(false),
             frontier_pass: AtomicBool::new(false),
+            ahead_pass: AtomicU64::new(0),
             held_settled: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
             widened: Mx::new(Vec::new()),
