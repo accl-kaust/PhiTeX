@@ -512,6 +512,28 @@ impl LoadHints {
         }));
     }
 
+    /// What the records read ahead ask of the format, `base`, and their PDF
+    /// commands, made beside the push ([`crate::pkgmemo::Memo::warm_reads`]).
+    pub(crate) fn warm_reads(
+        self: &std::sync::Arc<Self>,
+        eng: &std::sync::Arc<phitex_defuse::Engine>,
+        base: &crate::api::EnvBase,
+        threads: usize,
+    ) {
+        if threads < 2 || self.ahead.get().is_none() {
+            return;
+        }
+        let (l, eng, base) = (self.clone(), eng.clone(), base.clone());
+        let n = threads.min(WARM_THREADS);
+        crate::exec::thread(move || {
+            for k in l.ahead.get().into_iter().flatten() {
+                if let Some(m) = l.memos(k).first() {
+                    m.warm_reads(eng.values(), &*base, n);
+                }
+            }
+        });
+    }
+
     /// The values [`LoadHints::warm`] makes are made.
     pub(crate) fn warmed(&self) {
         if let Some(t) = self.warming.locked().take() {

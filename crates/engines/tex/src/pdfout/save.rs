@@ -842,26 +842,46 @@ pub(crate) fn cmd_again(v: &Values, r: &CmdRec) -> Option<Cmd> {
     })
 }
 
-/// The commands of a load's record, each with its key on the line and the
-/// number TeX read back for it, put among the build's under their serials
+/// A command of a load's record made again ([`cmd_again`]): where it stands,
+/// the number TeX read back for it, its serial, and what claims it for the
+/// pages an evaluation streams.
+pub(crate) struct Again {
+    key: i64,
+    num: Option<i64>,
+    serial: u64,
+    cmd: Arc<Cmd>,
+    claim: Option<super::Claim>,
+}
+
+impl Again {
+    pub(crate) fn of(v: &Values, key: i64, num: Option<i64>, r: &CmdRec) -> Option<Again> {
+        let cmd = Arc::new(cmd_again(v, r)?);
+        let claim = cmd
+            .input
+            .map(|x| super::Claim::of(v, x, r.serial, Arc::clone(&cmd)));
+        Some(Again {
+            key,
+            num,
+            serial: r.serial,
+            cmd,
+            claim,
+        })
+    }
+}
+
+/// The commands of a load's record, put among the build's under their serials
 /// (a serial names what the command is: one there already is the same
 /// command), and claimed for the pages an evaluation streams (`stream`)
 /// as [`super::command`] claims a run's.
-pub(crate) fn cmds_put(
-    v: &Values,
-    cmds: &CmdMemo,
-    stream: Option<&Mutex<super::StreamObjs>>,
-    cs: Vec<(i64, Option<i64>, u64, Cmd)>,
-) {
-    for (key, num, serial, c) in cs {
-        let input = c.input;
-        let c = Arc::clone(cmds.locked().entry(serial).or_insert_with(|| Arc::new(c)));
-        if let (Some(s), Some(input)) = (stream, input) {
-            let claim = super::Claim::of(v, input, serial, c);
-            let mut s = s.locked();
-            s.claim(key, claim);
-            if let Some(n) = num {
-                s.numbered(key, n);
+pub(crate) fn cmds_put(cmds: &CmdMemo, stream: Option<&Mutex<super::StreamObjs>>, cs: Vec<Again>) {
+    let mut all = cmds.locked();
+    let mut s = stream.map(|s| s.locked());
+    for c in cs {
+        all.entry(c.serial).or_insert(c.cmd);
+        if let (Some(s), Some(claim)) = (&mut s, c.claim) {
+            s.claim(c.key, claim);
+            if let Some(n) = c.num {
+                s.numbered(c.key, n);
             }
         }
     }

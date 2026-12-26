@@ -129,6 +129,9 @@ pub(crate) struct Memo {
     contribs: Vec<(u32, u32)>,
     counters: Vec<(u32, u32)>,
     cmds: Vec<Command>,
+    /// Its commands made again ahead of its application
+    /// ([`Memo::warm_reads`]), taken by the first.
+    ahead: std::sync::Mutex<Option<Vec<crate::pdfout::Again>>>,
 }
 
 /// A read-time PDF command: its key on the line, the number read back for
@@ -556,6 +559,7 @@ pub(crate) fn make(
         contribs,
         counters,
         cmds,
+        ahead: std::sync::Mutex::new(None),
     };
     Ok(m.write())
 }
@@ -798,6 +802,71 @@ impl Memo {
         );
     }
 
+    /// Command `c`, its values made in `v`; none where it does not come out as
+    /// it was.
+    fn command(&self, v: &Values, c: &Command) -> Option<crate::pdfout::Again> {
+        let mut rec = c.rec.clone();
+        let val = |k: &Option<u32>| k.map(|k| self.table.value(v, k, &self.made));
+        let (vals, ans) = c.nodes.split_at(rec.vals.len());
+        for (x, k) in rec.vals.iter_mut().zip(vals) {
+            *x = val(k);
+        }
+        for (a, k) in rec.ans.iter_mut().zip(ans) {
+            if let Ans::X(x) = a {
+                *x = val(k);
+            }
+        }
+        crate::pdfout::Again::of(v, c.key, c.num, &rec)
+    }
+
+    /// What its application asks that rests on nothing before the load, on
+    /// `threads` threads: each field it reads, the format's value of those it
+    /// found there (`base`, which makes each once), and its commands. One run
+    /// applies a record, in order; of the 0.2 s acmart's class took it, first
+    /// of all in the text, this was most.
+    pub(crate) fn warm_reads(
+        &self,
+        v: &Values,
+        base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
+        threads: usize,
+    ) {
+        const PART: usize = 256;
+        // (held: an application that comes meanwhile waits for them)
+        let mut ahead = self.ahead.locked();
+        let t0 = std::time::Instant::now();
+        let mut fan = crate::exec::Inner(threads);
+        let parts: Vec<OnceLock<Option<Vec<crate::pdfout::Again>>>> =
+            (0..self.cmds.len().div_ceil(PART))
+                .map(|_| OnceLock::new())
+                .collect();
+        let of = |i: usize| self.cmds[i * PART..].iter().take(PART);
+        crate::exec::Fan::for_each(&mut fan, parts.len(), &|i| {
+            let _ = parts[i].set(of(i).map(|c| self.command(v, c)).collect());
+        });
+        let made: Option<Vec<_>> = parts
+            .into_iter()
+            .map(|p| p.into_inner().flatten())
+            .collect();
+        *ahead = made.map(|x| x.into_iter().flatten().collect());
+        drop(ahead);
+        crate::exec::Fan::for_each(&mut fan, self.reads.len().div_ceil(PART), &|i| {
+            for r in self.reads[i * PART..].iter().take(PART) {
+                let f = self.field(v, r.f);
+                if r.kind == FIELD && r.seen == Seen::Format {
+                    base(v, f);
+                }
+            }
+        });
+        crate::timeline::note(
+            &format!(
+                "a load's {} reads and {} commands warmed in",
+                self.reads.len(),
+                self.cmds.len()
+            ),
+            t0.elapsed(),
+        );
+    }
+
     /// The values made of it so far, for a collection.
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         self.made.roots(keep);
@@ -933,29 +1002,17 @@ impl Memo {
     /// command does not come out as it was.
     fn leave(&self, cx: &mut Ctx<'_>, o: &Ops) -> bool {
         let v = cx.values();
-        let mut cmds = Vec::with_capacity(self.cmds.len());
-        for c in &self.cmds {
-            let mut rec = c.rec.clone();
-            let val = |k: &Option<u32>| k.map(|k| self.table.value(v, k, &self.made));
-            let (vals, ans) = c.nodes.split_at(rec.vals.len());
-            for (x, k) in rec.vals.iter_mut().zip(vals) {
-                *x = val(k);
-            }
-            for (a, k) in rec.ans.iter_mut().zip(ans) {
-                if let Ans::X(x) = a {
-                    *x = val(k);
-                }
-            }
-            let Some(cmd) = crate::pdfout::cmd_again(v, &rec) else {
-                return false;
-            };
-            cmds.push((c.key, c.num, rec.serial, cmd));
-        }
+        // (made ahead, or waited for where they are being made)
+        let ahead = self.ahead.locked().take();
+        let made = || self.cmds.iter().map(|c| self.command(v, c)).collect();
+        let Some(cmds) = ahead.or_else(made) else {
+            return false;
+        };
         let stream = o
             .stream
             .load(std::sync::atomic::Ordering::Relaxed)
             .then_some(&*o.stream_objs);
-        crate::pdfout::cmds_put(v, &o.pdf_cmds, stream, cmds);
+        crate::pdfout::cmds_put(&o.pdf_cmds, stream, cmds);
         if !self.counters.is_empty() {
             let mut cs = o
                 .counters
@@ -1352,6 +1409,7 @@ impl Memo {
             contribs,
             counters,
             cmds,
+            ahead: std::sync::Mutex::new(None),
         })
     }
 }

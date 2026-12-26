@@ -142,6 +142,14 @@ impl Start {
             .map(|&x| if self.by { current(eng, eng.node(at), f, x) } else { x.0 })
     }
 
+    /// Whether what it gives of `f`, `now`, is the environment's: no node
+    /// defined it in the earlier build, nor has one moved it since.
+    pub(crate) fn is_environments(&self, f: Field, now: Option<ValueId>) -> bool {
+        self.fields
+            .get(&f)
+            .is_some_and(|&(x, by)| x == now && (by.is_none() || !self.by))
+    }
+
     /// Whether it answers a read of `f` where the node stands. Never the
     /// scope depth: what a run closes is filed at its commit, before its
     /// start is checked, and the walks of a change of brackets take the

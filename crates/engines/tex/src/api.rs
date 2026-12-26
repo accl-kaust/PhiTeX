@@ -3313,7 +3313,8 @@ struct Graph {
 }
 
 /// The format's bindings by field, each made when first asked.
-type EnvBase = Arc<dyn Fn(&phitex_defuse::Values, Field) -> Option<ValueId> + Send + Sync>;
+pub(crate) type EnvBase =
+    Arc<dyn Fn(&phitex_defuse::Values, Field) -> Option<ValueId> + Send + Sync>;
 
 /// A file the environment provider answered: name, field, the value
 /// (`None`: absent), and the finder's hash.
@@ -7509,6 +7510,7 @@ impl Build {
         g.loads = Some(loads);
         if let (Some(l), Some(b)) = (&g.loads, &g.env_base) {
             let _ = l.memos.base.set(Arc::clone(b));
+            l.warm_reads(&g.eng, b, g.threads);
             l.alone
                 .store(g.threads <= 1, std::sync::atomic::Ordering::Relaxed);
         }

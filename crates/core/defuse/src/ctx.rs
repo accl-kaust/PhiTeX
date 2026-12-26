@@ -1110,12 +1110,19 @@ impl<'a> Ctx<'a> {
         self.check()?;
         self.before_read(f);
         let (at, anchor) = self.here();
-        let r = reaching_at(self.eng, f, at, false).ok_or_else(stop)?;
+        // (my start's, where it has the field: of the line, the text before me
+        // yet to run, a kept run was refused and its commands run again;
+        // amsldoc's hyperref, 0.19 s at -j8, each load but the first)
+        let r = self.reach(f, at)?;
         self.note_source(r.by);
         self.wait_for_settling(&r)?;
         self.wait_for_routine(f, &r, at)?;
         self.hold_at_frontier(f, at)?;
-        let (whole, env) = (r.value, r.by.is_none());
+        let env = match self.start.as_ref().filter(|_| self.from_start) {
+            Some(s) => s.is_environments(f, r.value),
+            None => r.by.is_none(),
+        };
+        let whole = r.value;
         let x = through(self.eng, r, p);
         self.record(ReadKind::Field { f, at: anchor }, p, x);
         Ok((whole, env, x))
