@@ -649,7 +649,7 @@ impl Run<'_, '_> {
         Ok(false)
     }
 
-    fn skel_meaning(&mut self, name: &str) -> R<Option<ValueId>> {
+    pub(crate) fn skel_meaning(&mut self, name: &str) -> R<Option<ValueId>> {
         match self.mean_loc(Tok::cs(name)) {
             Some(l) => self.get_loc(l),
             None => Ok(None),

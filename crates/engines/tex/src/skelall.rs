@@ -123,6 +123,19 @@ impl Run<'_, '_> {
     pub(crate) fn skel_all(&mut self) -> R<()> {
         self.top = true;
         self.doc = true;
+        // (a text that may have pictures, a package of theirs loaded, has no
+        // guide: it would end at the first (`Run::skel_pic`), and the text
+        // held for it till then has lost more than it gains. Grail's, ended
+        // at its 55th piece of 400, cost 0.7 s of 5.6)
+        if self.feed.as_ref().is_some_and(|f| f.tell.is_some())
+            && !crate::exec::env_flag!("PHITEX_GUIDE_PICS")
+        {
+            for p in crate::pic::PICS {
+                if self.skel_meaning(p)?.is_some() {
+                    return Err(Halt::Cut);
+                }
+            }
+        }
         let v = self.v;
         // (the main list as the text before left it)
         let (last, since, _) = MainTail::of_last(

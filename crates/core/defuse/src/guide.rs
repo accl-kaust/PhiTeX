@@ -8,7 +8,7 @@
 //! outstanding ones, and stops when the evaluation is done with it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::api::NodeId;
 use crate::engine::Engine;
@@ -168,6 +168,8 @@ pub(crate) struct Guide {
     pub(crate) placed: AtomicU64,
     /// Those asked for where it had said nothing.
     pub(crate) astray: AtomicU64,
+    /// It ended with nothing said: the evaluation goes on as with none.
+    pub(crate) silent: AtomicBool,
     /// When it began and ended, the evaluation's clock.
     pub(crate) began: AtomicU64,
     pub(crate) ended: AtomicU64,
@@ -185,6 +187,7 @@ impl Guide {
             again: AtomicU64::new(0),
             placed: AtomicU64::new(0),
             astray: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
             began: AtomicU64::new(0),
             ended: AtomicU64::new(0),
         }
@@ -211,6 +214,7 @@ impl Guide {
 
     pub(crate) fn clear(&self) {
         self.state.store(NONE, Ordering::Release);
+        self.silent.store(false, Ordering::Release);
         *self.run.write() = None;
         *self.trail.write() = None;
     }
@@ -539,6 +543,7 @@ pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
     crate::skel::off();
     w.shared.aside.fetch_sub(1, Ordering::SeqCst);
     g.ended.store(eng.now_ns(), Ordering::Relaxed);
+    g.silent.store(t.seq.load(Ordering::Relaxed) == 0, Ordering::Release);
     g.enough();
     pass(eng, w, &t, u32::MAX);
     true
@@ -572,6 +577,7 @@ impl Engine {
         for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {
             c.store(0, Ordering::Relaxed);
         }
+        g.silent.store(false, Ordering::Release);
         g.base.store(base.raw() + 1, Ordering::Relaxed);
         g.state.store(WAITS, Ordering::Release);
         self.front.on.store(true, Ordering::Release);

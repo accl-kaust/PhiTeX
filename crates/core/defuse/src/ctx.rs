@@ -489,6 +489,7 @@ impl<'a> Ctx<'a> {
     #[must_use]
     pub fn starts_given(&self) -> bool {
         self.eng.front.on.load(std::sync::atomic::Ordering::Acquire)
+            && !self.eng.guide.silent.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Whether a loop-back pass went before this one, others at work beside me.

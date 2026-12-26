@@ -1163,10 +1163,7 @@ impl Run<'_, '_> {
         // (nor in a later pass, the text run whole in the one before: pages
         // moved by what was read back are made anew, one by one, each after
         // the one before's routine had run)
-        let later = holds
-            && self.cx.after_first_pass()
-            && !self.cx.guess_was_wrong()
-            && !crate::exec::env_flag!("PHITEX_LATER_OFF");
+        let later = holds && self.cx.after_first_pass() && !self.cx.guess_was_wrong();
         let trusted = beside
             && (given
                 || later
@@ -1184,6 +1181,17 @@ impl Run<'_, '_> {
                 if let Some(o) = page_out_parts(v, x).filter(|o| o.1 == r.page) {
                     self.ops.give_back_guesses[usize::from(o.0 != r.guess)].fetch_add(1, ordering);
                     if o.0 != r.guess {
+                        if crate::exec::obs_flag!("PHITEX_SCAN_TRACE") {
+                            let show =
+                                |x: ValueId| v.render(x).chars().take(1500).collect::<String>();
+                            eprintln!(
+                                "pages {}: guess missed for page {}: gave {} GUESS {}",
+                                me.raw(),
+                                r.key.nth,
+                                show(o.0),
+                                show(r.guess)
+                            );
+                        }
                         self.cx.guess_missed();
                     }
                 }
@@ -2053,11 +2061,11 @@ impl Run<'_, '_> {
     /// one (above -10001, a page shipped) alike; else for an ordinary
     /// page the markers it gave back last (the page parameters it sets)
     /// and no list, for a special one its last value as the evaluation
-    /// began; nothing for a page fired in a routine's material, so no
+    /// began, else as for an ordinary one; nothing for a page fired in a routine's material, so no
     /// chain of pages grows on guesses. A dead cycle after one of the
     /// same routine and class, not one `\end` fired (§1054): the page
     /// before's give-back one item longer and `\deadcycles` one more
-    /// ([`step_rtn`]). It depends on the pages before `j` alone.
+    /// ([`step_rtn`]), unless the last such page was shipped. It depends on the pages before `j` alone.
     pub(crate) fn guess_give_back(
         &self,
         lc: &LoopCarry,
@@ -2069,26 +2077,37 @@ impl Run<'_, '_> {
         let v = self.v;
         let ordinary = output_penalty > -10001;
         let empty = || v.list(vec![v.list(Vec::new()), v.list(Vec::new())]);
+        let last = lc.last_rtn.iter().find(|e| e.0 == key).map(|e| e.1);
         let stepped = (!in_material && key.2 && output_penalty != END_PENALTY)
             .then_some(lc.prev_rtn)
             .flatten()
             .filter(|p| p.0.0 == key.0 && p.0.1 == key.1)
+            // (not where the routine shipped after a dead cycle the last
+            // time: a two-column routine keeps the first column, one dead
+            // cycle, and ships with the second, page after page)
+            .filter(|_| {
+                last.is_none_or(|x| list_of(v, x).get(2).is_some_and(|&d| int_of(v, d) > 0))
+            })
             .and_then(|p| step_rtn(v, p.1));
         if in_material {
             empty()
         } else if let Some(x) = stepped {
             x
         } else {
-            match lc.last_rtn.iter().find(|e| e.0 == key) {
-                Some(e) => e.1,
-                // (and on a page `\end` fired, §1054: the routine runs as on
-                // an ordinary one, its markers kept)
-                None if ordinary || output_penalty == END_PENALTY => lc
-                    .last_markers
+            let markers = || {
+                lc.last_markers
                     .iter()
                     .find(|e| e.0 == hint)
-                    .map_or_else(empty, |e| v.list(vec![e.1, v.list(Vec::new())])),
-                None => self.rtn_guess(hint, key.1),
+                    .map_or_else(empty, |e| v.list(vec![e.1, v.list(Vec::new())]))
+            };
+            match last {
+                Some(x) => x,
+                // (and on a page `\end` fired, §1054: the routine runs as on
+                // an ordinary one, its markers kept)
+                None if ordinary || output_penalty == END_PENALTY => markers(),
+                None => Some(self.rtn_guess(hint, key.1))
+                    .filter(|&x| x != empty())
+                    .unwrap_or_else(markers),
             }
         }
     }
