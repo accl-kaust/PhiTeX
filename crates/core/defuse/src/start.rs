@@ -676,6 +676,7 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
         n.on_start.store(false, Ordering::SeqCst);
         eng.front.asking.lock().push(n.id);
     }
+    note(n, "taken off");
     // (looked at after `on_start` is cleared: a run of it begun since reads
     // the line)
     if let (Some(w), State::Clean) = (w, n.state()) {
@@ -722,8 +723,33 @@ pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
         }
     }
     let told = n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER;
+    if n.on_start.load(Ordering::SeqCst) {
+        note(
+            n,
+            if behind(eng, n) {
+                "committed behind"
+            } else {
+                "committed"
+            },
+        );
+    }
     if told || (n.on_start.load(Ordering::SeqCst) && behind(eng, n)) {
         check(eng, Some(w), n);
+    }
+}
+
+/// (`PHITEX_RUN_LOG`) What becomes of `n`'s start.
+fn note(n: &Node, what: &str) {
+    if crate::sched::run_log() {
+        elog!(
+            "start-of: {} {what} {:?} on {} checked {} doubt {} t {}",
+            n.id.raw(),
+            n.state(),
+            n.on_start.load(Ordering::SeqCst),
+            n.start_checked.load(Ordering::SeqCst),
+            n.start_doubt.load(Ordering::SeqCst),
+            crate::sched::log_clock(std::time::Instant::now())
+        );
     }
 }
 
@@ -951,6 +977,7 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
 /// reader, so nothing is missed between the two. One not clean any more has
 /// a run due that reads the line.
 pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
+    note(n, "verify");
     // (queued for that, and taken off its start since: the entry of that check
     // is another, one of the two asks its reads)
     if n.start_doubt.swap(false, Ordering::SeqCst) {
@@ -972,6 +999,14 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     if stands.is_some() || !put_back(eng, n) {
         n.start_checked.store(false, Ordering::SeqCst);
     }
+    note(
+        n,
+        if stands == Some(true) {
+            "stands"
+        } else {
+            "does not stand"
+        },
+    );
     if stands == Some(true) {
         eng.front.stood.fetch_add(1, Ordering::Relaxed);
     }
