@@ -801,6 +801,7 @@ pub(crate) fn correct_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, r
     let Some(&f) = to.keys().next() else {
         return false;
     };
+    note_right(eng, n, &s, &to);
     let mut new = (*s).clone();
     new.fields.extend(to);
     {
@@ -1223,6 +1224,37 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     crate::sched::release_waiting(eng, Some(w), n.id);
 }
 
+/// (`PHITEX_RUN_LOG`) What a start is put right in, and who defined it: in the
+/// earlier build, and on the line.
+fn note_right(eng: &Engine, n: &Node, s: &Start, to: &FxHashMap<Field, Defined>) {
+    if !crate::sched::run_log() {
+        return;
+    }
+    let who = |x: Option<NodeId>| {
+        x.map_or_else(String::new, |i| {
+            let at = eng.placed_node(i).map(|x| (x.state(), x.pos_hint().0, unsettled(x)));
+            format!("{}{at:x?}", i.raw())
+        })
+    };
+    let show = |x: Option<ValueId>| x.map(|x| eng.values().render(x).chars().take(80).collect::<String>());
+    for (f, (x, by)) in to {
+        let was = s.fields.get(f).copied().unwrap_or_default();
+        elog!(
+            "put-right: {} at {:x} {} was {:?} of {} now {:?} of {} front {:x} passed {:x} t {}",
+            n.id.raw(),
+            n.pos_hint().0,
+            eng.values().render(f.0),
+            show(was.0),
+            who(was.1),
+            show(*x),
+            who(*by),
+            eng.front.at_pos.load(Ordering::SeqCst),
+            eng.front.passed_pos.load(Ordering::SeqCst),
+            crate::sched::log_clock(std::time::Instant::now())
+        );
+    }
+}
+
 /// How often a node's start is put right ([`correct`]): what the line says
 /// for certain is no guess, but a node that moves past the front may take it
 /// back.
@@ -1287,6 +1319,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
     let Some(&f) = to.keys().next() else {
         return false;
     };
+    note_right(eng, n, &s, &to);
     let mut new = (*s).clone();
     new.fields.extend(to);
     {
