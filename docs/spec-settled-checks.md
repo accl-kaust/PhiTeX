@@ -253,21 +253,28 @@ while the format loads.
 build (`Values::name`): -j1 instructions against dev +0.03% amsldoc, -0.19%
 para4000 (mc 104746).
 
-**Times** (accl 58957, acclnode10, dev `cb5b83b8d`, n=5, seconds; every PDF
+**Times** (accl 58992, acclnode10, dev `cb5b83b8d`, n=5, seconds; every PDF
 identical). dev is a clean build; the others are on the starts of the unedited
 text.
 
 | | dev -j1 | dev -j8 | starts -j1 | starts -j8 | starts -j16 | -j8 over own -j1 |
 |---|---|---|---|---|---|---|
-| amsldoc | 1.553 | 1.688 | 1.391 | 1.012 | 1.062 | 0.73 (bar 0.55) |
-| acm | 1.649 | 1.673 | 1.306 | 0.912 | 1.136 | 0.70 (bar 0.65) |
-| Grail | 7.126 | 6.181 | 7.578 | 4.902 | 3.908 | 0.65 (bar 0.55) |
-| Grail, a package more | 7.145 | 6.199 | 7.559 | 6.478 | 6.790 | 0.86 |
-| Grail, a section moved | 7.571 | 5.957 | 7.877 | 6.854 | 6.805 | 0.87 |
+| amsldoc | 1.562 | 1.809 | 1.385 | 1.002 | 1.041 | 0.72 (bar 0.55) |
+| acm | 1.648 | 1.602 | 1.300 | 0.928 | 1.110 | 0.71 (bar 0.65) |
+| Grail | 7.143 | 6.051 | 7.563 | 4.252 | 4.515 | 0.56 (bar 0.55; 0.65 in accl 58957) |
 
-After those two edits Grail is slower on starts than with none: its long pictures
-run again one after another, each on a name the one before leaves
-(`\pgf@layerboxsaved@background`, microtype's font list).
+Of the gain of -j8 over own -j1, kept after an edit (bar 80%):
+
+| | command | length | package | paragraph | section moved |
+|---|---|---|---|---|---|
+| amsldoc | 101% | 103% | 96% | 97% | 71% |
+| acm | 105% | 108% | 107% | 98% | 140% |
+| Grail | 75% | 94% | 25% | 91% | 27% |
+
+After a package more or a section moved Grail is slower on starts at -j8 than with
+none (6.8 and 7.0 s, dev 6.3 and 6.1): its long pictures run again one after
+another, each on a name the one before leaves (`\pgf@layerboxsaved@background`,
+microtype's font list). At -j1 starts cost Grail 6%.
 
 What holds the others: the start of the build is one worker's. acm's class, a kept
 load, is applied in 0.2 s (23 305 reads, 17 725 definitions); amsldoc's node 17 runs
@@ -291,6 +298,12 @@ load, is applied in 0.2 s (23 305 reads, 17 725 definitions); amsldoc's node 17 
   a moved one stood in its record (acm with a section moved, 33 builds in 200 at
   -j16, the PDF right in each). The code is dev's; without starts it did not happen
   in 800 builds. `Node::kept_moved`; 0 in 1000 since.
+
+**Loops on the final code**, on starts, the end check on (mc 104949, accl 58969):
+acm 3000 at -j16 and 600 at -j8; amsldoc, para4000 and Grail 600 at each; 200 at
+-j16 after each of the five edits of acm, amsldoc and Grail: 10 200 builds, none
+failed, no PDF wrong, every read holding. The two failures of §4 did not come
+again, and their cause is not known.
 
 Ordinary edits of amsldoc (accl 58971, acclnode05, n=80), ms, dev then this: a letter
 8.3 8.3, a line broken again 20.5 20.7, a label 95.5 94.7.
