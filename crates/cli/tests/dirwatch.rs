@@ -864,8 +864,11 @@ fn a_folder_watch_lists_whats_running_and_stops_it() {
             .count(),
         builds + 1
     );
-    let v = read_until(&mut ix, |v| v["event"] == "folder" && running(v).len() == 2);
-    assert_eq!(running(&v)[1].1, "ok", "{v}");
+    // (the strip said "building" first, if it was sent meanwhile)
+    let v = read_until(&mut ix, |v| {
+        v["event"] == "folder" && running(v).iter().filter(|r| r.1 == "ok").count() == 2
+    });
+    assert_eq!(running(&v)[1].0, "b/main.tex", "{v}");
     // (Stop all: nothing running, a's tab cut)
     ix.send(tungstenite::Message::text(
         json!({"op": "stop-all"}).to_string(),
