@@ -566,38 +566,22 @@ impl Run<'_, '_> {
             );
         }
         let int = |k: u32| v.int(i64::from(k));
-        let named = self.rec_load || v.names_across();
         let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
         for (f, a, b) in ranges {
-            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f, named)];
-            ys.push(f);
-            ys.push(int(a));
-            ys.push(int(b));
+            let name = v.name(f);
+            buckets[super::fire_used_bucket(name)].push((name, [f, int(a), int(b)]));
         }
-        // (a package load's lists, and a build's on starts, by their fields' names, not by their ids'
-        // order, which is the store's: the value is what the run did,
-        // whatever build made it)
-        for ys in &mut buckets {
-            if named && ys.len() > 3 {
-                let mut es: Vec<(u64, [ValueId; 3])> = ys
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|e| (v.digest(e[0]), *e))
-                    .collect();
-                es.sort_by_key(|e| e.0);
-                *ys = es.into_iter().flat_map(|e| e.1).collect();
-            }
-        }
-        let buckets = buckets.into_iter().map(|ys| v.list(ys)).collect();
+        // (each list by its fields' names, not by their ids, whose order is
+        // the store's: the value is what the run did, whatever build made it)
+        let buckets = buckets.into_iter().map(|mut ys| {
+            ys.sort_by_key(|y| y.0);
+            v.list(ys.into_iter().flat_map(|y| y.1).collect())
+        });
+        let buckets = buckets.collect();
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());
         self.cx.define_with(
             super::fire_used_field(v, node),
-            v.list(if named {
-                vec![v.list(buckets), passed, int(1)]
-            } else {
-                vec![v.list(buckets), passed]
-            }),
+            v.list(vec![v.list(buckets), passed]),
             Locality::Global,
         );
     }

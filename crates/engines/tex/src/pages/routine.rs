@@ -1034,14 +1034,10 @@ impl Run<'_, '_> {
         if self.cx.read_path(field, any)? != Some(v.bool(true)) {
             return Ok(());
         }
-        // (whether its lists go by the fields' names)
-        let third = self.cx.path(&[phitex_defuse::Step::Index(2)]);
-        let named = self.cx.read_path(field, third)?.is_some();
         // (whether the run read `f` across this candidate)
         let used_here = |r: &mut Self, f: ValueId| -> R<bool> {
             let k = i64::from(k);
-            let ks =
-                r.cx.read_path(field, super::fire_used_path(r.cx, f, named))?;
+            let ks = r.cx.read_path(field, super::fire_used_path(r.cx, f))?;
             Ok(ks.is_some_and(|ks| {
                 list_of(v, ks)
                     .as_chunks::<3>()

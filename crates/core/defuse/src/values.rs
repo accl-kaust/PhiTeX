@@ -267,8 +267,6 @@ pub struct Values {
     seqs: Box<[Shard<SeqSlot>]>,
     /// Distinct per store, for caches keyed by ids (`instance`).
     instance: u64,
-    /// [`Values::name_across`]
-    across: std::sync::atomic::AtomicBool,
     /// Sequences that met another's content hash and took a probe's id
     /// (a true 61-bit collision).
     probed: AtomicU64,
@@ -358,7 +356,6 @@ impl Values {
             #[cfg(feature = "observe")]
             gone_ropes: Lock::new(FxHashSet::default()),
             instance,
-            across: std::sync::atomic::AtomicBool::new(false),
             base: (instance % (PAYLOAD / PLAIN_SPAN)) * PLAIN_SPAN,
             probed: AtomicU64::new(0),
             #[cfg(test)]
@@ -762,29 +759,13 @@ impl Values {
         }
     }
 
-    /// From here on [`Values::name`] names a value for every build: a client
-    /// that gives this store's values to another process, or takes its, and
-    /// compares what holds such names, asks for it before it makes any.
-    pub fn name_across(&self) {
-        self.across.store(true, Ordering::Release);
-    }
-
-    /// Whether [`Values::name`] names values for every build.
-    #[inline]
-    pub fn names_across(&self) -> bool {
-        self.across.load(Ordering::Relaxed)
-    }
-
-    /// A value's name as a number, to be part of another value: its id as
-    /// every store holding it at its place has it ([`Values::stable_raw`]),
-    /// which a store gives in the order its runs make values; or, dearer, its
-    /// content's digest, the same in every build ([`Values::name_across`]).
+    /// A value's name as a number, to be part of another value: its content's
+    /// digest, the same in every build. By its id, which a store gives in the
+    /// order its runs make values, what holds the name was another value in
+    /// the next build: its starts were wrong, and a graph saved by a build on
+    /// starts was no other build's.
     pub fn name(&self, id: ValueId) -> u64 {
-        if self.names_across() {
-            self.digest(id)
-        } else {
-            self.stable_raw(id)
-        }
+        self.digest(id)
     }
 
     /// A number distinct per store, for caches keyed by ids.

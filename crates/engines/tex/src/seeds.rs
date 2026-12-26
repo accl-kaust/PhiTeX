@@ -368,14 +368,6 @@ fn seq_of(v: &Values, xs: &[ValueId]) -> ValueId {
     }
 }
 
-/// Whether this process writes or reads a file of starts (a measure's): its
-/// values name others for every build (`Values::name_across`), dearer to make,
-/// and it saves and loads no graph (`phitex_live::graph::env`).
-pub(crate) fn across() -> bool {
-    crate::exec::env_str!("PHITEX_STARTS_OUT").is_some()
-        || crate::exec::env_str!("PHITEX_STARTS_IN").is_some()
-}
-
 /// A symbol as [`crate::defer::SymTable::snapshot`] has it.
 pub(crate) type Symbol = (i32, u64, i32, Option<(Box<str>, Box<str>)>);
 

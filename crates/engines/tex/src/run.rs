@@ -8489,14 +8489,12 @@ pub(crate) fn lines_owner(v: &Values, node: u64, args: &[ValueId]) -> u64 {
 }
 
 /// The owner of the lines of the text with these `frames`: their name
-/// (`Values::name`), never a node's id (an id's tag; a digest's top bit set). By the id a build
+/// (`Values::name`, its top bit set: never a node's id). By the id a build
 /// gives, a run's rest and a picture cut of a file's text differ from one
-/// build to the next though the text does not: with starts from a file no
-/// start found its picture by its arguments and the rests were 100 wrong
-/// starts (Grail).
+/// build to the next though the text does not: no start found its picture by
+/// its arguments and the rests were 100 wrong starts (Grail).
 pub(crate) fn frames_owner(v: &Values, frames: ValueId) -> u64 {
-    let across = if v.names_across() { 1 << 63 } else { 0 };
-    v.name(frames) | across
+    v.name(frames) | 1 << 63
 }
 
 /// Node `owner`'s text's lines (`segs`, decoded from its arguments,
