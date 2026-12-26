@@ -360,6 +360,9 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
             if node.record().is_none() && crate::guide::may_come(eng, node.id) {
                 node.start_asked.store(false, Ordering::Release);
                 node.start_missed.store(true, Ordering::Release);
+                if crate::guide::waits() {
+                    return true;
+                }
             }
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 let v = eng.values();
@@ -410,7 +413,7 @@ pub(crate) fn keep(eng: &Engine, node: &Node) {
 
 /// Lets go a node kept ([`keep`]). (One still `Running`, its
 /// worker about to put it back, is left: that worker moves the front after.)
-fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
+pub(crate) fn let_go(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     if n.start_kept.load(Ordering::SeqCst) && n.state() == State::Dirty && n.start_kept.swap(false, Ordering::SeqCst) {
         crate::sched::requeue(eng, w, n);
     }

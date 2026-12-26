@@ -2142,7 +2142,8 @@ impl<'a> Ctx<'a> {
     /// guesses after it, whatever the speed of the machine.
     pub fn yield_to_prefix(&mut self) -> Result<(), Stop> {
         self.check()?;
-        let Some(w) = self.worker else {
+        let Some(w) = self.worker.filter(|_| self.start.is_none()) else {
+            // (nor one on its start: it rests on nothing of what waits)
             return Ok(());
         };
         if let Some(x) = crate::sched::starved_by(self.eng, w, self.me) {

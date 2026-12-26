@@ -61,12 +61,27 @@ pub(crate) struct Trail {
     /// The nodes that asked for a place it had not come to, told when it
     /// does.
     asked: Lock<FxHashMap<ValueId, Vec<NodeId>>>,
+    /// The piece it is in, plus one (0: none yet): it names no more places of
+    /// those before.
+    came: AtomicU32,
+    /// The nodes that wait for it ([`waits`]).
+    waiting: crate::lock::Mx<Waiting>,
     /// The key of the place where a node placed on the way begins.
     key: PlaceKey,
     /// The pieces it came to that it says one before them takes.
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
     may: MayTell,
+}
+
+/// The nodes that wait for the guide, by the piece they are of. While it runs
+/// each is one of the outstanding: the line is not quiet (which ends the
+/// guide) while there is one only it can let go; before, and once it has
+/// ended, none is.
+#[derive(Default)]
+struct Waiting {
+    nodes: Vec<(u32, NodeId)>,
+    counted: bool,
 }
 
 impl Trail {
@@ -292,6 +307,9 @@ impl GuideCx<'_> {
         if let (Some(b), Some(&n)) = (self.trail.begun.get(i), self.trail.nodes.get(i)) {
             b.store(at + 1, Ordering::Release);
             offer(self.eng, self.w, n);
+            // (what waits in a piece it has left, at a place it did not name)
+            self.trail.came.fetch_max(k + 1, Ordering::SeqCst);
+            pass(self.eng, self.w, &self.trail, k);
             // (and those of its placements that read where it does)
             let kids = self.eng.placed_node(n).and_then(|n| n.record());
             for &c in kids.iter().flat_map(|r| r.placed.iter()) {
@@ -320,6 +338,12 @@ fn offer(eng: &Engine, w: &Worker, n: NodeId) {
         || n.on_start.load(Ordering::SeqCst)
     {
         g.late.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if n.record().is_none() && n.start_kept.load(Ordering::SeqCst) {
+        g.timely.fetch_add(1, Ordering::Relaxed);
+        n.start_missed.store(false, Ordering::Release);
+        crate::start::let_go(eng, Some(w), n);
         return;
     }
     if n.record().is_none() && n.state() != State::Running {
@@ -388,15 +412,99 @@ fn start_of(eng: &Engine, n: NodeId, who: NodeId) -> Option<Arc<Start>> {
     Some(Arc::new(Start::on_trail(t, at, None)))
 }
 
+/// (`PHITEX_GUIDE_WAIT=0`, a measure: no) Whether a node the guide has yet to
+/// come to waits for it.
+pub(crate) fn waits() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("PHITEX_GUIDE_WAIT").is_none_or(|v| v != "0"))
+}
+
+/// The piece `n` is of: itself, or the one its placers lead to.
+fn piece_of(eng: &Engine, t: &Trail, n: NodeId) -> Option<u32> {
+    let mut up = n;
+    loop {
+        if let Some(&k) = t.at.get(&up) {
+            return Some(k);
+        }
+        up = eng.placed_node(up)?.parent?;
+    }
+}
+
+/// The piece `n` is of, where the guide has yet to come to its beginning.
+fn to_come(eng: &Engine, t: &Trail, n: NodeId) -> Option<u32> {
+    if eng.guide.state.load(Ordering::SeqCst) == DONE {
+        return None;
+    }
+    let k = piece_of(eng, t, n)?;
+    let came = t.came.load(Ordering::SeqCst);
+    if n == t.nodes[usize::try_from(k).ok()?] {
+        return (k >= came).then_some(k);
+    }
+    // (in the piece it is in, or one after)
+    (k + 1 >= came && (t.key)(eng, n).is_some()).then_some(k)
+}
+
 /// Whether `n` is one the guide may still come to.
 pub(crate) fn may_come(eng: &Engine, n: NodeId) -> bool {
-    eng.guide.state.load(Ordering::Acquire) != DONE
-        && eng
-            .guide
-            .trail
-            .read()
-            .as_ref()
-            .is_some_and(|t| t.at.contains_key(&n) || (t.key)(eng, n).is_some())
+    let t = eng.guide.trail.read().clone();
+    t.is_some_and(|t| to_come(eng, &t, n).is_some())
+}
+
+/// Node `n`, kept (`start::keep`) for what the guide will say of it, is
+/// listed: let go as the guide says it, leaves its piece or ends, or as the
+/// front comes to it, whichever is first. Run before, it runs on what the
+/// text before it has not made yet, and again.
+pub(crate) fn listed(eng: &Engine, w: &Worker, n: &Arc<crate::node::Node>) {
+    let Some(t) = eng.guide.trail.read().clone() else {
+        crate::start::let_go(eng, Some(w), n);
+        return;
+    };
+    let k = piece_of(eng, &t, n.id).unwrap_or(0);
+    {
+        let mut l = t.waiting.lock();
+        if eng.guide.state.load(Ordering::SeqCst) != DONE {
+            l.nodes.push((k, n.id));
+            if l.counted {
+                w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    // (listed and then looked at: the guide says and then looks at the list)
+    std::sync::atomic::fence(Ordering::SeqCst);
+    let said = if t.at.contains_key(&n.id) {
+        t.begun[usize::try_from(k).unwrap_or(0)].load(Ordering::SeqCst) != 0
+    } else {
+        match (t.key)(eng, n.id) {
+            Some(PlaceOf::Key(key)) => t.places.read().contains_key(&key),
+            Some(PlaceOf::Parent) => n.parent.is_some_and(|p| start_of(eng, p, p).is_some()),
+            None => true,
+        }
+    };
+    if said || to_come(eng, &t, n.id).is_none() {
+        crate::start::let_go(eng, Some(w), n);
+    }
+}
+
+/// Lets go the nodes that wait in the pieces before `k` (`u32::MAX`: all, the
+/// guide having ended).
+fn pass(eng: &Engine, w: &Worker, t: &Trail, k: u32) {
+    let (go, counted) = {
+        let mut l = t.waiting.lock();
+        let (go, keep): (Vec<_>, Vec<_>) = l.nodes.drain(..).partition(|x| x.0 < k || k == u32::MAX);
+        l.nodes = keep;
+        let counted = l.counted;
+        l.counted &= k != u32::MAX;
+        (go, counted)
+    };
+    for (_, n) in go {
+        if let Some(n) = eng.placed_node(n) {
+            crate::start::let_go(eng, Some(w), n);
+        }
+        // (after it is queued: the line is not quiet between the two)
+        if counted {
+            w.shared.done_one();
+        }
+    }
 }
 
 /// Runs the guide on `w` if it is ready and no other has taken it.
@@ -417,6 +525,12 @@ pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
     // (as one that has nothing to do: what is let go only when every
     // worker is idle does not wait for it)
     w.shared.aside.fetch_add(1, Ordering::SeqCst);
+    let t = trail.clone();
+    {
+        let mut l = t.waiting.lock();
+        l.counted = true;
+        w.shared.outstanding.fetch_add(l.nodes.len(), Ordering::SeqCst);
+    }
     let cx = GuideCx { eng, w, trail };
     // (a panic of it is the end of its help, nothing more)
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&cx)));
@@ -424,6 +538,7 @@ pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
     w.shared.aside.fetch_sub(1, Ordering::SeqCst);
     g.ended.store(eng.now_ns(), Ordering::Relaxed);
     g.enough();
+    pass(eng, w, &t, u32::MAX);
     true
 }
 
@@ -445,6 +560,8 @@ impl Engine {
             seq: AtomicU32::new(0),
             places: Lock::new(FxHashMap::default()),
             asked: Lock::new(FxHashMap::default()),
+            came: AtomicU32::new(0),
+            waiting: crate::lock::Mx::new(Waiting::default()),
             key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,

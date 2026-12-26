@@ -205,7 +205,7 @@ impl Shared {
     /// that decides what the quiet point does, the caller's; waking them
     /// all had each thread of the pool off its core at every quiet point
     /// for nothing.
-    fn done_one(&self) {
+    pub(crate) fn done_one(&self) {
         if self.outstanding.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.wakes.fetch_add(1, Ordering::SeqCst);
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3507,6 +3507,9 @@ fn keep_for_front(eng: &Engine, pool: &Pool, w: &Worker, node: &Arc<Node>) {
         }
     }
     // (before its count goes, `start::advance`)
+    if node.start_missed.load(Ordering::SeqCst) {
+        crate::guide::listed(eng, w, node);
+    }
     crate::start::advance(eng, Some(w));
     pool.shared.done_one();
 }
