@@ -32,6 +32,7 @@
 //!   does not: read the list it stands on where that is the page's, ship
 //!   a page, close a stream, read a file back ([`Run::call_shape`]).
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 
 use phitex_defuse::{FxHashMap, FxHashSet, Locality, ValueId};
@@ -65,6 +66,8 @@ pub(crate) struct Calls {
     costs: Mutex<FxHashMap<u32, Cost>>,
     /// Those to place, by their names' raw tokens.
     placed: RwLock<Arc<FxHashSet<u32>>>,
+    /// Outputs taken since asked ([`Calls::taken`]).
+    taken: AtomicU64,
 }
 
 impl Calls {
@@ -112,8 +115,15 @@ impl Calls {
         });
     }
 
+    /// The outputs taken since this was asked last
+    /// ([`crate::Stats::calls_taken`]).
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken.swap(0, Relaxed)
+    }
+
     /// Its output taken.
     fn took(&self, name: u32) {
+        self.taken.fetch_add(1, Relaxed);
         self.change(name, |c| c.credit = (c.credit + 1).min(CREDIT_MAX));
     }
 
@@ -173,11 +183,7 @@ impl Run<'_, '_> {
     /// finisher.
     pub(crate) fn calls_armed(&self) -> Option<Arc<FxHashSet<u32>>> {
         let op = self.cx.op();
-        if self
-            .ops
-            .edit_stall_ms
-            .load(std::sync::atomic::Ordering::Relaxed)
-            == 0
+        if self.ops.edit_stall_ms.load(Relaxed) == 0
             || !((op == self.ops.exec || op == self.ops.resume) && self.doc
                 || op == self.ops.finish)
             || self.rec_load
@@ -263,7 +269,7 @@ impl Run<'_, '_> {
                 "a word in progress",
             ),
             (self.rd.scanner.is_some(), "a scan"),
-            (!self.rd.incs.is_empty(), "an incompleat noad"),
+            (!self.rd.incs.is_empty(), "an incomplete noad"),
             (
                 self.defer_hit.is_some() || !self.csname_defer.is_empty(),
                 "a look-up put off",

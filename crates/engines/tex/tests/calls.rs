@@ -1,0 +1,160 @@
+//! A costly call placed as a child of the run that makes it
+//! (`crate::call`), and a file's rest after a cut read a line at a time:
+//! every edit's output a clean build's, the work not done again.
+
+use crate::common;
+
+use std::time::Duration;
+
+use phitex_tex::{Build, Options};
+
+/// `\work`: tens of thousands of commands, nothing left of them.
+const WORK: &str =
+    "\\def\\work{\\count255=0 \\loop\\advance\\count255 by 1 \\ifnum\\count255<9000 \\repeat}\n";
+
+fn opts(dir: &std::path::Path, threads: usize) -> Options {
+    Options {
+        threads: Some(threads),
+        ..common::options("./d.tex", "d", "", dir)
+    }
+}
+
+/// `b` edited to each of `texts` in turn, each output a clean build's;
+/// the calls whose child's output was taken in each edit.
+fn edits(dir: &std::path::Path, threads: usize, first: &str, texts: &[String]) -> Vec<u64> {
+    let mut b = common::build(opts(dir, threads), Some(&common::plain()), first);
+    // (as a front end sets it: an edit's evaluations from here on)
+    b.set_stuck_after(Some(Duration::from_secs(120)));
+    texts
+        .iter()
+        .enumerate()
+        .map(|(k, t)| {
+            common::rebuild(&mut b, t);
+            let clean = common::build(opts(dir, 1), Some(&common::plain()), t);
+            if let Some(d) = common::first_difference(&b.output().0, &clean.output().0) {
+                panic!("-j{threads}, edit {k} differs from a clean build: {d}");
+            }
+            assert_eq!(
+                b.files(),
+                clean.files(),
+                "-j{threads}, edit {k}: the files written"
+            );
+            b.stats.calls_taken
+        })
+        .collect()
+}
+
+fn sentences(n: usize) -> String {
+    "One more sentence of this paragraph, long enough to move its lines. ".repeat(n)
+}
+
+/// A page's routine that makes a list up a part at a time, each part a
+/// costly call that appends to it: the page's text edited, each part's
+/// output is taken, and the list is whole. (The text sets the list too,
+/// after the page's break as well: the routine begins with its value at the
+/// break. Taken into a routine that had set the list, a part's append went
+/// on from that value again: the parts before it were lost.)
+#[test]
+fn a_routines_costly_calls_are_taken_and_what_they_append_is_kept() {
+    let doc = |n: usize| {
+        format!(
+            "{WORK}\\def\\first{{\\work\\xdef\\packet{{\\packet one of \\title, }}}}\n\
+             \\def\\second{{\\work\\xdef\\packet{{\\packet two, }}}}\n\
+             \\def\\third{{\\work\\xdef\\packet{{\\packet three.}}}}\n\
+             \\output={{\\gdef\\packet{{all: }}\\first\\second\\third\n\
+             \\shipout\\vbox{{\\hbox{{\\packet}}\\box255 }}\\global\\advance\\count0 by 1 }}\n\
+             \\def\\title{{a title}}\\gdef\\packet{{the text's}}\n\
+             A paragraph. {}\n\n\\vfill\\eject\n\\gdef\\packet{{after}}Last words.\\bye\n",
+            sentences(n)
+        )
+    };
+    let texts: Vec<String> = [9, 17, 25, 9, 3].iter().map(|&n| doc(n)).collect();
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("calls-routine-{threads}"));
+        let taken = edits(&dir, threads, &doc(3), &texts);
+        assert!(
+            taken[2..].iter().all(|&t| t >= 3),
+            "-j{threads}: the routine's calls taken in each edit: {taken:?}"
+        );
+    }
+}
+
+/// A costly call between paragraphs and one inside a paragraph, their
+/// piece run again for a macro it reads after them; one that adds to the
+/// page and one that looks at the page's last item, which a child cannot
+/// stand for.
+#[test]
+fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
+    let doc = |x: &str, y: &str| {
+        format!(
+            "{WORK}\\def\\sets{{\\work\\xdef\\kept{{\\kept +\\y}}\\immediate\\write16{{\\y}}}}\n\
+             \\def\\adds{{\\work\\hbox{{a line by itself}}}}\n\
+             \\def\\looks{{\\work\\xdef\\seen{{\\the\\lastskip, \\the\\prevdepth}}}}\n\
+             \\def\\text{{\\work words of the paragraph}}\n\
+             \\def\\y{{{y}}}\\def\\x{{{x}}}\\def\\kept{{0}}\n\
+             \\begingroup\\sets\\x\\sets\\endgroup\n\n\
+             \\begingroup\\vskip 3pt \\looks\\x\\adds\\endgroup\n\n\
+             The \\text, \\x, \\text, \\kept, \\seen.\n\n\
+             {}\\bye\n",
+            sentences(4)
+        )
+    };
+    let texts: Vec<String> = [
+        ("two", "a"),
+        ("three", "a"),
+        ("four", "a"),
+        ("four", "b"),
+        ("five", "b"),
+        ("six", "b"),
+    ]
+    .iter()
+    .map(|&(x, y)| doc(x, y))
+    .collect();
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("calls-piece-{threads}"));
+        let taken = edits(&dir, threads, &doc("one", "a"), &texts);
+        assert!(
+            taken.iter().sum::<u64>() >= 4,
+            "-j{threads}: the pieces' calls taken in each edit: {taken:?}"
+        );
+    }
+}
+
+/// A file the job wrote, read back a paragraph at a time: an entry near
+/// its end changed, the paragraphs before it stand.
+#[test]
+fn a_read_back_files_paragraphs_before_a_change_stand() {
+    let doc = |x: &str| {
+        let mut s = String::from(
+            "\\newwrite\\w \\newread\\r \\openin\\r=d.lst \\ifeof\\r\\else\\closein\\r \\input d.lst \\fi\n\
+             \\immediate\\openout\\w=d.lst\n\\def\\x{",
+        );
+        s.push_str(x);
+        s.push_str("}\n");
+        for i in 0..60 {
+            let e = if i == 55 { "\\x" } else { "the same" };
+            s.push_str(&format!(
+                "\\immediate\\write\\w{{Entry {i}, {e}, {}}}\\immediate\\write\\w{{}}\n",
+                "with words after it to fill a line or two of the page it stands on. ".repeat(3)
+            ));
+        }
+        s.push_str("\\immediate\\closeout\\w\n\nThe text.\\bye\n");
+        s
+    };
+    let runs = |b: &Build| common::runs_of(b, "resume") + common::runs_of(b, "exec");
+    let dir = common::scratch("calls-rest");
+    let mut b = common::build(opts(&dir, 1), Some(&common::plain()), &doc("one"));
+    for (k, x) in ["two", "a longer one", "one"].into_iter().enumerate() {
+        common::rebuild(&mut b, &doc(x));
+        let clean = common::build(opts(&dir, 1), Some(&common::plain()), &doc(x));
+        if let Some(d) = common::first_difference(&b.output().0, &clean.output().0) {
+            panic!("edit {k} differs from a clean build: {d}");
+        }
+        let n = runs(&b);
+        assert!(
+            n < 30,
+            "edit {k}: {n} runs of the text for one entry of sixty: {:?}",
+            b.stats.runs_by_op
+        );
+    }
+}

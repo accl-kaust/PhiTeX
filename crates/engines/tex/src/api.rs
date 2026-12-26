@@ -2147,6 +2147,9 @@ pub struct Stats {
     /// (`crate::pic`): a child's refusal, a picture after a refused one.
     /// With [`Stats::runs_by_op`]'s `pic` runs, the pictures' runs.
     pub pics_inline: u64,
+    /// Costly calls whose child's output a run took in their place
+    /// (`crate::call`).
+    pub calls_taken: u64,
     /// Runs of the text's pieces begun after a run claimed the rest of
     /// the input at a fatal error (none: the job ends there, §93).
     pub starts_after_fatal: u64,
@@ -4775,6 +4778,7 @@ impl Graph {
                 .ops
                 .group_cuts
                 .swap(0, std::sync::atomic::Ordering::Relaxed);
+            stats.calls_taken += self.ops.calls.taken();
             stats.pics_inline += self
                 .ops
                 .pic_inline
@@ -10461,6 +10465,15 @@ impl Build {
                 // [`crate::run::FileRest::line_at`]; the column a count of
                 // the line's units, [`column_in`])
                 let start = usize::try_from(int(3) + shift).unwrap_or(0);
+                // (a line of a file's rest a cut left: its number)
+                let by_line = xs
+                    .get(7)
+                    .is_some_and(|&u| v.with_str(u, |t| t == crate::run::BY_LINE) == Some(true));
+                let start = if by_line {
+                    crate::run::byte_of_line(&file_text, start)
+                } else {
+                    start
+                };
                 let at = column_in(&file_text, start, &units, xe);
                 (name, &*file_text, at)
             } else {

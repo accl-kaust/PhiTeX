@@ -928,6 +928,11 @@ impl Input {
 
     /// The file of a [`kind::FILE`] level.
     #[inline]
+    /// The file in slot `i` (a file level's `a`).
+    pub(crate) fn file_at_mut(&mut self, i: usize) -> &mut crate::run::FileRest {
+        &mut self.files[i]
+    }
+
     pub(crate) fn file_mut(&mut self, l: Level) -> &mut crate::run::FileRest {
         &mut self.files[l.a as usize]
     }
