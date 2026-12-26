@@ -2502,12 +2502,26 @@ fn watch_attach() {
     let port = u16::try_from(info["lsp"]["port"].as_u64().expect("a port")).expect("a port");
     let token = info["lsp"]["token"].as_str().expect("a token").to_owned();
     assert_eq!(token.len(), 32, "{info}");
-    let listed = command(bin, &dir)
-        .args(["session", "list", "--json"])
-        .env("XDG_RUNTIME_DIR", &run)
-        .output()
-        .expect("phitex session list runs");
-    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+    // (the watch writes into its file when it was used last, on its own time:
+    // the list is compared with a file that is the same before and after it)
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap_or_default()).ok()
+    };
+    let (info, listed) = loop {
+        let before = read();
+        let listed = command(bin, &dir)
+            .args(["session", "list", "--json"])
+            .env("XDG_RUNTIME_DIR", &run)
+            .output()
+            .expect("phitex session list runs");
+        let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+        if let Some(v) = before
+            && read().as_ref() == Some(&v)
+        {
+            break (v, listed);
+        }
+        assert!(Instant::now() < end, "its file never rests: {listed}");
+    };
     // (the watches of the user's other sessions folders listed too)
     let ours: Vec<&serde_json::Value> = listed
         .as_array()
