@@ -162,7 +162,7 @@ each finisher on the one before. Grail, 3158 ms of runs: one run of its preamble
 
 **Why right starts were refuted**, each fixed where the start or the check was
 made: values holding ids of the process that made them (lines' owners,
-`pages:used`, a sealed line's head, now by content, `Values::name_across`); a
+`pages:used`, a sealed line's head, now by content, `Values::name`); a
 read made at another node, which the start did not say; a finisher's whole read
 log taken for its reads; a check made before the text above was final, now asked
 again once it is (`start::ask_again`); a file's `\input` held up by environment
@@ -220,3 +220,69 @@ none failed, no PDF wrong. acm 6000 more at -j16: one failed.
 
 And in dev with no starts: Grail at -j16 on `e99a3eee9`, one build that made no
 PDF, "the pages' writers ran before every page had finished" (accl 58438).
+
+## 5. Starts from the last build (round 3)
+
+`PHITEX_STARTS=1`: `phitex build` and `phitex watch` save, beside the document's
+graph and after it, what each node began from, and a clean build of the document
+with no graph to load takes them. **Off by default**: the two failures of §4 are
+not explained, and the times below miss their bars.
+
+**Not in a live session.** An edit of the preamble in `watch`, or on the graph an
+earlier process saved, finds the old values already: amsldoc 0.07-0.14 s for a
+`\newcommand` or a package, 0.7-0.9 s for a length, against 1.0 s for a clean
+build on starts. Nothing was built for it.
+
+**Which start is whose.** Starts are kept by node id. A new build gives its nodes
+the ids of the same nodes of the build that left them, found by laying the two
+sequences of names side by side (`names.rs`); by argument, a line more above a
+text moved its offset and nothing after it was found. 97% of nodes find a start
+after each edit measured.
+
+**A start put right.** A start says who defined each field. Where that node now
+makes something else, and is final, the start is corrected in that field and the
+node runs again at once (`start::correct`), at most 8 times. A node whose wake a
+start answered is asked again once the node that changed is final (`Doubts`).
+
+**The file** (`crates/engines/tex/src/starts.rs`): names, values, final
+values, ids, and each node's start, decoded one node at a time as asked; a hash
+over all, any byte wrong refuses it whole. It is read and indexed on its own thread
+while the format loads.
+
+**One naming.** What names a value inside another does so by content in every
+build (`Values::name`): -j1 instructions against dev +0.03% amsldoc, -0.19%
+para4000 (mc 104746).
+
+**Times** (accl 58957, acclnode10, dev `cb5b83b8d`, n=5, seconds; every PDF
+identical). dev is a clean build; the others are on the starts of the unedited
+text.
+
+| | dev -j1 | dev -j8 | starts -j1 | starts -j8 | starts -j16 | -j8 over own -j1 |
+|---|---|---|---|---|---|---|
+| amsldoc | 1.553 | 1.688 | 1.391 | 1.012 | 1.062 | 0.73 (bar 0.55) |
+| acm | 1.649 | 1.673 | 1.306 | 0.912 | 1.136 | 0.70 (bar 0.65) |
+| Grail | 7.126 | 6.181 | 7.578 | 4.902 | 3.908 | 0.65 (bar 0.55) |
+| Grail, a package more | 7.145 | 6.199 | 7.559 | 6.478 | 6.790 | 0.86 |
+| Grail, a section moved | 7.571 | 5.957 | 7.877 | 6.854 | 6.805 | 0.87 |
+
+After those two edits Grail is slower on starts than with none: its long pictures
+run again one after another, each on a name the one before leaves
+(`\pgf@layerboxsaved@background`, microtype's font list).
+
+What holds the others: the start of the build is one worker's. acm's class, a kept
+load, is applied in 0.2 s (23 305 reads, 17 725 definitions); amsldoc's node 17 runs
+0.19 s, its load not kept; the links and the files at the end take 0.1 s.
+
+**Saving** takes 109 ms (amsldoc, 7% of a clean build), 91 (acm, 5.5%), 283
+(Grail, 4%), after the PDF, the command's return and the graph; 10.5, 9.9 and
+24.0 MB.
+
+**Defects of this round's own code**, found by looping its tests under load:
+
+- A node kept for the front was marked gone when the front came to it, not when it
+  was let go; still running then, it stood for ever and the build never ended
+  (1 loop in 20 of `a_run_lost_on_a_wrong_start_is_taken_off_it` at -j2, 0 of
+  3000 since).
+- With every worker on a guess that goes round, none was idle to tell them; a long
+  run does it now (`start::beside`).
+- A node in doubt was queued twice and verified by two workers at once.
