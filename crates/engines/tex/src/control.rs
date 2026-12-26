@@ -102,7 +102,7 @@ impl Run<'_, '_> {
             // (a `\\csname` look-up put off waits for this command alone,
             // an assignment that may bind its name globally,
             // [`Run::csname_defer`])
-            if self.csname_defer.is_some()
+            if !self.csname_defer.is_empty()
                 && !matches!(
                     self.cur.cmd,
                     cmd::PREFIX
@@ -156,7 +156,7 @@ impl Run<'_, '_> {
             let slow =
                 crate::exec::obs_str!("PHITEX_SLOW_CMD").and_then(|x| x.parse::<u128>().ok());
             let t0 = slow.map(|_| (std::time::Instant::now(), self.cur.tok, self.cmds));
-            let pending = self.csname_defer;
+            let pending = self.csname_defer.clone();
             self.dispatch()?;
             if let (Some(ms), Some((t, tok, n))) = (slow, t0)
                 && t.elapsed().as_millis() >= ms
@@ -172,8 +172,8 @@ impl Run<'_, '_> {
             // (a look-up put off before this command and not bound by it,
             // made; one put off inside it, by the main loop's look ahead
             // past characters (§1038), waits for the command it backed up)
-            if pending.is_some() && self.csname_defer == pending {
-                self.csname_force()?;
+            for (l, _) in pending {
+                self.csname_force_at(l)?;
             }
             return self.ck();
         }
