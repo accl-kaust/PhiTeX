@@ -3096,6 +3096,29 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             crate::lock::thread_cpu_ns().saturating_sub(cpu0),
             crate::lock::wait_so_far().saturating_sub(wait0)
         );
+        // (which of its reads differ from its last run's, by their order:
+        // how far into the run what moved is first read)
+        if let Some(old) = node.run_record() {
+            let was: FxHashMap<_, _> = old.reads.iter().map(|r| ((*r.kind(), r.path()), r.seen())).collect();
+            let diff: Vec<String> = cx
+                .product
+                .reads
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| was.get(&(*r.kind(), r.path())).is_some_and(|x| *x != r.seen()))
+                .map(|(i, r)| {
+                    let f = r.kind().field().and_then(|f| eng.values().as_str(f.0));
+                    format!("{i} {}", f.unwrap_or_default())
+                })
+                .take(12)
+                .collect();
+            elog!(
+                "rund: node {} of {} reads moved: {}",
+                n.raw(),
+                cx.product.reads.len(),
+                diff.join(", ")
+            );
+        }
     }
     // (a resumption: the run woken by the answer its node's last run
     // parked on, going on from there; else the last run's work, if any,
