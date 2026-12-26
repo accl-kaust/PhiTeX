@@ -698,6 +698,53 @@ fn asked_at(n: &Node, rd: &ReadRec) -> Option<(Field, NodeId)> {
     }
 }
 
+/// Whether the reads of a run before stand on the start its node has now.
+/// Where the start answers one it is not the line's to say, and it stands as
+/// long as the start says the same: put right since ([`correct`]), or a node
+/// before the reader having defined it anew, it does not. (Taken to stand
+/// whatever the start said, each run a correction asked for ended with the last
+/// one's products, and the node was wrong until the front came to it.)
+pub(crate) struct OnStart {
+    start: Option<Arc<Start>>,
+    /// Something of it may have moved.
+    live: bool,
+    held: FxHashSet<(Field, NodeId, crate::api::PathId, Option<ValueId>)>,
+}
+
+impl OnStart {
+    pub(crate) fn new(eng: &Engine, me: &Node, start: Option<Arc<Start>>) -> OnStart {
+        let live = start.as_ref().is_some_and(|s| s.by)
+            && (eng.front.moved.some.load(Ordering::SeqCst) || me.start_fixes.load(Ordering::Relaxed) > 0);
+        OnStart {
+            start,
+            live,
+            held: FxHashSet::default(),
+        }
+    }
+
+    /// Whether `rd` stands, if the start answers it.
+    pub(crate) fn stands(&mut self, eng: &Engine, me: &Node, rd: &ReadRec) -> Option<bool> {
+        let s = self.start.as_ref().filter(|s| s.answers(eng, me, rd))?;
+        let Some((f, place)) = asked_at(me, rd).filter(|_| self.live) else {
+            return Some(true);
+        };
+        let key = (f, place, rd.path(), rd.seen());
+        if self.held.contains(&key) {
+            return Some(true);
+        }
+        let now = if crate::read::names_list(eng, rd.path()).is_some() {
+            crate::read::names_on(eng, me.id, rd.path(), place, s)
+        } else {
+            crate::read::apply_path(eng, s.look(eng, place, f).flatten(), rd.path())
+        };
+        let holds = now == rd.seen();
+        if holds {
+            self.held.insert(key);
+        }
+        Some(holds)
+    }
+}
+
 /// Whether a run on its start read a field some node before it has defined
 /// otherwise than the start says ([`Moved`]). Its reads were on file nowhere
 /// while it was at work, so nobody woke it for them: Grail's picture 685, 0.8 s,

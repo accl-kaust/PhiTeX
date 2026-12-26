@@ -2630,14 +2630,14 @@ impl<'a> Ctx<'a> {
         })?;
         let mut memo = crate::node::HoldMemo::default();
         let moved = r.scope_moved(self.eng);
-        // (still on its start: what that answers is checked once it is off)
-        let (start, me, eng) = (self.start.clone(), self.me, self.eng);
-        let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(eng, me, rd));
-        if let Some(i) = r
-            .reads
-            .iter()
-            .position(|rd| !answers(&rd) && !r.read_holds(self.eng, self.me, &rd, moved, &mut memo))
-        {
+        // (still on its start: of the line, what that answers is asked once it
+        // is off)
+        let mut on_start = crate::start::OnStart::new(self.eng, self.me, self.start.clone());
+        if let Some(i) = r.reads.iter().position(|rd| {
+            !on_start
+                .stands(self.eng, self.me, &rd)
+                .unwrap_or_else(|| r.read_holds(self.eng, self.me, &rd, moved, &mut memo))
+        }) {
             // (`PHITEX_STANDS_TRACE`, profile: the first read of the last
             // run that moved, with what it saw and what it would see now)
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
@@ -2701,9 +2701,11 @@ impl<'a> Ctx<'a> {
             .collect();
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);
+        let mut on_start = crate::start::OnStart::new(eng, self.me, self.start.clone());
         if !p.reads.iter().all(|rd| {
-            self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd))
-                || p.read_holds(eng, self.me, &rd, moved, &mut memo)
+            on_start
+                .stands(eng, self.me, &rd)
+                .unwrap_or_else(|| p.read_holds(eng, self.me, &rd, moved, &mut memo))
         }) {
             return None;
         }
