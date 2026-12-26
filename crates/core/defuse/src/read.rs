@@ -1330,11 +1330,7 @@ pub(crate) fn holds_filed(
         Anchor::End(_) | Anchor::Final => return holds(eng, me, rd, memo),
     };
     // (one that looks elsewhere on the line too: its own way)
-    if reach.0.is_empty()
-        || f == eng.depth_field
-        || derived_spec(eng, path).is_some()
-        || member_spec(eng, path).is_some()
-    {
+    if reach.0.is_empty() || f == eng.depth_field || finds_fields(eng, path) {
         return holds(eng, me, rd, memo);
     }
     let h = crate::values::hash_words(n.raw(), &[f.0.raw(), u64::from(incl)]);
