@@ -268,6 +268,11 @@ impl Moved {
 /// its input, which may not be in: the start's stands.
 fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueId> {
     let moved = &eng.front.moved;
+    if astray(eng, me, by) {
+        return crate::read::reaching_at(eng, f, me.id, false)
+            .filter(|r| !r.provisional && r.by.is_some())
+            .map_or(x, |r| r.value);
+    }
     if !moved.any(eng, f, me, &mut |_| true) {
         return x;
     }
@@ -288,6 +293,15 @@ fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueI
     from.filter(|b| moved.any(eng, f, me, &mut |n| n == b.id))
         .and_then(|b| of(b))
         .or(x)
+}
+
+/// Whether `by`, which defined it in the earlier build, stands after `me` now,
+/// the text between them moved: what it left cannot reach `me`. (Grail's
+/// pictures, a section moved to before the text that sets `pgf`'s layers, each
+/// ran on those layers, and again.)
+fn astray(eng: &Engine, me: &Node, by: Option<NodeId>) -> bool {
+    by.and_then(|b| eng.placed_node(b))
+        .is_some_and(|b| b.id != me.id && b.pos_hint() > me.pos_hint() && b.state() != State::Gone)
 }
 
 /// What `d` defines of `f`, committed, where it stands.
@@ -611,6 +625,11 @@ impl Doubts {
             let at = |n: &NodeId| eng.placed_node(*n).map_or(Pos(0), |n| n.pos_hint());
             of.keys().copied().min_by_key(at)
         };
+        if crate::sched::run_log()
+            && let Some(d) = first.and_then(|d| eng.placed_node(d))
+        {
+            note(d, "first in doubt");
+        }
         let Some(first) = first.filter(|&d| {
             eng.placed_node(d)
                 .is_none_or(|d| d.state() == State::Gone || is_final(eng, d))
@@ -681,12 +700,15 @@ fn asked_at(n: &Node, rd: &ReadRec) -> Option<(Field, NodeId)> {
 /// on a box number a package had moved 0.6 s before it ended, was found wrong
 /// 1.3 s after, at a quiet point, and each picture after it later still.
 fn read_moved(eng: &Engine, n: &Node, s: &Start, mut reads: impl Iterator<Item = ReadRec>) -> bool {
-    let moved = &eng.front.moved;
-    s.by && moved.some.load(Ordering::SeqCst)
-        && reads.any(|rd| {
-            asked_at(n, &rd)
-                .is_some_and(|(f, place)| s.has(eng, f) && moved.any(eng, f, eng.node(place), &mut |_| true))
-        })
+    s.by && eng.front.moved.some.load(Ordering::SeqCst)
+        && reads
+            .any(|rd| asked_at(n, &rd).is_some_and(|(f, place)| s.has(eng, f) && in_doubt(eng, s, f, eng.node(place))))
+}
+
+/// Whether something says that what the start gives of `f` at `place` is not so:
+/// a node before it has defined it otherwise, or who defined it is not before it.
+fn in_doubt(eng: &Engine, s: &Start, f: Field, place: &Node) -> bool {
+    eng.front.moved.any(eng, f, place, &mut |_| true) || s.fields.get(&f).is_some_and(|x| astray(eng, place, x.1))
 }
 
 /// A run at work on its start asks, at a step of its own (`Ctx::tick`), whether
@@ -707,7 +729,7 @@ pub(crate) fn correct_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, r
         if rd.path() == crate::read::SITE
             || crate::read::finds_fields(eng, rd.path())
             || !asked.insert((f, rd.path()))
-            || !eng.front.moved.any(eng, f, eng.node(place), &mut |_| true)
+            || !in_doubt(eng, &s, f, eng.node(place))
         {
             continue;
         }
@@ -1198,7 +1220,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
                 // line has yet to come to it. Waited for, Grail's pictures
                 // after a new package each ran again only once the one before
                 // it had, for the fonts that one was to add to a list)
-                Err(open) if whole && eng.front.moved.any(eng, f, eng.node(place), &mut |_| true) => {
+                Err(open) if whole && in_doubt(eng, &s, f, eng.node(place)) => {
                     // (one settled already leaves it open otherwise: the
                     // front asks. Waited for, it would be due at once)
                     let waits = |d: &NodeId| *d != n.id && !settled.get(d).copied().unwrap_or(false);
@@ -1251,6 +1273,7 @@ fn certain(
     };
     // (one the earlier build had and no run has placed yet may still come)
     let was = match by {
+        Some(b) if astray(eng, eng.node(n), Some(b)) => None,
         Some(b) => Some(eng.placed_node(b).ok_or(None)?),
         None => None,
     };
