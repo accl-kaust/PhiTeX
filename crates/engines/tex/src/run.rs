@@ -188,6 +188,8 @@ pub(crate) struct Ops {
     /// [`crate::Build::set_stuck_after`] from the cold build's time, never
     /// for the cold build (`Run::watchdog`).
     pub edit_stall_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The costly calls of this build's runs (`crate::call`).
+    pub calls: std::sync::Arc<crate::call::Calls>,
     /// [`crate::Options::origins`]: the pages' writers keep their glyphs
     /// (`crate::origins`).
     pub origins: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -940,6 +942,13 @@ pub(crate) struct Run<'c, 'a> {
     /// (`crate::pic`): the pictures after it with no output are too.
     pub pic_many: bool,
     pub pic_child: Option<crate::pic::PicChild>,
+    /// The costly calls this run places as children (`crate::call`), the
+    /// macros its last tick saw being read (their list, name and the work
+    /// when first seen), and the depth of the input below a call read
+    /// inline whose child is placed.
+    pub calls: Option<std::sync::Arc<phitex_defuse::FxHashSet<u32>>>,
+    pub calls_open: Vec<(u32, u32, u64)>,
+    pub call_until: Option<usize>,
     /// The child's output, in place of the run's ([`Run::finish`]).
     pub pic_out: Option<ValueId>,
     /// A refused child: nothing of it published or contributed.
@@ -1510,6 +1519,9 @@ impl<'c, 'a> Run<'c, 'a> {
             pic_pending: None,
             pic_many: false,
             pic_child: None,
+            calls: None,
+            calls_open: Vec::new(),
+            call_until: None,
             pic_out: None,
             pic_void: false,
             depth_add: 0,
@@ -2204,7 +2216,11 @@ impl<'c, 'a> Run<'c, 'a> {
         let routine = op == self.ops.finish && global;
         // (a picture's or a loop's child: its steps handed back to its
         // parent as steps, `crate::pic`'s `pic_steps`)
-        let child = op == self.ops.pic;
+        let child = op == self.ops.pic
+            && !self
+                .pic_child
+                .as_ref()
+                .is_some_and(|p| p.call.is_some_and(|c| c.routine));
         self.count_reg(loc).is_some()
             && (op == self.ops.exec || op == self.ops.resume || routine || child)
             && (self.doc || routine || child)
@@ -2282,6 +2298,9 @@ impl<'c, 'a> Run<'c, 'a> {
             && self.interp.is_none()
             && !self.read_back_done
             && !self.read_point_here
+            // (a routine's call: its registers are those at the page's
+            // candidate, which no symbol names)
+            && !self.pic_child.as_ref().is_some_and(|p| p.call.is_some_and(|c| c.routine))
             && !crate::exec::obs_flag!("PHITEX_NO_DEFER")
     }
 
@@ -7140,6 +7159,7 @@ impl<'c, 'a> Run<'c, 'a> {
             self.take_rtn_after()?;
         }
         self.pic_on = self.pic_armed(op);
+        self.calls = self.calls_armed();
         loop {
             while self.has_input() {
                 if self.give_back_peeked()? {

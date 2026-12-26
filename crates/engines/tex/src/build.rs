@@ -590,6 +590,7 @@ impl Run<'_, '_> {
     /// list, opened by no node: from the unit's start).
     pub(crate) fn list_items(&mut self, lid: i64) -> R<(Vec<ValueId>, usize)> {
         let v = self.v;
+        self.call_looks(Some(lid));
         if let Some(l) = self.level_of(lid) {
             return Ok((crate::nest::values(v, &mut l.list), l.list.len()));
         }
@@ -603,6 +604,7 @@ impl Run<'_, '_> {
     /// The items of list `lid` as [`Self::list_items`] has them, a list
     /// of this run's with its native nodes as they are.
     pub(crate) fn list_own_items(&mut self, lid: i64) -> R<Vec<crate::nest::Item>> {
+        self.call_looks(Some(lid));
         if let Some(l) = self.level_of(lid) {
             return Ok(l.list.clone());
         }
@@ -629,6 +631,7 @@ impl Run<'_, '_> {
     /// gives, without copying a local list.
     pub(crate) fn list_last(&mut self, lid: i64) -> R<(Option<ValueId>, usize)> {
         let v = self.v;
+        self.call_looks(Some(lid));
         let child_base = self.pic_child.as_ref().is_some_and(|p| p.lid == lid);
         if let Some(l) = self.level_of(lid) {
             let n = l.list.len();
@@ -750,6 +753,7 @@ impl Run<'_, '_> {
     /// `\\prevdepth` (§679): the fold of list `md.vlid`'s boxes and
     /// transitions so far.
     pub(crate) fn prev_depth(&mut self, md: &Mode) -> R<i32> {
+        self.call_looks(Some(md.vlid));
         if let Some(l) = self.level_of(md.vlid) {
             return Ok(l.fold.pd);
         }
@@ -844,6 +848,7 @@ impl Run<'_, '_> {
 
     /// [`Run::space_factor`] of the list's items alone.
     fn space_factor_listed(&mut self, md: &Mode) -> R<i32> {
+        self.call_looks(Some(md.lid));
         if let Some(l) = self.level_of(md.lid) {
             return Ok(l.fold.sf);
         }
@@ -973,6 +978,7 @@ impl Run<'_, '_> {
     /// `\prevgraf` of the vertical list `md.vlid` (§1091, §1096): the
     /// level's, or the field `pg:<list>` of a list of the engine's scope.
     pub(crate) fn prev_graf(&mut self, md: &Mode) -> R<i32> {
+        self.call_looks(Some(md.vlid));
         if let Some(l) = self.level_of(md.vlid) {
             return Ok(i32::try_from(l.prev_graf).unwrap_or(0));
         }
@@ -980,6 +986,7 @@ impl Run<'_, '_> {
     }
 
     pub(crate) fn set_prev_graf(&mut self, md: &Mode, n: i32) {
+        self.call_looks(Some(md.vlid));
         if let Some(l) = self.level_of(md.vlid) {
             l.prev_graf = i64::from(n);
             return;

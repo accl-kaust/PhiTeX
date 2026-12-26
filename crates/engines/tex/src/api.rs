@@ -3708,6 +3708,7 @@ impl Graph {
             audit: Arc::default(),
             fin_predict: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             edit_stall_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            calls: Arc::default(),
             origins: origins_on,
             stream: stream_on,
             stream_objs,

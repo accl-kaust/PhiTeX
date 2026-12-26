@@ -1,0 +1,483 @@
+//! A costly call as a child node of the run that makes it.
+//!
+//! A run is one node: where one of its reads moves, all of it runs again,
+//! and a run may hold tens of milliseconds of work that the read has
+//! nothing to do with. `\end{document}` sorts a list of names and then
+//! reads the `.aux` back; the last page's routine makes the document's
+//! metadata after it has set the page's head. Here a macro's call without
+//! arguments that took much work ([`HEAVY`]) in a run before is placed as
+//! a child of the run, the way a picture is (`crate::pic`, whose node,
+//! view of its parent, output and refusals these are): its text is the
+//! call's name, it reads what the parent had bound before the call from
+//! the parent and all else before the parent, and all it did is its
+//! output, made the parent's where the call stands. The parent, run again,
+//! takes the output where every binding the child read of it is as it was;
+//! the child runs only when one of its own reads moved.
+//!
+//! What is learned here (which calls are costly, which of them stood) is
+//! only where the work is cut: a call read inline and one taken from its
+//! child leave the same.
+//!
+//! - **Which calls** ([`Calls`]): at a run's ticks ([`Run::note_calls`])
+//!   the macros being read, each with the work done since it was first
+//!   seen. A call most of whose work is one costly call inside it is not
+//!   placed: that one is.
+//! - **Only runs again, in an edit's evaluation**: a clean build places
+//!   none. The first run again reads the call inline and places the child
+//!   for the runs after; a child whose view of its parent has moved is
+//!   read inline too, and each such double work is counted: a call that
+//!   does not stand is given up, and the costly ones inside it tried.
+//! - **What refuses** (the parent reads the call inline, for good):
+//!   everything a picture refuses, and what a call may do that a picture
+//!   does not: read the list it stands on where that is the page's, ship
+//!   a page, close a stream, read a file back ([`Run::call_shape`]).
+
+use std::sync::{Arc, Mutex, RwLock};
+
+use phitex_defuse::{FxHashMap, FxHashSet, Locality, ValueId};
+
+use crate::exec::LockWait as _;
+use crate::input::{Lv, Seg, kind, ty};
+use crate::run::{Halt, R, Run};
+
+/// The work (commands and expansions) from which a call is costly: a few
+/// milliseconds, many times what a node costs.
+const HEAVY: u64 = 20_000;
+
+/// How often a call may be read inline and run in its child too before
+/// one of its outputs is taken, and the most a call that stands saves up.
+const CREDIT: i8 = 2;
+const CREDIT_MAX: i8 = 4;
+
+/// What is known of a call, by its name.
+#[derive(Clone, Copy)]
+struct Cost {
+    /// The most work one was seen to take, and of that the most one
+    /// costly call inside it took.
+    work: u64,
+    inner: u64,
+    credit: i8,
+}
+
+/// The costly calls of a build's runs.
+#[derive(Default)]
+pub(crate) struct Calls {
+    costs: Mutex<FxHashMap<u32, Cost>>,
+    /// Those to place, by their names' raw tokens.
+    placed: RwLock<Arc<FxHashSet<u32>>>,
+}
+
+impl Calls {
+    /// The calls to place now.
+    pub(crate) fn placed(&self) -> Arc<FxHashSet<u32>> {
+        self.placed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn change(&self, name: u32, f: impl FnOnce(&mut Cost)) {
+        let mut m = self.costs.locked();
+        let c = m.entry(name).or_insert(Cost {
+            work: 0,
+            inner: 0,
+            credit: CREDIT,
+        });
+        f(c);
+        // (most of its work one call inside it: that one)
+        let on = c.credit > 0 && c.work >= HEAVY && c.inner * 10 < c.work * 7;
+        let mut p = self
+            .placed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if on != p.contains(&name) {
+            let mut n = FxHashSet::clone(&p);
+            if on {
+                n.insert(name);
+            } else {
+                n.remove(&name);
+            }
+            *p = Arc::new(n);
+        }
+    }
+
+    /// A call seen to have taken `work`, `inner` of it one costly call
+    /// inside it.
+    fn note(&self, name: u32, work: u64, inner: u64) {
+        self.change(name, |c| {
+            if work > c.work {
+                c.work = work;
+                c.inner = inner;
+            }
+        });
+    }
+
+    /// Its output taken.
+    fn took(&self, name: u32) {
+        self.change(name, |c| c.credit = (c.credit + 1).min(CREDIT_MAX));
+    }
+
+    /// Read inline with its child to run too: whether it may be.
+    fn spend(&self, name: u32) -> bool {
+        let mut left = false;
+        self.change(name, |c| {
+            left = c.credit > 0;
+            c.credit = (c.credit - 1).max(0);
+        });
+        left
+    }
+
+    /// Never placed again: its child refused.
+    fn refuse(&self, name: u32) {
+        self.change(name, |c| c.credit = i8::MIN / 2);
+    }
+}
+
+fn trace() -> bool {
+    crate::exec::obs_flag!("PHITEX_CALL_TRACE")
+}
+
+/// `PHITEX_NO_CALLS=1`: no call placed (to measure what they give).
+fn off() -> bool {
+    crate::exec::env_flag!("PHITEX_NO_CALLS")
+}
+
+/// A call's child, as its parent says it in its arguments
+/// ([`Run::pic_params`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CallChild {
+    /// The call stands on the main vertical list, no list of the run's
+    /// open: the child may not look at it nor add to it.
+    pub main: bool,
+    /// Its parent is a page's finisher: no register is a symbol there.
+    pub routine: bool,
+}
+
+impl CallChild {
+    /// As an integer (0: a picture, no call).
+    pub(crate) fn code(self) -> i64 {
+        1 | (i64::from(self.main) << 1) | (i64::from(self.routine) << 2)
+    }
+
+    pub(crate) fn of_code(c: i64) -> Option<CallChild> {
+        (c & 1 != 0).then_some(CallChild {
+            main: c & 2 != 0,
+            routine: c & 4 != 0,
+        })
+    }
+}
+
+impl Run<'_, '_> {
+    /// The costly calls this run places as children, if it does: a run
+    /// again, in an edit's evaluation, of a document's piece or a page's
+    /// finisher.
+    pub(crate) fn calls_armed(&self) -> Option<Arc<FxHashSet<u32>>> {
+        let op = self.cx.op();
+        if self
+            .ops
+            .edit_stall_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 0
+            || !((op == self.ops.exec || op == self.ops.resume) && self.doc
+                || op == self.ops.finish)
+            || self.rec_load
+            || self.stop_at.is_some()
+            || !self.cx.ran_before()
+            || crate::boxscope::on()
+            || off()
+        {
+            return None;
+        }
+        Some(self.ops.calls.placed()).filter(|c| !c.is_empty())
+    }
+
+    /// At a run's tick: the macros called without arguments that are being
+    /// read, each with the work since the tick that first saw it, those
+    /// that are costly noted ([`Calls::note`]).
+    pub(crate) fn note_calls(&mut self) {
+        let op = self.cx.op();
+        if !(op == self.ops.exec || op == self.ops.resume || op == self.ops.finish)
+            || self.rec_load
+            || self.interp.is_some()
+        {
+            return;
+        }
+        let work = self.cmds + self.exps;
+        let was = std::mem::take(&mut self.calls_open);
+        let now: Vec<(u32, u32, u64)> = self
+            .input
+            .levels
+            .iter()
+            .filter(|l| {
+                l.kind == kind::TOKS
+                    && l.ty == ty::MACRO
+                    && l.nargs == 0
+                    && l.name != 0
+                    && l.serial != 0
+            })
+            .map(|l| {
+                let at = was.iter().find(|x| x.0 == l.serial).map_or(work, |x| x.2);
+                (l.serial, l.name, at)
+            })
+            .collect();
+        let mut inner = 0;
+        for &(_, name, at) in now.iter().rev() {
+            let w = work - at;
+            if w >= HEAVY {
+                self.ops.calls.note(name, w, inner);
+                inner = inner.max(w);
+            }
+        }
+        self.calls_open = now;
+    }
+
+    /// Whether `cur`, read by the command loop, is a call this run places.
+    #[inline]
+    pub(crate) fn call_here(&self) -> bool {
+        self.calls
+            .as_ref()
+            .is_some_and(|c| c.contains(&self.cur.tok.raw()))
+            && (crate::val::cmd::CALL..=crate::val::cmd::LONG_OUTER_CALL).contains(&self.cur.cmd)
+    }
+
+    /// Why a call is read inline here whatever it is: the state is one a
+    /// child is not handed.
+    fn call_not_here(&self) -> Option<&'static str> {
+        let checks: [(bool, &'static str); 15] = [
+            (self.pic_child.is_some(), "a child"),
+            (self.interp.is_some(), "interpreting a line"),
+            (self.in_skip || self.mode_zero, "a skip"),
+            (!self.closed.is_empty(), "streams closed"),
+            (
+                self.rb.is_some()
+                    || self.read_back_done
+                    || self.read_point_here
+                    || self.read_back_at.is_some()
+                    || self.read_point_pending.is_some()
+                    || !self.pending_pre.is_empty()
+                    || !self.seeded.is_empty(),
+                "a read-back",
+            ),
+            (
+                !self.lig_buf.is_empty() || self.rd.chars_live.is_some(),
+                "a word in progress",
+            ),
+            (self.rd.scanner.is_some(), "a scan"),
+            (!self.rd.incs.is_empty(), "an incompleat noad"),
+            (
+                self.defer_hit.is_some() || !self.csname_defer.is_empty(),
+                "a look-up put off",
+            ),
+            (
+                self.effect != phitex_defuse::Effect::None
+                    || self.rd.claim_rest
+                    || self.fatal_hit
+                    || self.closed_scope(),
+                "the scope closed",
+            ),
+            (
+                self.cut.is_some() || self.close_cont.is_some() || self.tool_cut.is_some(),
+                "a cut",
+            ),
+            (
+                self.fin_scope_closer.is_some(),
+                "a routine inside a scope closed",
+            ),
+            (self.lt.sink.is_some(), "a lines sink"),
+            (
+                self.rd.aopen != 0 || self.rd.astate.is_some(),
+                "an alignment",
+            ),
+            (
+                self.nest.iter().any(|l| !matches!(l.mode.abs(), 1 | 102)),
+                "math",
+            ),
+        ];
+        checks.iter().find(|c| c.0).map(|c| c.1)
+    }
+
+    /// At a call this run places ([`Run::call_here`]): whether its child's
+    /// output was taken in its place (true), or the run reads it (false).
+    pub(crate) fn call_begin(&mut self) -> R<bool> {
+        self.input.pop_spent();
+        let depth = self.input.levels.len();
+        // (inside a call read inline, its child placed: a part of it
+        // placed too would run twice)
+        if self.call_until.is_some_and(|u| depth > u) {
+            return Ok(false);
+        }
+        self.call_until = None;
+        let name = self.cur.tok.raw();
+        let node = self.cx.node().raw();
+        let say = |what: &str, tok: crate::val::Tok| {
+            if trace() {
+                eprintln!("call: node {node} {tok:?}: {what}");
+            }
+        };
+        if let Some(why) = self.call_not_here() {
+            say(why, self.cur.tok);
+            return Ok(false);
+        }
+        let main = !self.nest.iter().any(|l| l.owns);
+        // (the main list's state is the engine's scope's: outer vertical
+        // mode alone, a paragraph's or a box's left open is not)
+        if main {
+            let m = self.mode()?;
+            if m.lid != 0 || m.m != 1 {
+                return Ok(false);
+            }
+        }
+        // (a routine's fields given where it reads them: the child, which
+        // reads before the finisher, is handed them read)
+        if self.fin.is_some() {
+            for l in self.st.lazies() {
+                self.load(l)?;
+            }
+        }
+        let how = CallChild {
+            main,
+            routine: self.fin.is_some(),
+        };
+        let body = crate::pic::Body::call(self.cur.tok);
+        let v = self.v;
+        let k = self.pic_mark_k(body.hash);
+        let field = v.field(&format!("pic:{:x}:{k}", body.hash));
+        let locals = self.pic_locals();
+        let args = vec![
+            self.pic_frames(&body),
+            field.0,
+            self.pic_params(how.code()),
+            v.int(i64::from_ne_bytes(body.hash.to_ne_bytes())),
+        ];
+        if !self.cx.placed_before_ran(self.ops.pic, &args) {
+            // (no output: read here, its child placed for the runs after)
+            if self.ops.calls.spend(name) {
+                self.cx.define_with(field, locals, Locality::Global);
+                self.cx.child_once(self.ops.pic, args);
+                self.muts += 1;
+                self.call_until = Some(depth);
+                say("inline, its child placed", self.cur.tok);
+            }
+            return Ok(false);
+        }
+        let view_held = self.cx.last_def(field) == Some(locals);
+        let i = self.cx.child_once(self.ops.pic, args);
+        let refused = self.cx.placed_output_peek(i).is_none_or(|x| {
+            crate::val::list_of(v, x)
+                .first()
+                .is_none_or(|&t| crate::val::int_of(v, t) != 0)
+        });
+        let holds = view_held || self.cx.placed_reads_hold(i, field, locals);
+        if !refused && holds && self.cx.placed_pending(i) {
+            // (asked again by a read of its own, on the bindings this run
+            // hands it: it runs first (`Operation::runs_before_placer`),
+            // and this run goes again once it has)
+            say("its child runs first", self.cur.tok);
+            return Err(Halt::Stop(self.cx.wait_for_placed(i)));
+        }
+        self.cx.define_with(field, locals, Locality::Global);
+        self.muts += 1;
+        if refused {
+            self.ops.calls.refuse(name);
+            say("refused, inline from now on", self.cur.tok);
+            return Ok(false);
+        }
+        if !holds {
+            self.ops.calls.spend(name);
+            self.call_until = Some(depth);
+            say("its view moved, inline", self.cur.tok);
+            return Ok(false);
+        }
+        let x = self.cx.placed_output_or(i, ValueId::UNIT);
+        self.pic_apply(&body, x);
+        self.ops.calls.took(name);
+        say("taken", self.cur.tok);
+        Ok(true)
+    }
+
+    /// A call's child looked at the main list its parent stands on, or
+    /// did what only a run on that list can: it refuses at its end.
+    pub(crate) fn call_looks(&mut self, lid: Option<i64>) {
+        if let Some(p) = self.pic_child.as_mut()
+            && p.call.is_some_and(|c| c.main)
+            && lid.is_none_or(|l| l == p.lid)
+        {
+            p.looked = true;
+        }
+    }
+
+    /// Why the child's run of a call cannot stand for it, beside what a
+    /// picture's cannot ([`Run::pic_shape`]): what it did that its output
+    /// does not carry.
+    pub(crate) fn call_shape(&self, call: CallChild, looked: bool) -> Option<String> {
+        let base = self.nest.first();
+        let checks: [(bool, &'static str); 9] = [
+            (looked, "it looked at the page's list"),
+            (
+                call.main && (self.nest.len() != 1 || base.is_some_and(|l| !l.list.is_empty())),
+                "items for the page",
+            ),
+            (
+                base.is_some_and(|l| !l.ag.is_empty()),
+                "tokens for after its group",
+            ),
+            (self.shipped != 0, "a page shipped"),
+            (!self.closed.is_empty(), "streams closed"),
+            (
+                self.rb.is_some()
+                    || self.read_back_done
+                    || self.read_point_here
+                    || self.read_back_at.is_some()
+                    || !self.pending_pre.is_empty()
+                    || !self.seeded.is_empty()
+                    || !self.vain_after_point.is_empty(),
+                "a read-back",
+            ),
+            (!self.ins_pending.is_empty(), "insertions"),
+            (
+                self.pdf_occ != 0 || self.rt_cells != 0 || self.rt_rels != 0,
+                "read-time objects",
+            ),
+            (
+                !self.uread.is_empty() || !self.tool_failures.is_empty(),
+                "a file of the document",
+            ),
+        ];
+        checks.iter().find(|c| c.0).map(|c| c.1.to_owned())
+    }
+}
+
+/// The body of a call: its name alone.
+pub(crate) fn call_text(tok: crate::val::Tok) -> Vec<Seg> {
+    vec![Seg::Toks(vec![tok], Lv::default())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_is_placed_where_its_work_is_its_own_and_given_up_where_it_does_not_stand() {
+        let c = Calls::default();
+        c.note(1, HEAVY - 1, 0);
+        assert!(c.placed().is_empty(), "not costly");
+        // (2 is nearly all 3, 3 a part of 4)
+        c.note(2, 90_000, 85_000);
+        c.note(3, 85_000, 0);
+        c.note(4, 200_000, 90_000);
+        let p = c.placed();
+        assert!(!p.contains(&2) && p.contains(&3) && p.contains(&4));
+        // (read twice CREDIT times, never taken: given up)
+        for _ in 0..CREDIT {
+            assert!(c.spend(4));
+        }
+        assert!(!c.spend(4) && !c.placed().contains(&4));
+        // (one taken in between goes on)
+        assert!(c.spend(3));
+        c.took(3);
+        assert!(c.spend(3) && c.placed().contains(&3));
+        c.refuse(3);
+        c.took(3);
+        assert!(!c.placed().contains(&3));
+    }
+}

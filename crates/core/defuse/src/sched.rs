@@ -597,6 +597,14 @@ impl Ready {
             // (at one place the settling layer first: TeX builds the page
             // after the paragraph that ends there, before the text after it)
             let text = !op.settles_at_quiet();
+            // (a node its placer reads, before the placer)
+            let p = if op.runs_before_placer() {
+                n.parent
+                    .and_then(|x| eng.placed_node(x))
+                    .map_or(p, |x| x.pos_hint().0.saturating_sub(1).min(p))
+            } else {
+                p
+            };
             self.heap
                 .lock()
                 .placed
@@ -2799,6 +2807,13 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
     crate::read::open_definer_before(eng, node, &r).or_else(|| crate::read::derived_target_open(eng, node, &r))
 }
 
+/// Whether `x` placed `node` and a run waits for `node`'s commit: its
+/// placer's own (`Ctx::wait_for_placed`), most likely, which `node` then
+/// waits for no more.
+fn awaited_by(node: &Node, x: NodeId) -> bool {
+    node.parent == Some(x) && node.awaited.load(Ordering::SeqCst)
+}
+
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
@@ -2812,6 +2827,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     if node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
         && node.run_record().is_some_and(|r| r.state.is_none())
         && let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_definer_before(eng, node))
+        && !awaited_by(node, x)
     {
         if run_log() {
             elog!("long: node {} waits for {}", n.raw(), x.raw());
@@ -2829,6 +2845,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             || eng.rerun_holds.load(Ordering::Acquire)
             || (eng.window_on.load(Ordering::Acquire) && eng.window_chains.load(Ordering::Acquire)))
         && let Some(x) = hold_for(eng, node)
+        && !awaited_by(node, x)
     {
         if run_log() {
             elog!("chain: node {} waits for {}", n.raw(), x.raw());

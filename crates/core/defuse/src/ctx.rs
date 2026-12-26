@@ -1722,6 +1722,16 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// I stop for the node my `i`-th placement stands for, which is to run
+    /// again on inputs none of which is mine to change
+    /// ([`Ctx::placed_pending`], [`Ctx::placed_reads_hold`]), and run when
+    /// it commits: nothing filed, my last run's products standing.
+    pub fn wait_for_placed(&mut self, i: usize) -> Stop {
+        self.wait_on = self.placed_node_id(i);
+        self.wait_why = "wait_for_placed";
+        stop()
+    }
+
     /// Whether every read the last run of the node my `i`-th placement
     /// stands for made of field `f` gives what it gave with `f` defined
     /// as `x`: the walk my commit of that definition makes would re-ask

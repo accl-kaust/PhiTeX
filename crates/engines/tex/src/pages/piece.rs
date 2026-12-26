@@ -85,6 +85,8 @@ impl Run<'_, '_> {
     pub(crate) fn at_outer(&mut self) -> R<bool> {
         // (a picture child builds a list of its own, never the main one)
         if self.pic_child.is_some() {
+            // (a call's on the main list: a candidate is its parent's)
+            self.call_looks(None);
             return Ok(false);
         }
         let base = self.base_mode()?;

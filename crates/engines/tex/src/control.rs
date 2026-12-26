@@ -60,6 +60,7 @@ impl Run<'_, '_> {
             // heartbeat's own work every `HB_BATCH` commands)
             self.cmds += 1;
             if self.cmds >= self.hb_at {
+                self.note_calls();
                 if Self::heartbeat_on() {
                     let done = self.hb_done;
                     self.heartbeat_tick();
@@ -113,6 +114,10 @@ impl Run<'_, '_> {
             // (`\begin{tikzpicture}`: the picture as a child node of this
             // run, its output taken here, `crate::pic`)
             if self.pic_here() && self.pic_begin()? {
+                return self.ck();
+            }
+            // (a costly call: its child's output taken here, `crate::call`)
+            if self.call_here() && self.call_begin()? {
                 return self.ck();
             }
             if self.cur.cmd > cmd::MAX_COMMAND {

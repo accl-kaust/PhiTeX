@@ -386,6 +386,14 @@ pub trait Operation: Send + Sync {
         false
     }
 
+    /// Whether a node of it, dirty with the node that placed it, runs
+    /// before it (default no): one whose output its placer reads and
+    /// whose reads are made before its placer (`Ctx::read_before_placer`).
+    /// The order of the queue only.
+    fn runs_before_placer(&self) -> bool {
+        false
+    }
+
     /// Whether its nodes stand in a chain (default no): each reads what
     /// the ones before it defined, one after another along the document
     /// (a page's routine reads the counters and marks the page before's
