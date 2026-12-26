@@ -2124,7 +2124,7 @@ impl State {
         let g = if global { MAP_GLOBAL } else { MAP_LOCAL };
         if self.slot_ref(loc).is_some_and(|s| {
             s.e.flags & PRELOADED != 0
-                || s.meta != 0
+                || !self.only_read(s)
                 || s.lazy.is_some()
                 || (s.mapped != MAP_NONE && s.mapped != g)
         }) {
@@ -2193,7 +2193,7 @@ impl State {
         let g = if global { MAP_GLOBAL } else { MAP_LOCAL };
         if self.slot_ref(loc).is_some_and(|s| {
             s.e.flags & PRELOADED != 0
-                || s.meta != 0
+                || !self.only_read(s)
                 || s.lazy.is_some()
                 || (s.mapped != MAP_NONE && s.mapped != g)
         }) {
@@ -2241,6 +2241,27 @@ impl State {
             .and_then(|mi| self.metas.get(mi))
             .is_some_and(|m| m.publ.as_ref().is_some_and(|(_, l)| scoped(l)))
             || self.scope_extra.iter().any(|e| e.0 == loc && scoped(&e.2))
+    }
+
+    /// Whether the run holds no definition of its own of `s`'s register: it
+    /// made none, or made its own in groups closed since, which gave it back
+    /// the value it had read (hyperref's `{\advance\c@page\m@ne ...}` as each
+    /// page is shipped, before `\global\advance\c@page\@ne`: made a value for
+    /// that, the page number of each routine waited for the run of the one
+    /// before it).
+    fn only_read(&self, s: &Slot) -> bool {
+        let Some(m) = (s.meta as usize)
+            .checked_sub(1)
+            .and_then(|i| self.metas.get(i))
+        else {
+            return true;
+        };
+        m.publ.is_none()
+            && m.ldef_stamp == 0
+            && s.save_gid == 0
+            && s.e.flags & LOADED != 0
+            && (s.mapped != MAP_NONE || s.e.flags & (HAS_ID | ALIAS) == HAS_ID)
+            && self.scope_extra.iter().all(|e| e.0 != m.loc)
     }
 
     /// Whether the run holds steps of register `loc` that change it
@@ -2599,7 +2620,7 @@ impl State {
             for &(l, _) in xs {
                 if self
                     .slot_ref(l)
-                    .is_some_and(|s| s.meta == 0 && s.mapped != MAP_NONE)
+                    .is_some_and(|s| s.mapped != MAP_NONE && self.only_read(s))
                 {
                     out.retain(|x: &(Loc, u64, bool, Option<u32>)| x.0 != l);
                     out.push((l, st + 1, false, None));
@@ -3624,6 +3645,37 @@ mod tests {
         st.restore(13);
         let (p, _) = st.publication(&v, true);
         assert!(p.iter().all(|p| p.loc != 13));
+    }
+
+    /// A local write in a group, then a global step (hyperref's page labels
+    /// before LaTeX's `\stepcounter{page}`): the group's close gave the
+    /// register back as the run had read it, and the step is a step.
+    #[test]
+    fn a_global_step_after_a_local_write_in_a_closed_group_is_a_step() {
+        let v = Values::new();
+        let mut st = State::new();
+        st.load_read(&v, 12, Some(v.int(7)));
+        let (g, sb, db, _) = st.open();
+        st.set(12, Entry::int(6), false, Some(g));
+        assert!(!st.add(&v, 12, 1, true), "the group's own value");
+        st.close(sb, db);
+        assert!(st.add(&v, 12, 1, true));
+        assert!(st.add(&v, 12, 1, true));
+        assert_eq!(st.int_of(12, &v), 9);
+        assert_eq!(st.engine_value(12), Some(Some(v.int(7))));
+        let (g, sb, db, _) = st.open();
+        st.set(12, Entry::int(1), false, Some(g));
+        st.close(sb, db);
+        assert_eq!(st.int_of(12, &v), 9);
+        let p = st.publication(&v, true).0;
+        let of: Vec<_> = p.iter().filter(|p| p.loc == 12).collect();
+        assert_eq!(of.len(), 1);
+        assert!(of[0].what == Pub::Rel(2) && of[0].at == Locality::Global);
+        // (never read: the value under the group's is not known)
+        let (g, sb, db, _) = st.open();
+        st.set(13, Entry::int(6), false, Some(g));
+        st.close(sb, db);
+        assert!(!st.add(&v, 13, 1, true));
     }
 
     /// A global step, then a local write in a group (§283: mparhack's
