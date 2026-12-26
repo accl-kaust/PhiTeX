@@ -365,6 +365,10 @@ pub(crate) struct Node {
     /// commit checks its placements where it stands now, though its run
     /// published nothing new (`Ctx::unchanged`).
     pub(crate) moved: AtomicBool,
+    /// Times it was taken off its label to stand elsewhere (`commit::lift`):
+    /// a place told by it as a neighbour (`commit::Beside`) is where it
+    /// stands only while this is the same.
+    pub(crate) lifts: AtomicU64,
     /// Its claim takes every node after it in its unit, not its siblings
     /// alone (`Ctx::claim_rest`: the job is over at it); cleared by an
     /// ordinary claim.
@@ -450,6 +454,7 @@ impl Node {
             foreign: Mx::new(crate::guard::Foreign::default()),
             has_foreign: AtomicBool::new(false),
             moved: AtomicBool::new(false),
+            lifts: AtomicU64::new(0),
             claim_all: AtomicBool::new(false),
             id,
             unit,

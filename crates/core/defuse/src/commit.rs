@@ -3884,17 +3884,21 @@ pub(crate) fn reask(
     // predicted at the top level and made by the run in the scope its text
     // opens was walked within that scope alone, and the readers after it
     // kept the predicted one: amsldoc's scope kinds, 1 build in 300 at -j8)
+    let level = walk_level(eng, f, by);
+    reask_from(eng, w, f, from, seg, Some(by), Some(eng.node(by).op()), level, st);
+}
+
+/// The depth `by`'s definition of `f` is walked at (`reask`).
+fn walk_level(eng: &Engine, f: Field, by: NodeId) -> u16 {
     let wide: Vec<u16> = {
         let mut x = eng.node(by).widened.lock();
         let wide = x.iter().filter(|x| x.0 == f).map(|x| x.1).collect();
         x.retain(|x| x.0 != f);
         wide
     };
-    let level = wide
-        .into_iter()
+    wide.into_iter()
         .map(|d| level_filed_at(eng, by, d))
-        .fold(def_level(eng, f, by), u16::min);
-    reask_from(eng, w, f, from, seg, Some(by), Some(eng.node(by).op()), level, st);
+        .fold(def_level(eng, f, by), u16::min)
 }
 
 /// The scope depth of `by`'s definition of `f` where it stands now (0
@@ -4001,7 +4005,7 @@ pub(crate) fn reask_from(
     level: u16,
     st: &mut CommitStats,
 ) {
-    reask_on(eng, w, f, from, seg, by, stop_op, level, None, st);
+    reask_on(eng, w, f, from, seg, by, stop_op, level, None, Beside::default(), st);
 }
 
 /// Where a node stands on the line, its label and segment as one; None when
@@ -4046,23 +4050,28 @@ fn reask_on(
     stop_op: Option<OpId>,
     level: u16,
     mut seen: Option<u64>,
+    mut beside: Beside,
     st: &mut CommitStats,
 ) {
     let scoped = read::scoped(eng);
     let (mut cur, mut from, mut by, mut level) = (seg, from, by, level);
     let mut passed = false;
-    // (where it is with no definition to go from: the nodes just after and
-    // just before, as it first looked)
-    let mut beside: (Option<NodeId>, Option<NodeId>) = (None, None);
     let began = (from, seg);
-    // (a node it is at that has left the line: it goes on without)
-    let mut lost: Option<NodeId> = None;
-    let again = |by: Option<NodeId>, (after, before): (Option<NodeId>, Option<NodeId>)| {
-        by.or(before)
-            .and_then(|n| stands_at(eng, n))
-            .or_else(|| {
-                let (p, s) = stands_at(eng, after?)?;
-                Some((Pos(p.0.saturating_sub(1)), s))
+    // (the node it is at: its definition's while that is on the line, else
+    // what it began beside, and whether that is the one after its place)
+    let at = |by: Option<NodeId>, beside: &Beside| {
+        by.filter(|&b| {
+            eng.placed_node(b)
+                .is_some_and(|n| n.state() != State::Gone && n.pos_hint() != Pos(0))
+        })
+        .map(|b| (b, false))
+        .or_else(|| beside.stays(eng))
+    };
+    let again = |by: Option<NodeId>, beside: &Beside| {
+        at(by, beside)
+            .and_then(|(n, after)| {
+                let (p, s) = stands_at(eng, n)?;
+                Some((Pos(p.0.saturating_sub(u64::from(after))), s))
             })
             .unwrap_or(began)
     };
@@ -4086,28 +4095,27 @@ fn reask_on(
             // definition before the one it is from and stopped at that: a
             // counter stepped after both kept the older value, acm at -j16 on
             // starts, 1 build in 500)
-            if let Some(n) = by.or(beside.1).or(beside.0).filter(|&n| lost != Some(n))
-                && eng.seg(eng.node(n).seg_hint()).lo > s.lo
+            let here = at(by, &beside);
+            if let Some((n, _)) = here
+                && let at = eng.node(n).seg_hint()
+                && (eng.seg(at).lo > s.lo || (seen.is_none() && at != cur))
             {
                 drop(inner);
-                match stands_at(eng, n) {
-                    Some(_) => (from, cur) = again(by, beside),
-                    None => lost = Some(n),
-                }
+                (from, cur) = again(by, &beside);
                 continue;
             }
             let layout = eng.layout_gen.load(Ordering::Acquire);
             match seen {
                 Some(x) if x != layout => {
                     drop(inner);
-                    (from, cur) = again(by, beside);
+                    (from, cur) = again(by, &beside);
                     passed = false;
                     seen = None;
                     continue;
                 }
                 Some(_) => {}
                 None => {
-                    if by.is_none() && beside == (None, None) {
+                    if here.is_none() {
                         if from >= inner.hi
                             && let Some(x) = eng.order.at_or_after(from).filter(|&x| x != cur)
                         {
@@ -4115,28 +4123,17 @@ fn reask_on(
                             cur = x;
                             continue;
                         }
-                        beside = (
-                            inner.nodes.range((Excluded(from), Unbounded)).next().map(|x| *x.1),
-                            inner.nodes.range(..=from).next_back().map(|x| *x.1),
-                        );
+                        beside = Beside::of(eng, &inner, from, false);
                     }
                     seen = Some(layout);
                 }
             }
-            // (a walk from no definition goes from the node before its label,
-            // whose label may have moved)
-            if by.is_none()
-                && let Some(b) = beside.1
-            {
-                let bn = eng.node(b);
-                if bn.seg_hint() == cur && inner.nodes.get(&bn.pos_hint()) == Some(&b) {
-                    from = bn.pos_hint();
-                }
-            }
-            if let Some(b) = by {
-                let byn = eng.node(b);
-                if byn.seg_hint() == cur && inner.nodes.get(&byn.pos_hint()) == Some(&b) {
-                    from = byn.pos_hint();
+            // (from where that stands, whose label may have moved)
+            if let Some((n, after)) = here {
+                let m = eng.node(n);
+                let p = m.pos_hint();
+                if m.seg_hint() == cur && inner.nodes.get(&p) == Some(&n) {
+                    from = Pos(p.0.saturating_sub(u64::from(after)));
                 }
             }
             let (next, mut deeper) = match &start {
@@ -4252,7 +4249,7 @@ fn reask_on(
             None => {
                 let next = next_with(eng, f, s.lo);
                 if seen != Some(eng.layout_gen.load(Ordering::Acquire)) {
-                    (from, cur) = again(by, beside);
+                    (from, cur) = again(by, &beside);
                     passed = false;
                     seen = None;
                     continue;
@@ -4336,6 +4333,7 @@ fn reask_later(
             Some(op),
             0,
             Some(layout),
+            Beside::default(),
             st,
         );
     } else {
@@ -5473,8 +5471,7 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
     let left = remove.then(|| Left {
         pos,
         seg: seg_id,
-        before: inner.nodes.range(..pos).next_back().map(|(_, &n)| n),
-        after: inner.nodes.range((Excluded(pos), Unbounded)).next().map(|(_, &n)| n),
+        beside: Beside::of(eng, &inner, pos, true),
         moves: seg.moved.load(Ordering::Acquire),
         defs: Vec::new(),
         unwalked: Vec::new(),
@@ -5558,8 +5555,13 @@ fn retract_products(eng: &Engine, w: Option<&Worker>, node: &Arc<Node>, remove: 
                 eng.now_ns()
             );
         }
-        let (pos, seg_id) = left.as_ref().map_or((pos, seg_id), |l| old_place(eng, l));
-        reask(eng, w, f, pos, seg_id, node.id, &mut st);
+        match &left {
+            Some(l) => {
+                let level = walk_level(eng, f, node.id);
+                reask_left(eng, w, f, l, Some(node.id), node.op(), level, &mut st);
+            }
+            None => reask(eng, w, f, pos, seg_id, node.id, &mut st),
+        }
     }
     for f in changed_contribs {
         match &left {
@@ -6459,6 +6461,41 @@ impl Drop for Walking<'_> {
     }
 }
 
+/// A place on the line by the nodes just before and just after it, each with
+/// its count of moves then (`Node::lifts`): labels change and segments split,
+/// but a node stands where it stood beside a neighbour that has not moved.
+#[derive(Clone, Copy, Default)]
+struct Beside {
+    before: Option<(NodeId, u64)>,
+    after: Option<(NodeId, u64)>,
+}
+
+impl Beside {
+    /// The place of label `at` in a segment (`inner`, its lock held), beside
+    /// the node standing there (`own`), or just after it.
+    fn of(eng: &Engine, inner: &Inner, at: Pos, own: bool) -> Beside {
+        let to = if own { Excluded(at) } else { Included(at) };
+        let with = |n: &NodeId| (*n, eng.node(*n).lifts.load(Ordering::Acquire));
+        Beside {
+            before: inner.nodes.range((Unbounded, to)).next_back().map(|x| with(x.1)),
+            after: inner.nodes.range((Excluded(at), Unbounded)).next().map(|x| with(x.1)),
+        }
+    }
+
+    /// Its neighbour still there, and whether that is the one after it.
+    fn stays(&self, eng: &Engine) -> Option<(NodeId, bool)> {
+        let there = |x: Option<(NodeId, u64)>| {
+            x.filter(|&(n, k)| {
+                eng.placed_node(n)
+                    .is_some_and(|m| m.state() != State::Gone && m.lifts.load(Ordering::Acquire) == k)
+            })
+        };
+        there(self.before)
+            .map(|x| (x.0, false))
+            .or_else(|| there(self.after).map(|x| (x.0, true)))
+    }
+}
+
 /// What a relocated node left at its old label (`lift`): the label and
 /// segment, the fields it defined and contributed to there, its brackets,
 /// others' reads anchored at it (filed again where it lands), the `next`
@@ -6471,8 +6508,7 @@ struct Left {
     /// count of label moves then (`Segment::moved`): its old label names
     /// its place only while the segment's labels have not moved
     /// (`old_place`).
-    before: Option<NodeId>,
-    after: Option<NodeId>,
+    beside: Beside,
     moves: u64,
     defs: Vec<Field>,
     /// The fields its last commit changed there and left unwalked
@@ -6780,22 +6816,41 @@ fn lifted_walks(eng: &Engine, w: Option<&Worker>, m: &Arc<Node>, left: Left, st:
     if let Some(old) = left.brackets {
         reask_after_effect_at(eng, w, m, pos, old, Brackets::default(), st);
     }
+    // (each from where the place is as it goes: these walks take long, tens of
+    // ms after a page's finisher, and the segment splits meanwhile)
     for &f in &left.defs {
-        reask_from(eng, w, f, pos, seg, None, Some(m.op()), 0, st);
+        reask_left(eng, w, f, &left, None, m.op(), 0, st);
     }
     for &f in left.unwalked.iter().filter(|f| !left.defs.contains(f)) {
-        reask_from(eng, w, f, pos, seg, None, Some(m.op()), 0, st);
+        reask_left(eng, w, f, &left, None, m.op(), 0, st);
     }
     for &f in &left.contribs {
         reask_ranges_at(eng, w, f, &left, m.id, st);
+    }
+    for &(f, level) in &left.stopped {
+        reask_left(eng, w, f, &left, None, m.op(), level, st);
     }
     reask_stops(eng, w, left.stops, m.id, st);
     if left.hole {
         wake_waiters(eng, w, m, st);
     }
-    for (f, level) in left.stopped {
-        reask_from(eng, w, f, pos, seg, None, Some(m.op()), level, st);
-    }
+}
+
+/// `reask_from` from the place a node left, `by` told as the cause where it
+/// went for good.
+#[allow(clippy::too_many_arguments)]
+fn reask_left(
+    eng: &Engine,
+    w: Option<&Worker>,
+    f: Field,
+    left: &Left,
+    by: Option<NodeId>,
+    op: OpId,
+    level: u16,
+    st: &mut CommitStats,
+) {
+    let (pos, seg) = old_place(eng, left);
+    reask_on(eng, w, f, pos, seg, by, Some(op), level, None, left.beside, st);
 }
 
 /// Where a lifted node's place is now, as the walks from it start: its
@@ -6813,16 +6868,12 @@ fn old_place(eng: &Engine, left: &Left) -> (Pos, SegId) {
     if seg.moved.load(Ordering::Acquire) == left.moves {
         return (left.pos, left.seg);
     }
-    if let Some(b) = left.before
-        && let Some(p) = read::pos_of(eng, b)
+    // (by the node before it while that has not moved, else just before the
+    // one after it)
+    if let Some((n, after)) = left.beside.stays(eng)
+        && let Some((p, s)) = stands_at(eng, n)
     {
-        return (p, eng.node(b).seg_hint());
-    }
-    // (the node after it, gone or moved: just before the one after it)
-    if let Some(a) = left.after
-        && let Some(p) = read::pos_of(eng, a)
-    {
-        return (Pos(p.0.saturating_sub(1)), eng.node(a).seg_hint());
+        return (Pos(p.0.saturating_sub(u64::from(after))), s);
     }
     (Pos(seg.lo.0.saturating_sub(1)), left.seg)
 }
@@ -6854,8 +6905,8 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
             readers.push((f, r));
         }
     });
-    let before = inner.nodes.range(..pos).next_back().map(|(_, &n)| n);
-    let after = inner.nodes.range((Excluded(pos), Unbounded)).next().map(|(_, &n)| n);
+    let beside = Beside::of(eng, &inner, pos, true);
+    m.lifts.fetch_add(1, Ordering::AcqRel);
     let moves = seg.moved.load(Ordering::Acquire);
     inner.nodes.remove(&pos);
     eng.structure_changed();
@@ -6946,8 +6997,7 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     Some(Left {
         pos,
         seg: seg_id,
-        before,
-        after,
+        beside,
         moves,
         defs,
         unwalked,
@@ -9294,6 +9344,47 @@ mod tests {
     }
 
     #[test]
+    fn a_nodes_old_place_is_told_by_a_neighbour_that_stayed() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // E and D define f, D nearer to N, which steps it; B stands between
+        // them, right before D. D is lifted; before its old place is walked B is
+        // moved to the end and their segment splits. The walk goes from where D
+        // stood: N steps E's value now.
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let step = e.register(Arc::new(Step));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let f = v.field("f").0;
+        let u = e.new_unit();
+        let a = e.push(u, text, vec![v.int(-1)]);
+        e.push(u, def, vec![f, v.int(1)]);
+        let b = e.push(u, text, vec![v.int(-2)]);
+        let d = e.push(u, def, vec![f, v.int(5)]);
+        let n = e.push(u, step, vec![f]);
+        let z = e.push(u, text, vec![v.int(-3)]);
+        e.evaluate(1).unwrap();
+        let f = crate::values::Field(f);
+        let (bn, dn, nn) = (e.node(b), e.node(d), e.node(n));
+        let mut st = super::CommitStats::default();
+        let left = super::lift(&e, dn, None).expect("on the line");
+        assert!(super::land(&e, dn, z, None, (None, None), &Default::default(), left.hole).is_some());
+        let to_end = super::Target::After(z);
+        assert!(super::relocate(&e, None, b, bn, to_end, &Default::default(), &mut st));
+        let seg = nn.seg_hint();
+        let mut k = 0;
+        while nn.seg_hint() == seg {
+            assert!(k < 10_000, "no split");
+            e.insert_after(a, text, vec![v.int(k)]);
+            k += 1;
+        }
+        super::lifted_walks(&e, None, dn, left, &mut st);
+        let (_, inner) = super::own_write(&e, nn).expect("on the line");
+        let got = inner.defs[&f].get(&nn.pos_hint()).expect("N's f").value;
+        assert_eq!(v.as_int(got), Some(2), "N stands on the f D took along");
+    }
+
+    #[test]
     fn a_node_removed_claims_nothing_after() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // C, claiming nothing, is removed; a run of it still going then
@@ -9620,9 +9711,12 @@ mod tests {
             "moves {} -> {}, before {:?} at {:?}, after {:?}, lifted at {} seg {}",
             left.moves,
             e.seg(left.seg).moved.load(Ordering::Acquire),
-            left.before.map(NodeId::raw),
-            left.before.and_then(|b| crate::read::pos_of(&e, b)).map(|p| p.0),
-            left.after.map(NodeId::raw),
+            left.beside.before.map(|x| x.0.raw()),
+            left.beside
+                .before
+                .and_then(|b| crate::read::pos_of(&e, b.0))
+                .map(|p| p.0),
+            left.beside.after.map(|x| x.0.raw()),
             left.pos.0,
             left.seg.0
         );
