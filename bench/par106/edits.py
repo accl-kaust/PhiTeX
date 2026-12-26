@@ -231,6 +231,8 @@ def main():
                 ts.append(t)
                 time.sleep(0.4)
                 ms.add(md5(w.pdf))
+                kept = f"{base}/kept.pdf"
+                shutil.copy(w.pdf, kept)
                 fs = back_files(w.d, name)
                 w.save(w.text)
                 time.sleep(0.4)
@@ -242,6 +244,11 @@ def main():
             if os.environ.get("EDITS_CLEAN"):
                 was = (sorted(map(str, ms)), fs)
                 now = clean(rel, src, main_, f"{base}/cl-{name}", t2, cores, flags, name)
+                if was != now and os.environ.get("EDITS_KEEP"):
+                    # (both PDFs kept, to look at)
+                    k = os.environ["EDITS_KEEP"]
+                    shutil.copy(kept, f"{k}/{name}-{kind}-j{j}-edit.pdf")
+                    shutil.copy(os.path.join(f"{base}/cl-{name}", name + ".pdf"), f"{k}/{name}-{kind}-j{j}-clean.pdf")
                 print(f"  {kind:10s} j{j:<2d} clean build: {'same' if was == now else f'DIFFERENT {was} {now}'}", flush=True)
         w.close()
     for j in [] if os.environ.get("EDITS_NOPROF") else js:
