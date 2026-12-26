@@ -1270,6 +1270,7 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
 
 /// The evaluation's end: no start outlives it.
 pub(crate) fn end(eng: &Engine) {
+    line_out(eng);
     if !eng.front.on.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -1281,7 +1282,6 @@ pub(crate) fn end(eng: &Engine) {
             eprintln!("end-check: {l}");
         }
     }
-    line_out(eng);
     eng.front.at.store(0, Ordering::Release);
     eng.front.passed.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);

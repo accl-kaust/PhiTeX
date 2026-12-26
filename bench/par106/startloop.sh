@@ -25,7 +25,7 @@ b() {  # DOC J [env...]: leaves $e, $m5
   (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc "$@" timeout ${LIMIT:-60} "$w/b/phitex" build -v --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt); e=$?; m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)
 }
 for de in $(for d in $DOCS; do for k in ${EDIT:--}; do echo $d/$k; done; done); do d=${de%/*} EDIT=${de#*/}; [ $EDIT = - ] && EDIT=; rm -rf "$D/$d"; cp -a "$w/docs0/$d" "$D/$d"
-  rm -rf "$w/c-$d"; b $d 8; while pgrep -f "^$w/b/phitex " > /dev/null; do sleep 0.05; done; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; [ -n "${EDIT:-}" ] && { python3 -I bench/par106/redo.py edit "$D/$d" "$(main_of $d)" $EDIT || exit 1; b $d 1; }; want=$m5; say "$d${EDIT:+ $EDIT} j1 md5 $want exit $e"; cp "$w/wd/$(basename "$(main_of $d)" .tex).pdf" "$r/$d-right.pdf"
+  rm -rf "$w/c-$d"; b $d 8; while pgrep -f "^$w/b/phitex " > /dev/null; do sleep 0.05; done; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d PHITEX_END_LINE=$w/out-line.txt; gzip -c "$w/out-line.txt" > "$r/$d-out-line.gz"; [ -n "${EDIT:-}" ] && { python3 -I bench/par106/redo.py edit "$D/$d" "$(main_of $d)" $EDIT || exit 1; b $d 1; }; want=$m5; say "$d${EDIT:+ $EDIT} j1 md5 $want exit $e"; cp "$w/wd/$(basename "$(main_of $d)" .tex).pdf" "$r/$d-right.pdf"
   IFS=';' read -ra vs <<< "$ENVS"
   for v in "${vs[@]}"; do x=$v; [ "$v" = - ] && x=A=1; f=0 q=0 runs=""
     one() {  # SLOT: every PAR-th build, each with a folder of its own
