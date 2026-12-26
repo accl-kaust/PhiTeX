@@ -453,7 +453,19 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     }
     if node.start.lock().is_none() {
         let given = eng.front.given.read().clone();
-        let Some(s) = given.and_then(|g| g.start(eng, node.id, node.op(), &node.args())) else {
+        let t0 = std::time::Instant::now();
+        let got = given.and_then(|g| g.start(eng, node.id, node.op(), &node.args()));
+        if crate::sched::run_log() && t0.elapsed() > std::time::Duration::from_millis(1) {
+            elog!(
+                "start-made: node {} {} fields in {:?} cpu so far {} t {}",
+                node.id.raw(),
+                got.as_ref().map_or(0, |s| s.len()),
+                t0.elapsed(),
+                crate::lock::thread_cpu_ns(),
+                crate::sched::log_clock(std::time::Instant::now())
+            );
+        }
+        let Some(s) = got else {
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 let v = eng.values();
                 let args: Vec<String> = node
