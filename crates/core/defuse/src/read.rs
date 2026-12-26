@@ -904,13 +904,15 @@ impl Names {
         if gs.is_empty() {
             return true;
         }
+        // (the reader's own are many, the names of a list few)
+        let names: crate::values::FxHashSet<ValueId> = gs.iter().map(|g| g.0).collect();
+        if v.with_list(self.own, |xs| xs.iter().any(|x| names.contains(x))) != Some(false) {
+            return false;
+        }
         let held = self
             .overlay
             .map(|o| reaching_at(eng, o, me, false).and_then(|r| r.value));
         gs.into_iter().all(|g| {
-            if step(eng, Some(self.own), Step::Has(g.0)) != Some(v.bool(false)) {
-                return false;
-            }
             let x = match held.filter(|&o| step(eng, o, Step::Has(g.0)) == Some(v.bool(true))) {
                 Some(o) => step(eng, o, Step::Key(g.0)),
                 None => reaching_at(eng, g, at.0, at.1).and_then(|r| r.value),

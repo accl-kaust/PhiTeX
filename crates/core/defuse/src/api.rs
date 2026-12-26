@@ -233,7 +233,7 @@ pub enum Step {
     /// `spec` the list `[list, projection, index, known, own, class,
     /// overlay]`: true where each field named by element `index` of what
     /// `projection` gives of field `list`, but those of list `known`, is none
-    /// of `own` (a list of `[field]`) and holds a value whose `class`
+    /// of `own` (a list of fields) and holds a value whose `class`
     /// projection is an integer of 0 or more, all read where the reader
     /// reads. A path's first step, its input ignored: a reader through
     /// it, filed on `list` and on each such field (a witness), stands while

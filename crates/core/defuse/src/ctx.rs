@@ -1027,7 +1027,7 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let known = v.list(known.iter().map(|f| f.0).collect());
-        let own = v.list(own.iter().map(|f| v.list(vec![f.0])).collect());
+        let own = v.list(own.iter().map(|f| f.0).collect());
         let spec = v.list(vec![
             list.0,
             v.int(i64::from(proj.0)),
