@@ -1162,8 +1162,11 @@ impl Run<'_, '_> {
         let given = self.cx.may_guess() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
         // (nor in a later pass, the text run whole in the one before: pages
         // moved by what was read back are made anew, one by one, each after
-        // the one before's routine had run)
-        let later = holds && self.cx.after_first_pass() && !self.cx.guess_was_wrong();
+        // the one before's routine had run. The last few guesses held: those
+        // the first pass missed, with little to go on, say nothing of these)
+        let later = self.ops.give_back_streak.load(ordering) >= 4
+            && self.cx.after_first_pass()
+            && !self.cx.guess_was_wrong();
         let trusted = beside
             && (given
                 || later
