@@ -721,9 +721,22 @@ pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
             eng.front.moved.add(f, n.id);
         }
     }
-    if n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER {
+    let told = n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER;
+    if told || (n.on_start.load(Ordering::SeqCst) && behind(eng, n)) {
         check(eng, Some(w), n);
     }
+}
+
+/// Whether the front has been past where `n` stands: placed there since, it is
+/// met by no walk, and is asked as it commits. Left to the quiet point that
+/// finds nothing to do, amsldoc's first page's finisher, placed in the class 3 ms
+/// after the front, stood unasked on a right start for 0.5 s, and with it all
+/// that waits for a settled prefix: `makeindex`, the pages behind it, and the
+/// index, judged on a line without its pages and run a second time.
+fn behind(eng: &Engine, n: &Node) -> bool {
+    let last = eng.front.passed.load(Ordering::SeqCst).checked_sub(1);
+    let last = last.and_then(|i| eng.placed_node(NodeId::from_raw(i)));
+    last.is_some_and(|last| n.pos_hint() < last.pos_hint())
 }
 
 /// A run at work on its start, told to (`told`), asks the line for what it
