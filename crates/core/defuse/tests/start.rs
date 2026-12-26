@@ -726,3 +726,41 @@ fn the_text_waits_for_its_guide() {
         assert!(t.eng.check_invariants().is_empty(), "-j{n}");
     }
 }
+
+/// A guide that ends with nothing said: the text held for it runs, each node
+/// as with none, and no guess is taken for starts being given.
+#[test]
+fn a_guide_that_says_nothing_lets_the_text_go() {
+    const PIECES: usize = 60;
+    let made = |i: usize, x: u64| {
+        let mut h = mix(i as u64, x);
+        for j in 0..200 {
+            h = mix(h, j);
+        }
+        h >> 1
+    };
+    for n in [2, 8] {
+        let t = text(7, 0, 1, 0);
+        let v = t.eng.values();
+        let u = t.eng.new_unit();
+        let f = v.field("f").0;
+        let mut want = Vec::new();
+        let mut x = u64::MAX;
+        for i in 0..PIECES {
+            x = made(i, x);
+            want.push(x);
+        }
+        let index = |i: usize| i64::try_from(i).expect("small");
+        let pieces: Vec<NodeId> = (0..PIECES)
+            .map(|i| t.eng.push(u, t.id, vec![v.int(index(i)), v.int(200), f, f]))
+            .collect();
+        t.eng
+            .set_guide(&pieces, Box::new(|_, _| true), Box::new(|_, _| None), Box::new(|_| {}));
+        t.eng.evaluate(n).expect("evaluates");
+        for (i, &p) in pieces.iter().enumerate() {
+            let x = t.eng.output(p).and_then(|x| t.eng.values().as_int(x));
+            assert_eq!(x.map(i64::cast_unsigned), Some(want[i]), "piece {i} -j{n}");
+        }
+        assert!(t.eng.check_invariants().is_empty(), "-j{n}");
+    }
+}
