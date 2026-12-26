@@ -712,10 +712,17 @@ pub(crate) fn correct_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, r
             continue;
         }
         let Some(&(_, by)) = s.fields.get(&f) else { continue };
-        if let Ok(x) = certain(eng, place, f, by, &mut settled)
-            && crate::read::apply_path(eng, x.0, rd.path()) != rd.seen()
-        {
-            to.insert(f, x);
+        match certain(eng, place, f, by, &mut settled) {
+            Ok(x) if crate::read::apply_path(eng, x.0, rd.path()) != rd.seen() => {
+                to.insert(f, x);
+            }
+            Ok(_) => {}
+            Err(open) => {
+                if crate::sched::run_log() {
+                    let f = eng.values().render(f.0);
+                    elog!("at-work: node {} {f} open on {open:?} by {by:?}", n.id.raw());
+                }
+            }
         }
     }
     let Some(&f) = to.keys().next() else {
@@ -1186,7 +1193,11 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
                 Ok(x) => {
                     to.insert(f, x);
                 }
-                Err(open) if whole => {
+                // (what no node has defined otherwise is not in doubt: the
+                // line has yet to come to it. Waited for, Grail's pictures
+                // after a new package each ran again only once the one before
+                // it had, for the fonts that one was to add to a list)
+                Err(open) if whole && eng.front.moved.any(eng, f, eng.node(place), &mut |_| true) => {
                     // (one settled already leaves it open otherwise: the
                     // front asks. Waited for, it would be due at once)
                     let waits = |d: &NodeId| *d != n.id && !settled.get(d).copied().unwrap_or(false);
