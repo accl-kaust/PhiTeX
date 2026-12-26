@@ -10,6 +10,8 @@ preamble, two of the text; the sites found by shape), at each -j, median s:
   graph  DEV, a new process on the graph the unedited build saved
   clean  DEV, a new process with no graph
   start  NEW, a new process on the starts the unedited build wrote
+  bare, cleanbare  start and clean without the document's own records (the
+         names it writes and reads back), as in a cache that never saw it
 and for `start` how many nodes began on a start and how many of those stood.
 Every PDF of one edited text must be the same. HOWS: those of the four asked.
 """
@@ -51,6 +53,7 @@ def move(ls):
     raise ValueError("no sections to move")
 
 
+KIND = os.environ.get("KIND", "newcommand length package paragraph move").split()
 KINDS = [("newcommand", newcommand), ("length", length), ("package", package), ("paragraph", E.paragraph), ("move", move)]
 
 
@@ -92,10 +95,11 @@ def main():
     wd, cc = f"{base}/rw", f"{base}/rc"
     pdf = os.path.join(wd, name + ".pdf")
     texts = {k: edit(src, mainf, k, fn) for k, fn in KINDS}
+    texts = {k: x for k, x in texts.items() if k in KIND}
     for k, (f, _) in texts.items():
         print(f"{name}: {k} is of {'the main file' if f == mainf else 'an input file'}", flush=True)
     t, md, err = collections.defaultdict(list), collections.defaultdict(collections.Counter), {}
-    said = {}
+    said, passes = {}, {}
     hows = os.environ.get("HOWS", "watch graph clean start").split()
 
     def one(b, j, cache, kind, env):
@@ -109,7 +113,7 @@ def main():
         if os.path.exists(pdf):
             os.remove(pdf)
         a = time.monotonic()
-        r = subprocess.run(["taskset", "-c", cores, b, "build", "--exact-pdf", "--no-synctex", "-j", str(j), mainf], cwd=wd,
+        r = subprocess.run(["taskset", "-c", cores, b, "build", "-v", "--exact-pdf", "--no-synctex", "-j", str(j), mainf], cwd=wd,
                            env=dict(os.environ, PHITEX_CACHE_DIR=cc, PHITEX_STARTS_REPORT="1", **env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         d = time.monotonic() - a
         gone(b)
@@ -119,21 +123,23 @@ def main():
     for w, b in (("dev", dev), ("new", new)):
         one(b, 8, None, None, {"PHITEX_GRAPH": "0"})
         warm[w] = f"{base}/warm-{w}-{name}"; shutil.rmtree(warm[w], ignore_errors=True); shutil.copytree(cc, warm[w], symlinks=True)
+        shutil.rmtree(warm[w] + "-bare", ignore_errors=True); shutil.copytree(cc, warm[w] + "-bare", symlinks=True, ignore=shutil.ignore_patterns("docs"))
     one(dev, 8, warm["dev"], None, {"PHITEX_GRAPH": "sync"})
     shutil.rmtree(graph, ignore_errors=True); shutil.copytree(cc, graph, symlinks=True)
     one(new, 1, warm["new"], None, {"PHITEX_STARTS_OUT": starts})
     print(f"{name}: starts {os.path.getsize(starts) / 1e6:.1f} MB", flush=True)
     for rep in range(reps):
         for j in js:
-            for kind in [None] + [k for k, _ in KINDS]:
-                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {"PHITEX_GRAPH": "0"}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts})):
+            for kind in [None] + list(texts):
+                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {"PHITEX_GRAPH": "0"}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {"PHITEX_GRAPH": "0"})):
                     if how not in hows:
                         continue
                     d, e, m, log = one(b, j, cache, kind, env)
                     t[kind, how, j].append(d); md[kind][m] += 1
                     if e:
                         err[kind, how, j] = err.get((kind, how, j), 0) + 1
-                    if how == "start":
+                    passes[kind, how, j] = " ".join(re.findall(r"pass \d+: ([\d.]+) s", log))
+                    if how in ("start", "bare"):
                         x = re.search(r"^starts: used (\d+), confirmed (\d+), refuted (\d+); (\d+) nodes, (\d+) runs", log, re.M)
                         if x:
                             said[kind, j] = [int(y) for y in x.groups()]
@@ -150,10 +156,11 @@ def main():
         w.close(); gone(dev)
     print(f"\n{name}: median s (n={reps}); starts: used/stood/refuted of nodes, runs")
     print(f"{'edit':11s}" + "".join(f"{h + ' -j' + str(j):>12s}" for h in hows for j in js) + "   starts at the widest -j; PDFs")
-    for kind in [None] + [k for k, _ in KINDS]:
+    for kind in [None] + list(texts):
         cells = "".join((f"{statistics.median(t[kind, h, j]):12.3f}" if t[kind, h, j] else f"{'':>12s}") for h in hows for j in js)
         a = said.get((kind, js[-1]), [])
         print(f"{kind or 'none':11s}{cells}   {a} {dict(md[kind])}")
+    print("passes of the last builds:", *(f"{k or 'none'}/{h}/j{j} [{x}]" for (k, h, j), x in passes.items() if k is None))
     if err:
         print("FAILED", {str(k): v for k, v in err.items()})
 
