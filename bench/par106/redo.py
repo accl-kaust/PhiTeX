@@ -10,7 +10,7 @@ preamble, two of the text; the sites found by shape), at each -j, median s:
   clean  DEV, a new process with no graph
   start  NEW, a new process on the starts the unedited build wrote
 and for `start` how many nodes began on a start and how many of those stood.
-Every PDF of one edited text must be the same.
+Every PDF of one edited text must be the same. HOWS: those of the four asked.
 """
 import collections, hashlib, importlib.util, json, os, re, shutil, statistics, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -94,6 +94,7 @@ def main():
         print(f"{name}: {k} is of {'the main file' if f == mainf else 'an input file'}", flush=True)
     t, md, err = collections.defaultdict(list), collections.defaultdict(collections.Counter), {}
     said = {}
+    hows = os.environ.get("HOWS", "watch graph clean start").split()
 
     def one(b, j, cache, kind, env):
         shutil.rmtree(wd, ignore_errors=True); shutil.copytree(src, wd, symlinks=True)
@@ -124,6 +125,8 @@ def main():
         for j in js:
             for kind in [None] + [k for k, _ in KINDS]:
                 for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {"PHITEX_GRAPH": "0"}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts})):
+                    if how not in hows:
+                        continue
                     d, e, m, log = one(b, j, cache, kind, env)
                     t[kind, how, j].append(d); md[kind][m] += 1
                     if e:
@@ -132,7 +135,7 @@ def main():
                         x = re.search(r"^starts: used (\d+), confirmed (\d+), refuted (\d+); (\d+) nodes, (\d+) runs", log, re.M)
                         if x:
                             said[kind, j] = [int(y) for y in x.groups()]
-    for j in js:
+    for j in js if "watch" in hows else []:
         w = E.Watch(dev, src, mainf, f"{base}/rwatch", j, cores, ["--exact-pdf"], {"PHITEX_CACHE_DIR": f"{base}/rwc-{name}-{j}"}, f"{out}/{name}-watch-j{j}.err")
         time.sleep(1.5)
         for kind, (f, x) in texts.items():
@@ -144,9 +147,9 @@ def main():
                 w.save(was); time.sleep(0.6)
         w.close(); gone()
     print(f"\n{name}: median s (n={reps}); starts: used/stood/refuted of nodes, runs")
-    print(f"{'edit':11s}" + "".join(f"{h + ' -j' + str(j):>12s}" for h in ("watch", "graph", "clean", "start") for j in js) + "   starts at the widest -j; PDFs")
+    print(f"{'edit':11s}" + "".join(f"{h + ' -j' + str(j):>12s}" for h in hows for j in js) + "   starts at the widest -j; PDFs")
     for kind in [None] + [k for k, _ in KINDS]:
-        cells = "".join((f"{statistics.median(t[kind, h, j]):12.3f}" if t[kind, h, j] else f"{'':>12s}") for h in ("watch", "graph", "clean", "start") for j in js)
+        cells = "".join((f"{statistics.median(t[kind, h, j]):12.3f}" if t[kind, h, j] else f"{'':>12s}") for h in hows for j in js)
         a = said.get((kind, js[-1]), [])
         print(f"{kind or 'none':11s}{cells}   {a} {dict(md[kind])}")
     if err:

@@ -925,7 +925,8 @@ impl Engine {
 
     /// A node at the end of `unit`, dirty.
     pub fn push(&self, unit: UnitId, op: OpId, args: Vec<ValueId>) -> NodeId {
-        self.push_as(unit, op, args, NodeId::from_raw(self.nodes.reserve() as u64))
+        let id = self.next_id(op, &args);
+        self.push_as(unit, op, args, id)
     }
 
     /// `push`, the node's id reserved before.
@@ -1015,7 +1016,18 @@ impl Engine {
     ) -> Vec<NodeId> {
         let n = args.len();
         assert!(names.is_empty() || names.len() == n, "a name for each node");
-        let name = |k: usize| names.get(k).copied().unwrap_or(k);
+        // (an earlier build's ids given: each its own of those, by what it is,
+        // `Engine::set_ids`, in the order pushed)
+        let given: Vec<NodeId> = if self.front.ids_n.load(Ordering::Acquire) == 0 {
+            Vec::new()
+        } else {
+            args.iter().map(|a| self.next_id(op, a)).collect()
+        };
+        let first_id = if given.is_empty() { self.nodes.reserve_n(n) } else { 0 };
+        let id_of = |k: usize| match given.get(k) {
+            Some(&id) => id,
+            None => NodeId::from_raw((first_id + names.get(k).copied().unwrap_or(k)) as u64),
+        };
         let u = self.unit(unit);
         // the unit's last segment gives up its labels after its last node
         let (old, p0) = loop {
@@ -1028,18 +1040,13 @@ impl Engine {
             break (seg.clone(), Pos(last.0 + GAP));
         };
         if n < PUSH_RUN || p0.0.saturating_add((n as u64 + 1) * GAP) >= u.end.0 {
-            if names.is_empty() {
-                return args.into_iter().map(|a| self.push(unit, op, a)).collect();
-            }
-            let first_id = self.nodes.reserve_n(n);
             return (0..n)
                 .zip(args)
-                .map(|(k, a)| self.push_as(unit, op, a, NodeId::from_raw((first_id + name(k)) as u64)))
+                .map(|(k, a)| self.push_as(unit, op, a, id_of(k)))
                 .collect();
         }
         let label = |k: usize| Pos(p0.0 + k as u64 * GAP);
         let runs = n.div_ceil(PUSH_RUN);
-        let first_id = self.nodes.reserve_n(n);
         let sids: Vec<SegId> = (0..runs)
             .map(|_| SegId(u32::try_from(self.segs.reserve()).expect("segment ids")))
             .collect();
@@ -1057,7 +1064,7 @@ impl Engine {
             {
                 let mut inner = seg.inner.write();
                 for (k, x) in (a..b).zip(xs) {
-                    let id = NodeId::from_raw((first_id + name(k)) as u64);
+                    let id = id_of(k);
                     let (node, pred) = commit::built(self, unit, None, op, x, id);
                     let p = label(k);
                     node.seg.store(seg.id.0, Ordering::Release);
@@ -1067,7 +1074,7 @@ impl Engine {
                         cause: Cause::Created { by: None },
                         at_ns: self.now_ns(),
                     });
-                    self.nodes.set(first_id + name(k), node.clone());
+                    self.nodes.set(id.raw() as usize, node.clone());
                     inner.nodes.insert(p, id);
                     self.structure_changed();
                     inner.holes += 1;
@@ -1090,7 +1097,7 @@ impl Engine {
         old.inner.write().hi = p0;
         u.last.store(label(n - 1).0, Ordering::Release);
         self.stats.nodes_made.fetch_add(n as u64, Ordering::Relaxed);
-        let ids: Vec<NodeId> = (0..n).map(|k| NodeId::from_raw((first_id + name(k)) as u64)).collect();
+        let ids: Vec<NodeId> = (0..n).map(id_of).collect();
         self.pending.lock().nodes.extend_from_slice(&ids);
         let mut st = CommitStats::default();
         for id in &ids {
@@ -1191,7 +1198,7 @@ impl Engine {
     /// A node after `node` (and its placements), dirty.
     pub fn insert_after(&self, node: NodeId, op: OpId, args: Vec<ValueId>) -> NodeId {
         let near = self.node(node);
-        let id = NodeId::from_raw(self.nodes.reserve() as u64);
+        let id = self.next_id(op, &args);
         let (n, pred) = commit::built(self, near.unit, None, op, args, id);
         let n = place_after(self, node, n, pred);
         self.inserted(&n, near)
@@ -1217,7 +1224,7 @@ impl Engine {
                 self.insert_before(beside, op, args)
             };
         };
-        let id = NodeId::from_raw(self.nodes.reserve() as u64);
+        let id = self.next_id(op, &args);
         let (n, pred) = commit::built(self, near.unit, Some(placer), op, args.clone(), id);
         n.follows.store(near.follows.load(Ordering::Acquire), Ordering::Release);
         n.anchor.store(near.anchor.load(Ordering::Acquire), Ordering::Release);
@@ -1247,7 +1254,7 @@ impl Engine {
     /// A node before `node`, dirty.
     pub fn insert_before(&self, node: NodeId, op: OpId, args: Vec<ValueId>) -> NodeId {
         let near = self.node(node);
-        let id = NodeId::from_raw(self.nodes.reserve() as u64);
+        let id = self.next_id(op, &args);
         let (n, pred) = commit::built(self, near.unit, None, op, args, id);
         let mut tries = 0;
         loop {
@@ -1534,9 +1541,12 @@ impl Engine {
     }
 
     /// The ids of an earlier build's nodes, `(key, id)` ([`Engine::ids_out`]),
-    /// and how many ids it gave: a node the next evaluation places with that
-    /// key takes that id, where the nodes pushed have theirs from the same
-    /// pushes. With [`Engine::set_starts`], for starts that name nodes.
+    /// and how many ids it gave: a node pushed, inserted or placed with that
+    /// key from here to the next evaluation's end takes that id, any other one
+    /// past them all. An id is part of what nodes are placed with and of the
+    /// names of fields: given in the order of the pushes alone, one paragraph
+    /// more gave every node after it another key, and no start of theirs was
+    /// found. With [`Engine::set_starts`], for starts that name nodes.
     pub fn set_ids(&self, ids: &[(u64, u64)], n: u64) {
         let mut m = self.front.ids.lock();
         for &(k, id) in ids {
@@ -1544,15 +1554,19 @@ impl Engine {
         }
         // (taken from the back: in the order given)
         m.values_mut().for_each(|v| v.reverse());
+        let taken = self.nodes.len();
+        let all = usize::try_from(n).unwrap_or(0);
+        if all > taken {
+            self.nodes.reserve_n(all - taken);
+        }
         self.front.ids_n.store(n, Ordering::Release);
     }
 
-    /// Each placed node's key and id, and how many ids this build gave.
+    /// Each node's key and id, and how many ids this build gave.
     pub fn ids_out(&self) -> (Vec<(u64, u64)>, u64) {
         let mut ids = Vec::new();
         for i in 0..self.nodes.len() {
             if let Some(n) = self.nodes.get(i)
-                && n.parent.is_some()
                 && n.state() != State::Gone
             {
                 ids.push((self.seed_key(n.op(), &n.args()), n.id.raw()));
@@ -2125,11 +2139,6 @@ impl Engine {
         let mut all: Vec<crate::sched::Worker> = Vec::new();
         if self.repair.swap(false, Ordering::AcqRel) {
             self.repair_line();
-        }
-        // (the ids an earlier build's placed nodes had, kept for them)
-        let ids = usize::try_from(self.front.ids_n.load(Ordering::Acquire)).unwrap_or(0);
-        if ids > self.nodes.len() {
-            self.nodes.reserve_n(ids - self.nodes.len());
         }
         loop {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
