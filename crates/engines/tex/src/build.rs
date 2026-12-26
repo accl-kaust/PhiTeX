@@ -690,7 +690,7 @@ impl Run<'_, '_> {
             });
             // (a count that is a lower bound, `MainTail::since_at_least`:
             // the deletion may reach past the last item)
-            let last = if kind_only && !deletes {
+            let last = if kind_only && !deletes && self.feed.is_none() {
                 self.cx.read_path(
                     v.field(MAIN_LAST),
                     phitex_defuse::PathId::of_proj(self.ops.tail_proj),
@@ -700,7 +700,7 @@ impl Run<'_, '_> {
             };
             let since = self.eng_read(v.field(MAIN_SINCE))?;
             let (last, since, at_least) = MainTail::of_last(v, last, since);
-            if deletes && (since > 1 || at_least) {
+            if deletes && (since > 1 || at_least) && self.feed.is_none() {
                 let all = self.cx.fold(f, None, None)?;
                 fold_entries(v, 0, &v.seq_to_vec(all), &mut st, &mut out);
                 // (this run's own items are in `all` only once it ends:
@@ -1022,6 +1022,9 @@ impl Run<'_, '_> {
     /// `end_graf` (§1096).
     pub(crate) fn end_graf(&mut self, md: &Mode) -> R<()> {
         if md.m == 102 {
+            if self.sk {
+                self.skel_par_end()?;
+            }
             // the paragraph's level is popped (§1096 `pop_nest`); its
             // lines go to the vertical list below it
             let items = match self.top() {
@@ -1444,6 +1447,7 @@ impl Run<'_, '_> {
         items: Vec<crate::nest::Item>,
         display: bool,
     ) -> R<Option<BoxNode>> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Break);
         let v = self.v;
         let t0 = crate::prof::start();
         let mut side = Side::default();
@@ -2753,6 +2757,7 @@ impl Run<'_, '_> {
 
     #[allow(clippy::too_many_lines)]
     fn char_run_(&mut self, md: &Mode, cancel: bool) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Chars);
         let v = self.v;
         let f = u32::try_from(self.cint(crate::fields::cell::FONT)?).unwrap_or(0);
         // (XeTeX: a native font's characters are its words, §1034's

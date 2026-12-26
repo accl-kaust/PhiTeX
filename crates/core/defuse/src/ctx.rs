@@ -10,6 +10,7 @@ use crate::api::{At, Cause, Effect, FieldAt, Locality, MayDefine, NodeId, OpId, 
 use crate::engine::Engine;
 use crate::node::{Anchor, DefRec, Node, Placement, Product, ReadKind, ReadRec, RunRecord, State};
 use crate::order::Pos;
+use crate::read::Reaching;
 use crate::read::{self, SITE, next_value, pos_of, reaching_at, through};
 use crate::sched::Worker;
 use crate::values::{Field, FxHashMap, ValueId, Values};
@@ -38,6 +39,15 @@ pub struct Ctx<'a> {
     pub(crate) views: Vec<ViewRec>,
     /// Its last record, for `placed_output`.
     pub(crate) last: Option<Arc<RunRecord>>,
+    /// The start state it reads from ([`crate::start`]), and whether the
+    /// definition last looked up ([`Ctx::reach`]) is the start's.
+    pub(crate) start: Option<Arc<crate::start::Start>>,
+    from_start: bool,
+    /// I am a guide's run ([`crate::guide`]).
+    pub(crate) guide: Option<&'a crate::guide::GuideCx<'a>>,
+    /// My start named a node not on the line yet ([`Ctx::there`]): what I
+    /// make is dropped, and I run again on the line.
+    pub(crate) lost: std::cell::Cell<bool>,
     /// The change count the read in hand loaded ([`ReadRec::epoch`]).
     pub(crate) ep: u64,
     /// The last sibling `following` found, to go on from.
@@ -125,7 +135,11 @@ impl<'a> Ctx<'a> {
     pub(crate) fn new(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>) -> Ctx<'a> {
         let args = me.args();
         let base = me.record();
-        let last = base.clone().filter(|r| !r.provisional);
+        // (a build anew: a node's first run of it knows nothing of the last
+        // one's, `Engine::rerun_all`)
+        let anew = eng.anew.load(std::sync::atomic::Ordering::Acquire)
+            && me.runs.load(std::sync::atomic::Ordering::Relaxed) <= 1;
+        let last = base.clone().filter(|r| !r.provisional && !anew);
         Ctx {
             eng,
             worker,
@@ -170,9 +184,18 @@ impl<'a> Ctx<'a> {
             unread_log: Vec::new(),
             stop_at: None,
             woke: me.woke.lock().as_ref().map(|w| w.cause.clone()),
-            woke_merged: me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
+            // (a client's run beside the node's own leaves its marks alone)
+            woke_merged: !crate::skel::active() && me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
             placed_keys: None,
             last,
+            start: if crate::skel::active() {
+                None
+            } else {
+                crate::start::of(me)
+            },
+            from_start: false,
+            guide: None,
+            lost: std::cell::Cell::new(false),
             stuck: None,
             wait_on: None,
             wait_why: "",
@@ -341,6 +364,23 @@ impl<'a> Ctx<'a> {
         self.before_placer = self.me.parent;
     }
 
+    /// The definition of `f` reaching where my reads are made (`at`,
+    /// [`Ctx::here`]): my start's, where it has the field, else the line's.
+    fn reach(&mut self, f: Field, at: NodeId) -> Result<Reaching, Stop> {
+        if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, f)) {
+            // (no change count: the line has yet to say what reaches me)
+            self.ep = u64::MAX;
+            self.from_start = true;
+            return Ok(Reaching {
+                value: x,
+                by: None,
+                provisional: false,
+            });
+        }
+        self.from_start = false;
+        reaching_at(self.eng, f, at, false).ok_or_else(stop)
+    }
+
     /// Where a read of a definition reaching me is made
     /// ([`Ctx::read_before_placer`]): the node it is made before, and
     /// the anchor it is filed with.
@@ -432,8 +472,53 @@ impl<'a> Ctx<'a> {
         &self.args
     }
 
+    /// Whether node `n` is on the line, or was: a start may name one its
+    /// placer has not placed yet. Then the run ends with nothing made, is
+    /// taken off its start and runs once the text before it has
+    /// (`sched::keep_for_front`).
+    fn there(&self, n: Option<NodeId>) -> bool {
+        let ok = n.is_none_or(|n| self.eng.placed_node(n).is_some());
+        if !ok {
+            self.lost.set(true);
+        }
+        ok
+    }
+
+    /// Whether this evaluation's nodes are given the states they start from
+    /// ([`crate::Engine::set_starts`]).
+    #[must_use]
+    pub fn starts_given(&self) -> bool {
+        self.eng.front.on.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether I may go on on a guess of my own of what a node has not made
+    /// yet: where this evaluation is given starts, until one was wrong
+    /// ([`Ctx::guess_missed`]). As a start, wrong once at most: a guess made
+    /// again after each miss has no end.
+    #[must_use]
+    pub fn may_guess(&self) -> bool {
+        self.starts_given() && !self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A guess I went on was wrong: I make none again in this evaluation.
+    pub fn guess_missed(&self) {
+        self.me.guess_missed.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether my start answers a read of `f`.
+    fn starts_with(&self, f: Field) -> bool {
+        self.start.as_ref().is_some_and(|s| s.has(self.eng, f))
+    }
+
     /// `Err(Stop)` once a commit has refuted a read of this run.
     fn check(&self) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return if self.guide.is_some_and(crate::guide::GuideCx::stop) {
+                Err(stop())
+            } else {
+                Ok(())
+            };
+        }
         match self.me.state() {
             State::RunningDirty | State::Inert | State::RunningInert | State::Gone => Err(stop()),
             State::Clean | State::Dirty | State::Running => Ok(()),
@@ -551,7 +636,7 @@ impl<'a> Ctx<'a> {
         }
         self.before_read(f);
         let (at, anchor) = self.here();
-        let r = reaching_at(self.eng, f, at, false).ok_or_else(stop)?;
+        let r = self.reach(f, at)?;
         self.note_source(r.by);
         self.wait_for_settling(&r)?;
         self.wait_for_routine(f, &r, at)?;
@@ -573,8 +658,13 @@ impl<'a> Ctx<'a> {
     /// the page loop had passed). No cycle: the wait is on a node before
     /// me, parked, its worker freed (`Ctx::wait_for_settling`).
     fn wait_for_routine(&mut self, f: Field, r: &crate::read::Reaching, at: NodeId) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         let eng = self.eng;
-        if at != self.me.id
+        if self.from_start
+            || at != self.me.id
             || !self.has_other_threads()
             || !eng.settle_marked(f)
             || eng.op(self.me.op()).settles_at_quiet()
@@ -600,6 +690,10 @@ impl<'a> Ctx<'a> {
     /// loop is its finisher's: TeX's own chain from a routine to the text
     /// after it.
     fn wait_for_settling(&mut self, r: &crate::read::Reaching) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         // (a definition a stale run committed, its node to run again
         // (`Node::unwalked`): the run waits for that node's next commit,
         // instead of going on on a value that commit takes back and
@@ -656,6 +750,10 @@ impl<'a> Ctx<'a> {
     /// reads what that page's routine defined): read now, the answer is
     /// one the reader's run is thrown away for once that node comes.
     fn hold_at_frontier(&mut self, f: Field, at: NodeId) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         use std::sync::atomic::Ordering::{Acquire, Relaxed};
         let eng = self.eng;
         let fr = eng.frontier.load(Acquire);
@@ -667,7 +765,9 @@ impl<'a> Ctx<'a> {
         // hold)
         if !self.ahead_noted {
             self.ahead_noted = true;
-            let d = crate::sched::window_distance(eng, self.me, fr);
+            // (one on a guide's start is as good as at the front)
+            let d = crate::sched::window_distance(eng, self.me, fr)
+                .filter(|_| self.start.is_none() || eng.guide.trail.read().is_none());
             self.me.ahead.store(d.map_or(0, |d| d + 1), Relaxed);
             let pass = self.me.window_pass.swap(false, Relaxed);
             if !pass && self.has_other_threads() && d.is_some_and(|d| crate::sched::beyond_window(eng, d)) {
@@ -679,7 +779,12 @@ impl<'a> Ctx<'a> {
             }
             self.me.held_window.store(false, Relaxed);
         }
-        if fr == 0 || self.frontier_pass || !eng.settle_marked(f) || eng.op(self.me.op()).settles_at_quiet() {
+        if fr == 0
+            || self.from_start
+            || self.frontier_pass
+            || !eng.settle_marked(f)
+            || eng.op(self.me.op()).settles_at_quiet()
+        {
             return Ok(());
         }
         // (a read made before my placer, `Ctx::read_before_placer`, or
@@ -786,6 +891,31 @@ impl<'a> Ctx<'a> {
     /// [`Ctx::read_at`] with an alias definition as it is.
     fn read_at_raw(&mut self, f: Field, at: At) -> Result<FieldAt, Stop> {
         self.check()?;
+        if let At::Before(n) | At::AfterOwn(n) = at
+            && !self.there(Some(n))
+        {
+            return Err(stop());
+        }
+        // (what my start says reaches there, and from which node: both asked
+        // of the line once, as what it says reaches me)
+        if let Some(s) = self.start.as_ref()
+            && let Some((anchor, (value, by))) = match at {
+                At::Before(n) => s.look_at(f, n, false).map(|x| (Anchor::Before(n), x)),
+                At::AfterOwn(n) => s.look_at(f, n, true).map(|x| (Anchor::AfterOwn(n), x)),
+                At::Final | At::End(_) => None,
+            }
+        {
+            let r = Reaching {
+                value,
+                by,
+                provisional: false,
+            };
+            for p in [SITE, PathId::WHOLE] {
+                self.ep = u64::MAX;
+                self.record(ReadKind::Field { f, at: anchor }, p, through(self.eng, r, p));
+            }
+            return Ok(value.map_or(FieldAt::Unset, |x| FieldAt::Def(x, by)));
+        }
         self.before_read(f);
         let (anchor, r) = match at {
             At::Before(n) => (Anchor::Before(n), reaching_at(self.eng, f, n, false)),
@@ -836,6 +966,9 @@ impl<'a> Ctx<'a> {
             At::Final => Anchor::Final,
             At::End(u) => Anchor::End(u),
         };
+        if let At::Before(n) | At::AfterOwn(n) = at {
+            self.there(Some(n));
+        }
         // (the change count the read loaded, kept: a definition made
         // since it has the commit check it, and one that has not leaves
         // it to the definer's re-ask, which compares with `seen`. Checked
@@ -910,7 +1043,19 @@ impl<'a> Ctx<'a> {
     /// definition is an alias (only a read follows one) or none reaches
     /// (a gone node); else the answer.
     fn peek_at(&self, f: Field, p: PathId, at: NodeId) -> Option<Option<ValueId>> {
-        let r = reaching_at(self.eng, f, at, false)?;
+        let r = match self
+            .start
+            .as_ref()
+            .and_then(|s| s.look(self.eng, f))
+            .filter(|_| at == self.here().0)
+        {
+            Some(value) => Reaching {
+                value,
+                by: None,
+                provisional: false,
+            },
+            None => reaching_at(self.eng, f, at, false)?,
+        };
         if r.value.is_some_and(|x| read::alias_of(self.values(), x).is_some()) {
             return None;
         }
@@ -990,7 +1135,7 @@ impl<'a> Ctx<'a> {
         }
         self.before_read(f);
         let (at, anchor) = self.here();
-        let r = reaching_at(self.eng, f, at, false).ok_or_else(stop)?;
+        let r = self.reach(f, at)?;
         self.note_source(r.by);
         if let Some(x) = r.value
             && read::alias_of(self.values(), x).is_some()
@@ -1040,7 +1185,7 @@ impl<'a> Ctx<'a> {
         let p = self.eng.path(&[Step::Names(spec)]);
         self.before_read(list);
         let (at, anchor) = self.here();
-        let r = reaching_at(self.eng, list, at, false).ok_or_else(stop)?;
+        let r = self.reach(list, at)?;
         self.note_source(r.by);
         if r.value.is_some_and(|x| read::alias_of(v, x).is_some()) {
             return Ok(None);
@@ -1092,16 +1237,16 @@ impl<'a> Ctx<'a> {
         }
         let p = self.eng.path(&steps);
         self.before_read(base);
-        let ep_base = self.ep;
         let (at, anchor) = self.here();
-        let rb = reaching_at(self.eng, base, at, false).ok_or_else(stop)?;
+        let rb = self.reach(base, at)?;
+        let ep_base = self.ep;
         self.note_source(rb.by);
         self.wait_for_settling(&rb)?;
         self.hold_at_frontier(base, at)?;
         let g = read::derived_name(v, spec, rb.value).ok_or_else(stop)?;
         self.before_read(g);
+        let rg = self.reach(g, at)?;
         let ep_g = self.ep;
-        let rg = reaching_at(self.eng, g, at, false).ok_or_else(stop)?;
         self.note_source(rg.by);
         self.wait_for_settling(&rg)?;
         self.hold_at_frontier(g, at)?;
@@ -1112,7 +1257,13 @@ impl<'a> Ctx<'a> {
             let x = self.read(g2)?;
             return Ok((read::apply_path(self.eng, x, then), g2));
         }
-        let x = read::through_at(self.eng, self.me.id, rg, p, at, false);
+        // (the start's: the name and its value are known here, the line's
+        // are asked when the read is checked)
+        let x = if self.start.is_some() {
+            read::apply_path(self.eng, rg.value, then)
+        } else {
+            read::through_at(self.eng, self.me.id, rg, p, at, false)
+        };
         self.ep = ep_base;
         self.record(ReadKind::Field { f: base, at: anchor }, p, x);
         self.ep = ep_g;
@@ -1143,7 +1294,7 @@ impl<'a> Ctx<'a> {
         }
         self.before_read(f);
         let (at, anchor) = self.here();
-        let r = reaching_at(self.eng, f, at, false).ok_or_else(stop)?;
+        let r = self.reach(f, at)?;
         self.note_source(r.by);
         self.wait_for_settling(&r)?;
         self.hold_at_frontier(f, at)?;
@@ -1268,6 +1419,9 @@ impl<'a> Ctx<'a> {
         incl: bool,
     ) -> Result<Option<ValueId>, Stop> {
         self.check()?;
+        if !(self.there(from) && self.there(to)) {
+            return Err(stop());
+        }
         self.before_read(f);
         // (the bounds' labels and the fold between them on one layout)
         read::on_one_layout(self.eng, || {
@@ -1353,6 +1507,9 @@ impl<'a> Ctx<'a> {
     /// `after` is gone.
     pub fn next_contribution(&mut self, f: Field, after: Option<NodeId>) -> Result<Option<(NodeId, ValueId)>, Stop> {
         self.check()?;
+        if !self.there(after) {
+            return Err(stop());
+        }
         self.before_read(f);
         // (the bound's label and the search from it on one layout)
         let Some(n) = read::on_one_layout(self.eng, || {
@@ -1525,6 +1682,7 @@ impl<'a> Ctx<'a> {
 
     /// Places a node after `at` and its placements.
     pub fn follow_after(&mut self, at: NodeId, op: OpId, args: Vec<ValueId>) -> usize {
+        self.there(Some(at));
         self.product.placements.push(Placement::FollowAfter(at, op, args));
         self.product.placements.len() - 1
     }
@@ -1657,7 +1815,13 @@ impl<'a> Ctx<'a> {
     /// recorded, a peek.
     #[must_use]
     pub fn last_placed_output(&self, i: usize, op: OpId) -> Option<ValueId> {
-        let c = *self.last.as_ref()?.placed.get(i)?;
+        // (no run of mine yet: the output an earlier build's node of this
+        // placement's operation and arguments made, docs/spec-seeded-reads.md)
+        let Some(last) = self.last.as_ref() else {
+            let (pop, args) = self.product.placements.get(i)?.key();
+            return (pop == op).then(|| self.eng.seed_of(pop, args)?.output).flatten();
+        };
+        let c = *last.placed.get(i)?;
         let n = self.eng.node(c);
         (n.op() == op && n.state() != State::Gone)
             .then(|| n.run_record().map(|r| r.output))
@@ -1842,9 +2006,12 @@ impl<'a> Ctx<'a> {
     /// Takes my next `n` siblings: they become inert and `following` gives
     /// their (op, args). Pushed siblings only, not placements.
     pub fn claim(&mut self, n: usize) {
-        self.me.claim_all.store(false, std::sync::atomic::Ordering::Release);
         self.product.claim = n;
         self.product.claim_all = false;
+        if crate::skel::active() {
+            return;
+        }
+        self.me.claim_all.store(false, std::sync::atomic::Ordering::Release);
         crate::commit::apply_claim(self.eng, self.worker, self.me, n);
     }
 
@@ -1857,9 +2024,12 @@ impl<'a> Ctx<'a> {
     /// pushed sibling and left the 11000 pieces of the included files to
     /// run on, 65 times each at ten threads.
     pub fn claim_rest(&mut self) {
-        self.me.claim_all.store(true, std::sync::atomic::Ordering::Release);
         self.product.claim = usize::MAX;
         self.product.claim_all = true;
+        if crate::skel::active() {
+            return;
+        }
+        self.me.claim_all.store(true, std::sync::atomic::Ordering::Release);
         crate::commit::apply_claim(self.eng, self.worker, self.me, usize::MAX);
     }
 
@@ -1906,7 +2076,15 @@ impl<'a> Ctx<'a> {
     /// that prefix has run, what the run read of it is a mix of the
     /// definitions some of its nodes have made and others have not.
     pub fn hole_before(&mut self) -> Result<Option<NodeId>, Stop> {
+        if crate::skel::active() {
+            return Ok(None);
+        }
         self.check()?;
+        // (a run on its start has the state of the text before it, run or
+        // not: `crate::start`)
+        if self.start.is_some() {
+            return Ok(None);
+        }
         let h = read::on_one_layout(self.eng, || read::hole_before(self.eng, self.me));
         if h.is_some() {
             self.record(ReadKind::Hole, PathId::WHOLE, read::hole_value(self.eng, h));
@@ -1951,6 +2129,9 @@ impl<'a> Ctx<'a> {
     /// every piece of which stands ends the job at once, no piece after
     /// it begun.
     pub fn wait_text_before(&mut self) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return Ok(());
+        }
         self.check()?;
         if let Some(x) = read::on_one_layout(self.eng, || read::text_to_run_before(self.eng, self.me)) {
             self.wait_on = Some(x);
@@ -1971,7 +2152,8 @@ impl<'a> Ctx<'a> {
     /// guesses after it, whatever the speed of the machine.
     pub fn yield_to_prefix(&mut self) -> Result<(), Stop> {
         self.check()?;
-        let Some(w) = self.worker else {
+        let Some(w) = self.worker.filter(|_| self.start.is_none()) else {
+            // (nor one on its start: it rests on nothing of what waits)
             return Ok(());
         };
         if let Some(x) = crate::sched::starved_by(self.eng, w, self.me) {
@@ -1991,7 +2173,38 @@ impl<'a> Ctx<'a> {
     /// taken, removed or moved, runs me again, and I look again); None is
     /// not recorded.
     pub fn hole_before_defining(&mut self, fields: &[Field]) -> Result<Option<NodeId>, Stop> {
+        if crate::skel::active() {
+            return Ok(None);
+        }
         self.check()?;
+        // (on its start, a run has of the text before it what the start says;
+        // left to ask about is what it read of the line all the same, none
+        // of it the environment's or the last pass's, which no node before
+        // me defines, nor the scope depth, which a definition is not. An
+        // `\\input` reads the file's name and size in the environment: held
+        // for those, Grail's chapters waited 2 s for the text before them
+        // with all they read of it given)
+        let line: Vec<Field>;
+        let fields = if let Some(s) = self.start.as_ref() {
+            let of_line: Vec<Field> = self
+                .product
+                .reads
+                .iter()
+                .filter(|rd| !s.answers(self.eng, self.me, rd))
+                .filter_map(|rd| match rd.kind() {
+                    ReadKind::Field { at: Anchor::Final, .. } => None,
+                    ReadKind::Field { f, .. } if *f != self.eng.depth_field => Some(*f),
+                    _ => None,
+                })
+                .collect();
+            line = fields.iter().copied().filter(|f| of_line.contains(f)).collect();
+            if line.is_empty() {
+                return Ok(None);
+            }
+            &line[..]
+        } else {
+            fields
+        };
         let (h, first) = read::on_one_layout(self.eng, || read::hole_before_defining(self.eng, self.me, fields));
         if h.is_some() {
             self.record(ReadKind::Hole, PathId::WHOLE, read::hole_value(self.eng, first));
@@ -2018,11 +2231,33 @@ impl<'a> Ctx<'a> {
     /// stop is a wait, not a run (`Report::waits`): a piece run beside
     /// the text before it that reads a name that text defines, at once.
     pub fn wait_for_definer(&mut self, fields: &[Field], nothing_done: bool) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return Ok(());
+        }
         self.check()?;
+        // (what my start answers waits for no definer)
+        let line: Vec<Field> = fields.iter().copied().filter(|&f| !self.starts_with(f)).collect();
+        if line.is_empty() && !fields.is_empty() {
+            return Ok(());
+        }
+        let fields = &line[..];
         let (h, _) = read::on_one_layout(self.eng, || read::hole_before_defining(self.eng, self.me, fields));
         if let Some(x) = h {
             self.wait_on = Some(x);
             self.wait_why = "wait_for_definer";
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                elog!(
+                    "definer: node {} (start {}) waits for {} over {}",
+                    self.me.id.raw(),
+                    self.start.is_some(),
+                    x.raw(),
+                    fields
+                        .iter()
+                        .map(|f| self.values().render(f.0))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
             self.waits_only = nothing_done;
             return Err(stop());
         }
@@ -2041,9 +2276,13 @@ impl<'a> Ctx<'a> {
     /// before, and a definition that moves it re-asks it.
     pub fn wait_for_first_definer(&mut self, f: Field) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::Acquire;
+        if crate::skel::active() {
+            return Ok(());
+        }
         if !self.eng.first_read_wait.load(Acquire)
             || !self.has_other_threads()
             || self.seen.contains_key(&f)
+            || self.starts_with(f)
             || !self.eng.op(self.me.op()).text()
             || self.eng.op(self.me.op()).settles_at_quiet()
         {
@@ -2085,6 +2324,9 @@ impl<'a> Ctx<'a> {
     /// scopes it opens and closes stand as filed.
     pub fn wait_for_scope_opener(&mut self) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::Acquire;
+        if crate::skel::active() {
+            return Ok(());
+        }
         if !self.eng.window_on.load(Acquire)
             || !self.eng.first_reads_on.load(Acquire)
             || !self.has_other_threads()
@@ -2212,8 +2454,13 @@ impl<'a> Ctx<'a> {
     pub fn depth(&mut self) -> Result<u32, Stop> {
         self.check()?;
         let f = self.eng.depth_field;
+        // (never my start's, `Start::has`)
         self.before_read(f);
-        let d = read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?;
+        let d = if crate::skel::active() {
+            crate::skel::depth(self.eng).ok_or_else(stop)?
+        } else {
+            read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?
+        };
         let x = self.eng.values().int(i64::from(d));
         self.record(ReadKind::Field { f, at: Anchor::Me }, PathId::WHOLE, Some(x));
         Ok(d)
@@ -2320,7 +2567,8 @@ impl<'a> Ctx<'a> {
     /// reads are kept with this run's (the ones it reads again replaced),
     /// so a change behind where it resumes still asks it again.
     pub fn resumed(&self) -> Option<ValueId> {
-        if matches!(self.woken_by(), Some(Cause::Edited))
+        if crate::skel::active()
+            || matches!(self.woken_by(), Some(Cause::Edited))
             || self.me.state_stale.load(std::sync::atomic::Ordering::Acquire)
         {
             return None;
@@ -2401,11 +2649,38 @@ impl<'a> Ctx<'a> {
         })?;
         let mut memo = crate::node::HoldMemo::default();
         let moved = r.scope_moved(self.eng);
-        if let Some(i) = r
-            .reads
-            .iter()
-            .position(|rd| !r.read_holds(self.eng, self.me, &rd, moved, &mut memo))
-        {
+        // (still on its start: what that answers is checked once it is off)
+        let (start, me, eng) = (self.start.clone(), self.me, self.eng);
+        let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(eng, me, rd));
+        if let Some(i) = r.reads.iter().position(|rd| {
+            if answers(&rd) {
+                !start.as_ref().is_some_and(|s| s.agrees(eng, &rd))
+            } else {
+                !r.read_holds(eng, me, &rd, moved, &mut memo)
+            }
+        }) {
+            // (the run log: that read's field, who defines it now, and
+            // both answers)
+            if crate::sched::run_log()
+                && let Some(rd) = r.reads.iter().nth(i)
+            {
+                let v = &self.eng.values;
+                let now = crate::read::answer_in(self.eng, self.me, rd.kind(), rd.path(), &mut memo.fold);
+                let f = rd.kind().field();
+                let by = f
+                    .and_then(|f| crate::read::reaching_at(self.eng, f, self.me.id, false))
+                    .and_then(|r| r.by);
+                let hex = |x: Option<ValueId>| x.map_or(0, ValueId::raw);
+                elog!(
+                    "refuted: node {} field {} writer {} read {i} of {} seen {:x} now {:x}",
+                    self.me.id.raw(),
+                    f.and_then(|f| v.as_str(f.0)).unwrap_or_else(|| "-".into()),
+                    by.map_or(0, crate::api::NodeId::raw),
+                    r.reads.len(),
+                    hex(rd.seen()),
+                    hex(now)
+                );
+            }
             // (`PHITEX_STANDS_TRACE`, profile: the first read of the last
             // run that moved, with what it saw and what it would see now)
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
@@ -2457,15 +2732,24 @@ impl<'a> Ctx<'a> {
         let epochs: Vec<u64> = p
             .reads
             .iter()
-            .map(|rd| rd.kind().field().map_or(u64::MAX, |f| eng.field_epoch(f)))
+            // (none for what its start answers: the line has yet to be asked,
+            // `start::verify`)
+            .map(|rd| {
+                let start = self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd));
+                rd.kind()
+                    .field()
+                    .filter(|_| !start)
+                    .map_or(u64::MAX, |f| eng.field_epoch(f))
+            })
             .collect();
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);
-        if !p
-            .reads
-            .iter()
-            .all(|rd| p.read_holds(eng, self.me, &rd, moved, &mut memo))
-        {
+        if !p.reads.iter().all(
+            |rd| match self.start.as_ref().filter(|s| s.answers(eng, self.me, &rd)) {
+                Some(s) => s.agrees(eng, &rd),
+                None => p.read_holds(eng, self.me, &rd, moved, &mut memo),
+            },
+        ) {
             return None;
         }
         self.product.reads = p
@@ -2557,7 +2841,7 @@ impl<'a> Ctx<'a> {
     /// behind its cursor (then it goes back to the checkpoint before it)
     /// or ahead (then it goes on). Not a read.
     pub fn before(&self, a: NodeId, b: NodeId) -> bool {
-        self.eng.node(a).pos_hint() < self.eng.node(b).pos_hint()
+        self.there(Some(a)) && self.there(Some(b)) && self.eng.node(a).pos_hint() < self.eng.node(b).pos_hint()
     }
 
     /// Whether node `n`, where it stands, closes a scope after its reads
@@ -2676,12 +2960,22 @@ impl<'a> Ctx<'a> {
     /// commit, as before.
     pub fn tick(&mut self, _n: u64) -> Result<(), Stop> {
         self.check()?;
+        if self.start.is_some() {
+            let told = self.me.start_told.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if told != 0 && crate::start::ask_at_work(self.eng, self.worker, self.me, &mut self.product.reads, told) {
+                self.start = None;
+                self.check()?;
+            }
+        }
         // (what waits behind a run gone long)
         if let Some(w) = self.worker {
             w.offer();
             Worker::add(&w.ticks, 1);
         }
         self.ticks += 1;
+        if crate::obs::enabled() && crate::sched::STALLED.load(std::sync::atomic::Ordering::Relaxed) {
+            self.tell_stall();
+        }
         if self.ticks >= LONG_RUN_TICKS
             && (self.ticks.is_power_of_two() || self.me.stale.load(std::sync::atomic::Ordering::Acquire))
         {
@@ -2690,12 +2984,63 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// (`PHITEX_STALL_SECS`, profile) What a run at work when nothing else
+    /// moved is at, a few times: its reads so far, which of them do not
+    /// hold, where it stands.
+    #[cold]
+    fn tell_stall(&self) {
+        static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3 {
+            return;
+        }
+        let v = &self.eng.values;
+        let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(160).collect());
+        let mut memo = crate::read::FoldMemo::new();
+        let mut out = format!(
+            "stalled: node {} ticks {} start {} on_start {} reads {} woken by {:?}\n",
+            self.me.id.raw(),
+            self.ticks,
+            self.start.is_some(),
+            self.me.on_start.load(std::sync::atomic::Ordering::SeqCst),
+            self.product.reads.len(),
+            self.woke,
+        );
+        let mut n = 0;
+        for rd in &self.product.reads {
+            if n < 40 && !read::holds(self.eng, self.me, rd, &mut memo) {
+                n += 1;
+                out.push_str(&format!(
+                    "  moved: {} {:?} epoch {} seen {} now {}\n",
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    *rd.kind(),
+                    rd.epoch,
+                    show(rd.seen()),
+                    show(read::answer(self.eng, self.me, rd.kind(), rd.path())),
+                ));
+            }
+        }
+        for rd in self.product.reads.iter().rev().take(12) {
+            out.push_str(&format!(
+                "  last: {} {:?} seen {}\n",
+                rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                *rd.kind(),
+                show(rd.seen())
+            ));
+        }
+        out.push_str(&format!("  {}\n", read::scopes_told(self.eng, self.me.id)));
+        eprint!("{out}{}", std::backtrace::Backtrace::force_capture());
+    }
+
     /// [`Ctx::tick`]'s look at the reads: the run marked dirty (for the
     /// re-ask that came, if one) and stopped if one moved; as the
     /// commit's check, a field no change has counted since it was read
     /// stands, and a sibling's read is left to the commit.
     #[cold]
     fn recheck(&mut self) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         use std::sync::atomic::Ordering;
         self.me.stale.store(false, Ordering::Release);
         let wake = self.me.stale_wake.lock().take();
@@ -2726,8 +3071,13 @@ impl<'a> Ctx<'a> {
                 e.insert(self.placed_child_output(i));
             }
         }
+        // (what its start answers is checked once it is off it)
+        let start = self.start.clone().filter(|_| self.me.on_start.load(Ordering::SeqCst));
         let moved = self.product.reads.iter().position(|rd| {
             if matches!(rd.kind(), ReadKind::Following { .. }) {
+                return false;
+            }
+            if start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, rd)) {
                 return false;
             }
             if let ReadKind::Placed { i, guess } = rd.kind() {

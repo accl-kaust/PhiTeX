@@ -65,15 +65,18 @@ pub(crate) struct Shared {
     /// from its far end, whole.
     block_busy: Vec<AtomicBool>,
     /// Queue entries plus running nodes; zero ends the evaluation.
-    outstanding: AtomicUsize,
-    idle: AtomicUsize,
+    pub(crate) outstanding: AtomicUsize,
+    /// Workers at a client's run beside the evaluation (`crate::guide`): to
+    /// what goes on once every worker is idle, as idle ones.
+    pub(crate) aside: AtomicUsize,
+    pub(crate) idle: AtomicUsize,
     /// Counts the wakes: a worker that looked for work outside the park's
     /// lock rests only if none came since it looked.
     wakes: AtomicU64,
     park: Mutex<()>,
     /// Each worker's place to rest ([`Rest`]), indexed by its `ix`.
     rest: Vec<Rest>,
-    stop: AtomicBool,
+    pub(crate) stop: AtomicBool,
     /// Workers running so far; the rest start one at a time, each when work
     /// has waited ([`Worker::offer`]) and no worker is idle, so a small
     /// evaluation starts no thread.
@@ -93,7 +96,7 @@ pub(crate) struct Shared {
     /// workers in the evaluation (counted when spawned, so one starting
     /// late comes too), `arrived` those at the barrier, `collect_gen` the
     /// collections made; the payload of the next is `collect_next`.
-    collect_wanted: AtomicBool,
+    pub(crate) collect_wanted: AtomicBool,
     /// Dirty nodes of `Operation::final_only` operations, uncounted, run
     /// when the line is next quiet.
     deferred: Mx<Vec<NodeId>>,
@@ -164,7 +167,7 @@ impl Shared {
     /// thread ran most lately and whose caches are the warmest (a condition
     /// shared by all woke the one that had waited longest, so an edit's 200
     /// runs went through 27 of 32 threads, each cold), else one not started.
-    fn wake_one(&self) {
+    pub(crate) fn wake_one(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         if self.idle.load(Ordering::SeqCst) > 0 {
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
@@ -189,7 +192,7 @@ impl Shared {
         }
     }
 
-    fn wake_all(&self) {
+    pub(crate) fn wake_all(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
         for r in &self.rest {
@@ -202,7 +205,7 @@ impl Shared {
     /// that decides what the quiet point does, the caller's; waking them
     /// all had each thread of the pool off its core at every quiet point
     /// for nothing.
-    fn done_one(&self) {
+    pub(crate) fn done_one(&self) {
         if self.outstanding.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.wakes.fetch_add(1, Ordering::SeqCst);
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
@@ -817,6 +820,7 @@ impl Pool {
             block_busy: (0..n).map(|_| AtomicBool::new(false)).collect(),
             outstanding: AtomicUsize::new(0),
             idle: AtomicUsize::new(0),
+            aside: AtomicUsize::new(0),
             wakes: AtomicU64::new(0),
             park: Mutex::new(()),
             rest: (0..n).map(|_| Rest::default()).collect(),
@@ -1424,7 +1428,8 @@ impl Pool {
         // task. While one runs, what it commits widens the window or wakes
         // what it held; a worker idle beside it that let them go would let
         // go every run the window holds as fast as it found no other work)
-        if self.shared.idle.load(Ordering::SeqCst) < self.shared.spawned.load(Ordering::SeqCst)
+        if self.shared.idle.load(Ordering::SeqCst) + self.shared.aside.load(Ordering::SeqCst)
+            < self.shared.spawned.load(Ordering::SeqCst)
             || self.shared.at_work.iter().any(|s| s.load(Ordering::SeqCst) != 0)
         {
             return false;
@@ -1463,7 +1468,8 @@ impl Pool {
             // run it; the evaluation ends stuck instead of waiting)
             if let Some(s) = self.limits.stall
                 && t_idle.elapsed() >= s / 6
-                && self.shared.idle.load(Ordering::SeqCst) >= self.shared.spawned.load(Ordering::SeqCst)
+                && self.shared.idle.load(Ordering::SeqCst) + self.shared.aside.load(Ordering::SeqCst)
+                    >= self.shared.spawned.load(Ordering::SeqCst)
                 && self.shared.outstanding.load(Ordering::SeqCst) > 0
                 && self.shared.runs_now.load(Ordering::Relaxed) == runs0
             {
@@ -1490,6 +1496,9 @@ impl Pool {
             if quiet_ends && self.shared.outstanding.load(Ordering::SeqCst) == 0 {
                 break None;
             }
+            if !quiet_ends && eng.guide.ready() {
+                break None;
+            }
             let was = crate::obs::im_place("release");
             let released = self.release_past_only(eng, w) || self.release_window_only(eng, w);
             crate::obs::im_place(was);
@@ -1501,6 +1510,11 @@ impl Pool {
             if eng.sweep_some() {
                 continue;
             }
+            crate::start::alone(
+                eng,
+                self.shared.at_work.iter().map(|s| s.load(Ordering::SeqCst)),
+                t_idle.elapsed(),
+            );
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
             }
@@ -1560,6 +1574,10 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
     loop {
         if pool.shared.stop.load(Ordering::SeqCst) {
             break;
+        }
+        // (the first worker decides at quiet points: never it)
+        if w.ix != 0 && crate::guide::take(eng, w) {
+            continue;
         }
         if pool.shared.collect_wanted.load(Ordering::SeqCst) {
             // (what the edit source holds for edits not taken yet, given
@@ -1702,9 +1720,14 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     // seen once, and a first form that checked the first
                     // wake's field let a stale read of the second stand, an
                     // amsldoc -j16 build wrong by one /PageLabels entry)
-                    let moved = node
-                        .record()
-                        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, &mut memo)));
+                    // (what its start answers is asked once it is off it)
+                    let start = crate::start::of(node);
+                    let asked = |rd: &crate::node::ReadRec| !start.as_ref().is_some_and(|s| s.answers(eng, node, rd));
+                    let moved = node.record().is_some_and(|r| {
+                        r.reads
+                            .iter()
+                            .any(|rd| asked(&rd) && !crate::read::holds(eng, node, &rd, &mut memo))
+                    });
                     if !moved {
                         continue;
                     }
@@ -1761,6 +1784,13 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             eng.frontier_gen.fetch_add(1, Ordering::AcqRel);
             let old = eng.frontier.swap(0, Ordering::AcqRel);
             log_frontier(eng, old, 0, None, "quiet");
+            // (the front of the starts goes on with it, as far as the first
+            // of those let go. The nodes after that one are not checked now:
+            // the pages before them are still to come. Checked at every
+            // quiet point, amsldoc's whole index was asked while the runs
+            // held at the frontier before it had yet to give it its page,
+            // 37 right starts refuted)
+            crate::start::advance(eng, Some(w));
             let mut rel: Vec<NodeId> = std::mem::take(&mut *pool.shared.frontier_waiting.lock())
                 .into_iter()
                 .filter(|&n| eng.placed_node(n).is_some_and(|x| x.state() == State::Dirty))
@@ -1801,7 +1831,19 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // those runs had yet to write them, and ran again at each quiet
             // point after: Grail at -j8 read its `.aux` back and ran BibTeX
             // on it four times, -j1 once, mc 86379)
+            // (nothing left to let go, or nothing committed since the last
+            // quiet point, and so no page still to come: every node still on
+            // its start is checked. None is read back or written out on a
+            // prediction)
+            let still = eng.front.still();
+            if (rel.is_empty() || still) && pool.outstanding() == 0 {
+                crate::start::check_all(eng, w);
+            }
             if rel.is_empty() {
+                if pool.outstanding() > 0 {
+                    pool.shared.deferred.lock().extend(read_backs);
+                    continue;
+                }
                 rel = read_backs;
             } else {
                 pool.shared.deferred.lock().extend(read_backs);
@@ -1816,6 +1858,8 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 w.ready_all(eng, &rel);
                 continue;
             }
+            // (every piece has run: a guide has nothing left to give)
+            eng.guide.enough();
             let t_finals = Instant::now();
             let (k, pass) = crate::commit::publish_finals(eng, w);
             crate::obs::task("finals", t_finals);
@@ -1977,6 +2021,9 @@ pub(crate) fn requeue(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
 /// commit has checked (`Node::committing`), it is marked as `mark_dirty`
 /// marks it.
 pub(crate) fn mark_stale(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
+    if crate::start::defers(eng, n, &wake) {
+        return false;
+    }
     if asked_before(eng, n, &wake) {
         return false;
     }
@@ -2036,7 +2083,7 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     if n.committing.load(Ordering::Acquire) {
         return mark_dirty_now(eng, w, n, wake);
     }
-    if n.state() == State::Clean && n.cas_state(State::Clean, State::Dirty) {
+    if n.state() == State::Clean && cas_woken(n, State::Clean, State::Dirty, &wake) {
         log_wake(eng, w, n, &wake);
         enqueue(eng, w, n, wake);
         return true;
@@ -2122,6 +2169,9 @@ fn asked_before(eng: &Engine, n: &Node, wake: &Wake) -> bool {
 /// reads return `Stop` from now, its commit goes through, and it is queued
 /// after. Returns whether it was newly marked.
 pub(crate) fn mark_dirty(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
+    if crate::start::defers(eng, n, &wake) {
+        return false;
+    }
     if asked_before(eng, n, &wake) {
         return false;
     }
@@ -2254,6 +2304,25 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
     }
 }
 
+/// `n`'s state from `from` to `to`, asked by `wake`: the two as one to a run
+/// that begins (`Ctx::new` takes the cause under the same lock). The cause
+/// stored after the state, a run at work whose commit ended between the two
+/// was queued and taken again on its last cause, its creation, and ran whole
+/// where its reads held (`Ctx::last_run_stands`): one run more, about one in
+/// 20 000 (`start::a_right_start_never_runs_its_reader_again`).
+fn cas_woken(n: &Node, from: State, to: State, wake: &Wake) -> bool {
+    let mut woke = n.woke.lock();
+    let ok = n.cas_state(from, to);
+    if ok {
+        *woke = Some(Wake {
+            by: wake.by,
+            cause: wake.cause.clone(),
+            at_ns: wake.at_ns,
+        });
+    }
+    ok
+}
+
 /// `mark_dirty` with no wake held.
 pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
     note_move(eng, wake.by, n, &wake.cause);
@@ -2261,17 +2330,16 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     loop {
         match n.state() {
             State::Clean => {
-                if n.cas_state(State::Clean, State::Dirty) {
+                if cas_woken(n, State::Clean, State::Dirty, &wake) {
                     log_wake(eng, w, n, &wake);
                     enqueue(eng, w, n, wake);
                     return true;
                 }
             }
             State::Running => {
-                if n.cas_state(State::Running, State::RunningDirty) {
+                if cas_woken(n, State::Running, State::RunningDirty, &wake) {
                     im_wake(eng, n, &wake, "rdirty");
                     log_wake(eng, w, n, &wake);
-                    *n.woke.lock() = Some(wake);
                     return true;
                 }
             }
@@ -2345,6 +2413,9 @@ pub(crate) fn wake_redundant(eng: &Engine, n: &Node, c: &Cause) -> bool {
     n.state() == State::Dirty && !eng.op(n.op()).settles_at_quiet() && keeps_woke(eng, n.woke.lock().as_ref(), c)
 }
 
+/// `stall_dump` has told: a run at work tells where it is (`Ctx::tick`).
+pub(crate) static STALLED: AtomicBool = AtomicBool::new(false);
+
 /// (`PHITEX_STALL_SECS=n`, profile) No run has ended for `n` seconds
 /// while this worker was idle with nodes outstanding: the evaluation is
 /// stuck (every worker idle: a count not released, a wake lost; some
@@ -2381,6 +2452,7 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
     if DONE.swap(true, Ordering::Relaxed) {
         return;
     }
+    STALLED.store(true, Ordering::Relaxed);
     let mut out = format!(
         "stall: {} outstanding, {idle} of {spawned} workers idle, no run ended for {secs} s; nodes not clean:\n",
         shared.outstanding.load(Ordering::SeqCst)
@@ -2424,10 +2496,13 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
             }
             let op = eng.ops.get(n.op().0 as usize).map_or("?", |o| o.name());
             out.push_str(&format!(
-                "  node {} {op} {st:?} pos {:?} committing {}\n",
+                "  node {} {op} {st:?} pos {:?} committing {} on_start {} asked {} stale {}\n",
                 nid.raw(),
                 pos.0,
-                n.committing.load(Ordering::Acquire)
+                n.committing.load(Ordering::Acquire),
+                n.on_start.load(Ordering::Acquire),
+                n.asked.load(Ordering::Acquire),
+                n.stale.load(Ordering::Acquire)
             ));
         }
     }
@@ -2442,6 +2517,55 @@ pub(crate) fn run_log() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::obs::enabled()
         && *F.get_or_init(|| std::env::var_os("PHITEX_RUN_LOG").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// (the run log) A node's name, the same in a build at any thread count,
+/// once: its operation, its arguments' digest and its placer. An argument
+/// that is a number is given as it is (a node's id among them is one
+/// build's own: a continuation's, named by its placer).
+fn run_log_name(eng: &Engine, node: &Node) {
+    static TOLD: std::sync::Mutex<Option<crate::values::FxHashSet<(u32, u64)>>> = std::sync::Mutex::new(None);
+    let key = (eng.values().instance(), node.id.raw());
+    let mut told = TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !told
+        .get_or_insert_with(Default::default)
+        .insert((u32::try_from(key.0).unwrap_or(0), key.1))
+    {
+        return;
+    }
+    drop(told);
+    let v = eng.values();
+    let args = node.args();
+    let mut ints = Vec::new();
+    let mut h = Vec::new();
+    for &a in args.iter() {
+        match v.as_int(a) {
+            Some(i) => ints.push(i.to_string()),
+            None => h.push(v.digest(a)),
+        }
+    }
+    elog!(
+        "runk: node {} {} key {:x} parent {} ints {}",
+        node.id.raw(),
+        eng.op(node.op()).name(),
+        crate::values::hash_words(0, &h),
+        node.parent.map_or(0, NodeId::raw),
+        ints.join(",")
+    );
+}
+
+/// (the run log) The nodes on the line as an evaluation ends.
+pub(crate) fn run_log_end(eng: &Engine) {
+    if !run_log() {
+        return;
+    }
+    let live: Vec<String> = (0..eng.nodes.len())
+        .filter_map(|i| eng.nodes.get(i))
+        .filter(|n| n.state() == State::Clean)
+        .map(|n| n.id.raw().to_string())
+        .collect();
+    // (this thread's buffer may not be written before the process ends)
+    eprintln!("runlive: {}", live.join(" "));
 }
 
 /// (`PHITEX_INTERMED_LOG`) A wake delivered to `n`: the time, the
@@ -2802,14 +2926,33 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
+        // (a clean node queued is one taken off its start: its reads of it
+        // are asked, no run made)
+        crate::start::verify(eng, w, node);
         pool.shared.done_one();
         return Ok(());
     }
+    // (this run asks the line for all it reads: no check of its start is due.
+    // Its check's entry may be the one taken here, and the other, its wake's,
+    // go with the park it was let go from: left set, a page's finisher stayed
+    // unsettled for good, and a long run waiting for it was let go and parked
+    // again at every quiet point, for ever; Grail at -j16, 4 builds in 50)
+    node.start_checked.store(false, Ordering::SeqCst);
     release_yielders(eng, w, node);
+    // (one expected to be claimed does not run: `start::begin`. Left
+    // `Running` until it is listed; taken meanwhile, it ends inert)
+    if crate::start::begin(eng, pool.shared.n, node) {
+        keep_for_front(eng, pool, w, node);
+        return Ok(());
+    }
     // (a quiet point let it go: nothing it waited for will come first)
     let quiet = node.held.swap(false, Ordering::AcqRel);
+    // (one on its start has the state the nodes before it leave: it waits for
+    // none of them, neither rule below)
+    let on_start = node.on_start.load(Ordering::Acquire);
     // (a long run waits for the nodes before it: `LONG_RUN_NS`)
-    if node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
+    if !on_start
+        && node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
         && node.run_record().is_some_and(|r| r.state.is_none())
         && let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_definer_before(eng, node))
     {
@@ -2824,6 +2967,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // the chain's: run sooner, it runs on the value before that one's,
     // and again. One thread takes them in order anyway)
     if !quiet
+        && !on_start
         && pool.shared.n > 1
         && (eng.holds_on.load(Ordering::Acquire)
             || eng.rerun_holds.load(Ordering::Acquire)
@@ -2844,7 +2988,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // `frontier_holds`; a run parked here and let go at once was queued
     // and taken again for ever, every run ending, nothing moving: the
     // livelock at -j16, docs/spec-window.md, Progress)
-    if (node.held_frontier.load(Ordering::Relaxed) || node.held_window.load(Ordering::Acquire))
+    if !(on_start && eng.guide.trail.read().is_some())
+        && (node.held_frontier.load(Ordering::Relaxed) || node.held_window.load(Ordering::Acquire))
         && frontier_holds(eng, node, eng.frontier.load(Ordering::Acquire))
     {
         park_frontier(eng, pool, w, node);
@@ -2895,6 +3040,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     let version = eng.version.load(Ordering::Acquire);
     node.held_panic.store(false, Ordering::Release);
     let mut cx = Ctx::new(eng, Some(w), node);
+    // (the run log: whether it began on a start)
+    let began_on = cx.start.is_some();
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     node.held_settled.store(false, Ordering::Release);
     let retries0 = crate::read::retries();
@@ -3082,19 +3229,30 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             _ => None,
         };
         if let Some(wf) = wf {
-            elog!("runf: node {} field {wf}", n.raw());
+            // (and who defines it where the node stands, as the run ends)
+            let by = match &cx.woke {
+                Some(Cause::Changed { site: Some(b), .. } | Cause::Range { by: b, .. }) => Some(*b),
+                Some(Cause::Changed { field, .. } | Cause::Rebind { field, .. }) => {
+                    crate::read::reaching_at(eng, *field, n, false).and_then(|r| r.by)
+                }
+                _ => None,
+            };
+            elog!("runf: node {} field {wf} writer {}", n.raw(), by.map_or(0, NodeId::raw));
         }
+        run_log_name(eng, node);
         // (the reads it computed again on a moved layout, and the reads it
         // filed)
         // (and its time on the CPU and waiting for locks, ns: a run
         // slow on a busy pool is told from one slow alone)
         elog!(
-            "runr: node {} retries {} reads {} cpu {} lockwait {}",
+            "runr: node {} retries {} reads {} cpu {} lockwait {} core {} start {}",
             n.raw(),
             crate::read::retries() - retries0,
             cx.product.reads.len(),
             crate::lock::thread_cpu_ns().saturating_sub(cpu0),
-            crate::lock::wait_so_far().saturating_sub(wait0)
+            crate::lock::wait_so_far().saturating_sub(wait0),
+            crate::obs::cpu_now(),
+            u8::from(began_on)
         );
     }
     // (a resumption: the run woken by the answer its node's last run
@@ -3151,6 +3309,19 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
     }
     match r {
+        // (a run that panicked, was stuck, or met a node named by its start
+        // that is not on the line, `Ctx::there`: it runs again
+        // on the line, once every node before it has committed. Sooner, it
+        // read a line without their definitions, and panicked in earnest)
+        // (one lost is, checked meanwhile or not: nothing it made can stand)
+        _ if cx.lost.get() || ((r.is_err() || cx.stuck.is_some()) && node.on_start.load(Ordering::SeqCst)) => {
+            node.on_start.store(false, Ordering::SeqCst);
+            drop(cx);
+            eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+            Worker::add(&w.stale_panics, 1);
+            keep_for_front(eng, pool, w, node);
+            Ok(())
+        }
         // (a run that read what has moved since, or one re-asked or taken
         // meanwhile, panicked on inputs no longer current: run again)
         Err(_)
@@ -3315,12 +3486,49 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             }
             w.last_commit.store(n.raw(), Ordering::Relaxed);
             w.last_done.store(done, Ordering::Relaxed);
+            // (the front moves once the run has ended, and no quiet point
+            // comes before it has: a count of its own, `start::advance`)
+            let front = eng.front.on.load(Ordering::Acquire);
+            if front {
+                pool.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+                if stands.is_none() {
+                    eng.front.commits.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);
+            }
+            if front {
+                crate::start::committed(eng, w, node);
+                crate::start::advance(eng, Some(w));
+                pool.shared.done_one();
             }
             Ok(())
         }
     }
+}
+
+/// Ends the run of `node` with nothing made and keeps it, dirty and
+/// uncounted, until the front of the starts reaches it (`start::keep`). One
+/// re-asked meanwhile is kept all the same, one taken ends inert.
+fn keep_for_front(eng: &Engine, pool: &Pool, w: &Worker, node: &Arc<Node>) {
+    crate::start::keep(eng, node);
+    loop {
+        let (from, to) = match node.state() {
+            s @ (State::Running | State::RunningDirty) => (s, State::Dirty),
+            State::RunningInert => (State::RunningInert, State::Inert),
+            State::Clean | State::Dirty | State::Inert | State::Gone => break,
+        };
+        if node.cas_state(from, to) {
+            break;
+        }
+    }
+    // (before its count goes, `start::advance`)
+    if node.start_missed.load(Ordering::SeqCst) {
+        crate::guide::listed(eng, w, node);
+    }
+    crate::start::advance(eng, Some(w));
+    pool.shared.done_one();
 }
 
 /// A node whose run a failure stopped (a limit, a panic), `Dirty` again on
@@ -3417,7 +3625,9 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
 pub(crate) fn settled_node(eng: &Engine, n: NodeId) -> bool {
     eng.placed_node(n).is_none_or(|x| match x.state() {
         State::Gone | State::Inert => true,
-        State::Clean => x.run_record().is_some_and(|r| !r.provisional),
+        // (one still on its start is asked again once, `start::check`: its
+        // commit then lets go who waits for it)
+        State::Clean => !crate::start::unsettled(x) && x.run_record().is_some_and(|r| !r.provisional),
         // (a run that panicked on inputs that hold, held for the
         // evaluation's decision: no commit of it comes in this pool. Waited
         // for, its readers waited again each time the quiet point let them
@@ -3800,6 +4010,9 @@ pub(crate) fn exchanged(eng: &Engine) -> bool {
 /// raw id plus one, `Engine::frontier`): after it, which stands.
 pub(crate) fn past_frontier(eng: &Engine, node: &Node, fr: u64) -> bool {
     fr != 0
+        // (a build anew: every node the layer places stands already, and
+        // what it defines is predicted, `Engine::rerun_all`)
+        && !eng.anew_free.load(Ordering::Acquire)
         && eng
             .placed_node(NodeId::from_raw(fr - 1))
             .is_some_and(|x| x.state() != State::Gone && node.pos_hint() > x.pos_hint())

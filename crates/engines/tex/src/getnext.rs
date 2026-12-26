@@ -825,6 +825,9 @@ impl Run<'_, '_> {
                     let f = self.input.file_mut(top);
                     if f.has_lines() {
                         let line = f.take_line();
+                        if self.feed.is_some() {
+                            self.skel_line(&line);
+                        }
                         self.input.push_line(line);
                     } else {
                         self.pop_input_level();
@@ -971,12 +974,16 @@ impl Run<'_, '_> {
 
     /// Claims the next sibling's text (its frames go to the back of the
     /// text).
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn pull(&mut self) -> R<bool> {
         // (an output routine's run reads its routine only: TeX would read
         // on into the text after the page's break, which is the pieces'
         // to read, not the finisher's)
         if self.rd.eof || self.rd.no_pull || self.fin.is_some() {
             return Ok(false);
+        }
+        if self.feed.is_some() {
+            return self.skel_pull(false);
         }
         match self.cx.following(self.pulled) {
             Some((op, args)) if op == self.ops.exec => {
@@ -1785,7 +1792,7 @@ impl Run<'_, '_> {
     /// close and the text after it, its view still holding the group's
     /// local bindings: a no-op `\let` made in the group outlived it.
     pub(crate) fn stops_at_doc_file(&self) -> bool {
-        self.doc && self.nest.is_empty()
+        self.doc && self.nest.is_empty() && self.feed.is_none()
     }
 
     /// Whether the next input left is a document file's lines (what

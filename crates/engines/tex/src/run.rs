@@ -847,6 +847,20 @@ pub(crate) struct Run<'c, 'a> {
     /// heartbeat's next tick is at (`u64::MAX`: off) and the count its
     /// last tick took in.
     pub cmds: u64,
+    /// A run of the skeleton's ([`crate::skeleton`]), and the calls it
+    /// watches ([`crate::skelrun`]).
+    pub sk: bool,
+    pub sk_watch: Vec<crate::skelrun::Watch>,
+    /// Where the skeleton's run is to end with a continuation
+    /// ([`crate::skelrun::Place`]).
+    pub sk_cut: Option<crate::skelrun::Place>,
+    /// The work done where the budget ([`crate::skelrun::BUDGET`]) began.
+    pub sk_since: u64,
+    /// The body's texts, for the one run over all of it
+    /// ([`crate::skelall`]).
+    pub feed: Option<Box<crate::skelall::Feed<'a>>>,
+    pub sk_font: Option<(i64, crate::skelrun::Dims)>,
+    pub sk_fonts: crate::FxHashMap<i64, crate::skelrun::Dims>,
     /// Macro expansions so far: told the engine every 4096 as its work
     /// (`Ctx::tick`), as the commands are.
     pub exps: u64,
@@ -1480,6 +1494,13 @@ impl<'c, 'a> Run<'c, 'a> {
             dline_reads: Vec::new(),
             mode_zero: false,
             cmds: 0,
+            sk: crate::skeleton::on(),
+            sk_watch: Vec::new(),
+            sk_cut: crate::skelrun::target(),
+            sk_since: 0,
+            feed: None,
+            sk_font: None,
+            sk_fonts: crate::FxHashMap::default(),
             exps: 0,
             tok_work: 0,
             command_call: false,
@@ -1949,6 +1970,11 @@ impl<'c, 'a> Run<'c, 'a> {
     /// An engine read of field `f` outside the state table (by name): a
     /// record's cell from its record.
     pub(crate) fn eng_read(&mut self, f: Field) -> Result<Option<ValueId>, phitex_defuse::Stop> {
+        if self.feed.is_some()
+            && let Some(x) = self.skel_tail(f)
+        {
+            return Ok(x);
+        }
         let r = self.cx.read(f);
         if r.is_err() {
             note_stop(self.op_name(), f);
@@ -1988,6 +2014,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// continuation carried that it publishes again (rule 2: one equal to
     /// it is none). A stop here runs the node again from its start.
     pub(crate) fn prepare_publication(&mut self) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::End);
         // (a page parameter this run set and no item of it carried: its
         // marker at the run's end, its reads the run's)
         if self.st.take_page_params() {
@@ -2086,6 +2113,7 @@ impl<'c, 'a> Run<'c, 'a> {
 
     #[inline(never)]
     pub(crate) fn load_slow(&mut self, loc: Loc) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Load);
         if self.csname_defer.iter().any(|d| d.0 == loc) {
             self.csname_force_at(loc)?;
             if self.st.load_state(loc) != 0 {
@@ -2200,6 +2228,9 @@ impl<'c, 'a> Run<'c, 'a> {
     /// not where a job-written file is read back (the read-back keeps the
     /// values its writes replace, [`Run::note_pre`]).
     pub(crate) fn map_ok(&self, loc: Loc, global: bool) -> bool {
+        if self.sk {
+            return false;
+        }
         let op = self.cx.op();
         let routine = op == self.ops.finish && global;
         // (a picture's or a loop's child: its steps handed back to its
@@ -2222,6 +2253,9 @@ impl<'c, 'a> Run<'c, 'a> {
     /// again: as [`Run::map_ok`], and after a candidate too, the value at
     /// the candidate kept (`State::add`), for a register no routine defines.
     pub(crate) fn step_ok(&mut self, loc: Loc, global: bool) -> bool {
+        if self.sk {
+            return false;
+        }
         if self.cand_marks.is_empty() {
             return self.map_ok(loc, global);
         }
@@ -2276,6 +2310,9 @@ impl<'c, 'a> Run<'c, 'a> {
     /// gets wherever in the run it is made (`Ctx::read` is a read at the
     /// node's position). `PHITEX_NO_DEFER=1` turns it off (observe builds).
     pub(crate) fn defer_allowed(&self) -> bool {
+        if self.sk {
+            return false;
+        }
         let op = self.cx.op();
         ((op == self.ops.exec || op == self.ops.resume) && self.doc || op == self.ops.pic)
             && !self.rec_load
@@ -3635,6 +3672,11 @@ impl<'c, 'a> Run<'c, 'a> {
     /// nothing for the main list, or nothing left to read) places the
     /// node as its child, for the reads after the run.
     pub(crate) fn tool_command(&mut self, args: Vec<ValueId>) -> R<()> {
+        // (the skeleton runs no tool: the piece's rest begins here)
+        if self.feed.is_some() {
+            self.skel_rest();
+            return Ok(());
+        }
         let op = self.cx.op();
         let piece = (op == self.ops.exec || op == self.ops.resume) && (self.top || self.doc);
         if piece
@@ -3932,7 +3974,11 @@ impl<'c, 'a> Run<'c, 'a> {
         if self.get(&f)?.is_some() {
             return Ok(());
         }
-        let n = self.cx.node().raw();
+        let n = self
+            .feed
+            .as_ref()
+            .and_then(|f| f.node())
+            .unwrap_or_else(|| self.cx.node().raw());
         if crate::exec::obs_flag!("PHITEX_AUX_TRACE") {
             eprintln!("aux-trace: read-back point of {key}: node {n}");
         }
@@ -4287,6 +4333,9 @@ impl<'c, 'a> Run<'c, 'a> {
     }
 
     pub(crate) fn append_def(&mut self, p: Tok) -> R<bool> {
+        if self.sk {
+            return Ok(false);
+        }
         // (a document piece's run, or a picture's in one (whose appends
         // its parent makes, `crate::pic`): a page routine's publication
         // is the page loop's, `crate::pages`)
@@ -4732,6 +4781,7 @@ impl<'c, 'a> Run<'c, 'a> {
             || self.lazy_pre(loc)
             || self.interp.is_some()
             || self.rec_load
+            || self.sk
             || !(op == self.ops.exec || op == self.ops.resume || op == self.ops.pic)
         {
             let mut out = self
@@ -7425,6 +7475,7 @@ impl<'c, 'a> Run<'c, 'a> {
     /// command made, then the input left), the claim and the scope effect.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn finish(mut self) -> ValueId {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::End);
         self.publish_cond_stack();
         // (a command node's, empty too: what its text declares,
         // `Exec::static_contribs`)
@@ -8520,15 +8571,23 @@ pub(crate) fn dline_field(v: &Values, n: u64) -> Field {
 /// top-level node's its own; a piece of a cut file's, its text's frames: a
 /// reader that runs again makes the node anew, and a file two nodes read
 /// has the same lines under both (the client gives them,
-/// `DocFile::dlines`; a sequence's id never is a node's). The frames by
-/// their id as every store holding them at their place has it
-/// (`Values::stable_raw`): the lines a graph loaded holds
-/// (`crate::api::Build::load`) are given under the fields its runs read.
+/// `DocFile::dlines`), [`frames_owner`].
 pub(crate) fn lines_owner(v: &Values, node: u64, args: &[ValueId]) -> u64 {
     match args {
-        [frames, top, ..] if int_of(v, *top) != 3 => v.stable_raw(*frames),
+        [frames, top, ..] if int_of(v, *top) != 3 => frames_owner(v, *frames),
         _ => node,
     }
+}
+
+/// The owner of the lines of the text with these `frames`: their name
+/// (`Values::name`), never a node's id (an id's tag; a digest's top bit set). By the id a build
+/// gives, a run's rest and a picture cut of a file's text differ from one
+/// build to the next though the text does not: with starts from a file no
+/// start found its picture by its arguments and the rests were 100 wrong
+/// starts (Grail).
+pub(crate) fn frames_owner(v: &Values, frames: ValueId) -> u64 {
+    let across = if v.names_across() { 1 << 63 } else { 0 };
+    v.name(frames) | across
 }
 
 /// Node `owner`'s text's lines (`segs`, decoded from its arguments,

@@ -20,6 +20,8 @@
 //! | a block's steal flag (`sched::Shared::block_busy`, an atomic) | a thief | one steal of an even run of nodes |
 //! | the segments of a window of the line in ascending order (`order::Order::rebalance`) | a placement that finds a segment's labels used up | one even relabel of the window, its nodes moved between neighbours: the one time several segments are held, taken while no other lock is held (a field-index shard under them, as a split takes it; the range-index shards after them) |
 //! | the spare workers and their handles (`sched::Pool::run`) | the caller's thread, starting the workers an evaluation turns out to need | one spawn |
+//! | a node's start (`node::Node::start`) | its first run; a re-ask of a field; the front taking the node off it (`start::check`) | a clone, a look-up, two flags; no other lock under it |
+//! | the starts' lists (`start::Front`: given, held, finals, began, asking, early, kept, the ids; `asking` under `early`) | a client's setup; a node's first run; a loop-back read; a quiet point; a placement taking its id | one clone, push, take or look-up |
 //! | the probes (`obs`) | a probe, with `profile` | one counter |
 //!
 //! No lock is held while an operation runs. No thread holds two locks of the

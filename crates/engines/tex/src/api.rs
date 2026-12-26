@@ -2751,6 +2751,49 @@ fn print_accounting(
 }
 
 /// An evaluation's counters (`PHITEX_TEX_TIME`).
+/// (`PHITEX_PERFECT=n`, a measure) The document built again `n` times from
+/// nothing on perfect predictions, the build just made: every node runs
+/// once more, nothing it reads a guess ([`Engine::rerun_all`],
+/// docs/spec-settled-checks.md §1). A line an evaluation.
+fn perfect_build(eng: &Engine, threads: usize) -> Result<Report, phitex_defuse::EvalError> {
+    let times = crate::exec::env_str!("PHITEX_PERFECT")
+        .and_then(|x| x.parse::<usize>().ok())
+        .unwrap_or(1);
+    let mut last = None;
+    for i in 0..times.max(1) {
+        // (the first evaluation's log lines are all out: what follows is this one's)
+        eprintln!("perfect begins");
+        let asked = eng.rerun_all();
+        let r = eng.evaluate(threads)?;
+        let ms = |x: u64| std::time::Duration::from_nanos(x).as_secs_f64() * 1e3;
+        let t = &r.times;
+        eprintln!(
+            "perfect {i} -j{threads}: wall {:.1} ms; asked {asked}, {} nodes, {} runs, {} commits, {} waits, {} parks, passes {}; op {:.1} wasted {:.1} commit {:.1} max {:.1} re-ask {:.1} idle {:.1} lock wait {:.1} ms; runs {:?}",
+            ms(t.wall_ns),
+            r.nodes_run,
+            r.runs,
+            r.commits,
+            r.waits,
+            r.parks,
+            r.held_passes,
+            ms(t.op_ns),
+            ms(t.wasted_ns),
+            ms(t.commit_ns),
+            ms(t.commit_max_ns),
+            ms(t.reask_ns),
+            ms(t.idle_ns),
+            ms(t.lock_wait_ns),
+            r.runs_by_op
+        );
+        let (used, stood, refuted) = eng.starts_checked();
+        if used > 0 {
+            eprintln!("perfect {i}: starts used {used}, confirmed {stood}, refuted {refuted}");
+        }
+        last = Some(r);
+    }
+    Ok(last.expect("at least one evaluation"))
+}
+
 fn print_round(eng: &Engine, t: std::time::Duration, r: &Report) {
     // (why nodes ran again, by kind: `Report::rerun_causes`)
     let mut causes = std::collections::BTreeMap::<&'static str, usize>::new();
@@ -3321,7 +3364,7 @@ impl DocFile {
                 node_args(v, &self.text, Some(&self.incr), n, loads, Some(name))
             });
             let s = n.start();
-            now.entry(v.stable_raw(a[0]))
+            now.entry(crate::run::frames_owner(v, a[0]))
                 .and_modify(|k| *k = None)
                 .or_insert(Some(lines_before(&starts, len, s)));
         }
@@ -3365,7 +3408,7 @@ pub(crate) type RestLines = Arc<std::sync::Mutex<FxHashMap<ValueId, i64>>>;
 fn rest_line(v: &Values, rest: &RestLines, n: u64) -> Option<i64> {
     rest.locked()
         .iter()
-        .find_map(|(f, &k)| (v.stable_raw(*f) == n).then_some(k))
+        .find_map(|(f, &k)| (crate::run::frames_owner(v, *f) == n).then_some(k))
 }
 
 /// [`RestLines`] for the pieces `(frames, byte)` cut of the rest of
@@ -3564,6 +3607,9 @@ impl Graph {
         memory_limit: Option<u64>,
     ) -> Graph {
         let eng = Engine::new();
+        if crate::seeds::across() {
+            eng.values().name_across();
+        }
         // (`PHITEX_COLLECT_MB`: the value store collected when its payload
         // passes it, `phitex_defuse::Limits::collect_at_bytes`; default
         // 1024, 0 never: without a collection every rerun's values stay
@@ -4570,7 +4616,55 @@ impl Graph {
                         }
                     });
                 }
-                let r = self.eng.evaluate_absorbing(n, edits);
+                if crate::exec::env_str!("PHITEX_STARTS_OUT").is_some() {
+                    self.eng.note_reads();
+                }
+                let mut r = self.eng.evaluate_absorbing(n, edits);
+                // (the seeds were the first evaluation's: from now on each
+                // node's last run is its own)
+                self.eng.set_seeds(None);
+                // (`PHITEX_SEEDS_OUT=<file>`, a measure: the seeds this
+                // build leaves, docs/spec-settled-checks.md §1)
+                if let Ok(r) = &r
+                    && crate::exec::env_flag!("PHITEX_STARTS_REPORT")
+                {
+                    let (used, stood, refuted) = self.eng.starts_checked();
+                    let ([timely, again, late, placed, astray], ms, from) = self.eng.guided();
+                    eprintln!(
+                        "guided: {timely} in time, {again} again, {late} late, {placed} on the way ({astray} astray), {ms:.1} ms from {from:.1}"
+                    );
+                    eprintln!(
+                        "starts: used {used}, confirmed {stood}, refuted {refuted}; {} nodes, {} runs, {:.1} ms",
+                        r.nodes_run,
+                        r.runs,
+                        std::time::Duration::from_nanos(r.times.wall_ns).as_secs_f64() * 1e3
+                    );
+                }
+                if r.is_ok()
+                    && let Some(p) = crate::exec::env_str!("PHITEX_STARTS_OUT")
+                {
+                    let b = crate::seeds::encode_starts(
+                        self.eng.values(),
+                        &self.eng.starts_out(),
+                        &self.eng.finals_out(),
+                        &self.eng.ids_out(),
+                        &self.ops.syms.snapshot(),
+                    );
+                    if let Err(e) = std::fs::write(p, b) {
+                        eprintln!("phitex: PHITEX_STARTS_OUT: {p}: {e}");
+                    }
+                }
+                if r.is_ok()
+                    && let Some(p) = crate::exec::env_str!("PHITEX_SEEDS_OUT")
+                {
+                    let b = crate::seeds::encode(self.eng.values(), &self.eng.seeds_out());
+                    if let Err(e) = std::fs::write(p, b) {
+                        eprintln!("phitex: PHITEX_SEEDS_OUT: {p}: {e}");
+                    }
+                }
+                if r.is_ok() && crate::exec::env_flag!("PHITEX_PERFECT") {
+                    r = perfect_build(&self.eng, n);
+                }
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 r
             });
@@ -4603,6 +4697,14 @@ impl Graph {
             }
             if let (Ok(r), Some(path)) = (&res, crate::exec::env_str!("PHITEX_CHAIN_TSV")) {
                 dump_chain(&self.eng, r, path);
+            }
+            // (`PHITEX_SKEL=<file>`, features `observe`, `skel`: the
+            // skeleton's runs against the build's, docs/spec-skeleton.md)
+            if cfg!(any(feature = "observe", feature = "skel"))
+                && res.is_ok()
+                && let Some(path) = crate::exec::env_str!("PHITEX_SKEL")
+            {
+                crate::skeleton::report(&self.eng, &self.ops, path);
             }
             let (by_kind, busy, peak) = crate::exec::take_counters();
             crate::exec::after_evaluation();
@@ -4986,6 +5088,43 @@ impl Graph {
         incr.threads = self.threads;
         let nodes = self.push_text(unit, &as_file(text), doc.then_some(&mut incr));
         (nodes, incr)
+    }
+
+    /// The next evaluation, a clean build's, has the text run ahead of its
+    /// pieces ([`crate::skelall::guide`]).
+    fn guide(&self, nodes: &[(u64, NodeId, Src)]) {
+        let v = self.eng.values();
+        let begins = |n: NodeId| {
+            self.eng
+                .node_info(n)
+                .and_then(|i| i.args.first().copied())
+                .is_some_and(|a| v.render(a).contains("\\begin{document}"))
+        };
+        let Some(b) = nodes.iter().position(|x| begins(x.1)) else {
+            return;
+        };
+        let pieces: Vec<NodeId> = nodes[b..].iter().map(|x| x.1).collect();
+        let ops = self.ops.clone();
+        let mine = pieces.clone();
+        self.eng.set_guide(
+            &pieces,
+            Box::new(|e, f| {
+                e.values()
+                    .with_str(f.0, |s| {
+                        !(s.starts_with("pages:")
+                            || s.starts_with("cont:")
+                            || s.starts_with("pic:")
+                            || s.starts_with("outer:")
+                            // (what the brackets of a piece rest on)
+                            || matches!(s, "skind" | "ag" | "lvlfix")
+                            || s == "count:0"
+                            || s == "deadcycles")
+                    })
+                    .unwrap_or(true)
+            }),
+            crate::skelall::place_key(&pieces),
+            Box::new(move |g| crate::skelall::guide(g, &ops, &mine)),
+        );
     }
 
     /// The text's nodes pushed onto `unit`: a document's (`incr`) its
@@ -7408,7 +7547,56 @@ impl Build {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&g.loads);
         crate::timeline::lap("engine: the job's environment, the loads' records");
+        // (`PHITEX_SEEDS_IN=<file>`, a measure: an earlier build's seeds,
+        // asked by each node made in the first evaluation,
+        // docs/spec-settled-checks.md §1)
+        if doc
+            && let Some(ix) = crate::exec::env_str!("PHITEX_SEEDS_IN")
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(crate::seeds::index)
+        {
+            g.eng
+                .set_seeds(Some(Box::new(move |v: &Values, k: u64| ix.seed(v, k))));
+        }
+        // (`PHITEX_STARTS_IN=<file>`, a measure: the states an earlier
+        // build's nodes started from, each checked once)
+        if doc
+            && let Some(ix) = crate::exec::env_str!("PHITEX_STARTS_IN")
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(crate::seeds::index)
+        {
+            let given = ix.starts(g.eng.values());
+            let mut all = given.starts;
+            // (`PHITEX_STARTS_FINALS=1`: its loop-back values alone)
+            if crate::exec::env_flag!("PHITEX_STARTS_FINALS") {
+                all.clear();
+            }
+            if !crate::exec::env_flag!("PHITEX_STARTS_NOFINALS") {
+                g.eng.set_finals(given.finals);
+            }
+            if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
+                g.eng.set_ids(&given.ids.0, given.ids.1);
+                // (they name nodes by those ids)
+                if g.ops.syms.counts() == (0, 0) {
+                    g.ops.syms.restore(given.syms);
+                }
+            }
+            let held = all.values().cloned().collect();
+            g.eng.set_starts(
+                Box::new(move |e, _, op, args| all.get(&e.seed_key(op, args)).cloned()),
+                held,
+            );
+        }
+        g.eng.set_unseeded(
+            crate::seeds::UNSEEDED
+                .iter()
+                .map(|&p| p.to_owned())
+                .collect(),
+        );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
+        if doc && crate::exec::env_flag!("PHITEX_GUIDE") {
+            g.guide(&nodes);
+        }
         // (the lines before each node's text: a run reads a line of a
         // node's text from them, `dline:<node>`)
         let mut dlines = FxHashMap::default();
@@ -9907,7 +10095,7 @@ impl Build {
             .rest_lines
             .locked()
             .iter()
-            .find_map(|(&f, &l)| (v.stable_raw(f) == n).then_some((f, l)))?;
+            .find_map(|(&f, &l)| (crate::run::frames_owner(v, f) == n).then_some((f, l)))?;
         let first = list_of(v, frames).first().copied()?;
         let name = str_of(v, *list_of(v, first).get(5)?);
         let bare = name.strip_prefix("./").unwrap_or(&name);
@@ -10451,7 +10639,7 @@ impl Build {
                 let shift = match whose {
                     Some(o) => doc_shifts
                         .values()
-                        .find(|(fs, _)| v.stable_raw(*fs) == o)
+                        .find(|(fs, _)| crate::run::frames_owner(v, *fs) == o)
                         .map_or(0, |&(_, d)| d),
                     None => piece_shift(&self.g.eng, &doc_shifts, node),
                 };

@@ -38,6 +38,13 @@ use crate::host::Host;
 pub fn env() -> Option<bool> {
     static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
+        // (a build that writes or reads a file of starts, a measure's, names
+        // its values otherwise than any other: no graph of either is the
+        // other's, `phitex_defuse::Values::name_across`)
+        let starts = |x| std::env::var_os(x).is_some();
+        if starts("PHITEX_STARTS_IN") || starts("PHITEX_STARTS_OUT") {
+            return Some(false);
+        }
         std::env::var_os("PHITEX_GRAPH")
             .filter(|x| !x.is_empty())
             .map(|x| x != "0")

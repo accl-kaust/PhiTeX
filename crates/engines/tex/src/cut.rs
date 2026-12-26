@@ -90,6 +90,9 @@ impl Run<'_, '_> {
     /// slice: it ends here, its rest a continuation (true), if the state
     /// is nameable here and the cut pays (see the module).
     pub(crate) fn text_cut(&mut self) -> bool {
+        if self.sk && !self.skel_at_cut() {
+            return false;
+        }
         if let Some(why) = self.text_cut_refusal() {
             if crate::exec::obs_flag!("PHITEX_CUT_TRACE") {
                 eprintln!(
@@ -173,6 +176,9 @@ impl Run<'_, '_> {
     /// open walks them for its opener; the run looks at the flag once
     /// per command.
     pub(crate) fn group_cut(&mut self) -> R<bool> {
+        if self.sk && !self.skel_at_cut() {
+            return Ok(false);
+        }
         let op = self.cx.op();
         // (a package load is one node: its record, `crate::pkgrec`, and its
         // run kept, `crate::pkgmemo`, are of the whole load; cut, they were
@@ -294,7 +300,7 @@ impl Run<'_, '_> {
                 "not a document's piece, or a package load",
             ),
             (
-                self.cmds < self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed),
+                !self.sk && self.cmds < self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed),
                 "few commands",
             ),
             (

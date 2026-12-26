@@ -121,6 +121,9 @@ impl Run<'_, '_> {
     /// box appended and `\everypar` put on the input; or of a display's
     /// start (§1145), its math level pushed and `\everydisplay` on the input.
     pub(crate) fn finish_candidate_at(&mut self, newgraf: bool) -> R<()> {
+        if self.feed.is_some() {
+            return self.skel_candidate();
+        }
         if !self.at_outer()? {
             return Ok(());
         }
@@ -194,7 +197,8 @@ impl Run<'_, '_> {
         // commands, half the build's, 3.37 s where resuming at a
         // checkpoint made 2.95 s); at every such candidate, the nodes'
         // overhead was more than that (4.4 s))
-        let long = self.cmds >= self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed);
+        let long =
+            !self.sk && self.cmds >= self.ops.cut_min.load(std::sync::atomic::Ordering::Relaxed);
         let mut span_ok = long && (open_cut || par_cut);
         // (where the state there is one a continuation carries, as at the
         // text's end, [`Run::open_state_refusal`]: a run reading a file
@@ -215,6 +219,12 @@ impl Run<'_, '_> {
         let cuttable = fresh
             && (((can || forced_par || span_ok) && !self.rest_blank()?)
                 || ((restartable || open_cut || par_cut || forced_par) && self.stop_at == Some(k)));
+        // (the skeleton's run: where the piece it stands for was cut)
+        let cuttable = if self.sk && self.sk_cut.is_some() {
+            fresh && (restartable || open_cut || par_cut || forced_par) && self.skel_at_cut()
+        } else {
+            cuttable
+        };
         self.cand_marks.push(CandMark {
             k,
             stamp: self.st.stamp(),
@@ -566,18 +576,19 @@ impl Run<'_, '_> {
             );
         }
         let int = |k: u32| v.int(i64::from(k));
+        let named = self.rec_load || v.names_across();
         let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
         for (f, a, b) in ranges {
-            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f, self.rec_load)];
+            let ys: &mut Vec<ValueId> = &mut buckets[super::fire_used_bucket(v, f, named)];
             ys.push(f);
             ys.push(int(a));
             ys.push(int(b));
         }
-        // (a package load's lists by their fields' names, not by their ids'
+        // (a package load's lists, and a build's on starts, by their fields' names, not by their ids'
         // order, which is the store's: the value is what the run did,
         // whatever build made it)
         for ys in &mut buckets {
-            if self.rec_load && ys.len() > 3 {
+            if named && ys.len() > 3 {
                 let mut es: Vec<(u64, [ValueId; 3])> = ys
                     .as_chunks::<3>()
                     .0
@@ -592,7 +603,7 @@ impl Run<'_, '_> {
         let passed = v.list(ks.iter().map(|&k| int(k)).collect());
         self.cx.define_with(
             super::fire_used_field(v, node),
-            v.list(if self.rec_load {
+            v.list(if named {
                 vec![v.list(buckets), passed, int(1)]
             } else {
                 vec![v.list(buckets), passed]
@@ -1047,6 +1058,7 @@ impl Run<'_, '_> {
     /// for the main list touches nothing. A finisher's end defines what
     /// its routine gives back ([`RTN`]).
     pub(crate) fn page_fold(&mut self) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::End);
         let op = self.cx.op();
         let piece = (op == self.ops.exec || op == self.ops.resume) && (self.top || self.doc);
         let fin = op == self.ops.finish;
@@ -2238,6 +2250,7 @@ impl Run<'_, '_> {
     /// replaces the binding and makes the groups' saves inert, §283).
     #[allow(clippy::too_many_lines)]
     pub(crate) fn cont_state(&mut self, x: ValueId, pid: ValueId) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Load);
         let v = self.v;
         let xs = list_of(v, x);
         let a = |i: usize| xs.get(i).copied().unwrap_or(ValueId::UNIT);
@@ -2484,6 +2497,11 @@ impl Run<'_, '_> {
 /// (`cont:<piece>:<k>`, Global): `[cont, claim guess]`, the continuation
 /// ([`Run::cont_encode`]) and the siblings the rest takes where the
 /// piece's text says so (-1: decided by the rest's run).
+/// The field of piece `n`'s continuation.
+pub(crate) fn cont_field_of(v: &Values, n: u64) -> Field {
+    cont_field(v, v.int(i64::from_ne_bytes(n.to_ne_bytes())), CUT_K)
+}
+
 pub(crate) fn cont_field(v: &Values, pid: ValueId, k: u32) -> Field {
     v.field(&format!("cont:{}:{k}", int_of(v, pid)))
 }

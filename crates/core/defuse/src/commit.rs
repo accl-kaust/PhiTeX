@@ -1261,7 +1261,11 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 return None;
             }
             let (op, args) = what.key();
-            let id = NodeId::from_raw(eng.nodes.reserve() as u64);
+            let id = if k.is_none() {
+                eng.next_id(op, args)
+            } else {
+                NodeId::from_raw(eng.nodes.reserve() as u64)
+            };
             let (n, mut pred) = built(eng, node.unit, Some(node.id), op, args.to_vec(), id);
             placed_effect(&p.place_effects, i, &n, &mut pred);
             // (made anew in place of the one at its index, of its
@@ -1400,6 +1404,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     let mut room: Option<Made> = None;
     let mut plan = plan_reads(eng, node, &reads, serial, file_all, rec.state.is_some());
     let next_ends = std::mem::take(&mut plan.next_ends);
+    // (the start the run read from, whose answers are the line's to check
+    // once, `start::check`; looked at again once `committing` is set)
+    let mut start = crate::start::of(node);
     let mut refuted = plan.refuted.take();
     let mut read_fields: Vec<Field> = plan.here.iter().map(|x| x.0).collect();
     read_fields.sort_unstable();
@@ -1874,6 +1881,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // reads anchored here
         node.commits.fetch_add(1, Ordering::AcqRel);
         node.committing.store(true, Ordering::SeqCst);
+        if !node.on_start.load(Ordering::SeqCst) {
+            start = None;
+        }
         file_here_reads(eng, seg, &mut inner, node.id, &mut plan.here, &mut plan.other, &mut ix);
         lap.lap("readers");
         // the walks, as far as this segment goes
@@ -1935,7 +1945,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // scopes after the lock: an answer may lie past a close)
         let plain = !read::scoped(eng);
         for (i, r) in reads.iter().enumerate() {
-            if r.filed() && !file_all {
+            if (r.filed() && !file_all) || start.as_ref().is_some_and(|s| s.answers(eng, node, r)) {
                 continue;
             }
             let (kind, path) = r.kind_path();
@@ -1967,6 +1977,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             &mut placed,
         );
         let old = node.last.lock().replace(rec.clone());
+        eng.front.note_reads(node.id, &rec);
         // (the record replaced, kept where it may stand again, `Node::prior`)
         *node.prior.lock() = old.clone().filter(|o| !Arc::ptr_eq(o, &rec) && o.may_stand_again());
         // (its record published: a placer that looked at it before this
@@ -2336,6 +2347,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // them)
     if frontier.is_some() {
         crate::sched::release_frontier(eng, ww);
+        crate::start::advance(eng, ww);
     }
     // (a run ahead of the frontier in: the speculation window grows by a
     // place, and the runs it held within the width now are let go)
@@ -2432,6 +2444,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let mut follow_at = None;
         unchecked.into_iter().find(|&i| {
             let r = &reads[i];
+            if start.as_ref().is_some_and(|s| s.answers(eng, node, r)) {
+                return false;
+            }
             if let ReadKind::Placed { i: j, guess: true } = *r.kind()
                 && waited
                     .iter()
@@ -2573,7 +2588,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         if rests(i) {
             let mut memo = read::FoldMemo::new();
             for (j, r) in reads.iter().enumerate() {
-                if !rests(j) || j == i || stale {
+                if !rests(j) || j == i || stale || start.as_ref().is_some_and(|s| s.answers(eng, node, r)) {
                     continue;
                 }
                 // (as the check above: a field no change has counted
@@ -3328,31 +3343,8 @@ pub(crate) fn commit_stood(
     // (there already where the name did not move, `file_witness`); then
     // the read checked again, for a change of that field whose walk
     // passed before the witness was there)
-    let mut memo = read::FoldMemo::new();
-    for rd in r.reads.iter() {
-        if let ReadKind::Field { f, at } = *rd.kind()
-            && let Some((anchor, inclusive)) = match at {
-                Anchor::Me => Some((node.id, false)),
-                Anchor::Before(n) => Some((n, false)),
-                Anchor::AfterOwn(n) => Some((n, true)),
-                Anchor::End(_) | Anchor::Final => None,
-            }
-            && read::finds_fields(eng, rd.path())
-            && read::derived_spec(eng, rd.path()).is_none_or(|s| read::derived_base(eng.values(), s) != Some(f))
-        {
-            let gs = read::found_fields(eng, node.id, f, rd.path(), anchor, inclusive);
-            if gs.is_empty() {
-                continue;
-            }
-            file_witnesses(
-                eng,
-                gs,
-                &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
-            );
-            if !read::holds(eng, node, &rd, &mut memo) {
-                return None;
-            }
-        }
+    if !r.reads.iter().all(|rd| witnessed(eng, node, r, &rd)) {
+        return None;
     }
     let stops = {
         let (_, mut inner) = own_write(eng, node)?;
@@ -3386,6 +3378,38 @@ pub(crate) fn commit_stood(
     *w.log.lock().wasted_by_op.entry(node.op()).or_default() += 1;
     st.commit_ns = ns(t0);
     Some(st)
+}
+
+/// A read of `node`'s standing record `r` that holds, where it finds its
+/// fields as it is asked (a derived one whose name moved, a names read): its
+/// witnesses filed on the fields found now (`file_witnesses`), and the read
+/// asked again, for a change of one of them whose walk passed before the
+/// witness was there. Whether it still holds.
+pub(crate) fn witnessed(eng: &Engine, node: &Arc<Node>, r: &RunRecord, rd: &crate::node::ReadRec) -> bool {
+    let ReadKind::Field { f, at } = *rd.kind() else {
+        return true;
+    };
+    let (anchor, inclusive) = match at {
+        Anchor::Me => (node.id, false),
+        Anchor::Before(n) => (n, false),
+        Anchor::AfterOwn(n) => (n, true),
+        Anchor::End(_) | Anchor::Final => return true,
+    };
+    if !read::finds_fields(eng, rd.path())
+        || read::derived_spec(eng, rd.path()).is_some_and(|s| read::derived_base(eng.values(), s) == Some(f))
+    {
+        return true;
+    }
+    let gs = read::found_fields(eng, node.id, f, rd.path(), anchor, inclusive);
+    if gs.is_empty() {
+        return true;
+    }
+    file_witnesses(
+        eng,
+        gs,
+        &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
+    );
+    read::holds(eng, node, rd, &mut read::FoldMemo::new())
 }
 
 /// What a stale run's commit filed and did not walk (`Node::unwalked`),
@@ -4282,7 +4306,8 @@ fn reask_on(
     }
 }
 
-/// (`PHITEX_WALK_TRACE=<field>`, profile) Whether walks of `f` are
+/// (`PHITEX_WALK_TRACE=<field>`, several with commas between, each a name
+/// or a beginning of names and `*`, profile) Whether walks of `f` are
 /// printed: where each starts and, segment by segment, the readers it
 /// asks and where it stops.
 fn walk_trace(eng: &Engine, f: Field) -> bool {
@@ -4290,7 +4315,12 @@ fn walk_trace(eng: &Engine, f: Field) -> bool {
     crate::obs::enabled()
         && W.get_or_init(|| std::env::var("PHITEX_WALK_TRACE").ok())
             .as_deref()
-            .is_some_and(|x| eng.values().render(f.0) == format!("{x:?}") || eng.values().render(f.0) == x)
+            .is_some_and(|x| {
+                x.split(',').any(|x| match x.strip_suffix('*') {
+                    Some(p) => eng.values().as_str(f.0).is_some_and(|s| s.starts_with(p)),
+                    None => eng.values().render(f.0) == format!("{x:?}") || eng.values().render(f.0) == x,
+                })
+            })
 }
 
 /// The first segment after the one starting at `lo` with a definition or
@@ -4601,7 +4631,11 @@ pub(crate) fn ftrace(eng: &Engine, f: Field) -> bool {
     crate::obs::enabled()
         && P.get_or_init(|| std::env::var("PHITEX_FIELD_TRACE").ok())
             .as_deref()
-            .is_some_and(|p| eng.values().as_str(f.0).is_some_and(|s| s.starts_with(p)))
+            .is_some_and(|x| {
+                eng.values()
+                    .as_str(f.0)
+                    .is_some_and(|s| x.split(',').any(|p| s.starts_with(p)))
+            })
 }
 
 /// (`PHITEX_REFUTE_LOG`, observe) A read refuted: the field, the reader,
@@ -4705,12 +4739,18 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
         let alive = live(eng, r.node(), r.serial);
         let now = if alive { reader_answer(eng, f, r) } else { None };
         elog!(
-            "walk-trace:     reader {} serial {} anchor {} live {alive} seen {} now {}",
+            "walk-trace:     reader {} serial {} anchor {} live {alive} seen {} now {} by {:?} asked by {:?} t {}: {}",
             r.node().raw(),
             r.serial,
             r.anchor().raw(),
             r.seen().map_or("-".to_owned(), |x| eng.values().render(x)),
-            now.map_or("-".to_owned(), |x| eng.values().render(x))
+            now.map_or("-".to_owned(), |x| eng.values().render(x)),
+            reaching_at(eng, f, r.anchor(), r.inclusive())
+                .and_then(|x| x.by)
+                .map(NodeId::raw),
+            by.map(NodeId::raw),
+            eng.now_ns(),
+            read::scopes_told(eng, r.anchor())
         );
     }
     if !live(eng, r.node(), r.serial) {
@@ -5262,6 +5302,10 @@ pub(crate) struct Predicted {
     shaped: usize,
     /// Its operation's static effect, filed with the node.
     effect: Effect,
+    /// Its definitions are an earlier build's seed, each filed at the
+    /// depth its locality and the seed's brackets give it, as its run's
+    /// commit files it (docs/spec-seeded-reads.md); else at its own.
+    seeded: bool,
 }
 
 impl Predicted {
@@ -5309,7 +5353,30 @@ impl Predicted {
 
 pub(crate) fn predict(eng: &Engine, op: OpId, args: &[ValueId]) -> Predicted {
     let mut defs: Vec<DefRec> = Vec::new();
-    if let Some(pd) = eng.op(op).predicted_defs(args, eng.values()) {
+    // (an earlier build's seed of the node, its last run's definitions,
+    // first: the operation's own guess is from the text alone,
+    // docs/spec-seeded-reads.md)
+    let seed = if eng.seeds_on.load(Ordering::Acquire) && !eng.op(op).settles_at_quiet() {
+        eng.seed_of(op, args)
+    } else {
+        None
+    };
+    let mut seeded_effect = None;
+    if let Some(s) = seed {
+        defs.extend(s.defs.into_iter().map(|(f, x, loc)| DefRec {
+            f,
+            loc,
+            value: x,
+            rel: None,
+        }));
+        seeded_effect = s.brackets.map(|b| {
+            if b == Brackets::default() {
+                Effect::None
+            } else {
+                Effect::Scope(b)
+            }
+        });
+    } else if let Some(pd) = eng.op(op).predicted_defs(args, eng.values()) {
         let settling = eng.op(op).settles_at_quiet();
         for (f, x) in pd {
             if settling {
@@ -5336,7 +5403,7 @@ pub(crate) fn predict(eng: &Engine, op: OpId, args: &[ValueId]) -> Predicted {
             .collect::<Vec<_>>()
     };
     shapes.extend(learned);
-    let effect = eng.op(op).effect(args, eng.values());
+    let effect = seeded_effect.unwrap_or_else(|| eng.op(op).effect(args, eng.values()));
     let shaped = defs.len();
     defs.extend(shapes.into_iter().map(|(f, c)| DefRec {
         f,
@@ -5348,6 +5415,7 @@ pub(crate) fn predict(eng: &Engine, op: OpId, args: &[ValueId]) -> Predicted {
         rec: (!defs.is_empty()).then(|| Arc::new(RunRecord::provisional(defs))),
         shaped,
         effect,
+        seeded: seeded_effect.is_some(),
     }
 }
 
@@ -5385,7 +5453,12 @@ fn placed_effect(effects: &[(usize, Effect)], i: usize, n: &Node, pred: &mut Pre
 /// puts the value right from the true input, `settle_predictions`).
 pub(crate) fn file_predicted(eng: &Engine, seg: &Segment, inner: &mut Inner, node: &Arc<Node>, pred: Predicted) {
     let pos = node.pos_hint();
-    let Predicted { rec, shaped, effect } = pred;
+    let Predicted {
+        rec,
+        shaped,
+        effect,
+        seeded,
+    } = pred;
     // (its brackets before it runs: readers after it see the depth it
     // makes; `settle_predictions` re-asks them)
     if effect != Effect::Pending {
@@ -5408,7 +5481,14 @@ pub(crate) fn file_predicted(eng: &Engine, seg: &Segment, inner: &mut Inner, nod
         m.insert(
             pos,
             Def {
-                depth: 0,
+                // (a prediction's depth as its run's commit files it, from
+                // the brackets it is filed with: a seed's definitions of
+                // the scope it leaves open, docs/spec-seeded-reads.md)
+                depth: if seeded {
+                    def_depth(d.loc, &effect.brackets())
+                } else {
+                    0
+                },
                 value: d.value,
                 by: node.id,
                 rel: d.rel,

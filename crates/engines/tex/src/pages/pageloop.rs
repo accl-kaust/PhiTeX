@@ -47,10 +47,12 @@ use crate::vprof::{PItem, ScanState};
 
 /// What a piece read across the candidates of its own it went on past,
 /// where a page can fire: `pages:used:<piece>`, a list of two, or of three
-/// for a package load (the third says so, [`fire_used_bucket`]). First, the
+/// where the fields go by their names (the third says so,
+/// [`fire_used_bucket`]). First, the
 /// stretches by [`fire_used_bucket`] of the field, each flat (field, first k,
 /// last k): a piece can read tens of thousands of fields and a finisher asks
-/// after a few. Second, the candidates it went on past. The finisher of a
+/// after a few, each through its bucket's path ([`fire_used_path`]), so that
+/// it does not run again for what else the piece read. Second, the candidates it went on past. The finisher of a
 /// page firing at such a candidate reads it and, where the routine changed
 /// a field globally and the piece read it across that candidate, defines
 /// [`FIRE_CONFLICT`] (`Run::define_fire_conflict`).
@@ -62,17 +64,24 @@ pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 /// The list of [`FIRE_USED`]'s first part that holds field `f`: by its
 /// id as every store holding it at its place has it (`Values::stable_raw`),
 /// so the lists a graph loaded holds (`crate::api::Build::load`) are those
-/// its runs make again. A package load's (`load`) by its name's digest, the
-/// same in every build: its run is kept for other builds
-/// (`crate::pkgmemo`), whose ids for the same names are others, and a
-/// field looked for there by its id was not found.
-pub(crate) fn fire_used_bucket(v: &Values, f: ValueId, load: bool) -> usize {
-    let h = if load {
+/// its runs make again. `named`, by its name's digest, the same in every
+/// build: a package load's run is kept for other builds (`crate::pkgmemo`),
+/// and a build on starts takes another's values (`Values::names_across`),
+/// whose ids for the same names are others, and a field looked for there by
+/// its id was not found.
+pub(crate) fn fire_used_bucket(v: &Values, f: ValueId, named: bool) -> usize {
+    let h = if named {
         v.digest(f)
     } else {
         v.stable_raw(f).wrapping_mul(0x9e37_79b9_7f4a_7c15)
     };
     usize::try_from(h >> 56).unwrap_or(0)
+}
+
+/// The path of the list that holds field `f`'s stretches in [`FIRE_USED`].
+pub(crate) fn fire_used_path(cx: &Ctx<'_>, f: ValueId, named: bool) -> phitex_defuse::PathId {
+    let b = u32::try_from(fire_used_bucket(cx.values(), f, named)).unwrap_or(0);
+    cx.path(&[phitex_defuse::Step::Index(0), phitex_defuse::Step::Index(b)])
 }
 
 /// [`FIRE_USED`]' field of `piece`.
@@ -102,15 +111,10 @@ pub(crate) fn fire_conflict_field(v: &Values, piece: NodeId, k: u32) -> Field {
 /// running before that definition.
 pub(crate) const FIRE_LEFT: &str = "pages:left";
 
-/// [`FIRE_LEFT`]' field of `f` in `piece`: `f` by its id as every store
-/// holding it at its place has it (`Values::stable_raw`), so a graph
-/// loaded (`crate::api::Build::load`) names the field its runs read.
+/// [`FIRE_LEFT`]' field of `f` in `piece`: `f` by its name
+/// (`Values::name`).
 pub(crate) fn fire_left_field(v: &Values, piece: NodeId, f: Field) -> Field {
-    v.field(&format!(
-        "{FIRE_LEFT}:{}:{}",
-        piece.raw(),
-        v.stable_raw(f.0)
-    ))
+    v.field(&format!("{FIRE_LEFT}:{}:{}", piece.raw(), v.name(f.0)))
 }
 
 /// The page of a fired page, as its finisher reads it:
@@ -1148,8 +1152,17 @@ impl Run<'_, '_> {
         // last while the text's float macros read and extend the lists
         // it handed back: floats2col's guesses held, and the fold on
         // them ran the finishers again with each wave of the text)
-        let trusted =
-            beside && self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole();
+        // (nor does the fold wait where the text is on predicted states: its
+        // runs rest on no routine, and the guess is checked as they are,
+        // docs/spec-settled-checks.md. Until this rest's guess was wrong
+        // once, `Ctx::may_guess`: taken again after each miss, the rests and
+        // their finishers woke each other up to 338 times each in a Grail
+        // build.
+        // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
+        let given = self.cx.may_guess() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
+        let trusted = beside
+            && (given
+                || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
             // (its finisher, the definer of the give-back, whether or not
@@ -1162,6 +1175,9 @@ impl Run<'_, '_> {
                 // counted held or missed)
                 if let Some(o) = page_out_parts(v, x).filter(|o| o.1 == r.page) {
                     self.ops.give_back_guesses[usize::from(o.0 != r.guess)].fetch_add(1, ordering);
+                    if o.0 != r.guess {
+                        self.cx.guess_missed();
+                    }
                 }
                 page_out_parts(v, x)
                     .filter(|o| o.1 == r.page || (beside && o.0 == r.guess))
@@ -1187,7 +1203,10 @@ impl Run<'_, '_> {
         // give-back of the page before, the finisher's give-back ran the
         // page step again whatever it was: census_plain's 112 page steps
         // run again for 66 pages)
-        if gave.is_some() && self.rest_on_guess && self.ops.spec_window.load(ordering) {
+        if gave.is_some()
+            && self.rest_on_guess
+            && (self.ops.spec_window.load(ordering) || self.cx.starts_given())
+        {
             let f = r.key.field(v, PAGE_OUT);
             let x = crate::pages::page_out_value(v, r.key.piece, r.key.nth, r.guess, r.page);
             self.cx.read_at_as(f, At::End(self.cx.unit()), Some(x));

@@ -12,8 +12,10 @@ use crate::segment::{Def, GLOBAL, Inner, RangeReader, Reader, Segment, reduce};
 use crate::values::{Field, FxHashMap, Value, ValueId, Values};
 
 /// A path that is no path: the defining node's id as an integer
-/// (`Ctx::def_site`).
-pub(crate) const SITE: PathId = PathId(u32::MAX);
+/// (`Ctx::def_site`). The last of the ids every engine makes for the
+/// projections (`PROJ_PATHS`), which no projection takes: a reader is filed
+/// with it and a graph saved with it as with any path.
+pub(crate) const SITE: PathId = PathId(crate::engine::PROJ_PATHS as u32 - 1);
 
 /// What reaches a position.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -306,10 +308,15 @@ pub(crate) fn on_one_layout<T>(eng: &Engine, mut f: impl FnMut() -> T) -> T {
 }
 
 pub(crate) fn reaching_at(eng: &Engine, f: Field, anchor: NodeId, inclusive: bool) -> Option<Reaching> {
+    // (a run on a client's own state, `crate::skel`)
+    if crate::skel::active() {
+        return crate::skel::answer(eng, f);
+    }
     if scoped(eng) {
         return reaching_at_visible(eng, f, anchor, inclusive);
     }
-    let n = eng.node(anchor);
+    // (one a start names, not placed yet, `crate::start`: as one gone)
+    let n = eng.placed_node(anchor)?;
     loop {
         if n.state() == State::Gone {
             return None;
@@ -978,6 +985,11 @@ pub(crate) fn through_at(
     cur
 }
 
+/// Whether path `p` goes by a name made from another field.
+pub(crate) fn is_derived(eng: &Engine, p: PathId) -> bool {
+    p == SITE || derived_spec(eng, p).is_some()
+}
+
 /// `Reaching` through a path, `SITE` giving the defining node.
 pub(crate) fn through(eng: &Engine, r: Reaching, p: PathId) -> Option<ValueId> {
     if p == SITE {
@@ -988,7 +1000,7 @@ pub(crate) fn through(eng: &Engine, r: Reaching, p: PathId) -> Option<ValueId> {
 
 /// A node's label now, under its segment's read lock; None when gone.
 pub(crate) fn pos_of(eng: &Engine, n: NodeId) -> Option<Pos> {
-    let node = eng.node(n);
+    let node = eng.placed_node(n)?;
     loop {
         if node.state() == State::Gone {
             return None;
@@ -1697,7 +1709,7 @@ pub(crate) fn unsettled_definer_before(eng: &Engine, me: &Node) -> Option<NodeId
     })
 }
 
-fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> bool) -> Option<NodeId> {
+fn unsettled_before_where(eng: &Engine, me: &Node, mut counts: impl FnMut(&Node) -> bool) -> Option<NodeId> {
     let to = pos_of(eng, me.id)?;
     let from = unit_start(eng, me);
     let mut cur = eng.seg_for_pos(from).map(|s| s.id).or_else(|| eng.order.first());
@@ -1712,7 +1724,9 @@ fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> boo
                 let n = eng.node(*id);
                 if *id != me.id
                     && n.unit == me.unit
-                    && matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                    // (one on its start has not been checked)
+                    && (matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                        || (n.state() == State::Clean && crate::start::unsettled(n)))
                     && !eng.op(n.op()).final_only()
                     && !n.held_panic.load(Ordering::Acquire)
                     && counts(n)
@@ -2048,6 +2062,17 @@ pub(crate) fn final_read(eng: &Engine, f: Field) -> Reaching {
     if !eng.has_finals.load(Ordering::Acquire) {
         eng.has_finals.store(true, Ordering::Release);
     }
+    // (what an earlier build's last pass left, `Engine::set_starts`)
+    if eng.front.on.load(Ordering::Acquire)
+        && let Some(&value) = eng.front.finals.read().get(&f)
+    {
+        let given = Reaching {
+            value,
+            by: None,
+            provisional: false,
+        };
+        return eng.ranges.publish_first(f, given);
+    }
     let live = last_definition(eng, f);
     eng.ranges
         .publish_first(f, if live.provisional { live } else { env_reaching(eng, f) })
@@ -2082,6 +2107,37 @@ pub(crate) fn close(chain: &mut Vec<u64>, b: &Brackets) {
 
 pub(crate) fn open(chain: &mut Vec<u64>, n: NodeId, b: &Brackets) {
     chain.extend((0..b.opens).map(|j| opener(n, j)));
+}
+
+/// The openers of the scopes open at node `n`, and the last brackets
+/// before it as they are filed (a trace's).
+pub(crate) fn scopes_told(eng: &Engine, n: NodeId) -> String {
+    let node = eng.node(n);
+    let seg = eng.seg(node.seg_hint());
+    let start = chain_start(eng, seg);
+    let p = node.pos_hint();
+    let open: Vec<u64> = {
+        let inner = seg.inner.read();
+        reader_chain(&inner, &start, p, false).iter().map(|x| x >> 8).collect()
+    };
+    let mut out = Vec::new();
+    let mut cur = Some(seg.id);
+    while let Some(s) = cur.filter(|_| out.len() < 16) {
+        let s = eng.seg(s);
+        let inner = s.inner.read();
+        for (_, (m, b)) in inner.brackets.range(..=p).rev() {
+            out.push(format!(
+                "{}@{}({},{})",
+                m.raw(),
+                eng.node(*m).pos_hint().0,
+                b.closes,
+                b.opens
+            ));
+        }
+        cur = eng.order.prev(s.id, s.lo);
+    }
+    out.truncate(16);
+    format!("at {} open {open:?} after {}", p.0, out.join(" "))
 }
 
 /// Whether any node on the line has brackets: without, every definition
@@ -2514,7 +2570,7 @@ pub(crate) fn reaching_visible(eng: &Engine, f: Field, at: Pos, inclusive: bool)
 
 /// [`reaching_at`] under scopes.
 fn reaching_at_visible(eng: &Engine, f: Field, anchor: NodeId, inclusive: bool) -> Option<Reaching> {
-    let n = eng.node(anchor);
+    let n = eng.placed_node(anchor)?;
     loop {
         if n.state() == State::Gone {
             return None;
