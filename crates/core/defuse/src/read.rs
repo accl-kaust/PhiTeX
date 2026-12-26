@@ -909,7 +909,7 @@ impl Names {
         }
         let held = self
             .overlay
-            .map(|o| reaching_at(eng, o, me, false).and_then(|r| r.value));
+            .map(|o| over.or_else(|| reaching_at(eng, o, me, false).and_then(|r| r.value)));
         gs.into_iter().all(|g| {
             if held.is_some_and(|o| step(eng, o, Step::Has(g.0)) != Some(v.bool(false))) {
                 return false;
