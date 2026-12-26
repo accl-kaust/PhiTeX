@@ -1053,6 +1053,10 @@ pub(crate) struct Run<'c, 'a> {
     /// ([`Run::append_def`]). The run's first other touch of the location
     /// reads that value and makes the definition ([`Run::append_force`]).
     pub appending: Vec<(Loc, Vec<Tok>)>,
+    /// The tails of the lists whose base the run has read
+    /// ([`Run::append_base`]): asked again at each font a run with an append
+    /// pending selects, and answered by the reads made the first time.
+    pub append_bases: Vec<(Loc, i64)>,
     /// A `\\csname` whose name the run had not touched, its §372 look-up
     /// put off ([`Run::csname_force`]): the location and the token. The
     /// command after it dispatched alone may assign it globally, which
@@ -1540,6 +1544,7 @@ impl<'c, 'a> Run<'c, 'a> {
             defer_hit: None,
             rb: None,
             appending: Vec::new(),
+            append_bases: Vec::new(),
             csname_defer: Vec::new(),
             class_member: crate::FxHashMap::default(),
             appending_vals: Vec::new(),
@@ -4371,6 +4376,18 @@ impl<'c, 'a> Run<'c, 'a> {
     /// holds (none expands: its expansion is its body): its tail (1 ending
     /// with a comma or empty, 2 otherwise), or None.
     fn append_base(&mut self, l: Loc) -> R<Option<i64>> {
+        if let Some(b) = self.append_bases.iter().find(|b| b.0 == l) {
+            return Ok(Some(b.1));
+        }
+        let tail = self.append_base_read(l)?;
+        if let Some(t) = tail {
+            self.append_bases.push((l, t));
+        }
+        Ok(tail)
+    }
+
+    /// [`Run::append_base`], read.
+    fn append_base_read(&mut self, l: Loc) -> R<Option<i64>> {
         use phitex_defuse::Step;
         let v = self.v;
         let f = self.loc_field(l);
