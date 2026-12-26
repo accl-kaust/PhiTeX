@@ -2216,6 +2216,12 @@ impl Engine {
                     .unwrap_or(false)
                 })
             }) {
+                if std::env::var_os("PHITEX_END_CHECK").is_some() {
+                    for l in self.unheld() {
+                        eprintln!("end-check: {l}");
+                    }
+                }
+                crate::start::line_out(self);
                 return Err(EvalError::OpPanicked {
                     node: *node,
                     op,

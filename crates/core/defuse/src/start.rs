@@ -906,6 +906,7 @@ pub(crate) fn end(eng: &Engine) {
             eprintln!("end-check: {l}");
         }
     }
+    line_out(eng);
     eng.front.at.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
@@ -935,6 +936,61 @@ pub(crate) fn end(eng: &Engine) {
             n.start_kept.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
+    }
+}
+
+/// (`PHITEX_END_LINE=<file>`, a check) The line as the evaluation leaves it,
+/// or as it fails: each node in its order, how it was placed, and what it
+/// made, by content. Two builds of one document give the same; the first line
+/// that differs names the node that is wrong where every read holds.
+pub(crate) fn line_out(eng: &Engine) {
+    use std::fmt::Write as _;
+    let Some(path) = std::env::var_os("PHITEX_END_LINE") else {
+        return;
+    };
+    let v = eng.values();
+    let raw = |n: Option<NodeId>| n.map_or(-1, |n| i64::try_from(n.raw()).unwrap_or(-1));
+    let mut out = String::new();
+    for sid in eng.order.all() {
+        let ids: Vec<NodeId> = eng.seg(sid).inner.read().nodes.values().copied().collect();
+        for id in ids {
+            let n = eng.node(id);
+            let _ = write!(
+                out,
+                "node {} ({}) key {:x} {:?} parent {} anchor {} slot {} rank {} claimer {}",
+                id.raw(),
+                eng.op(n.op()).name(),
+                eng.seed_key(n.op(), &n.args()),
+                n.state(),
+                raw(n.parent),
+                raw(n.anchor()),
+                n.slot(),
+                n.rank(),
+                raw(n.claimer())
+            );
+            if let Some(r) = n.run_record() {
+                let _ = write!(out, " claims {} out {:x} placed", r.claim, v.digest(r.output));
+                for p in &r.placed {
+                    let _ = write!(out, " {}", p.raw());
+                }
+                for d in &r.defs {
+                    let _ = write!(
+                        out,
+                        "\n  {} = {:x}{}",
+                        v.render(d.f.0),
+                        v.digest(d.value),
+                        if d.rel.is_some() { " rel" } else { "" }
+                    );
+                }
+                for c in &r.contribs {
+                    let _ = write!(out, "\n  {} += {:x}", v.render(c.0.0), v.digest(c.1));
+                }
+            }
+            out.push('\n');
+        }
+    }
+    if let Err(e) = std::fs::write(&path, out) {
+        eprintln!("phitex: PHITEX_END_LINE: {e}");
     }
 }
 
