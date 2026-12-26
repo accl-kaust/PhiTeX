@@ -4410,7 +4410,24 @@ fn a_font_list_append_does_not_run_again_when_a_first_use_is_edited_away() {
     });
 }
 
-/// The two font list tests: `head(first)` the document's first paragraph.
+/// [`a_font_list_append_does_not_run_again_when_the_list_moves`] with a
+/// font no other paragraph uses put first, and taken away: the list before
+/// every later appender has a name none of them checked, which expands no
+/// more than those they did (`Ctx::read_names`). Read as the names they
+/// checked and no other, each of Grail's pictures ran again once the one
+/// before it had set a font up, half a second each.
+#[test]
+fn a_font_list_append_does_not_run_again_when_another_font_is_used_before() {
+    font_list_append("mt-append-other", |first| {
+        if first {
+            "A paragraph that first uses \\textbf{\\textit{bold italic type}}.\n\n"
+        } else {
+            "A paragraph that uses no bold italic type.\n\n"
+        }
+    });
+}
+
+/// The font list tests: `head(first)` the document's first paragraph.
 fn font_list_append(name: &str, head: fn(bool) -> &'static str) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("latexmk")

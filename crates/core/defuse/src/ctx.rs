@@ -1774,8 +1774,12 @@ impl<'a> Ctx<'a> {
     /// hands it, which the placer defines anew where only keys the child
     /// never read moved). False where that node has not run, or where a
     /// read of `f` is not a path on its value alone (a derived or guarded
-    /// read, answered with another field; a names read is asked with `x`
-    /// its overlay). Not recorded, a peek.
+    /// read, answered with another field). A names read is passed over
+    /// ([`Ctx::read_names`]: whether it holds rests on the list and its
+    /// names too): should `x` move it, the walk of my definition asks that
+    /// node, and its commit me; answered false on it, I would wait for a
+    /// commit that never comes once the list has moved back. Not recorded,
+    /// a peek.
     pub fn placed_reads_hold(&mut self, i: usize, f: Field, x: ValueId) -> bool {
         let Some(c) = self.placed_node_id(i) else {
             return false;
@@ -1793,10 +1797,8 @@ impl<'a> Ctx<'a> {
         };
         r.reads.of_field(f).all(|rd| {
             matches!(rd.kind(), ReadKind::Field { .. })
-                && read::names_over(eng, c, rd.path(), x).map_or_else(
-                    || plain(rd.path()) && read::apply_path(eng, Some(x), rd.path()) == rd.seen(),
-                    |b| rd.seen() == Some(eng.values().bool(b)),
-                )
+                && (read::is_names(eng, rd.path())
+                    || plain(rd.path()) && read::apply_path(eng, Some(x), rd.path()) == rd.seen())
         })
     }
 

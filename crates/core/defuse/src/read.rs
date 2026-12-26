@@ -829,11 +829,9 @@ pub(crate) fn found_fields(
         .map_or_else(Vec::new, |(gs, _)| gs.into_iter().filter(|&g| g != f).collect())
 }
 
-/// What a names read through `p` of `me`, recorded on its overlay, would
-/// answer with the overlay `x`; none for another path.
-pub(crate) fn names_over(eng: &Engine, me: NodeId, p: PathId, x: ValueId) -> Option<bool> {
-    let s = names_spec(eng, p).filter(|s| s.overlay.is_some())?;
-    Some(on_one_layout(eng, || s.answer(eng, me, me, false, Some(x))))
+/// Whether `p` is a names read's path (`Step::Names`).
+pub(crate) fn is_names(eng: &Engine, p: PathId) -> bool {
+    names_spec(eng, p).is_some()
 }
 
 /// A names read's spec (`Step::Names`).
@@ -897,9 +895,8 @@ impl Names {
         Some((gs, at))
     }
 
-    /// The read's answer, the overlay's value where it is given in place of
-    /// the one reaching `me`.
-    fn answer(&self, eng: &Engine, me: NodeId, anchor: NodeId, inclusive: bool, over: Option<ValueId>) -> bool {
+    /// The read's answer.
+    fn answer(&self, eng: &Engine, me: NodeId, anchor: NodeId, inclusive: bool) -> bool {
         let v = eng.values();
         let Some((gs, at)) = self.fields_at(eng, me, anchor, inclusive) else {
             return false;
@@ -909,7 +906,7 @@ impl Names {
         }
         let held = self
             .overlay
-            .map(|o| over.or_else(|| reaching_at(eng, o, me, false).and_then(|r| r.value)));
+            .map(|o| reaching_at(eng, o, me, false).and_then(|r| r.value));
         gs.into_iter().all(|g| {
             if held.is_some_and(|o| step(eng, o, Step::Has(g.0)) != Some(v.bool(false))) {
                 return false;
@@ -1038,7 +1035,7 @@ pub(crate) fn through_at(
     inclusive: bool,
 ) -> Option<ValueId> {
     if let Some(s) = names_spec(eng, p) {
-        return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive, None)));
+        return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive)));
     }
     let Some(spec) = derived_spec(eng, p) else {
         return through(eng, r, p);
