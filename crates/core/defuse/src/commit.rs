@@ -4644,7 +4644,25 @@ fn note_refute(
             .iter()
             .position(|x| matches!(&x.kind(), ReadKind::Field { f: g, .. } if *g == f))
             .unwrap_or(r.reads.len());
-        format!("{k}/{}", r.reads.len())
+        // (and through which path: the first of its reads of the field that
+        // saw this)
+        let v = eng.values();
+        let p = r
+            .reads
+            .iter()
+            .find(|x| x.seen() == seen && matches!(&x.kind(), ReadKind::Field { f: g, .. } if *g == f))
+            .and_then(|x| eng.path_steps(x.path()))
+            .unwrap_or_default()
+            .iter()
+            .map(|s| match *s {
+                crate::api::Step::Has(x) => format!("Has {}", v.render(x)),
+                crate::api::Step::Key(x) => format!("Key {}", v.render(x)),
+                s => format!("{s:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(".");
+        let p: String = p.chars().take(200).collect::<String>().replace(['\t', '\n'], " ");
+        format!("{k}/{} by {p}", r.reads.len())
     });
     let v = eng.values();
     let show = |x: Option<ValueId>| {
