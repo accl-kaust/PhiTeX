@@ -1415,6 +1415,8 @@ pub(crate) struct Run<'c, 'a> {
         Vec<Loc>,
     )>,
     pub ins_pending: Vec<u16>,
+    /// The insertion classes it has named ([`Run::name_insert`]).
+    pub ins_named: Vec<u16>,
     pub fin: Option<crate::pages::FinCtx>,
     /// While a builder folds (the loop, a finisher's replay, the text's
     /// page reads): the piece the page before fired in (raw id, -1 none)
@@ -1666,6 +1668,7 @@ impl<'c, 'a> Run<'c, 'a> {
             scope_kind_memo: None,
             pubs: None,
             ins_pending: Vec::new(),
+            ins_named: Vec::new(),
             fin: None,
             ins_fold: None,
             loop_keys: crate::pages::LoopKeys::default(),
