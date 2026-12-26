@@ -1637,6 +1637,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 // (every quiet point, a pass or not: what it lets go
                 // waited for it)
                 elog!("quiet: {} re-asked 0 pass false", log_clock(Instant::now()));
+                elog!("quiet-front: {}", front_state(eng));
             }
             // (no quiet point while a commit's fields are unwalked
             // (`Node::unwalked`): their node, parked, has not committed
@@ -2514,6 +2515,54 @@ pub(crate) fn take_checks(eng: &Engine, sh: &Shared) -> Vec<NodeId> {
         r.len.fetch_sub(out.len() - had, Ordering::Relaxed);
     }
     out
+}
+
+/// (`PHITEX_RUN_LOG`) Where the front of the starts stands, and the nodes it has
+/// yet to be done with: those put back on their starts, those taken off.
+fn front_state(eng: &Engine) -> String {
+    let fr = &eng.front;
+    let name = |id: NodeId| {
+        eng.placed_node(id).map_or_else(String::new, |n| {
+            format!(
+                "{} {} {:?} at {:x}{}{}",
+                id.raw(),
+                eng.op(n.op()).name(),
+                n.state(),
+                n.pos_hint().0,
+                if n.on_start.load(Ordering::SeqCst) {
+                    " on start"
+                } else {
+                    ""
+                },
+                if n.start_checked.load(Ordering::SeqCst) {
+                    " checked"
+                } else {
+                    ""
+                },
+            )
+        })
+    };
+    let at = |x: &AtomicU64| {
+        x.load(Ordering::SeqCst)
+            .checked_sub(1)
+            .map(|x| name(NodeId::from_raw(x)))
+    };
+    let first = |l: &[NodeId]| {
+        let place = |n: &&NodeId| eng.placed_node(**n).map(|n| n.pos_hint());
+        let mut l: Vec<&NodeId> = l.iter().collect();
+        l.sort_by_key(place);
+        l.into_iter().take(4).map(|&n| name(n)).collect::<Vec<_>>()
+    };
+    let (early, asking) = (fr.early.lock().clone(), fr.asking.lock().clone());
+    format!(
+        "at {:?} passed {:?}; {} put back {:?}; {} asked {:?}",
+        at(&fr.at),
+        at(&fr.passed),
+        early.len(),
+        first(&early),
+        asking.len(),
+        first(&asking)
+    )
 }
 
 /// The nodes at work, by their raw ids, where every worker started is at one:
