@@ -816,7 +816,7 @@ impl Run<'_, '_> {
     /// `\begin` just read, then `\end{name}` further on in the same
     /// token list, line, file or text.
     /// The skeleton at a picture's `\begin`: its body left out, an empty box
-    /// in its place.
+    /// in its place, or a guide's end.
     pub(crate) fn skel_pic(&mut self) -> R<bool> {
         if self.cur.tok != begin_tok()
             || !(crate::val::cmd::CALL..=crate::val::cmd::LONG_OUTER_CALL).contains(&self.cur.cmd)
@@ -838,6 +838,16 @@ impl Run<'_, '_> {
         let Some(body) = found else {
             return Ok(false);
         };
+        // (a guide ends here: what the picture defines for the text after it
+        // (a font asked for the first time, a name made once) it cannot say
+        // without its body run, and that is the picture's own node's work.
+        // Past it, starts were wrong in just those fields, and Grail's
+        // pictures ran again for them, 7.1 s for 5.6 with no guide)
+        if self.feed.as_ref().is_some_and(|f| f.tell.is_some())
+            && !crate::exec::env_flag!("PHITEX_GUIDE_PICS")
+        {
+            return Err(Halt::Cut);
+        }
         self.muts += 1;
         self.pic_skip(&body.skip);
         let md = self.mode()?;
