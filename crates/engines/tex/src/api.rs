@@ -7249,7 +7249,9 @@ impl Build {
             loads.read_ahead(document);
         }
         // (the format beside the document's graph, which is made of nothing
-        // of it: on a thread of its own where the build has more than one)
+        // of it: the graph on a thread of its own where the build has more
+        // than one, the format here, where the first runs find what it
+        // left warm)
         let format = || {
             let (cached, check) = prelude_env(prelude, &opts);
             let t_env = t0.elapsed();
@@ -7277,13 +7279,13 @@ impl Build {
         let (mut g, (cached, check, defs)) =
             if crate::exec::THREADED && crate::exec::threads(opts.threads) > 1 {
                 std::thread::scope(|s| {
-                    let f = std::thread::Builder::new()
+                    let g = std::thread::Builder::new()
                         .stack_size(phitex_defuse::WORKER_STACK)
-                        .spawn_scoped(s, format)
+                        .spawn_scoped(s, graph)
                         .expect("a thread");
-                    let g = graph();
-                    match f.join() {
-                        Ok(f) => (g, f),
+                    let f = format();
+                    match g.join() {
+                        Ok(g) => (g, f),
                         Err(e) => std::panic::resume_unwind(e),
                     }
                 })
