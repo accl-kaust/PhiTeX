@@ -98,6 +98,10 @@ pub type PreludeSource = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
 /// meets the load ([`Options::pkgrec_source`]); none when not kept.
 pub type PkgrecSource = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
+/// The starts an earlier build left ([`Options::starts`]), asked for once, on
+/// a thread of their own while the format is loaded; none when not kept.
+pub type StartsSource = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+
 /// The searches a tool's support files are found by ([`Options::tool_finder`]):
 /// kpathsea's formats for them, as `bibtex`, `biber` and `makeindex` ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -336,7 +340,7 @@ pub struct Options {
     /// nodes run on them before the text above them has, each checked once;
     /// with any, what its loop-backs ended on is where they begin.
     /// They change how long it takes, never what it makes.
-    pub starts: Option<Arc<[u8]>>,
+    pub starts: Option<StartsSource>,
     /// [`Build::starts`] will be asked: what that needs is kept.
     pub keep_starts: bool,
     /// The document nodes' records ([`Build::export_noderec`]): those
@@ -1228,8 +1232,7 @@ impl Default for Options {
             pkgrec_source: None,
             pkgmemo_source: None,
             starts: crate::exec::env_str!("PHITEX_STARTS_IN")
-                .and_then(|p| std::fs::read(p).ok())
-                .map(Into::into),
+                .map(|p| Arc::new(move || std::fs::read(p).ok()) as StartsSource),
             keep_starts: crate::exec::env_str!("PHITEX_STARTS_OUT").is_some(),
             noderec: Vec::new(),
             node_records: true,
@@ -7339,6 +7342,23 @@ impl Build {
         if opts.threads != Some(1) && opts.pkg_predict && is_doc(prelude, document) {
             loads.read_ahead(document);
         }
+        // (10 to 24 MB read, their hash taken and indexed, 60 to 150 ms: on a
+        // thread of its own from here to where the nodes are made)
+        let starts = opts
+            .starts
+            .clone()
+            .filter(|_| is_doc(prelude, document))
+            .map(|s| {
+                let read = move || {
+                    s().and_then(|b| crate::starts::index(b.into()))
+                        .map(Arc::new)
+                };
+                if crate::exec::THREADED && crate::exec::threads(opts.threads) > 1 {
+                    Ok(std::thread::spawn(read))
+                } else {
+                    Err(read())
+                }
+            });
         // (the format beside the document's graph, which is made of nothing
         // of it: the graph on a thread of its own where the build has more
         // than one, the format here, where the first runs find what it
@@ -7514,8 +7534,13 @@ impl Build {
         // once. On one thread every node runs on the line: what its loop-backs
         // ended on is of use still)
         g.eng.keep_first_runs(doc && opts.keep_starts);
-        if doc && let Some(k) = opts.starts.clone().and_then(crate::starts::index) {
-            let (k, v) = (Arc::new(k), g.eng.values());
+        let starts = starts.and_then(|s| match s {
+            Ok(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            Err(k) => k,
+        });
+        crate::timeline::lap("engine: an earlier build's starts waited for");
+        if let Some(k) = starts {
+            let v = g.eng.values();
             g.eng.set_finals(k.finals(v));
             let (ids, had) = k.ids();
             g.eng.set_ids(ids, had);
@@ -7524,6 +7549,7 @@ impl Build {
                 g.ops.syms.restore(k.syms(v));
             }
             g.eng.set_starts(k);
+            crate::timeline::lap("engine: the starts' finals, ids and symbols");
         }
         g.eng.set_unseeded(
             crate::seeds::UNSEEDED

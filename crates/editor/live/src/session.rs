@@ -663,6 +663,8 @@ pub struct Session {
     /// What became of that graph (loaded, or why not), and of the last
     /// save: a line each, for `-v`.
     graph_notes: Mutex<Vec<String>>,
+    /// The bytes of the starts its build took, until said ([`Session::graph_notes`]).
+    starts_read: Arc<std::sync::atomic::AtomicUsize>,
     /// The last run ended at a quiet point (no evaluation failure): its
     /// graph may be saved.
     graph_quiet: bool,
@@ -868,6 +870,7 @@ impl Session {
             starts_on: false,
             graph_first: true,
             graph_notes: Mutex::default(),
+            starts_read: Arc::default(),
             graph_quiet: false,
             outside: crate::graph::on().then(Arc::default),
             system_fonts: None,
@@ -1112,6 +1115,12 @@ impl Session {
     /// What became of the persisted graph since last asked: loaded, or why
     /// not; saved, or why not (`PHITEX_GRAPH=1`, docs/spec-persisted-graph.md).
     pub fn graph_notes(&self) -> Vec<String> {
+        let n = self
+            .starts_read
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        if n > 0 {
+            self.note_graph(format!("starts: {:.1} MB of an earlier build", mb(n)));
+        }
         std::mem::take(
             &mut *self
                 .graph_notes
@@ -2295,15 +2304,16 @@ impl Session {
                     Err(e) => {
                         self.note_graph(format!("graph: not loaded: {e}"));
                         let mut p = p;
-                        if self.starts_on && p.opts.starts.is_none() {
-                            let kept = self.store.as_ref().and_then(crate::host::Records::starts);
-                            p.opts.starts = kept.map(Into::into);
-                        }
-                        if let Some(b) = &p.opts.starts {
-                            self.note_graph(format!(
-                                "starts: {:.1} MB of an earlier build",
-                                mb(b.len())
-                            ));
+                        if self.starts_on
+                            && p.opts.starts.is_none()
+                            && let Some(store) = self.store.clone()
+                        {
+                            let read = self.starts_read.clone();
+                            p.opts.starts = Some(Arc::new(move || {
+                                let b = store.starts()?;
+                                read.store(b.len(), std::sync::atomic::Ordering::Relaxed);
+                                Some(b)
+                            }));
                         }
                         prep = Some(p);
                     }
