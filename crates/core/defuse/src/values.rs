@@ -517,7 +517,7 @@ impl Values {
                     .0
                     .fetch_add(Self::weight(&v), Ordering::Relaxed);
             }
-            let i = self.plain.push(Slot::new(v));
+            let i = self.plain.push_own(self.instance, Slot::new(v));
             let id = ValueId::make(tag, self.base + i as u64);
             w.insert(h, id);
             return id;
