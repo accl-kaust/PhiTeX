@@ -76,6 +76,7 @@ mod crew;
 mod ctx;
 mod engine;
 mod guard;
+mod guide;
 mod index;
 mod lock;
 mod memo;
@@ -88,6 +89,7 @@ mod read;
 mod reads;
 mod sched;
 mod segment;
+pub mod skel;
 mod start;
 mod table;
 mod values;
@@ -131,6 +133,7 @@ pub fn end_threads() {
 pub fn start_threads(n: usize) {
     crew::start(n);
 }
+pub use guide::{GuideCx, GuideRun, PlaceOf};
 pub use start::{Defined, Start, StartProvider};
 pub use values::{
     Collected, Field, FxHashMap, FxHashSet, FxHasher, HashBytes, SeqNode, Value, ValueId, Values, hash_bytes,

@@ -4710,12 +4710,18 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
         let alive = live(eng, r.node(), r.serial);
         let now = if alive { reader_answer(eng, f, r) } else { None };
         elog!(
-            "walk-trace:     reader {} serial {} anchor {} live {alive} seen {} now {}",
+            "walk-trace:     reader {} serial {} anchor {} live {alive} seen {} now {} by {:?} asked by {:?} t {}: {}",
             r.node().raw(),
             r.serial,
             r.anchor().raw(),
             r.seen().map_or("-".to_owned(), |x| eng.values().render(x)),
-            now.map_or("-".to_owned(), |x| eng.values().render(x))
+            now.map_or("-".to_owned(), |x| eng.values().render(x)),
+            reaching_at(eng, f, r.anchor(), r.inclusive())
+                .and_then(|x| x.by)
+                .map(NodeId::raw),
+            by.map(NodeId::raw),
+            eng.now_ns(),
+            read::scopes_told(eng, r.anchor())
         );
     }
     if !live(eng, r.node(), r.serial) {

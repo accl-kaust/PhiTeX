@@ -603,6 +603,8 @@ impl Run<'_, '_> {
             match lookup(self.ops, cmd, &files) {
                 None => return Ok(None),
                 Some(Lookup::Known(m)) => m,
+                // (the skeleton runs no command: nothing made yet)
+                Some(Lookup::Call) if self.sk => return Ok(None),
                 Some(Lookup::Call) => {
                     // (the host runs a command only at the committed
                     // frontier, every node before this one settled in this

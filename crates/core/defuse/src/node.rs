@@ -324,6 +324,10 @@ pub(crate) struct Node {
     /// queued nowhere, to be claimed (`start::begin`).
     pub(crate) start_asked: AtomicBool,
     pub(crate) start_kept: AtomicBool,
+    /// The guide has a start for it, which ran before (`guide::offer`).
+    pub(crate) start_again: AtomicBool,
+    /// It asked for a start the guide had yet to give (`guide::offer`).
+    pub(crate) start_missed: AtomicBool,
     /// A run of it at work on its start is asked for the line
     /// (`start::ASK`, `start::HAND_OVER`; 0: not).
     pub(crate) start_told: std::sync::atomic::AtomicU8,
@@ -466,6 +470,8 @@ impl Node {
             start_checked: AtomicBool::new(false),
             start_asked: AtomicBool::new(false),
             start_kept: AtomicBool::new(false),
+            start_missed: AtomicBool::new(false),
+            start_again: AtomicBool::new(false),
             start_told: std::sync::atomic::AtomicU8::new(0),
             guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),

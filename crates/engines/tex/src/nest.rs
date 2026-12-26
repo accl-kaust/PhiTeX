@@ -81,6 +81,9 @@ pub(crate) struct Level {
     /// that list is still being read, and only while no group left open
     /// has its list still being read ([`Run::group_cut`]).
     pub opener: u32,
+    /// The skeleton's: what of the list's characters it left out measures
+    /// ([`crate::skelrun::Text`]).
+    pub sk: Option<Box<crate::skelrun::Text>>,
 }
 
 /// An item of a list of this run's: a value, or a node kept native
@@ -165,6 +168,7 @@ impl Level {
             open_stamp: 0,
             ag: Vec::new(),
             opener: 0,
+            sk: None,
         }
     }
 }

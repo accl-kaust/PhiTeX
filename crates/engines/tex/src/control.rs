@@ -16,7 +16,7 @@ use crate::val::{
     TOKS_BASE, Tok, cmd, glue_of, int_of, list_of, str_of, toks_value,
 };
 
-const BOX_FLAG: i64 = 0o10000000000;
+pub(crate) const BOX_FLAG: i64 = 0o10000000000;
 /// A read stream's state when it opened a document's file cut into
 /// units (`[LAZY_OPEN, name]`): open, its lines not read yet
 /// ([`Run::next_read_line`] reads them).
@@ -52,6 +52,7 @@ impl Run<'_, '_> {
     /// expansion is followed by the next command here, as §1030's
     /// `get_x_token` does, where nothing [`Run::run_all`] does between
     /// commands is due ([`Run::expansion_goes_on`]).
+    #[allow(clippy::too_many_lines)] // the main loop's one step
     pub(crate) fn command(&mut self) -> R<()> {
         loop {
             phitex_pdf::phase::bump(23);
@@ -74,6 +75,13 @@ impl Run<'_, '_> {
                 }
                 self.watchdog()?;
             }
+            if self.sk && self.cmds + self.exps - self.sk_since > crate::skelrun::budget() {
+                return self.skel_give_up();
+            }
+            if !self.sk_watch.is_empty() {
+                self.skel_ended();
+            }
+            let src = crate::skeleton::prof() && self.skel_source_level();
             self.rd.no_pull = true;
             self.cmd_fetch = true;
             // (a derived name's symbol is expanded through its name,
@@ -87,6 +95,9 @@ impl Run<'_, '_> {
             self.ck()?;
             if !got {
                 return self.csname_force();
+            }
+            if src {
+                self.skel_construct();
             }
             // (a `\\csname` look-up put off waits for this command alone,
             // an assignment that may bind its name globally,
@@ -110,6 +121,16 @@ impl Run<'_, '_> {
             // (`\begin{tikzpicture}`: the picture as a child node of this
             // run, its output taken here, `crate::pic`)
             if self.pic_here() && self.pic_begin()? {
+                return self.ck();
+            }
+            if self.feed.is_some()
+                && crate::skelrun::mode() != crate::skelrun::Mode::All
+                && self.skel_pic()?
+            {
+                return self.ck();
+            }
+            // (the skeleton: what leaves no state left out, `crate::skelrun`)
+            if self.sk && self.skel_command()? {
                 return self.ck();
             }
             if self.cur.cmd > cmd::MAX_COMMAND {
@@ -166,6 +187,7 @@ impl Run<'_, '_> {
     fn expansion_goes_on(&mut self) -> bool {
         if crate::exec::obs_flag!("PHITEX_ANCHOR_MARKS")
             || self.pulled != 0
+            || self.skel_pulled()
             || self.rd.claim_rest
             || self.closed_scope()
             || self.input.arena.len() > self.input.compact_at.max(crate::input::ARENA_COMPACT)
@@ -626,9 +648,10 @@ impl Run<'_, '_> {
                 // §1045)
                 if self.doc && self.rd.aopen == 0 && v {
                     let p0 = self.pulled;
+                    let due = self.skel_pulled();
                     loop {
                         self.get_next_or_end()?;
-                        if self.pulled > p0 {
+                        if self.pulled > p0 || (!due && self.skel_pulled()) {
                             self.back_cur();
                             return Ok(());
                         }
@@ -684,7 +707,7 @@ impl Run<'_, '_> {
                 // back and run as its own node, `Run::give_back_peeked`;
                 // the same token is read again, §1045's reswitch)
                 if self.doc
-                    && self.pulled > 0
+                    && (self.pulled > 0 || self.skel_pulled())
                     && self.rd.aopen == 0
                     && (!self.cur.tok.is_cs() || self.cur.cmd != cmd::RELAX)
                 {

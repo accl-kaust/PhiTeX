@@ -315,6 +315,9 @@ impl Run<'_, '_> {
     /// `[1, vertical list, its mode]`.
     fn init_display(&mut self, md: &Mode) -> R<()> {
         let v = self.v;
+        if self.sk {
+            self.skel_par_end()?;
+        }
         let (items, _) = self.list_items(md.lid)?;
         // the paragraph's level is popped before line_break (as end_graf;
         // §815 `pop_nest`), under groups opened inside the paragraph too
@@ -1157,6 +1160,7 @@ impl Run<'_, '_> {
 
     /// `after_math` (§1194): the `$` that ends a formula.
     pub(crate) fn after_math(&mut self, md: &Mode) -> R<()> {
+        let _sp = crate::skeleton::Span::new(crate::skeleton::K::Math);
         let code = md.extra.first().map_or(0, |&y| int_of(self.v, y));
         match code {
             1 => {

@@ -43,6 +43,8 @@ pub struct Ctx<'a> {
     /// definition last looked up ([`Ctx::reach`]) is the start's.
     pub(crate) start: Option<Arc<crate::start::Start>>,
     from_start: bool,
+    /// I am a guide's run ([`crate::guide`]).
+    pub(crate) guide: Option<&'a crate::guide::GuideCx<'a>>,
     /// My start named a node not on the line yet ([`Ctx::there`]): what I
     /// make is dropped, and I run again on the line.
     pub(crate) lost: std::cell::Cell<bool>,
@@ -182,11 +184,17 @@ impl<'a> Ctx<'a> {
             unread_log: Vec::new(),
             stop_at: None,
             woke: me.woke.lock().as_ref().map(|w| w.cause.clone()),
-            woke_merged: me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
+            // (a client's run beside the node's own leaves its marks alone)
+            woke_merged: !crate::skel::active() && me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
             placed_keys: None,
             last,
-            start: crate::start::of(me),
+            start: if crate::skel::active() {
+                None
+            } else {
+                crate::start::of(me)
+            },
             from_start: false,
+            guide: None,
             lost: std::cell::Cell::new(false),
             stuck: None,
             wait_on: None,
@@ -485,6 +493,13 @@ impl<'a> Ctx<'a> {
 
     /// `Err(Stop)` once a commit has refuted a read of this run.
     fn check(&self) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return if self.guide.is_some_and(crate::guide::GuideCx::stop) {
+                Err(stop())
+            } else {
+                Ok(())
+            };
+        }
         match self.me.state() {
             State::RunningDirty | State::Inert | State::RunningInert | State::Gone => Err(stop()),
             State::Clean | State::Dirty | State::Running => Ok(()),
@@ -624,6 +639,10 @@ impl<'a> Ctx<'a> {
     /// the page loop had passed). No cycle: the wait is on a node before
     /// me, parked, its worker freed (`Ctx::wait_for_settling`).
     fn wait_for_routine(&mut self, f: Field, r: &crate::read::Reaching, at: NodeId) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         let eng = self.eng;
         if self.from_start
             || at != self.me.id
@@ -652,6 +671,10 @@ impl<'a> Ctx<'a> {
     /// loop is its finisher's: TeX's own chain from a routine to the text
     /// after it.
     fn wait_for_settling(&mut self, r: &crate::read::Reaching) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         // (a definition a stale run committed, its node to run again
         // (`Node::unwalked`): the run waits for that node's next commit,
         // instead of going on on a value that commit takes back and
@@ -708,6 +731,10 @@ impl<'a> Ctx<'a> {
     /// reads what that page's routine defined): read now, the answer is
     /// one the reader's run is thrown away for once that node comes.
     fn hold_at_frontier(&mut self, f: Field, at: NodeId) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         use std::sync::atomic::Ordering::{Acquire, Relaxed};
         let eng = self.eng;
         let fr = eng.frontier.load(Acquire);
@@ -719,7 +746,9 @@ impl<'a> Ctx<'a> {
         // hold)
         if !self.ahead_noted {
             self.ahead_noted = true;
-            let d = crate::sched::window_distance(eng, self.me, fr);
+            // (one on a guide's start is as good as at the front)
+            let d = crate::sched::window_distance(eng, self.me, fr)
+                .filter(|_| self.start.is_none() || eng.guide.trail.read().is_none());
             self.me.ahead.store(d.map_or(0, |d| d + 1), Relaxed);
             let pass = self.me.window_pass.swap(false, Relaxed);
             if !pass && self.has_other_threads() && d.is_some_and(|d| crate::sched::beyond_window(eng, d)) {
@@ -1967,9 +1996,12 @@ impl<'a> Ctx<'a> {
     /// Takes my next `n` siblings: they become inert and `following` gives
     /// their (op, args). Pushed siblings only, not placements.
     pub fn claim(&mut self, n: usize) {
-        self.me.claim_all.store(false, std::sync::atomic::Ordering::Release);
         self.product.claim = n;
         self.product.claim_all = false;
+        if crate::skel::active() {
+            return;
+        }
+        self.me.claim_all.store(false, std::sync::atomic::Ordering::Release);
         crate::commit::apply_claim(self.eng, self.worker, self.me, n);
     }
 
@@ -1982,9 +2014,12 @@ impl<'a> Ctx<'a> {
     /// pushed sibling and left the 11000 pieces of the included files to
     /// run on, 65 times each at ten threads.
     pub fn claim_rest(&mut self) {
-        self.me.claim_all.store(true, std::sync::atomic::Ordering::Release);
         self.product.claim = usize::MAX;
         self.product.claim_all = true;
+        if crate::skel::active() {
+            return;
+        }
+        self.me.claim_all.store(true, std::sync::atomic::Ordering::Release);
         crate::commit::apply_claim(self.eng, self.worker, self.me, usize::MAX);
     }
 
@@ -2031,6 +2066,9 @@ impl<'a> Ctx<'a> {
     /// that prefix has run, what the run read of it is a mix of the
     /// definitions some of its nodes have made and others have not.
     pub fn hole_before(&mut self) -> Result<Option<NodeId>, Stop> {
+        if crate::skel::active() {
+            return Ok(None);
+        }
         self.check()?;
         // (a run on its start has the state of the text before it, run or
         // not: `crate::start`)
@@ -2081,6 +2119,9 @@ impl<'a> Ctx<'a> {
     /// every piece of which stands ends the job at once, no piece after
     /// it begun.
     pub fn wait_text_before(&mut self) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return Ok(());
+        }
         self.check()?;
         if let Some(x) = read::on_one_layout(self.eng, || read::text_to_run_before(self.eng, self.me)) {
             self.wait_on = Some(x);
@@ -2121,6 +2162,9 @@ impl<'a> Ctx<'a> {
     /// taken, removed or moved, runs me again, and I look again); None is
     /// not recorded.
     pub fn hole_before_defining(&mut self, fields: &[Field]) -> Result<Option<NodeId>, Stop> {
+        if crate::skel::active() {
+            return Ok(None);
+        }
         self.check()?;
         // (on its start, a run has of the text before it what the start says;
         // left to ask about is what it read of the line all the same, none
@@ -2176,6 +2220,9 @@ impl<'a> Ctx<'a> {
     /// stop is a wait, not a run (`Report::waits`): a piece run beside
     /// the text before it that reads a name that text defines, at once.
     pub fn wait_for_definer(&mut self, fields: &[Field], nothing_done: bool) -> Result<(), Stop> {
+        if crate::skel::active() {
+            return Ok(());
+        }
         self.check()?;
         // (what my start answers waits for no definer)
         let line: Vec<Field> = fields.iter().copied().filter(|&f| !self.starts_with(f)).collect();
@@ -2218,6 +2265,9 @@ impl<'a> Ctx<'a> {
     /// before, and a definition that moves it re-asks it.
     pub fn wait_for_first_definer(&mut self, f: Field) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::Acquire;
+        if crate::skel::active() {
+            return Ok(());
+        }
         if !self.eng.first_read_wait.load(Acquire)
             || !self.has_other_threads()
             || self.seen.contains_key(&f)
@@ -2263,6 +2313,9 @@ impl<'a> Ctx<'a> {
     /// scopes it opens and closes stand as filed.
     pub fn wait_for_scope_opener(&mut self) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::Acquire;
+        if crate::skel::active() {
+            return Ok(());
+        }
         if !self.eng.window_on.load(Acquire)
             || !self.eng.first_reads_on.load(Acquire)
             || !self.has_other_threads()
@@ -2386,7 +2439,11 @@ impl<'a> Ctx<'a> {
         let f = self.eng.depth_field;
         // (never my start's, `Start::has`)
         self.before_read(f);
-        let d = read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?;
+        let d = if crate::skel::active() {
+            crate::skel::depth(self.eng).ok_or_else(stop)?
+        } else {
+            read::on_one_layout(self.eng, || read::depth_of(self.eng, self.me.id)).ok_or_else(stop)?
+        };
         let x = self.eng.values().int(i64::from(d));
         self.record(ReadKind::Field { f, at: Anchor::Me }, PathId::WHOLE, Some(x));
         Ok(d)
@@ -2493,7 +2550,8 @@ impl<'a> Ctx<'a> {
     /// reads are kept with this run's (the ones it reads again replaced),
     /// so a change behind where it resumes still asks it again.
     pub fn resumed(&self) -> Option<ValueId> {
-        if matches!(self.woken_by(), Some(Cause::Edited))
+        if crate::skel::active()
+            || matches!(self.woken_by(), Some(Cause::Edited))
             || self.me.state_stale.load(std::sync::atomic::Ordering::Acquire)
         {
             return None;
@@ -2577,11 +2635,13 @@ impl<'a> Ctx<'a> {
         // (still on its start: what that answers is checked once it is off)
         let (start, me, eng) = (self.start.clone(), self.me, self.eng);
         let answers = |rd: &ReadRec| start.as_ref().is_some_and(|s| s.answers(eng, me, rd));
-        if let Some(i) = r
-            .reads
-            .iter()
-            .position(|rd| !answers(&rd) && !r.read_holds(self.eng, self.me, &rd, moved, &mut memo))
-        {
+        if let Some(i) = r.reads.iter().position(|rd| {
+            if answers(&rd) {
+                !start.as_ref().is_some_and(|s| s.agrees(eng, &rd))
+            } else {
+                !r.read_holds(eng, me, &rd, moved, &mut memo)
+            }
+        }) {
             // (`PHITEX_STANDS_TRACE`, profile: the first read of the last
             // run that moved, with what it saw and what it would see now)
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
@@ -2645,10 +2705,12 @@ impl<'a> Ctx<'a> {
             .collect();
         let mut memo = crate::node::HoldMemo::default();
         let moved = p.scope_moved(eng);
-        if !p.reads.iter().all(|rd| {
-            self.start.as_ref().is_some_and(|s| s.answers(self.eng, self.me, &rd))
-                || p.read_holds(eng, self.me, &rd, moved, &mut memo)
-        }) {
+        if !p.reads.iter().all(
+            |rd| match self.start.as_ref().filter(|s| s.answers(eng, self.me, &rd)) {
+                Some(s) => s.agrees(eng, &rd),
+                None => p.read_holds(eng, self.me, &rd, moved, &mut memo),
+            },
+        ) {
             return None;
         }
         self.product.reads = p
@@ -2872,6 +2934,9 @@ impl<'a> Ctx<'a> {
             Worker::add(&w.ticks, 1);
         }
         self.ticks += 1;
+        if crate::obs::enabled() && crate::sched::STALLED.load(std::sync::atomic::Ordering::Relaxed) {
+            self.tell_stall();
+        }
         if self.ticks >= LONG_RUN_TICKS
             && (self.ticks.is_power_of_two() || self.me.stale.load(std::sync::atomic::Ordering::Acquire))
         {
@@ -2880,12 +2945,63 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// (`PHITEX_STALL_SECS`, profile) What a run at work when nothing else
+    /// moved is at, a few times: its reads so far, which of them do not
+    /// hold, where it stands.
+    #[cold]
+    fn tell_stall(&self) {
+        static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3 {
+            return;
+        }
+        let v = &self.eng.values;
+        let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(160).collect());
+        let mut memo = crate::read::FoldMemo::new();
+        let mut out = format!(
+            "stalled: node {} ticks {} start {} on_start {} reads {} woken by {:?}\n",
+            self.me.id.raw(),
+            self.ticks,
+            self.start.is_some(),
+            self.me.on_start.load(std::sync::atomic::Ordering::SeqCst),
+            self.product.reads.len(),
+            self.woke,
+        );
+        let mut n = 0;
+        for rd in &self.product.reads {
+            if n < 40 && !read::holds(self.eng, self.me, rd, &mut memo) {
+                n += 1;
+                out.push_str(&format!(
+                    "  moved: {} {:?} epoch {} seen {} now {}\n",
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    *rd.kind(),
+                    rd.epoch,
+                    show(rd.seen()),
+                    show(read::answer(self.eng, self.me, rd.kind(), rd.path())),
+                ));
+            }
+        }
+        for rd in self.product.reads.iter().rev().take(12) {
+            out.push_str(&format!(
+                "  last: {} {:?} seen {}\n",
+                rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                *rd.kind(),
+                show(rd.seen())
+            ));
+        }
+        out.push_str(&format!("  {}\n", read::scopes_told(self.eng, self.me.id)));
+        eprint!("{out}{}", std::backtrace::Backtrace::force_capture());
+    }
+
     /// [`Ctx::tick`]'s look at the reads: the run marked dirty (for the
     /// re-ask that came, if one) and stopped if one moved; as the
     /// commit's check, a field no change has counted since it was read
     /// stands, and a sibling's read is left to the commit.
     #[cold]
     fn recheck(&mut self) -> Result<(), Stop> {
+        // (a run on a client's own state waits for nothing, `crate::skel`)
+        if crate::skel::active() {
+            return Ok(());
+        }
         use std::sync::atomic::Ordering;
         self.me.stale.store(false, Ordering::Release);
         let wake = self.me.stale_wake.lock().take();

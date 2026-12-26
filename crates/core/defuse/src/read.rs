@@ -308,6 +308,10 @@ pub(crate) fn on_one_layout<T>(eng: &Engine, mut f: impl FnMut() -> T) -> T {
 }
 
 pub(crate) fn reaching_at(eng: &Engine, f: Field, anchor: NodeId, inclusive: bool) -> Option<Reaching> {
+    // (a run on a client's own state, `crate::skel`)
+    if crate::skel::active() {
+        return crate::skel::answer(eng, f);
+    }
     if scoped(eng) {
         return reaching_at_visible(eng, f, anchor, inclusive);
     }
@@ -916,6 +920,11 @@ pub(crate) fn through_at(eng: &Engine, r: Reaching, p: PathId, anchor: NodeId, i
         cur = step(eng, cur, *s);
     }
     cur
+}
+
+/// Whether path `p` goes by a name made from another field.
+pub(crate) fn is_derived(eng: &Engine, p: PathId) -> bool {
+    p == SITE || derived_spec(eng, p).is_some()
 }
 
 /// `Reaching` through a path, `SITE` giving the defining node.
@@ -1985,6 +1994,37 @@ pub(crate) fn close(chain: &mut Vec<u64>, b: &Brackets) {
 
 pub(crate) fn open(chain: &mut Vec<u64>, n: NodeId, b: &Brackets) {
     chain.extend((0..b.opens).map(|j| opener(n, j)));
+}
+
+/// The openers of the scopes open at node `n`, and the last brackets
+/// before it as they are filed (a trace's).
+pub(crate) fn scopes_told(eng: &Engine, n: NodeId) -> String {
+    let node = eng.node(n);
+    let seg = eng.seg(node.seg_hint());
+    let start = chain_start(eng, seg);
+    let p = node.pos_hint();
+    let open: Vec<u64> = {
+        let inner = seg.inner.read();
+        reader_chain(&inner, &start, p, false).iter().map(|x| x >> 8).collect()
+    };
+    let mut out = Vec::new();
+    let mut cur = Some(seg.id);
+    while let Some(s) = cur.filter(|_| out.len() < 16) {
+        let s = eng.seg(s);
+        let inner = s.inner.read();
+        for (_, (m, b)) in inner.brackets.range(..=p).rev() {
+            out.push(format!(
+                "{}@{}({},{})",
+                m.raw(),
+                eng.node(*m).pos_hint().0,
+                b.closes,
+                b.opens
+            ));
+        }
+        cur = eng.order.prev(s.id, s.lo);
+    }
+    out.truncate(16);
+    format!("at {} open {open:?} after {}", p.0, out.join(" "))
 }
 
 /// Whether any node on the line has brackets: without, every definition

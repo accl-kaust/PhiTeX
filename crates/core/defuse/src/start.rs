@@ -48,6 +48,27 @@ pub struct Start {
     /// The node is expected to be claimed by one before it: it does not
     /// run until the front reaches it unclaimed.
     claimed: bool,
+    /// Or what a guide says of the text where the node stands
+    /// ([`crate::guide`]): every other field too.
+    trail: Option<OnTrail>,
+}
+
+/// Place `.1` of a guide's trail, with what is otherwise for the node.
+#[derive(Clone)]
+struct OnTrail(Arc<crate::guide::Trail>, u32, Option<Arc<crate::guide::Over>>);
+
+impl PartialEq for OnTrail {
+    fn eq(&self, o: &OnTrail) -> bool {
+        Arc::ptr_eq(&self.0, &o.0) && self.1 == o.1
+    }
+}
+
+impl Eq for OnTrail {}
+
+impl std::fmt::Debug for OnTrail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "piece {}", self.1)
+    }
 }
 
 impl Start {
@@ -77,6 +98,34 @@ impl Start {
             claimed: true,
             ..Start::default()
         }
+    }
+
+    /// The state a guide says piece `k` begins with.
+    pub(crate) fn on_trail(t: Arc<crate::guide::Trail>, k: u32, over: Option<Arc<crate::guide::Over>>) -> Start {
+        Start {
+            trail: Some(OnTrail(t, k, over)),
+            ..Start::default()
+        }
+    }
+
+    /// Whether a read made before the node was given this start saw what it
+    /// says (one given at its first run: no read is older).
+    pub(crate) fn agrees(&self, eng: &Engine, rd: &ReadRec) -> bool {
+        let (Some(_), Some(f)) = (&self.trail, rd.kind().field()) else {
+            return true;
+        };
+        let p = rd.path();
+        if crate::read::is_derived(eng, p) {
+            return false;
+        }
+        let value = crate::read::through_aliases(eng, self.look(eng, f).flatten());
+        let r = crate::read::Reaching {
+            value,
+            by: None,
+            provisional: false,
+        };
+        let x = crate::read::through(eng, r, p);
+        x == rd.seen() || x == crate::read::through_aliases(eng, rd.seen())
     }
 
     #[must_use]
@@ -118,7 +167,16 @@ impl Start {
 
     /// What the node reads of `f` where it stands, where the start says.
     pub(crate) fn look(&self, eng: &Engine, f: Field) -> Option<Option<ValueId>> {
-        self.has(eng, f).then(|| self.get(f)).flatten()
+        if !self.has(eng, f) {
+            return None;
+        }
+        match &self.trail {
+            Some(OnTrail(t, k, over)) => match over.as_ref().and_then(|o| o.get(&f)) {
+                Some(&x) => Some(x),
+                None => t.get(eng, f, *k),
+            },
+            None => self.get(f),
+        }
     }
 
     /// Whether it answers a read of `f` where the node stands. Never the
@@ -128,7 +186,11 @@ impl Start {
     /// wrong start, a scope the line had not open left readers after it that
     /// no change asked again (a wrong PDF, found on the skeleton's starts).
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
-        f != eng.depth_field && self.fields.contains_key(&f)
+        f != eng.depth_field
+            && match &self.trail {
+                Some(OnTrail(t, ..)) => t.has(eng, f),
+                None => self.fields.contains_key(&f),
+            }
     }
 
     /// What it says of `f` at another node ([`Start::with_at`]).
@@ -288,8 +350,17 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
         return false;
     }
     if node.start.lock().is_none() {
+        let guided = (node.start_again.swap(false, Ordering::SeqCst) || node.record().is_none())
+            .then(|| crate::guide::start_for(eng, node.id))
+            .flatten();
         let given = eng.front.given.read().clone();
-        let Some(s) = given.and_then(|g| g(eng, node.id, node.op(), &node.args())) else {
+        let Some(s) = guided.or_else(|| given.and_then(|g| g(eng, node.id, node.op(), &node.args()))) else {
+            // (the guide has yet to come to it: asked again at its next
+            // turn, and queued for one when the guide does, `guide::offer`)
+            if node.record().is_none() && crate::guide::may_come(eng, node.id) {
+                node.start_asked.store(false, Ordering::Release);
+                node.start_missed.store(true, Ordering::Release);
+            }
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 let v = eng.values();
                 let args: Vec<String> = node
@@ -310,7 +381,8 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     }
     if node.start.lock().as_ref().is_some_and(|s| s.claimed) {
         *node.start.lock() = None;
-        return true;
+        // (one that ran already is left as it is)
+        return node.record().is_none();
     }
     node.on_start.store(true, Ordering::SeqCst);
     // (the front came to it since: it stands at a node not run yet and looks
@@ -407,7 +479,13 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     crate::sched::mark_stale_now(eng, w, n, wake(eng, eng.depth_field));
 }
 
-fn wake(eng: &Engine, field: Field) -> Wake {
+/// The node the front stands at.
+pub(crate) fn front_node(eng: &Engine) -> Option<&Arc<Node>> {
+    let i = eng.front.at.load(Ordering::Acquire).checked_sub(1)?;
+    eng.placed_node(NodeId::from_raw(i))
+}
+
+pub(crate) fn wake(eng: &Engine, field: Field) -> Wake {
     Wake {
         by: None,
         cause: Cause::Changed { field, site: None },
@@ -794,6 +872,14 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
         for &id in &ids {
             let n = eng.node(id);
             last = Some(n);
+            if let Some(w) = w
+                && eng.guide.reached(id)
+            {
+                // (any but the first may take it: one started if none is,
+                // and all looked for)
+                w.shared.wake_one();
+                w.shared.wake_all();
+            }
             let op = eng.op(n.op());
             // (nor for one whose run panicked on what the line holds: it
             // waits for the quiet point's decision, `Node::held_panic`)
@@ -906,6 +992,7 @@ pub(crate) fn end(eng: &Engine) {
             eprintln!("end-check: {l}");
         }
     }
+    eng.guide.clear();
     eng.front.at.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
@@ -933,6 +1020,8 @@ pub(crate) fn end(eng: &Engine) {
             n.start_checked.store(false, Ordering::Release);
             n.start_asked.store(false, Ordering::Release);
             n.start_kept.store(false, Ordering::Release);
+            n.start_missed.store(false, Ordering::Release);
+            n.start_again.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }
@@ -957,7 +1046,7 @@ impl Engine {
                     continue;
                 }
                 out.push(format!(
-                    "node {} ({}) start {} runs {}: {} {:?} seen {} now {}",
+                    "node {} ({}) start {} runs {}: {} {:?} seen {} now {} {}",
                     n.id.raw(),
                     self.op(n.op()).name(),
                     n.start.lock().is_some(),
@@ -966,6 +1055,7 @@ impl Engine {
                     *rd.kind(),
                     show(rd.seen()),
                     show(crate::read::answer(self, n, rd.kind(), rd.path())),
+                    crate::read::scopes_told(self, n.id),
                 ));
             }
         }
