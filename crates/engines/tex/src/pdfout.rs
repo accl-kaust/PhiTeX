@@ -3415,6 +3415,7 @@ pub(crate) fn page_alone(
         pk_resolution: params.pk_resolution,
         origins: false,
         pngs: None,
+        threads: 1,
     };
     let mut alone = Alone {
         base: &pc.base_in,
@@ -5584,6 +5585,8 @@ pub(crate) struct EndFields {
     /// takes them from there, decoded and compressed once a build
     /// ([`StreamObjs::memo`]).
     pub pngs: Option<Arc<phitex_pdf::StreamMemo>>,
+    /// The build's threads, for the fonts' programs.
+    pub threads: usize,
 }
 
 /// The records between two of the link's kept states ([`LinkMemo`]), at
@@ -6868,16 +6871,21 @@ fn link(
     let kept = key.and_then(|k| tails().locked().get(&k).cloned());
     let tail = match kept {
         Some(t) => Ok(Some(t)),
-        None => st.tail().map(|t| {
-            let t = t.map(Arc::new);
-            if memo
-                && let Some(t) = &t
-                && let Some(k) = key
-            {
-                tails().locked().insert(k, t.clone());
-            }
-            t
-        }),
+        None => st
+            .tail_on((f.threads > 1).then_some(&|n, each| {
+                let mut ex = crate::exec::Inner(f.threads.min(n));
+                crate::exec::Fan::for_each(&mut ex, n, each);
+            }))
+            .map(|t| {
+                let t = t.map(Arc::new);
+                if memo
+                    && let Some(t) = &t
+                    && let Some(k) = key
+                {
+                    tails().locked().insert(k, t.clone());
+                }
+                t
+            }),
     };
     let t2 = std::time::Instant::now();
     // (the file's layout: the exact file, its cross-reference section
