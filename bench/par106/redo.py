@@ -18,7 +18,7 @@ preamble, two of the text; the sites found by shape), at each -j, median s:
 and for `start` how many nodes began on a start and how many of those stood.
 Every PDF of one edited text must be the same. HOWS: those of the four asked.
 """
-import collections, hashlib, importlib.util, json, os, re, shutil, statistics, subprocess, sys, time
+import collections, glob, hashlib, importlib.util, json, os, re, shutil, statistics, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("edits", os.path.join(here, "edits.py"))
 E = importlib.util.module_from_spec(spec); spec.loader.exec_module(E)
@@ -102,14 +102,23 @@ def main():
     for k, (f, _) in texts.items():
         print(f"{name}: {k} is of {'the main file' if f == mainf else 'an input file'}", flush=True)
     t, md, err = collections.defaultdict(list), collections.defaultdict(collections.Counter), {}
-    said, passes = {}, {}
+    said, passes, kept = {}, {}, {}
     hows = os.environ.get("HOWS", "watch graph clean start").split()
 
     def one(b, j, cache, kind, env):
         shutil.rmtree(wd, ignore_errors=True); shutil.copytree(src, wd, symlinks=True)
-        shutil.rmtree(cc, ignore_errors=True)
-        if cache:
-            shutil.copytree(cache, cc, symlinks=True)
+        # (a cache used where it is, but for the graph's, put back as it was:
+        # one copied anew each time was read from the disk, 0.3 s a build)
+        here = cache if cache and cache != graph else cc
+        if here == cc:
+            shutil.rmtree(cc, ignore_errors=True)
+            if cache:
+                shutil.copytree(cache, cc, symlinks=True)
+        else:
+            for g in glob.glob(f"{here}/docs/*/graph") + glob.glob(f"{here}/docs/*/starts"):
+                os.remove(g)
+            for g, x in kept.get(here, {}).items():
+                open(g, "wb").write(x)
         if kind:
             f, x = texts[kind]
             open(os.path.join(wd, f), "w", encoding="latin-1").write(x)
@@ -117,7 +126,7 @@ def main():
             os.remove(pdf)
         a = time.monotonic()
         r = subprocess.run(["taskset", "-c", cores, b, "build", "-v", "--exact-pdf", "--no-synctex", "-j", str(j), mainf], cwd=wd,
-                           env=dict(os.environ, PHITEX_CACHE_DIR=cc, PHITEX_STARTS_REPORT="1", **env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                           env=dict(os.environ, PHITEX_CACHE_DIR=here, PHITEX_STARTS_REPORT="1", **env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         d = time.monotonic() - a
         gone(b)
         return d, r.returncode, E.md5(pdf), r.stderr.decode(errors="replace")
@@ -127,13 +136,14 @@ def main():
         one(b, 8, None, None, {})  # (its worker keeps the package loads, with a graph alone)
         warm[w] = f"{base}/warm-{w}-{name}"; shutil.rmtree(warm[w], ignore_errors=True); shutil.copytree(cc, warm[w], symlinks=True, ignore=shutil.ignore_patterns("graph*"))
         shutil.rmtree(warm[w] + "-bare", ignore_errors=True); shutil.copytree(cc, warm[w] + "-bare", symlinks=True, ignore=shutil.ignore_patterns("docs"))
-    one(dev, 8, warm["dev"], None, {"PHITEX_GRAPH": "sync"})
+        kept[warm[w]] = {g: open(g, "rb").read() for g in glob.glob(f"{warm[w]}/docs/*/starts")}
+    print(f"{name}: kept:", *(f"starts {len(x) / 1e6:.1f} MB" for k in kept.values() for x in k.values()), flush=True)
+    one(dev, 8, None, None, {"PHITEX_GRAPH": "sync"})
     shutil.rmtree(graph, ignore_errors=True); shutil.copytree(cc, graph, symlinks=True)
     one(new, 1, warm["new"], None, {"PHITEX_STARTS_OUT": starts})
     for l in one(new, 8, warm["new"], None, {"PHITEX_GRAPH": "sync"})[3].splitlines():
-        if l.startswith(("graph:", "starts:")) or " saved " in l:
+        if " saved " in l:
             print(f"{name}: {l}", flush=True)
-    print(f"{name}: kept for it:", *(f"{f} {os.path.getsize(os.path.join(d, f)) / 1e6:.1f} MB" for d, _, fs in os.walk(cc) for f in fs if f in ("graph", "starts")), flush=True)
     print(f"{name}: starts {os.path.getsize(starts) / 1e6:.1f} MB", flush=True)
     for rep in range(reps):
         for j in js:
