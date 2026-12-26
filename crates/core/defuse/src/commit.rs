@@ -1250,6 +1250,14 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         })
         .unwrap_or_default();
     let mut rest_taken = dropped.is_empty();
+    // (an earlier build's ids, of the placements made anew: told by all of
+    // them in their order, `crate::names`)
+    let given = if kept.iter().all(Option::is_some) {
+        Vec::new()
+    } else {
+        let all = p.placements.iter().zip(&kept);
+        eng.given_ids(Some(node.id), all.map(|(x, k)| (x.key().0, x.key().1, k.is_none())))
+    };
     // everything a placement needs but its label, made before the lock
     let mut fresh: Vec<Option<(Arc<Node>, Predicted)>> = p
         .placements
@@ -1261,11 +1269,11 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 return None;
             }
             let (op, args) = what.key();
-            let id = if k.is_none() {
-                eng.next_id(op, args)
-            } else {
-                NodeId::from_raw(eng.nodes.reserve() as u64)
-            };
+            let id = given
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| NodeId::from_raw(eng.nodes.reserve() as u64));
             let (n, mut pred) = built(eng, node.unit, Some(node.id), op, args.to_vec(), id);
             placed_effect(&p.place_effects, i, &n, &mut pred);
             // (made anew in place of the one at its index, of its

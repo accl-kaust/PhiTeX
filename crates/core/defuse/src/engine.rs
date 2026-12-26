@@ -12,6 +12,7 @@ use crate::api::{
 use crate::commit::{self, CommitStats, Predicted, own_write, place_after, settle_predictions, unfile};
 use crate::index::{FieldIndex, RangeIndex};
 use crate::lock::{Lock, Mx, ns};
+use crate::names::NamedId;
 use crate::node::{Node, State, Wake};
 use crate::order::{GAP, Order, Pos, ROOM_TRIES, SegId, UNIT_SPAN};
 use crate::read::{self, answer, apply_path, reaching_at};
@@ -925,7 +926,7 @@ impl Engine {
 
     /// A node at the end of `unit`, dirty.
     pub fn push(&self, unit: UnitId, op: OpId, args: Vec<ValueId>) -> NodeId {
-        let id = self.next_id(op, &args);
+        let id = self.next_id(None, op, &args);
         self.push_as(unit, op, args, id)
     }
 
@@ -1018,14 +1019,10 @@ impl Engine {
         assert!(names.is_empty() || names.len() == n, "a name for each node");
         // (an earlier build's ids given: each its own of those, by what it is,
         // `Engine::set_ids`, in the order pushed)
-        let given: Vec<NodeId> = if self.front.ids_n.load(Ordering::Acquire) == 0 {
-            Vec::new()
-        } else {
-            args.iter().map(|a| self.next_id(op, a)).collect()
-        };
+        let given = self.given_ids(None, args.iter().map(|a| (op, &a[..], true)));
         let first_id = if given.is_empty() { self.nodes.reserve_n(n) } else { 0 };
-        let id_of = |k: usize| match given.get(k) {
-            Some(&id) => id,
+        let id_of = |k: usize| match given.get(k).copied().flatten() {
+            Some(id) => id,
             None => NodeId::from_raw((first_id + names.get(k).copied().unwrap_or(k)) as u64),
         };
         let u = self.unit(unit);
@@ -1198,7 +1195,7 @@ impl Engine {
     /// A node after `node` (and its placements), dirty.
     pub fn insert_after(&self, node: NodeId, op: OpId, args: Vec<ValueId>) -> NodeId {
         let near = self.node(node);
-        let id = self.next_id(op, &args);
+        let id = self.next_id(None, op, &args);
         let (n, pred) = commit::built(self, near.unit, None, op, args, id);
         let n = place_after(self, node, n, pred);
         self.inserted(&n, near)
@@ -1224,7 +1221,7 @@ impl Engine {
                 self.insert_before(beside, op, args)
             };
         };
-        let id = self.next_id(op, &args);
+        let id = self.next_id(Some(placer), op, &args);
         let (n, pred) = commit::built(self, near.unit, Some(placer), op, args.clone(), id);
         n.follows.store(near.follows.load(Ordering::Acquire), Ordering::Release);
         n.anchor.store(near.anchor.load(Ordering::Acquire), Ordering::Release);
@@ -1254,7 +1251,7 @@ impl Engine {
     /// A node before `node`, dirty.
     pub fn insert_before(&self, node: NodeId, op: OpId, args: Vec<ValueId>) -> NodeId {
         let near = self.node(node);
-        let id = self.next_id(op, &args);
+        let id = self.next_id(None, op, &args);
         let (n, pred) = commit::built(self, near.unit, None, op, args, id);
         let mut tries = 0;
         loop {
@@ -1499,28 +1496,19 @@ impl Engine {
     }
 
     /// The start state of each live node its last run read
-    /// ([`Engine::start_of`]), by its key across builds
-    /// ([`Engine::seed_key`]); none for a key two nodes share with
-    /// differing starts.
+    /// ([`Engine::start_of`]), by the node's id ([`Engine::ids_out`]).
     pub fn starts_out(&self) -> Vec<(u64, crate::start::Start)> {
-        let mut by: FxHashMap<u64, Option<crate::start::Start>> = FxHashMap::default();
-        for i in 0..self.nodes.len() {
-            let Some(n) = self.nodes.get(i) else { continue };
-            let s = match n.state() {
-                State::Clean => self.start_of(n),
-                State::Inert => Some(crate::start::Start::claimed()),
-                _ => None,
-            };
-            let Some(s) = s else { continue };
-            by.entry(self.seed_key(n.op(), &n.args()))
-                .and_modify(|e| {
-                    if e.as_ref() != Some(&s) {
-                        *e = None;
-                    }
-                })
-                .or_insert(Some(s));
-        }
-        by.into_iter().filter_map(|(k, s)| Some((k, s?))).collect()
+        (0..self.nodes.len())
+            .filter_map(|i| {
+                let n = self.nodes.get(i)?;
+                let s = match n.state() {
+                    State::Clean => self.start_of(n)?,
+                    State::Inert => crate::start::Start::claimed(),
+                    _ => return None,
+                };
+                Some((n.id.raw(), s))
+            })
+            .collect()
     }
 
     /// Gives the text's nodes the states they start from
@@ -1540,54 +1528,104 @@ impl Engine {
         *self.front.finals.write() = fs.into_iter().collect();
     }
 
-    /// The ids of an earlier build's nodes, `(key, id)` ([`Engine::ids_out`]),
-    /// and how many ids it gave: a node pushed, inserted or placed with that
-    /// key from here to the next evaluation's end takes that id, any other one
-    /// past them all. An id is part of what nodes are placed with and of the
-    /// names of fields: given in the order of the pushes alone, one paragraph
-    /// more gave every node after it another key, and no start of theirs was
-    /// found. With [`Engine::set_starts`], for starts that name nodes.
-    pub fn set_ids(&self, ids: &[(u64, u64)], n: u64) {
-        let mut m = self.front.ids.lock();
-        for &(k, id) in ids {
-            m.entry(k).or_default().push(id);
-        }
-        // (taken from the back: in the order given)
-        m.values_mut().for_each(|v| v.reverse());
+    /// The ids of an earlier build's nodes ([`Engine::ids_out`]), and how many
+    /// ids it gave: a node pushed, inserted or placed from here to the next
+    /// evaluation's end that stands for one of them ([`crate::names`]) takes
+    /// its id, any other one past them all. An id is part of what nodes are
+    /// placed with and of the names of fields: given in the order of the
+    /// pushes alone, one paragraph more gave every node after it another, and
+    /// nothing kept of them was found. With [`Engine::set_starts`].
+    pub fn set_ids(&self, ids: &[NamedId], n: u64) {
+        *self.front.ids.write() = Some(Arc::new(crate::names::Ids::new(ids)));
         let taken = self.nodes.len();
         let all = usize::try_from(n).unwrap_or(0);
         if all > taken {
             self.nodes.reserve_n(all - taken);
         }
-        self.front.ids_n.store(n, Ordering::Release);
     }
 
-    /// Each node's key and id, and how many ids this build gave.
-    pub fn ids_out(&self) -> (Vec<(u64, u64)>, u64) {
+    /// Each node's id by its placer and name, those pushed in the line's
+    /// order, a placer's in the order it placed them; and how many ids this
+    /// build gave.
+    pub fn ids_out(&self) -> (Vec<NamedId>, u64) {
+        let name = |n: &Node| self.node_name(n.op(), &n.args());
+        let live = |id: NodeId| self.placed_node(id).filter(|n| n.state() != State::Gone);
         let mut ids = Vec::new();
-        for i in 0..self.nodes.len() {
-            if let Some(n) = self.nodes.get(i)
-                && n.state() != State::Gone
-            {
-                ids.push((self.seed_key(n.op(), &n.args()), n.id.raw()));
+        for sid in self.order.all() {
+            let at: Vec<NodeId> = self.seg(sid).inner.read().nodes.values().copied().collect();
+            ids.extend(
+                at.into_iter()
+                    .filter_map(live)
+                    .filter(|n| n.parent.is_none())
+                    .map(|n| (0, name(n), n.id.raw())),
+            );
+        }
+        for p in (0..self.nodes.len()).filter_map(|i| self.nodes.get(i)) {
+            if p.state() == State::Gone {
+                continue;
             }
+            let Some(r) = p.record() else { continue };
+            ids.extend(
+                r.placed
+                    .iter()
+                    .filter_map(|&c| live(c))
+                    .map(|c| (p.id.raw() + 1, name(c), c.id.raw())),
+            );
         }
         (ids, self.nodes.len() as u64)
     }
 
-    /// An id for a node about to be placed with `op` on `args`: the one an
-    /// earlier build gave it, where one is given ([`Engine::set_ids`]).
-    pub(crate) fn next_id(&self, op: OpId, args: &[ValueId]) -> NodeId {
-        if self.front.ids_n.load(Ordering::Acquire) != 0 {
-            let k = self.seed_key(op, args);
-            let id = self.front.ids.lock().get_mut(&k).and_then(Vec::pop);
-            if let Some(id) = id
-                && usize::try_from(id).is_ok_and(|i| self.nodes.get(i).is_none())
-            {
-                return NodeId::from_raw(id);
+    /// An id for a node about to be made with `op` on `args`, by `placer` if
+    /// a run places it: the one an earlier build gave the node it stands for
+    /// ([`Engine::set_ids`]), else the next.
+    pub(crate) fn next_id(&self, placer: Option<NodeId>, op: OpId, args: &[ValueId]) -> NodeId {
+        let ids = self.front.ids.read().clone();
+        ids.and_then(|x| x.take_one(placer.map_or(0, |p| p.raw() + 1), self.node_name(op, args)))
+            .and_then(|id| self.free_id(id))
+            .unwrap_or_else(|| NodeId::from_raw(self.nodes.reserve() as u64))
+    }
+
+    /// [`Engine::next_id`] of nodes placed together, in their order, for each
+    /// to be made (the flag); none where no ids are given.
+    pub(crate) fn given_ids<'a>(
+        &self,
+        placer: Option<NodeId>,
+        what: impl Iterator<Item = (OpId, &'a [ValueId], bool)>,
+    ) -> Vec<Option<NodeId>> {
+        let Some(ids) = self.front.ids.read().clone() else {
+            return Vec::new();
+        };
+        let (names, new): (Vec<u64>, Vec<bool>) = what.map(|(op, a, new)| (self.node_name(op, a), new)).unzip();
+        ids.take(placer.map_or(0, |p| p.raw() + 1), &names, &new)
+            .into_iter()
+            .zip(new)
+            .map(|(id, new)| {
+                new.then(|| {
+                    id.and_then(|id| self.free_id(id))
+                        .unwrap_or_else(|| NodeId::from_raw(self.nodes.reserve() as u64))
+                })
+            })
+            .collect()
+    }
+
+    /// `id` where no node of this build has it.
+    fn free_id(&self, id: u64) -> Option<NodeId> {
+        usize::try_from(id)
+            .is_ok_and(|i| self.nodes.get(i).is_none())
+            .then(|| NodeId::from_raw(id))
+    }
+
+    /// What tells a node from others in every build of a like text: its
+    /// operation's name and what that says of its arguments
+    /// ([`Operation::name_words`]).
+    pub(crate) fn node_name(&self, op: OpId, args: &[ValueId]) -> u64 {
+        match self.op(op).name_words(args, &self.values) {
+            None => self.seed_key(op, args),
+            Some(ws) => {
+                let name = crate::values::hash_bytes(0x6e61_6d65, self.op(op).name().as_bytes());
+                crate::values::hash_words(name, &ws)
             }
         }
-        NodeId::from_raw(self.nodes.reserve() as u64)
     }
 
     /// The value published last of each field read back.

@@ -7451,18 +7451,14 @@ impl Build {
             if !crate::exec::env_flag!("PHITEX_STARTS_NOFINALS") {
                 g.eng.set_finals(given.finals);
             }
-            if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
-                g.eng.set_ids(&given.ids.0, given.ids.1);
-                // (they name nodes by those ids)
-                if g.ops.syms.counts() == (0, 0) {
-                    g.ops.syms.restore(given.syms);
-                }
+            g.eng.set_ids(&given.ids.0, given.ids.1);
+            // (they name nodes by those ids)
+            if g.ops.syms.counts() == (0, 0) {
+                g.ops.syms.restore(given.syms);
             }
             let held = all.values().cloned().collect();
-            g.eng.set_starts(
-                Box::new(move |e, _, op, args| all.get(&e.seed_key(op, args)).cloned()),
-                held,
-            );
+            g.eng
+                .set_starts(Box::new(move |_, n, _, _| all.get(&n.raw()).cloned()), held);
         }
         g.eng.set_unseeded(
             crate::seeds::UNSEEDED

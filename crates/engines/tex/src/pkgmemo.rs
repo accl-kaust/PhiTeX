@@ -166,6 +166,14 @@ fn text_digest(v: &Values, fs: ValueId, placed: bool) -> u64 {
     phitex_defuse::hash_words(0x7465_7874, &words)
 }
 
+/// What tells a piece of text from others whatever text comes before it
+/// (`Operation::name_words`): its text without its place in its file, and its
+/// kind; not its hint, which a record gives.
+pub(crate) fn name_words(v: &Values, args: &[ValueId]) -> Vec<u64> {
+    let text = args.first().map_or(0, |&x| text_digest(v, x, false));
+    vec![text, args.get(1).map_or(0, |&x| digest(v, x))]
+}
+
 /// Whether frame `xs` is a line's (`["s", text, state, end character,
 /// flags, file, byte, ...]`).
 fn is_line(v: &Values, xs: &[ValueId]) -> bool {

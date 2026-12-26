@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use phitex_defuse::{
-    Brackets, Field, FxHashMap, Locality, NodeId, Seed, Start, Value, ValueId, Values,
+    Brackets, Field, FxHashMap, Locality, NamedId, NodeId, Seed, Start, Value, ValueId, Values,
 };
 
 const MAGIC: &[u8; 8] = b"PXSEED02";
@@ -179,7 +179,7 @@ impl Rd<'_> {
 pub(crate) struct Given {
     pub(crate) starts: FxHashMap<u64, Arc<Start>>,
     pub(crate) finals: Vec<(Field, Option<ValueId>)>,
-    pub(crate) ids: (Vec<(u64, u64)>, u64),
+    pub(crate) ids: (Vec<NamedId>, u64),
     pub(crate) syms: Vec<Symbol>,
 }
 
@@ -301,10 +301,10 @@ impl Index {
                     ids = xs
                         .get(1..)
                         .unwrap_or_default()
-                        .as_chunks::<2>()
+                        .as_chunks::<3>()
                         .0
                         .iter()
-                        .map(|[k, id]| (u(k), u(id)))
+                        .map(|[p, name, id]| (u(p), u(name), u(id)))
                         .collect();
                 }
                 continue;
@@ -321,7 +321,7 @@ impl Index {
             if k == FINALS {
                 finals = fs.collect();
             } else if claimed {
-                all.insert(k, Arc::new(Start::claimed()));
+                all.insert(k & !NODE, Arc::new(Start::claimed()));
             } else {
                 let (mut own, mut at) = (Vec::new(), Vec::new());
                 for (f, x) in fs {
@@ -335,7 +335,7 @@ impl Index {
                         None => own.push((f, x)),
                     }
                 }
-                all.insert(k, Arc::new(Start::new(own).with_at(at)));
+                all.insert(k & !NODE, Arc::new(Start::new(own).with_at(at)));
             }
         }
         Given {
@@ -421,6 +421,8 @@ pub(crate) fn across() -> bool {
         || crate::exec::env_str!("PHITEX_STARTS_IN").is_some()
 }
 
+/// In the key of a node's start: the rest is the node's id.
+const NODE: u64 = 1 << 63;
 /// The key the values read back are under, among the starts'.
 const FINALS: u64 = 0x6669_6e61_6c73;
 /// And the ids of the placed nodes, one field of that name.
@@ -465,16 +467,15 @@ pub(crate) fn encode_starts(
     v: &Values,
     starts: &[(u64, Start)],
     finals: &[(Field, Option<ValueId>)],
-    (ids, n): &(Vec<(u64, u64)>, u64),
+    (ids, n): &(Vec<NamedId>, u64),
     syms: &[Symbol],
 ) -> Vec<u8> {
     let defs = |fs: &mut dyn Iterator<Item = (Field, Option<ValueId>)>| {
-        fs.filter(|&(f, x)| start_carries(v, f, x))
-            .map(|(f, x)| match x {
-                Some(x) => (f, x, Locality::Local),
-                None => (f, ValueId::UNIT, Locality::Global),
-            })
-            .collect::<Vec<_>>()
+        fs.map(|(f, x)| match x {
+            Some(x) => (f, x, Locality::Local),
+            None => (f, ValueId::UNIT, Locality::Global),
+        })
+        .collect::<Vec<_>>()
     };
     let mut xs: Vec<(u64, Seed)> = starts
         .iter()
@@ -491,7 +492,7 @@ pub(crate) fn encode_starts(
                 brackets: None,
                 output: s.is_claimed().then_some(ValueId::UNIT),
             };
-            (*k, seed)
+            (*k | NODE, seed)
         })
         .collect();
     let fin = Seed {
@@ -502,7 +503,7 @@ pub(crate) fn encode_starts(
     xs.push((FINALS, fin));
     let int = |x: u64| v.int(x.cast_signed());
     let mut ids_: Vec<ValueId> = vec![int(*n)];
-    ids_.extend(ids.iter().flat_map(|&(k, id)| [int(k), int(id)]));
+    ids_.extend(ids.iter().flat_map(|&(p, k, id)| [int(p), int(k), int(id)]));
     let ids_ = Seed {
         defs: vec![(v.field("ids"), v.list(ids_), Locality::Local)],
         brackets: None,
@@ -538,21 +539,6 @@ fn syms_of(v: &Values, x: ValueId) -> Vec<Symbol> {
             Some((small(*e.first()?)?, node, small(*e.get(2)?)?, name))
         })
         .collect()
-}
-
-/// Whether a start of another build carries `f`: with that build's ids
-/// ([`IDS`]) every field, a node named by its id the same node;
-/// `PHITEX_STARTS_NOIDS=1`: none that names one (an alias, a field of the
-/// page layer's or of a cut).
-fn start_carries(v: &Values, f: Field, x: Option<ValueId>) -> bool {
-    if !crate::exec::env_flag!("PHITEX_STARTS_NOIDS") {
-        return true;
-    }
-    if x.is_some_and(|x| phitex_defuse::alias_of(v, x).is_some()) {
-        return false;
-    }
-    v.with_str(f.0, |s| !UNSEEDED.iter().any(|p| s.starts_with(p)))
-        .unwrap_or(true)
 }
 
 /// A locality as a byte: 0 local, 1 global, 2 the scope the node opens

@@ -490,6 +490,9 @@ impl Operation for Exec {
     fn name(&self) -> &'static str {
         "exec"
     }
+    fn name_words(&self, args: &[ValueId], v: &Values) -> Option<Vec<u64>> {
+        Some(crate::pkgmemo::name_words(v, args))
+    }
     /// A piece of the text: dead input after a fatal error.
     fn text(&self) -> bool {
         true

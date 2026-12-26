@@ -318,6 +318,13 @@ pub type SeedProvider = dyn Fn(&Values, u64) -> Option<Seed> + Send + Sync;
 pub trait Operation: Send + Sync {
     fn name(&self) -> &'static str;
 
+    /// What tells a node with these arguments from others in every build of a
+    /// like text (`Engine::node_name`): the arguments without where the text
+    /// stands, which any line added above it moves. `None`: all of them.
+    fn name_words(&self, _args: &[ValueId], _values: &Values) -> Option<Vec<u64>> {
+        None
+    }
+
     /// The run. Reads may return `Stop`; then return it.
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop>;
 

@@ -203,19 +203,17 @@ pub(crate) struct Front {
     pub(crate) given: crate::lock::Lock<Option<Arc<StartProvider>>>,
     /// What the loop-back reads (`At::Final`) begin from, by field.
     pub(crate) finals: crate::lock::Lock<FxHashMap<Field, Option<ValueId>>>,
-    /// The ids an earlier build gave its placed nodes, by their key
-    /// (`Engine::seed_key`), and how many ids it gave: a value that names a
-    /// node names the same one here (a measure's, `Engine::set_ids`).
-    pub(crate) ids: crate::lock::Mx<FxHashMap<u64, Vec<u64>>>,
-    pub(crate) ids_n: AtomicU64,
+    /// The ids an earlier build gave its nodes: a value that names a node
+    /// names the same one here (`Engine::set_ids`).
+    pub(crate) ids: crate::lock::Lock<Option<Arc<crate::names::Ids>>>,
     /// The nodes that wait to be claimed, let go as the front reaches one.
     kept: crate::lock::Mx<Vec<NodeId>>,
     /// The starts it may give, a collection's roots.
     pub(crate) held: crate::lock::Lock<Vec<Arc<Start>>>,
 }
 
-/// The start of the node with these operation and arguments, where the
-/// client has one (`Engine::set_starts`).
+/// The start of the node of this id, with these operation and arguments,
+/// where the client has one (`Engine::set_starts`).
 pub type StartProvider = dyn Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync;
 
 impl Front {
@@ -264,8 +262,7 @@ impl Front {
             held: crate::lock::Lock::new(Vec::new()),
             finals: crate::lock::Lock::new(FxHashMap::default()),
             kept: crate::lock::Mx::new(Vec::new()),
-            ids: crate::lock::Mx::new(FxHashMap::default()),
-            ids_n: AtomicU64::new(0),
+            ids: crate::lock::Lock::new(None),
         }
     }
 }
@@ -932,8 +929,7 @@ pub(crate) fn end(eng: &Engine) {
     *eng.front.given.write() = None;
     eng.front.held.write().clear();
     eng.front.finals.write().clear();
-    eng.front.ids.lock().clear();
-    eng.front.ids_n.store(0, Ordering::Release);
+    *eng.front.ids.write() = None;
     eng.front.kept.lock().clear();
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {
@@ -982,7 +978,7 @@ pub(crate) fn line_out(eng: &Engine) {
                 "node {} ({}) key {:x} {:?} parent {} anchor {} slot {} rank {} claimer {}",
                 id.raw(),
                 eng.op(n.op()).name(),
-                eng.seed_key(n.op(), &n.args()),
+                eng.node_name(n.op(), &n.args()),
                 n.state(),
                 raw(n.parent),
                 raw(n.anchor()),
