@@ -812,8 +812,13 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 fence(Ordering::SeqCst);
             }
             // (one at work on its start goes on until the text before it is
-            // settled: `verify` looks here again then)
-            if !past && stops && n.on_start.load(Ordering::SeqCst) && !final_before(eng, n) {
+            // settled: `verify` looks here again then. So does one kept: let
+            // go while a node before it was yet to be asked again, a run that
+            // met there a node named by that one's wrong start, on the line
+            // nowhere, was kept again and let go again for ever; amsldoc at
+            // -j8 on the starts of its text a paragraph shorter, 4 in 10)
+            let waits = n.on_start.load(Ordering::SeqCst) || n.start_kept.load(Ordering::SeqCst);
+            if !past && stops && waits && !final_before(eng, n) {
                 return;
             }
             if !past {
