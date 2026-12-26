@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use phitex_defuse::{
-    At, Cause, Ctx, Engine, Field, FieldAt, NodeId, NodeState, OpId, Operation, Start, Starts, Stop, ValueId, Values,
+    At, Brackets, Cause, Ctx, Effect, Engine, Field, FieldAt, Locality, NodeId, NodeState, OpId, Operation, Start,
+    Starts, Stop, ValueId, Values,
 };
 
 /// Starts given by a function.
@@ -724,5 +725,70 @@ fn a_start_is_put_right_by_who_defined_it() {
         assert!(runs <= 1 + 2 * 64, "-j{n}: {runs} runs");
         assert_eq!(t.eng.unheld(), Vec::<String>::new(), "-j{n}");
         assert!(t.eng.check_invariants().is_empty(), "-j{n}");
+    }
+}
+
+/// `[f, x]`: defines `f` := `x` in a scope it opens and closes: over before the
+/// next node.
+struct Local;
+
+impl Operation for Local {
+    fn name(&self) -> &'static str {
+        "local"
+    }
+
+    fn text(&self) -> bool {
+        true
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let (f, x, open) = (
+            Field(cx.args()[0]),
+            cx.args()[1],
+            cx.args()[2] == cx.values().bool(true),
+        );
+        if open {
+            cx.define_with(f, x, Locality::Scope);
+        }
+        cx.set_effect(Effect::Scope(Brackets {
+            closes: u8::from(!open),
+            opens: u8::from(open),
+            before: false,
+        }));
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// What a node the earlier build had not made defines in a group is over with
+/// it: a start after the group is not put right by it.
+#[test]
+fn a_start_is_not_put_right_by_what_a_closed_scope_held() {
+    for n in &THREADS[1..] {
+        let t = text(19, 0, 1, 0);
+        let id = t.eng.register(Arc::new(Local));
+        let (u, v) = (t.eng.new_unit(), t.eng.values());
+        let f = v.field("len");
+        // (ids an earlier build gave to none of these: all are new)
+        t.eng.set_ids(&[], 1);
+        t.eng.set_environment([(f, v.int(5))]);
+        t.eng.push(u, id, vec![f.0, v.int(7), v.bool(true)]);
+        t.eng.push(u, id, vec![f.0, v.int(7), v.bool(false)]);
+        // (slow, so that the starts after it are used)
+        let slow = t.eng.push(u, t.id, vec![v.int(1), v.int(1_000_000), v.field("o").0]);
+        let read: Vec<NodeId> = (0..64)
+            .map(|i| {
+                t.eng
+                    .push(u, t.id, vec![v.int(i), v.int(5_000), v.field(&format!("o{i}")).0, f.0])
+            })
+            .collect();
+        let mix = t.id;
+        let p = move |e: &Engine, m: NodeId, op: OpId, _: &[ValueId]| {
+            let v = e.values();
+            (op == mix && m != slow).then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(5)), None))])))
+        };
+        t.eng.set_starts(Arc::new(By(p)));
+        t.eng.evaluate(*n).expect("evaluates");
+        assert_eq!(t.op.runs.load(Ordering::SeqCst), 1 + read.len() as u64, "-j{n}: runs");
+        assert_eq!(t.eng.unheld(), Vec::<String>::new(), "-j{n}");
     }
 }

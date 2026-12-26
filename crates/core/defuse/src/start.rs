@@ -128,12 +128,13 @@ impl Start {
         }
     }
 
-    /// What node `me` reads of `f` where it stands, where the start says.
-    pub(crate) fn look(&self, eng: &Engine, me: &Node, f: Field) -> Option<Option<ValueId>> {
+    /// What the node reads of `f` where its reads are made (`at`: itself, or
+    /// its placer), where the start says.
+    pub(crate) fn look(&self, eng: &Engine, at: NodeId, f: Field) -> Option<Option<ValueId>> {
         if !self.has(eng, f) {
             return None;
         }
-        self.fields.get(&f).map(|&x| current(eng, me, f, x))
+        self.fields.get(&f).map(|&x| current(eng, eng.node(at), f, x))
     }
 
     /// Whether it answers a read of `f` where the node stands. Never the
@@ -223,37 +224,47 @@ impl Moved {
         }
     }
 
-    /// The last such definition of `f` before `me`, if it stands no earlier
-    /// than `by`, which the start has it from.
-    fn last(&self, eng: &Engine, f: Field, me: &Node, by: Option<NodeId>) -> Option<Arc<Node>> {
+    /// Whether a node before `me` made such a definition of `f`, and which of
+    /// them a predicate holds for.
+    fn any(&self, eng: &Engine, f: Field, me: &Node, is: &mut dyn FnMut(NodeId) -> bool) -> bool {
         let s = self.shard(f);
         if s.n.load(Ordering::Acquire) == 0 {
-            return None;
+            return false;
         }
-        let from = by.and_then(|b| eng.placed_node(b)).map(|b| b.pos_hint());
         let at = me.pos_hint();
         let by = s.by.read();
-        by.iter()
-            .filter(|x| x.0 == f)
-            .map(|x| eng.node(x.1))
-            .filter(|n| n.pos_hint() < at && from.is_none_or(|p| p <= n.pos_hint()))
-            .max_by_key(|n| n.pos_hint())
-            .cloned()
+        by.iter().any(|x| x.0 == f && eng.node(x.1).pos_hint() < at && is(x.1))
     }
 }
 
-/// What a start says of `f`, `x` as `by` left it: what that node, or one after
-/// it, before `me`, left there now, where that is another value ([`Moved`]). A
-/// relation's value rests on its input, which may not be in: the start's
-/// stands.
+/// What a start says of `f`, `x` as `by` left it: what that node left there
+/// now, where that is another value ([`Moved`]), or one after it whose
+/// definition reaches `me`. (That the line says: what a node defined in a group
+/// ends with it, and taken for the later text's a paragraph's own
+/// `\finalhyphendemerits` was every later one's.) A relation's value rests on
+/// its input, which may not be in: the start's stands.
 fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueId> {
-    eng.front
-        .moved
-        .last(eng, f, me, by)
-        .filter(|d| d.id != me.id && d.state() == State::Clean)
-        .and_then(|d| own_def(eng, &d, f))
-        .filter(|y| !y.1)
-        .map_or(x, |y| Some(y.0))
+    let moved = &eng.front.moved;
+    if !moved.any(eng, f, me, &mut |_| true) {
+        return x;
+    }
+    let from = by.and_then(|b| eng.placed_node(b));
+    let of = |d: &Node| {
+        (d.state() == State::Clean)
+            .then(|| own_def(eng, d, f))
+            .flatten()
+            .filter(|y| !y.1)
+            .map(|y| y.0)
+    };
+    let line = crate::read::reaching_at(eng, f, me.id, false).and_then(|r| eng.placed_node(r.by?));
+    if let Some(d) = line.filter(|d| from.is_none_or(|b| b.pos_hint() <= d.pos_hint()))
+        && moved.any(eng, f, me, &mut |n| n == d.id)
+    {
+        return of(d).or(x);
+    }
+    from.filter(|b| moved.any(eng, f, me, &mut |n| n == b.id))
+        .and_then(|b| of(b))
+        .or(x)
 }
 
 /// What `d` defines of `f`, committed, where it stands, and whether that is a
