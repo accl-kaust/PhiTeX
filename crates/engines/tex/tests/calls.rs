@@ -4,6 +4,7 @@
 
 use crate::common;
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use phitex_tex::{Build, Options};
@@ -133,10 +134,11 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
         s.push_str("}\n");
         for i in 0..60 {
             let e = if i == 55 { "\\x" } else { "the same" };
-            s.push_str(&format!(
-                "\\immediate\\write\\w{{Entry {i}, {e}, {}}}\\immediate\\write\\w{{}}\n",
+            let _ = writeln!(
+                s,
+                "\\immediate\\write\\w{{Entry {i}, {e}, {}}}\\immediate\\write\\w{{}}",
                 "with words after it to fill a line or two of the page it stands on. ".repeat(3)
-            ));
+            );
         }
         s.push_str("\\immediate\\closeout\\w\n\nThe text.\\bye\n");
         s

@@ -3449,11 +3449,14 @@ impl<'c, 'a> Run<'c, 'a> {
         let v = self.v;
         let node = self.cx.node().raw();
         let mut defs = Vec::new();
-        let levels =
-            self.input.levels.iter().filter_map(|l| {
-                (l.kind == crate::input::kind::FILE).then(|| self.input.file_slot(*l))
-            });
-        for i in levels.collect::<Vec<_>>() {
+        let slots: Vec<usize> = self
+            .input
+            .levels
+            .iter()
+            .filter(|l| l.kind == crate::input::kind::FILE)
+            .map(|l| l.a as usize)
+            .collect();
+        for i in slots {
             let f = self.input.file_at_mut(i);
             if !f.cut_apart() {
                 continue;
