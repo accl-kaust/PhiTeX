@@ -630,3 +630,99 @@ fn a_long_run_on_a_right_start_is_kept_when_the_front_comes() {
         }
     }
 }
+
+/// `[f, args...]`: once `f` has a last definition, places a node of its
+/// operation with `args`.
+struct PlaceLater(OpId);
+
+impl Operation for PlaceLater {
+    fn name(&self) -> &'static str {
+        "place-later"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        if let FieldAt::Def(..) = cx.read_at(Field(a[0]), At::Final)? {
+            cx.child(self.0, a[1..].to_vec());
+        }
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// A node placed where the front has gone by is given no start: all before it
+/// has committed, and only a quiet point would check one, each long run after
+/// it held until then (Grail's pictures in the second pass, behind a rest
+/// placed in it, 0.9 s).
+#[test]
+fn a_node_placed_behind_the_front_has_no_start() {
+    for n in THREADS {
+        let t = text(5, 0, 1, 0);
+        let v = t.eng.values();
+        let place = t.eng.register(Arc::new(PlaceLater(t.id)));
+        let (f, g) = (v.field("f").0, v.field("g").0);
+        t.eng.push(t.eng.new_unit(), place, vec![f, v.int(999), v.int(10), g]);
+        let u = t.eng.new_unit();
+        t.eng.push(u, t.id, vec![v.int(1), v.int(500), f]);
+        let given = |e: &Engine, _: NodeId, _: OpId, a: &[ValueId]| {
+            (a.first().and_then(|&x| e.values().as_int(x)) == Some(999)).then(|| Arc::new(Start::new([])))
+        };
+        t.eng.set_starts(Box::new(given), Vec::new());
+        t.eng.evaluate(n).expect("evaluates");
+        assert_eq!(
+            t.op.runs.load(Ordering::SeqCst),
+            2,
+            "-j{n}: the child was placed and ran"
+        );
+        assert_eq!(t.eng.starts_checked().0, 0, "-j{n}");
+        assert!(t.eng.check_invariants().is_empty(), "-j{n}");
+    }
+}
+
+/// The text a guide has yet to come to waits for what it says: behind a long
+/// first node a chain of pieces runs once each, on the guide's values. Run
+/// before it, each ran on what the text before it had not made yet, and again.
+#[test]
+fn the_text_waits_for_its_guide() {
+    const PIECES: usize = 60;
+    for n in [2, 4, 8, 16] {
+        let t = text(7, 0, 1, 0);
+        let v = t.eng.values();
+        let u = t.eng.new_unit();
+        let (f, slow) = (v.field("f").0, v.field("slow").0);
+        t.eng.push(u, t.id, vec![v.int(-1), v.int(3_000_000), slow]);
+        let made = |i: usize, x: u64| {
+            let mut h = mix(i as u64, x);
+            for j in 0..200 {
+                h = mix(h, j);
+            }
+            h >> 1
+        };
+        // (what `f` holds where each piece begins, none at the first)
+        let mut at = vec![None];
+        for i in 0..PIECES {
+            at.push(Some(made(i, at[i].unwrap_or(u64::MAX))));
+        }
+        let index = |i: usize| i64::try_from(i).expect("small");
+        let pieces: Vec<NodeId> = (0..PIECES)
+            .map(|i| t.eng.push(u, t.id, vec![v.int(index(i)), v.int(200), f, f]))
+            .collect();
+        let said = at.clone();
+        t.eng.set_guide(
+            &pieces,
+            Box::new(|_, _| true),
+            Box::new(|_, _| None),
+            Box::new(move |g| {
+                for (k, x) in (0u32..).zip(&said[..PIECES]) {
+                    g.piece(k, &[(Field(f), x.map(|x| g.eng.values().int(x.cast_signed())))]);
+                }
+            }),
+        );
+        t.eng.evaluate(n).expect("evaluates");
+        for (i, &p) in pieces.iter().enumerate() {
+            let x = t.eng.output(p).and_then(|x| t.eng.values().as_int(x));
+            assert_eq!(x.map(i64::cast_unsigned), at[i + 1], "piece {i} -j{n}");
+        }
+        assert_eq!(t.op.runs.load(Ordering::SeqCst), PIECES as u64 + 1, "-j{n}");
+        assert!(t.eng.check_invariants().is_empty(), "-j{n}");
+    }
+}
