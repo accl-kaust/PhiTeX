@@ -74,6 +74,12 @@ def heading(ls):
     ls[i] = re.sub(r"^(\\(?:sub)?section\{)", r"\1Revised ", ls[i])
 
 
+def label(ls):
+    # (one renamed: its references find none, its line of the .aux another)
+    i = body(ls, 0.3, lambda i: not ls[i].lstrip().startswith("%") and re.search(r"\\label\{[^}]*\}", ls[i]))
+    ls[i] = re.sub(r"(\\label\{[^}]*)\}", r"\1z}", ls[i], count=1)
+
+
 def cite(ls):
     i = body(ls, 0.4, lambda i: not ls[i].lstrip().startswith("%") and re.search(r"~?\\cite\{[^}]*\}", ls[i]))
     ls[i] = re.sub(r"~?\\cite\{[^}]*\}", "", ls[i], count=1)
@@ -99,7 +105,7 @@ def option(ls):
     raise SystemExit("no option")
 
 
-KINDS = [("letter", letter), ("word", word), ("sentence", sentence), ("paragraph", paragraph), ("heading", heading), ("cite", cite), ("definition", definition), ("option", option)]
+KINDS = [("letter", letter), ("word", word), ("sentence", sentence), ("paragraph", paragraph), ("heading", heading), ("label", label), ("cite", cite), ("definition", definition), ("option", option)]
 if os.environ.get("KINDS"):
     KINDS = [k for k in KINDS if k[0] in os.environ["KINDS"].split()]
 

@@ -274,7 +274,7 @@ impl Run<'_, '_> {
         }
         // (a `\\csname` look-up put off: made before the command after
         // it, which may bind its name, `Run::csname_defer`)
-        if self.csname_defer.is_some() {
+        if !self.csname_defer.is_empty() {
             return Ok(Some("a look-up put off"));
         }
         // (a rest of blank input makes no node: the run reads it, as at a

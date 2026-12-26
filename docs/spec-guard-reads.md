@@ -101,7 +101,8 @@ before this design) paid the segment's nodes for each reader. A field enters it
 when a commit files a read of it there (and then the field index, as a
 first reader does now); it leaves at a recount: a split or a give
 (rebalance) recounts both sides from their nodes' records, and the
-quiet-point sweep (`Engine::sweep_readers`) recounts every segment when
+sweep (`Engine::sweep_begin`, begun where a pass begins, a segment at a time
+by the workers with nothing to run) recounts every segment when
 replaced records outnumber standing ones, as it drops dead reader
 records now. A field left in a set after its last reader went costs a
 walk a scan of that segment, no wrong answer.

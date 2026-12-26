@@ -275,9 +275,10 @@ impl Run<'_, '_> {
     /// §372's end: control sequence `t` made `\relax` where undefined,
     /// and put back.
     fn cs_name_end(&mut self, t: Tok) -> R<()> {
-        self.csname_force()?;
         if let Some(l) = self.csname_deferrable(t)? {
-            self.csname_defer = Some((l, t));
+            if !self.csname_defer.iter().any(|d| d.0 == l) {
+                self.csname_defer.push((l, t));
+            }
             self.back_input(t);
             return Ok(());
         }
@@ -312,25 +313,32 @@ impl Run<'_, '_> {
         Ok(Some(l))
     }
 
-    /// The look-up [`Run::cs_name_end`] put off, made now
+    /// The look-ups [`Run::cs_name_end`] put off, made now
     /// ([`Run::csname_defer`]).
     pub(crate) fn csname_force(&mut self) -> R<()> {
-        match self.csname_defer.take() {
-            Some((_, t)) => {
-                // (observe, `PHITEX_CSNAME_TRACE`: where a put-off look-up
-                // was made after all)
-                if crate::exec::obs_flag!("PHITEX_CSNAME_TRACE") {
-                    eprintln!(
-                        "csname-trace: node {} {t:?} made at {:?}: {}",
-                        self.cx.node().raw(),
-                        self.cur.tok,
-                        self.trace_context().chars().take(1500).collect::<String>()
-                    );
-                }
-                self.csname_relax(t)
-            }
-            None => Ok(()),
+        while let Some(&(l, _)) = self.csname_defer.first() {
+            self.csname_force_at(l)?;
         }
+        Ok(())
+    }
+
+    /// That of the name at `loc`, if it is one of them.
+    pub(crate) fn csname_force_at(&mut self, loc: crate::state::Loc) -> R<()> {
+        let Some(i) = self.csname_defer.iter().position(|d| d.0 == loc) else {
+            return Ok(());
+        };
+        let (_, t) = self.csname_defer.remove(i);
+        // (observe, `PHITEX_CSNAME_TRACE`: where a put-off look-up was made
+        // after all)
+        if crate::exec::obs_flag!("PHITEX_CSNAME_TRACE") {
+            eprintln!(
+                "csname-trace: node {} {t:?} made at {:?}: {}",
+                self.cx.node().raw(),
+                self.cur.tok,
+                self.trace_context().chars().take(1500).collect::<String>()
+            );
+        }
+        self.csname_relax(t)
     }
 
     /// §372: `t` made `\\relax` where undefined.

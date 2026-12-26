@@ -943,6 +943,60 @@ fn layout(
     (Layout::new(Arc::new(tail), bytes), chunks)
 }
 
+/// The tail with the fonts' programs made ahead on threads, in any order
+/// ([`PdfState::tail_on`]), is the tail made alone: the same file.
+#[test]
+fn a_tail_made_on_threads_is_the_same_file() {
+    let src = Src::new();
+    for streams in [false, true] {
+        // (characters no other test uses together: the programs are made
+        // here, not found kept)
+        let doc = vec![vec![
+            "zebra quartz vex jump".to_owned(),
+            "*waltz bad nymph".to_owned(),
+        ]];
+        let state = || {
+            let mut st = PdfState::new(PdfParams {
+                compress_level: 9,
+                obj_compress_level: if streams { 2 } else { 0 },
+                minor_version: if streams { 5 } else { 4 },
+                date: phitex_pdf::pdf_date(1),
+                banner: "This is pdfTeX".to_owned(),
+                output_file_name: "doc.pdf".to_owned(),
+                ..PdfParams::default()
+            });
+            let mut bytes = PdfBytes::new();
+            for p in &doc {
+                st.ship_out(&src.page(p), &src, &mut |_, _| None).unwrap();
+                if let Some(c) = st.flush_chunk() {
+                    bytes.push(c);
+                }
+            }
+            (st, bytes)
+        };
+        let fans = std::sync::atomic::AtomicUsize::new(0);
+        let (st, bytes) = state();
+        let ahead = st
+            .tail_on(Some(&|n, f| {
+                fans.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                std::thread::scope(|s| {
+                    for i in (0..n).rev() {
+                        s.spawn(move || f(i));
+                    }
+                });
+            }))
+            .unwrap()
+            .unwrap();
+        let ahead = Layout::new(Arc::new(ahead), bytes).exact().unwrap();
+        assert_eq!(fans.into_inner(), 2, "the two fonts' programs");
+        let (st, bytes) = state();
+        let alone = Layout::new(Arc::new(st.tail().unwrap().unwrap()), bytes)
+            .exact()
+            .unwrap();
+        assert!(ahead == alone, "streams {streams}");
+    }
+}
+
 fn text(k: usize) -> Vec<String> {
     vec![
         format!("page {} begins here", k + 1),

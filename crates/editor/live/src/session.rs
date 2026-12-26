@@ -597,6 +597,9 @@ pub struct Session {
     /// are at most that new. Empty: read twice under two keys (changed
     /// while a build read it), unknown.
     stamps: Arc<Mutex<HashMap<PathBuf, Vec<u8>>>>,
+    /// Where the finder found each name a clean build asked for: its inputs
+    /// are listed from it, not each searched for again when the build ends.
+    located: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// The paths whose key in [`Session::stamps`] is the one the job
     /// wrote the file with ([`Session::write_outputs`]): a name not found
     /// then and found now at one of them is the build's own file, read
@@ -628,6 +631,8 @@ pub struct Session {
     /// A watch's session: no log laid out after a build (`--log`: with
     /// the exact file when idle, [`Session::write_log`]).
     pub watching: bool,
+    /// The host builds once and ends ([`phitex_tex::Options::one_build`]).
+    pub one_build: bool,
     /// The build gives its PDF as the link's layout, written live
     /// (XeTeX's pages that changed written again after the base's, not
     /// folded again), for a viewer that keeps it as update sections in
@@ -846,12 +851,14 @@ impl Session {
             reported: None,
             inputs_by: InputIndex::default(),
             stamps: Arc::default(),
+            located: Arc::default(),
             wrote: Mutex::default(),
             tool_reads: Arc::default(),
             records_dirty: false,
             absorb: Absorb::default(),
             absorbed_at: None,
             watching: false,
+            one_build: false,
             view_layout: false,
             synctex: Mutex::default(),
             synctex_due: std::sync::atomic::AtomicBool::new(false),
@@ -2210,6 +2217,7 @@ impl Session {
                 .flatten()
                 .unwrap_or_default(),
             node_records: self.job.node_records,
+            one_build: self.one_build,
             // (a recorded node's outputs predicted from its record,
             // so its readers run ahead on them)
             pkg_predict: true,
@@ -2482,6 +2490,8 @@ impl Session {
             // found" still, and removing it no change; one of the project's
             // withdrawn, found in the distribution now, kept the project's
             // path, with no key there for ever)
+            let mut located =
+                std::mem::take(&mut *self.located.lock().unwrap_or_else(PoisonError::into_inner));
             for (n, found) in b.reads() {
                 if let Some(&i) = self.inputs_by.name.get(&n) {
                     let e = &mut self.inputs[i];
@@ -2497,7 +2507,9 @@ impl Session {
                     }
                     e.1 = found;
                 } else {
-                    let p = found.then(|| self.host.locate_key(&n)).flatten();
+                    let p = found
+                        .then(|| located.remove(&n).or_else(|| self.host.locate_key(&n)))
+                        .flatten();
                     let i = self.inputs.len();
                     self.inputs_by.add(&n, p.as_deref(), i);
                     let ours = p.as_ref().is_some_and(|p| !self.host.distribution(p));
@@ -3411,6 +3423,9 @@ impl Session {
     /// (`phitex build` after its build, `watch` when no event came for a
     /// while and when it quits), not after every build.
     pub fn flush_records(&mut self) {
+        if let Some(b) = &self.build {
+            b.tidy();
+        }
         if !self.records_dirty {
             return;
         }
@@ -3626,6 +3641,7 @@ impl Session {
         let host = self.host.clone();
         let buffers = self.buffers.clone();
         let stamps = self.stamps.clone();
+        let located = self.located.clone();
         Arc::new(move |name: &str| {
             let Some(p) = host.locate_key(name) else {
                 // (a file the host does not have, but the editor has a
@@ -3675,6 +3691,10 @@ impl Session {
                 b
             };
             host.fed(&p, &bytes);
+            located
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.to_owned(), p);
             Some((shown, bytes))
         })
     }

@@ -2447,6 +2447,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         .unwrap_or_default();
     let refuted = refuted.or_else(|| {
         let mut memo = read::FoldMemo::new();
+        let mut reach = read::ReachMemo::new(unchecked.len());
         // (siblings read in turn, checked in one pass)
         let mut follow_at = None;
         unchecked.into_iter().find(|&i| {
@@ -2479,7 +2480,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             {
                 return !read::as_filed(to, item, || read::holds(eng, node, r, &mut memo));
             }
-            !read::holds(eng, node, r, &mut memo)
+            !read::holds_filed(eng, node, r, &mut memo, &mut reach)
         })
     });
     // (debug) a change of brackets' walk that found this commit's reads
@@ -3126,7 +3127,14 @@ pub(crate) fn plan_reads(
     // change of the list walked them all, 0.4 s of Grail's paragraph
     // delete in its walks. Two records of one node, serial, place, path
     // and answer are one reader: a walk asks them alike)
+    // (room for all it files: grown read by read, the set was a third of
+    // this function's time)
     let mut filed_once: FxHashSet<FiledKey> = FxHashSet::default();
+    filed_once.reserve(if file_all {
+        reads.len()
+    } else {
+        reads.iter().filter(|r| !r.filed()).count()
+    });
     for (ri, r) in reads.iter().enumerate() {
         if r.filed() && !file_all {
             continue;

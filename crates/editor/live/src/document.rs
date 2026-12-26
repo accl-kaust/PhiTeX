@@ -1373,6 +1373,50 @@ mod tests {
         }
     }
 
+    /// A host that builds once (`Session::one_build`: its link keeps
+    /// nothing for a next one) and all the same builds again after an edit
+    /// has the clean build's file each time.
+    #[test]
+    fn a_host_of_one_build_may_still_edit() {
+        let text = |w: usize| {
+            format!(
+                "\\catcode`\\{{=1 \\catcode`\\}}=2 \\vsize=100pt \\hsize=100pt \\output={{\\shipout\\box255}} \\pdfoutput=1 \\hbox{{\\vrule width 5pt height 5pt}}\\penalty-10000 \\hbox{{\\vrule width {w}pt height 7pt}}\\penalty-10000 \\end\n"
+            )
+        };
+        let build = |s: &mut Session| {
+            let r = s.build();
+            assert!(r.internal.is_none(), "{:?}", r.internal);
+            s.wait_streamed();
+            let out = r.main_output().map(|(_, b)| b.to_vec()).unwrap_or_default();
+            assert!(out.starts_with(b"%PDF"), "{}", r.out.log);
+            out
+        };
+        let start = |w: usize, one: bool| {
+            let mut s = Session::new(
+                Job {
+                    engine: crate::tex::engine("pdftex").unwrap(),
+                    ..job()
+                },
+                Arc::from(text(w)),
+                Arc::new(Nothing),
+                None,
+                Arc::new(Memory::default()),
+                Arc::new(Status::default()),
+            );
+            s.one_build = one;
+            s
+        };
+        let mut s = start(7, true);
+        assert!(build(&mut s) == build(&mut start(7, false)), "the build");
+        for w in [8, 30] {
+            s.set_text(text(w));
+            assert!(
+                build(&mut s) == build(&mut start(w, false)),
+                "edited to {w}"
+            );
+        }
+    }
+
     /// A save given up (`Session::save_graph_until`: what a host that
     /// saves at idle does when an edit comes, the wasm core) stores
     /// nothing, at any point it is stopped, and the build stands as it

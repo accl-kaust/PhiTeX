@@ -65,6 +65,14 @@ pub(crate) fn later(line: String) {
 #[cold]
 #[inline(never)]
 pub(crate) fn flush_later() {
+    // (the engine's work between the runs, on the runs' clock)
+    let tasks = phitex_defuse::obs::take_tasks();
+    if let Some(z) = crate::timeline::start() {
+        let ms = |t: std::time::Instant| t.saturating_duration_since(z).as_secs_f64() * 1e3;
+        for (name, a, b) in tasks {
+            eprintln!("runtime: ~{name} 0 {:.3} {:.3}", ms(a), ms(b));
+        }
+    }
     let lines = std::mem::take(
         &mut *LATER
             .lock()
@@ -1902,7 +1910,16 @@ impl Drop for NodeTimer {
         if let Some((t, op, node)) = self.trace {
             // (`PHITEX_RUN_TIMES=1`, profile: each run's start and end in
             // ms since the process's first run, for a timeline of an edit)
-            if prof_flag!("PHITEX_RUN_TIMES") {
+            // (with `PHITEX_TEX_TIME` too: in ms since the timeline's start,
+            // kept till the evaluation ends, its laps' clock:
+            // `crate::timeline`, `bench/par106/serial.py`)
+            if let Some(z) = crate::timeline::start().filter(|_| prof_flag!("PHITEX_RUN_TIMES")) {
+                later(format!(
+                    "runtime: {op} {node} {:.3} {:.3}",
+                    t.saturating_duration_since(z).as_secs_f64() * 1e3,
+                    z.elapsed().as_secs_f64() * 1e3
+                ));
+            } else if prof_flag!("PHITEX_RUN_TIMES") {
                 static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
                 let z = *T0.get_or_init(|| t);
                 eprintln!(

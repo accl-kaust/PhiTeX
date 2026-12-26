@@ -118,6 +118,21 @@ document, at -j1 and -j8, and the 507 checked left the same when run [58129]
 the vertical list from a node (`tikz`, `newtx`, `chemformula`), and 2 with no
 run of their own; the last 4 had no record to apply and were not looked into.
 
+**When a record is refused.** Only by reads made once all the text before the
+load has run. Till 2026-12-26 a load read first and asked after whether any text
+before it was still to run: a piece above the class committing between the two
+refused the record for good, on a read the piece had just changed
+(`vlist:since`), and the commands ran (Grail's class at -j8: 1.27 s, 2.18
+million commands). Where the text above was still to run, the load ended with
+nothing, which withdrew what it was predicted to define, and the loads after it
+ran one after another. Now it asks first, reads, and where text is still to run
+stops with its predictions standing.
+
+**Why the class is still one run.** Applied, Grail's class is 97 ms of
+checking its 110,000 reads and 23 ms of leaving its 33,500 definitions, then
+about 50 of its commit, at -j1. The loads after it run meanwhile on its
+predictions, whose values are made on seven threads before the nodes are.
+
 What bounds what is left: acmart's class is 23,000 reads checked and 17,700
 definitions and 5,500 PDF commands left again. Grail's class is 110,000 reads,
 0.3 s, most of them answered by the format's own value, which is decoded only

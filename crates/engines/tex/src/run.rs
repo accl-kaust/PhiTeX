@@ -254,6 +254,8 @@ pub(crate) struct Ops {
     pub held: std::sync::Arc<std::sync::RwLock<Vec<ValueId>>>,
     /// [`crate::Options::node_records`].
     pub node_rec: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// No edit follows this build ([`crate::Options::one_build`]).
+    pub one_build: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The class projection of meanings ([`crate::val::class_projection`],
     /// registered with the engine): a lookup that only stores its token
     /// reads the name's class, not its meaning ([`Run::class_lookup`]).
@@ -1060,7 +1062,9 @@ pub(crate) struct Run<'c, 'a> {
     /// unread (`\\global\\let\\csname pgf@sys@id@keylist@…\\endcsname`);
     /// any other touch of the location, or the end of that command,
     /// makes the look-up then.
-    pub csname_defer: Option<(Loc, Tok)>,
+    /// Several where such a command's own scanning looks names up
+    /// (`\\expandafter\\xdef\\csname a\\endcsname{\\csname b\\endcsname}`).
+    pub csname_defer: Vec<(Loc, Tok)>,
     /// The classes this run read guarded by a list's names
     /// ([`Run::class_lookup`] with a member): by location and list field,
     /// for its later guarded lookups of the same list only.
@@ -1538,7 +1542,7 @@ impl<'c, 'a> Run<'c, 'a> {
             defer_hit: None,
             rb: None,
             appending: Vec::new(),
-            csname_defer: None,
+            csname_defer: Vec::new(),
             class_member: crate::FxHashMap::default(),
             appending_vals: Vec::new(),
             reg_loaded_base: phitex_defuse::FxHashMap::default(),
@@ -2082,8 +2086,8 @@ impl<'c, 'a> Run<'c, 'a> {
 
     #[inline(never)]
     pub(crate) fn load_slow(&mut self, loc: Loc) -> R<()> {
-        if self.csname_defer.is_some_and(|d| d.0 == loc) {
-            self.csname_force()?;
+        if self.csname_defer.iter().any(|d| d.0 == loc) {
+            self.csname_force_at(loc)?;
             if self.st.load_state(loc) != 0 {
                 return Ok(());
             }
@@ -2432,10 +2436,10 @@ impl<'c, 'a> Run<'c, 'a> {
         }
         // (a `\\csname` look-up put off: a global binding replaces what
         // it would have made, unread; a local one is made on it)
-        if self.csname_defer.is_some_and(|d| d.0 == loc) {
+        if self.csname_defer.iter().any(|d| d.0 == loc) {
             if global {
-                self.csname_defer = None;
-            } else if let Err(h) = self.csname_force() {
+                self.csname_defer.retain(|d| d.0 != loc);
+            } else if let Err(h) = self.csname_force_at(loc) {
                 self.raise(h);
             }
         }
@@ -4245,8 +4249,8 @@ impl<'c, 'a> Run<'c, 'a> {
     /// pending append made ([`Run::append_force`]), a read-back key
     /// defined ([`Run::rb_check`]).
     fn touch(&mut self, loc: Loc) -> R<()> {
-        if self.csname_defer.is_some_and(|d| d.0 == loc) {
-            self.csname_force()?;
+        if self.csname_defer.iter().any(|d| d.0 == loc) {
+            self.csname_force_at(loc)?;
         }
         if !self.appending.is_empty() {
             self.append_force(loc)?;
@@ -6054,8 +6058,10 @@ impl<'c, 'a> Run<'c, 'a> {
         }
         // (a `\\csname` look-up put off, its name met where its meaning is
         // read: made first, [`Run::csname_defer`])
-        if !self.bare && self.csname_defer.is_some_and(|d| d.1 == tok) {
-            self.csname_force()?;
+        if !self.bare
+            && let Some(l) = self.csname_defer.iter().find(|d| d.1 == tok).map(|d| d.0)
+        {
+            self.csname_force_at(l)?;
         }
         self.set_cur_cs_rest(tok)
     }

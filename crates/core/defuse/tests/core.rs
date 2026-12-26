@@ -687,7 +687,7 @@ fn a_commit_walks_only_to_the_next_definition() {
         e.evaluate(4).unwrap();
         // (the records of runs refuted at four threads, a reader run
         // before its definition committed, stay filed until a sweep
-        // (`Engine::sweep_readers`: a collection's, or a quiet point's
+        // (`Engine::sweep_begin`, a pass's
         // once they outnumber the standing ones): how many a segment
         // holds is the first evaluation's timing, which the walk counts
         // with the standing ones (31 and 29 under a gate's load, 4 runs

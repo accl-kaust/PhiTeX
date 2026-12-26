@@ -605,13 +605,6 @@ impl Operation for Exec {
                         .push((node, t0, std::time::Instant::now(), spec));
                     return Ok(ValueId::UNIT);
                 }
-                crate::pkgmemo::Applied::Waits => {
-                    let v = cx.values();
-                    let id = v.int(i64::from_ne_bytes(node.to_ne_bytes()));
-                    let e = v.list(vec![v.str("hole"), id, ValueId::UNIT]);
-                    cx.contribute(v.field("needs"), v.seq_unit(e));
-                    return Ok(ValueId::UNIT);
-                }
                 crate::pkgmemo::Applied::No(_) | crate::pkgmemo::Applied::Check(_) => {}
             }
         }
