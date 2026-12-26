@@ -1062,8 +1062,22 @@ pub(crate) const CLIST_NOT: &str = "\u{1}not a list";
 pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
     // (kept per value: every reader of a list the engine asks again
     // answers through it, a whole list decoded each time otherwise)
-    static MEMO: OnceLock<crate::hints::Shards<(u64, ValueId, ValueId)>> = OnceLock::new();
-    let memo = MEMO.get_or_init(Default::default);
+    static MEMO: Kept = OnceLock::new();
+    kept_by_value(&MEMO, x, v, clist_items)
+}
+
+/// A projection's answers by the value asked: the store's epoch, the value
+/// and the answer.
+type Kept = OnceLock<crate::hints::Shards<(u64, ValueId, ValueId)>>;
+
+/// `make`'s answer for `x`, from `memo` where it holds one.
+fn kept_by_value(
+    memo: &'static Kept,
+    x: ValueId,
+    v: &Values,
+    make: fn(ValueId, &Values) -> ValueId,
+) -> ValueId {
+    let memo = memo.get_or_init(Default::default);
     let k = x.raw() ^ v.epoch().rotate_left(32);
     if let Some(&(i, y, r)) = memo.of(k).get(&k)
         && i == v.epoch()
@@ -1071,7 +1085,7 @@ pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
     {
         return r;
     }
-    let r = clist_items(x, v);
+    let r = make(x, v);
     let mut m = memo.of(k);
     if m.len() > 1 << 12 {
         m.clear();
@@ -1094,6 +1108,14 @@ pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
 /// pure projection for the engine: a list grown by appends of names it
 /// holds keeps its answer, and its appenders stand.
 pub(crate) fn append_projection(x: ValueId, v: &Values) -> ValueId {
+    // (kept per value, as [`clist_projection`]: every appender of a list is
+    // asked again as it grows, each through this more than once)
+    static MEMO: Kept = OnceLock::new();
+    kept_by_value(&MEMO, x, v, append_made)
+}
+
+/// [`append_projection`]'s answer, made.
+fn append_made(x: ValueId, v: &Values) -> ValueId {
     let Mean::Macro(m) = Mean::decode(v, Some(x)) else {
         return v.int(0);
     };

@@ -3336,13 +3336,11 @@ pub(crate) fn commit_stood(
             if gs.is_empty() {
                 continue;
             }
-            for g in gs {
-                file_witness(
-                    eng,
-                    g,
-                    &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
-                );
-            }
+            file_witnesses(
+                eng,
+                gs,
+                &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
+            );
             if !read::holds(eng, node, &rd, &mut memo) {
                 return None;
             }
@@ -4762,10 +4760,11 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
     // walk passed before the witness was there)
     let now = if now == r.seen()
         && read::finds_fields(eng, r.path())
-        && read::found_fields(eng, r.node(), f, r.path(), r.anchor(), r.inclusive())
-            .into_iter()
-            .fold(false, |new, g| file_witness(eng, g, r) | new)
-    {
+        && file_witnesses(
+            eng,
+            read::found_fields(eng, r.node(), f, r.path(), r.anchor(), r.inclusive()),
+            r,
+        ) {
         reader_answer(eng, f, r)
     } else {
         now
@@ -4784,6 +4783,24 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
     {
         st.woken += 1;
     }
+}
+
+/// [`file_witness`] on each of `gs`: those filed already looked up at once,
+/// a list's names asked again each time it grows. True where one was new.
+fn file_witnesses(eng: &Engine, mut gs: Vec<Field>, r: &Reader) -> bool {
+    if gs.len() > 1 {
+        let had: FxHashSet<Field> = eng
+            .node(r.anchor())
+            .foreign
+            .lock()
+            .witness
+            .iter()
+            .filter(|(_, x)| x.node() == r.node() && x.serial == r.serial && x.path() == r.path())
+            .map(|(h, _)| *h)
+            .collect();
+        gs.retain(|g| !had.contains(g));
+    }
+    gs.into_iter().fold(false, |new, g| file_witness(eng, g, r) | new)
 }
 
 /// Files reader `r` again on field `g` (a derived read's witness,
