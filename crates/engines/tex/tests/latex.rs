@@ -4482,8 +4482,11 @@ fn font_list_append(name: &str, head: fn(bool) -> &'static str) {
 /// (pgf's `\pgfsys@invalidate@currentid`: `\expandafter\global\expandafter
 /// \let\csname pgf@sys@id@keylist@<ref>\endcsname\pgfutil@empty`) reads
 /// nothing of it: whatever §372 found, the binding after the `\let` is the
-/// same global one. A paragraph put first that defines the name globally
-/// runs no later paragraph again; a `\csname` met otherwise (tested, shown,
+/// same global one. So too where the assignment looks names up itself
+/// (`TikZ`'s `\expandafter\xdef\csname tikz@dcl@coord@<name>\endcsname
+/// {\csname ...`: the second look-up made the first, and each picture ran
+/// again on the coordinate the one before it left). A paragraph put first that
+/// defines the names globally runs no later paragraph again; a `\csname` met otherwise (tested, shown,
 /// let locally) reads as before. Every edited PDF equals a cold build's,
 /// at one and eight threads.
 #[test]
@@ -4495,19 +4498,20 @@ fn a_csname_bound_globally_at_once_reads_nothing() {
     let doc = |first: bool| {
         let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
         if first {
-            s.push_str("First \\expandafter\\gdef\\csname kl@a\\endcsname{set} and \\csname kl@a\\endcsname.\n\n");
+            s.push_str("First \\expandafter\\gdef\\csname kl@a\\endcsname{set} and \\csname kl@a\\endcsname. \\expandafter\\gdef\\csname kl@x\\endcsname{set}\n\n");
         }
         for i in 0..8 {
             let _ = write!(
                 s,
                 "Paragraph {i} \\expandafter\\global\\expandafter\\let\\csname kl@a\\endcsname\\empty \
-                 \\expandafter\\global\\expandafter\\let\\csname kl@b{i}\\endcsname\\relax words.\n\n"
+                 \\expandafter\\global\\expandafter\\let\\csname kl@b{i}\\endcsname\\relax \
+                 \\expandafter\\xdef\\csname kl@x\\endcsname{{\\csname kl@n{i}\\endcsname\\csname kl@b{i}\\endcsname}} words.\n\n"
             );
         }
         s.push_str(
             "Tested: \\expandafter\\ifx\\csname kl@u\\endcsname\\relax relax\\else other\\fi; \
              {\\expandafter\\let\\csname kl@l\\endcsname\\empty local}\\expandafter\\meaning\\csname kl@l\\endcsname; \
-             \\expandafter\\gdef\\csname kl@g\\endcsname{g}\\meaning\\kl@g; \\meaning\\kl@a.\n\n\\end{document}\n",
+             \\expandafter\\gdef\\csname kl@g\\endcsname{g}\\meaning\\kl@g; \\meaning\\kl@a; \\meaning\\kl@x.\n\n\\end{document}\n",
         );
         s
     };
@@ -4536,10 +4540,13 @@ fn a_csname_bound_globally_at_once_reads_nothing() {
                 "-j{threads} first {first}"
             );
             // (by the cause, not the node's text, which names it too)
-            let on: Vec<&String> = r.iter().filter(|x| x.contains(" cs:kl@a [")).collect();
+            let on: Vec<&String> = r
+                .iter()
+                .filter(|x| x.contains(" cs:kl@a [") || x.contains(" cs:kl@x ["))
+                .collect();
             assert!(
                 on.is_empty(),
-                "-j{threads} first {first}: ran again on kl@a: {on:?}"
+                "-j{threads} first {first}: ran again on kl@a or kl@x: {on:?}"
             );
         }
     }
