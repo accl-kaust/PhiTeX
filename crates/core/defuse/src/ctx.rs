@@ -1055,7 +1055,10 @@ impl<'a> Ctx<'a> {
     /// Whether each field named by element `index` of what `proj` gives of
     /// field `list` reaching me, but those of `known`, holds a value whose
     /// `class` projection is 0 or more: a names read ([`Step::Names`]), which
-    /// a list grown by names that pass leaves standing. A list my placer's
+    /// a list grown by names that pass leaves standing. `own`: the fields
+    /// I have bound to values that do not pass, where I ask (what reaches
+    /// me is not what I would see of them); a list that names one, now or
+    /// once it has grown, does not pass. A list my placer's
     /// overlay holds, or an alias: none, nothing recorded but that.
     pub fn read_names(
         &mut self,
@@ -1063,6 +1066,7 @@ impl<'a> Ctx<'a> {
         proj: crate::ProjId,
         index: u32,
         known: &[Field],
+        own: &[Field],
         class: crate::ProjId,
     ) -> Result<Option<bool>, Stop> {
         self.check()?;
@@ -1074,11 +1078,13 @@ impl<'a> Ctx<'a> {
             }
         }
         let known = v.list(known.iter().map(|f| f.0).collect());
+        let own = v.list(own.iter().map(|f| v.list(vec![f.0])).collect());
         let spec = v.list(vec![
             list.0,
             v.int(i64::from(proj.0)),
             v.int(i64::from(index)),
             known,
+            own,
             v.int(i64::from(class.0)),
             self.overlay.map_or(ValueId::UNIT, |o| o.0),
         ]);

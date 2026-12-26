@@ -239,11 +239,12 @@ pub enum Step {
     /// checked, a name's first append moved past the reader).
     Member(ValueId),
     /// Whether no name of a list needs a look ([`crate::Ctx::read_names`]),
-    /// `spec` the list `[list, projection, index, known, class, overlay]`:
-    /// true where each field named by element `index` of what `projection`
-    /// gives of field `list`, but those of list `known`, holds a value whose
-    /// `class` projection is an integer of 0 or more, all read where the
-    /// reader reads. A path's first step, its input ignored: a reader through
+    /// `spec` the list `[list, projection, index, known, own, class,
+    /// overlay]`: true where each field named by element `index` of what
+    /// `projection` gives of field `list`, but those of list `known`, is none
+    /// of `own` (a list of `[field]`) and holds a value whose `class`
+    /// projection is an integer of 0 or more, all read where the reader
+    /// reads. A path's first step, its input ignored: a reader through
     /// it, filed on `list` and on each such field (a witness), stands while
     /// the list grows by names that pass, a name's meaning asked again where
     /// it changes. With `overlay` (else the unit value), the fields are read

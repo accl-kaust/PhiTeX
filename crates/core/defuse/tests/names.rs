@@ -37,7 +37,7 @@ impl Operation for Names {
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         self.runs.fetch_add(1, Ordering::Relaxed);
         let v = cx.values();
-        let x = cx.read_names(v.field("list"), self.list, 0, &[v.field("a")], self.class)?;
+        let x = cx.read_names(v.field("list"), self.list, 0, &[v.field("a")], &[v.field("mine")], self.class)?;
         Ok(v.bool(x == Some(true)))
     }
 }
@@ -124,5 +124,20 @@ fn a_name_with_no_value_does_not_pass() {
         let d = doc(threads);
         d.names(&["a", "c"]);
         assert_eq!(d.eval(threads), (false, 1), "threads {threads}");
+    }
+}
+
+/// A name the reader has bound itself to what does not pass, whatever
+/// reaches it.
+#[test]
+fn a_name_of_the_readers_own_does_not_pass() {
+    for threads in [1, 4] {
+        let d = doc(threads);
+        d.set(d.b, "mine", d.e.values().int(1));
+        assert_eq!(d.eval(threads), (true, 0), "threads {threads}");
+        d.names(&["a", "mine"]);
+        assert_eq!(d.eval(threads), (false, 1), "threads {threads}");
+        d.names(&["a"]);
+        assert_eq!(d.eval(threads), (true, 2), "threads {threads}");
     }
 }

@@ -840,6 +840,7 @@ struct Names {
     proj: ProjId,
     index: u32,
     known: ValueId,
+    own: ValueId,
     class: ProjId,
     overlay: Option<Field>,
 }
@@ -853,7 +854,7 @@ fn names_spec(eng: &Engine, p: PathId) -> Option<Names> {
     };
     let v = eng.values();
     let parts = v.with_list(s, <[ValueId]>::to_vec)?;
-    let [list, proj, index, known, class, overlay] = parts[..] else {
+    let [list, proj, index, known, own, class, overlay] = parts[..] else {
         return None;
     };
     let proj_of = |x| v.as_int(x).and_then(|i| u16::try_from(i).ok()).map(ProjId);
@@ -862,6 +863,7 @@ fn names_spec(eng: &Engine, p: PathId) -> Option<Names> {
         proj: proj_of(proj)?,
         index: u32::try_from(v.as_int(index)?).ok()?,
         known,
+        own,
         class: proj_of(class)?,
         overlay: (overlay != ValueId::UNIT).then_some(Field(overlay)),
     })
@@ -908,6 +910,9 @@ impl Names {
             .overlay
             .map(|o| reaching_at(eng, o, me, false).and_then(|r| r.value));
         gs.into_iter().all(|g| {
+            if step(eng, Some(self.own), Step::Has(g.0)) != Some(v.bool(false)) {
+                return false;
+            }
             if held.is_some_and(|o| step(eng, o, Step::Has(g.0)) != Some(v.bool(false))) {
                 return false;
             }

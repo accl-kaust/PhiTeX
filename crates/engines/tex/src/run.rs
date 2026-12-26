@@ -1053,10 +1053,10 @@ pub(crate) struct Run<'c, 'a> {
     /// ([`Run::append_def`]). The run's first other touch of the location
     /// reads that value and makes the definition ([`Run::append_force`]).
     pub appending: Vec<(Loc, Vec<Tok>)>,
-    /// The tails of the lists whose base the run has read
-    /// ([`Run::append_base`]): asked again at each font a run with an append
-    /// pending selects, and answered by the reads made the first time.
-    pub append_bases: Vec<(Loc, i64)>,
+    /// How the lists reaching the run that it appended to unread end
+    /// ([`Run::append_tail`]): asked at each font a run with an append
+    /// pending selects.
+    pub append_tails: Vec<(Loc, i64)>,
     /// A `\\csname` whose name the run had not touched, its §372 look-up
     /// put off ([`Run::csname_force`]): the location and the token. The
     /// command after it dispatched alone may assign it globally, which
@@ -1544,7 +1544,7 @@ impl<'c, 'a> Run<'c, 'a> {
             defer_hit: None,
             rb: None,
             appending: Vec::new(),
-            append_bases: Vec::new(),
+            append_tails: Vec::new(),
             csname_defer: Vec::new(),
             class_member: crate::FxHashMap::default(),
             appending_vals: Vec::new(),
@@ -4327,14 +4327,17 @@ impl<'c, 'a> Run<'c, 'a> {
             self.append_trace(p, "6");
             return Ok(false);
         }
-        if !pending {
-            let ok = self.append_base(l)?.is_some();
-            if !ok {
-                self.back_input(second);
-                self.back_input(open);
-                self.append_trace(p, "7");
-                return Ok(false);
+        // (the list expands here, §366: what reaches the run and what it
+        // appended already, each name under its meaning now, whatever an
+        // append before saw and a later one will)
+        if !self.append_stays(l)? {
+            if pending {
+                self.append_force(l)?;
             }
+            self.back_input(second);
+            self.back_input(open);
+            self.append_trace(p, "7");
+            return Ok(false);
         }
         self.back_input(open);
         let (params, rest) = self.scan_toks(true, true);
@@ -4370,30 +4373,63 @@ impl<'c, 'a> Run<'c, 'a> {
         Ok(true)
     }
 
-    /// Whether the meaning of `l` reaching the run is a macro an
-    /// `\\xdef` can append to without reading it, read as that alone
-    /// ([`crate::val::append_projection`]) and the classes of the names it
-    /// holds (none expands: its expansion is its body): its tail (1 ending
-    /// with a comma or empty, 2 otherwise), or None.
-    fn append_base(&mut self, l: Loc) -> R<Option<i64>> {
-        if let Some(b) = self.append_bases.iter().find(|b| b.0 == l) {
+    /// Whether list `l`, not read, is its own expansion here: the macro
+    /// reaching the run ([`Run::append_base`]) and the tokens the run
+    /// appended to it, no name of either expanding.
+    fn append_stays(&mut self, l: Loc) -> R<bool> {
+        let mut names: Vec<Tok> = Vec::new();
+        if let Some(x) = self.appending.iter().find(|x| x.0 == l) {
+            for &t in &x.1 {
+                if t.is_cs_or_active() {
+                    if !names.contains(&t) {
+                        names.push(t);
+                    }
+                } else if !matches!(t.cat(), Some(1..=4 | 7 | 8 | 10..=12)) {
+                    return Ok(false);
+                }
+            }
+        }
+        for t in names {
+            if crate::defer::is_sym(t)
+                || crate::defer::is_dname(t)
+                || !self.does_not_expand(t, None)?
+            {
+                return Ok(false);
+            }
+        }
+        self.append_base(l)
+    }
+
+    /// How the macro of `l` reaching the run ends, read as that alone
+    /// ([`crate::val::append_projection`]): 1 with a comma or empty, 2
+    /// otherwise; none where it is no macro to append to.
+    fn append_tail(&mut self, l: Loc) -> R<Option<i64>> {
+        if let Some(b) = self.append_tails.iter().find(|b| b.0 == l) {
             return Ok(Some(b.1));
         }
-        let tail = self.append_base_read(l)?;
+        let f = self.loc_field(l);
+        let p = self.cx.path(&[
+            phitex_defuse::Step::Proj(self.ops.append_proj),
+            phitex_defuse::Step::Index(0),
+        ]);
+        let tail = self.cx.read_path(f, p)?.map(|x| int_of(self.v, x));
         if let Some(t) = tail {
-            self.append_bases.push((l, t));
+            self.append_tails.push((l, t));
         }
         Ok(tail)
     }
 
-    /// [`Run::append_base`], read.
-    fn append_base_read(&mut self, l: Loc) -> R<Option<i64>> {
+    /// Whether the meaning of `l` reaching the run is a macro an
+    /// `\\xdef` can append to without reading it, read as that alone
+    /// ([`crate::val::append_projection`]) and the classes of the names it
+    /// holds, where the run has not bound them (none expands: its
+    /// expansion is its body).
+    fn append_base(&mut self, l: Loc) -> R<bool> {
         use phitex_defuse::Step;
         let v = self.v;
         let f = self.loc_field(l);
         let proj = Step::Proj(self.ops.append_proj);
-        let tail_p = self.cx.path(&[proj, Step::Index(0)]);
-        let Some(tail) = self.cx.read_path(f, tail_p)? else {
+        if self.append_tail(l)?.is_none() {
             if crate::exec::obs_flag!("PHITEX_APPEND_TRACE") {
                 let x = self.cx.peek_field(f)?;
                 let shown = x.map_or_else(
@@ -4414,8 +4450,8 @@ impl<'c, 'a> Run<'c, 'a> {
                     self.cx.op()
                 );
             }
-            return Ok(None);
-        };
+            return Ok(false);
+        }
         // (the names, each checked not to expand; the run then depends on
         // the list holding none that expands where it reads, not on which:
         // a name's first append moving later, or going, leaves it standing,
@@ -4423,6 +4459,14 @@ impl<'c, 'a> Run<'c, 'a> {
         // name but those checked, each picture that used a font first ran
         // again when the one before it had)
         let names_p = self.cx.path(&[proj, Step::Index(1)]);
+        // (and none the run itself has bound to what expands, now or by a
+        // name the list has later)
+        let own: Vec<Field> = self
+            .st
+            .own_expanding(v)
+            .into_iter()
+            .map(|x| self.loc_field_peek(x))
+            .collect();
         let mut seen = self.cx.peek_path(f, names_p)?;
         for _ in 0..2 {
             let names = seen.map(|x| list_of(v, x)).unwrap_or_default();
@@ -4439,18 +4483,22 @@ impl<'c, 'a> Run<'c, 'a> {
                                 tl.is_some_and(|x| self.lazy_pre(x)),
                             );
                         }
-                        return Ok(None);
+                        return Ok(false);
                     }
                     if let Some(tl) = self.mean_loc(t) {
                         known.push(self.loc_field_peek(tl));
                     }
                 }
             }
-            match self
-                .cx
-                .read_names(f, self.ops.append_proj, 2, &known, self.ops.class_proj)?
-            {
-                Some(true) => return Ok(Some(int_of(v, tail))),
+            match self.cx.read_names(
+                f,
+                self.ops.append_proj,
+                2,
+                &known,
+                &own,
+                self.ops.class_proj,
+            )? {
+                Some(true) => return Ok(true),
                 Some(false) => {
                     seen = self.cx.read_path(f, names_p)?;
                     continue;
@@ -4462,7 +4510,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 .cx
                 .path(&[proj, Step::Index(1), Step::Within(v.list(names))]);
             if self.cx.read_path(f, within)? == Some(v.bool(true)) {
-                return Ok(Some(int_of(v, tail)));
+                return Ok(true);
             }
             // (a name came since the look: the whole list read)
             if crate::exec::obs_flag!("PHITEX_APPEND_TRACE") {
@@ -4473,7 +4521,7 @@ impl<'c, 'a> Run<'c, 'a> {
             }
             seen = self.cx.read_path(f, names_p)?;
         }
-        Ok(None)
+        Ok(false)
     }
 
     /// Whether `tok`'s meaning does not expand: from the run's own
@@ -6557,7 +6605,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 return Ok(Some(true));
             }
             let f = self.loc_field(l);
-            let base = self.append_base(l)?;
+            let base = self.append_tail(l)?;
             if crate::exec::obs_flag!("PHITEX_APPEND_TRACE") && base != Some(1) {
                 eprintln!(
                     "append-clist: node {} membership falls to the whole list (base {base:?})",

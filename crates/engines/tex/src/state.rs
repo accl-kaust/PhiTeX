@@ -3129,6 +3129,45 @@ impl State {
         out
     }
 
+    /// The control sequences the run has bound, as [`State::defined_now`]
+    /// says, to a meaning that expands ([`crate::val::class_projection`]'s
+    /// -1, or none), the active characters left out.
+    pub(crate) fn own_expanding(&self, v: &Values) -> Vec<Loc> {
+        let mut out = Vec::new();
+        for &l in &self.touched {
+            if l & SPILL != 0 || (l as usize) < crate::fields::MEAN_BASE {
+                continue;
+            }
+            let Some(s) = self.slot_ref(l).filter(|s| s.e.flags & LOADED != 0) else {
+                continue;
+            };
+            let defined = usize::try_from(s.meta)
+                .ok()
+                .filter(|&m| m > 0)
+                .and_then(|m| self.metas.get(m - 1))
+                .is_some_and(|m| m.ldef_stamp > 0);
+            if (defined || s.e.flags & PRELOADED != 0) && self.expands(&s.e, v) {
+                out.push(l);
+            }
+        }
+        out
+    }
+
+    /// Whether meaning `e` expands.
+    fn expands(&self, e: &Entry, v: &Values) -> bool {
+        match e.kind {
+            K_ABSENT | K_UNDEF => true,
+            K_FONT | K_CHAR | K_CHARDEF | K_MATHCHARDEF | K_REG => false,
+            K_MACRO => self
+                .macros
+                .get(e.payload as usize)
+                .is_none_or(|m| m.flags & crate::etex::PROTECTED == 0 || m.flags & 2 != 0),
+            _ => self
+                .encode(e, v)
+                .is_none_or(|x| crate::val::int_of(v, crate::val::class_projection(x, v)) < 0),
+        }
+    }
+
     /// Every location the run defined so far (locally or globally, in a
     /// group or not), every integer register it loaded and stepped, and
     /// every value it holds in place of the engine's (preloaded), with
