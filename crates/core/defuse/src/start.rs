@@ -258,8 +258,8 @@ fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueI
         (d.state() == State::Clean)
             .then(|| own_def(eng, d, f))
             .flatten()
-            .filter(|y| !y.1)
-            .map(|y| y.0)
+            .filter(|y| !y.rel && (y.base || by == Some(d.id)))
+            .map(|y| y.value)
     };
     let line = crate::read::reaching_at(eng, f, me.id, false).and_then(|r| eng.placed_node(r.by?));
     if let Some(d) = line.filter(|d| from.is_none_or(|b| b.pos_hint() <= d.pos_hint()))
@@ -272,18 +272,36 @@ fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueI
         .or(x)
 }
 
-/// What `d` defines of `f`, committed, where it stands, and whether that is a
-/// relation's value.
-fn own_def(eng: &Engine, d: &Node, f: Field) -> Option<(ValueId, bool)> {
+/// What `d` defines of `f`, committed, where it stands.
+fn own_def(eng: &Engine, d: &Node, f: Field) -> Option<Own> {
     let seg = eng.seg(d.seg_hint());
-    let inner = seg.inner.read();
-    let p = d.pos_hint();
-    if inner.nodes.get(&p) != Some(&d.id) {
-        return None;
-    }
-    let e = inner.defs.get(&f)?.get(&p).filter(|e| e.by == d.id)?;
-    let r = crate::read::Reaching::of(&e.plain(&eng.values));
-    (!r.provisional).then_some((r.value?, e.rel.is_some()))
+    let (value, rel, global, local) = {
+        let inner = seg.inner.read();
+        let p = d.pos_hint();
+        if inner.nodes.get(&p) != Some(&d.id) {
+            return None;
+        }
+        let e = inner.defs.get(&f)?.get(&p).filter(|e| e.by == d.id)?;
+        let r = crate::read::Reaching::of(&e.plain(&eng.values));
+        let value = r.value.filter(|_| !r.provisional)?;
+        (
+            value,
+            e.rel.is_some(),
+            e.depth == crate::segment::GLOBAL,
+            e.depth == 0 && !e.multi,
+        )
+    };
+    let base = global || (local && crate::read::depth_of(eng, d.id) == Some(0));
+    Some(Own { value, rel, base })
+}
+
+/// [`own_def`]: whether the value is a relation's; whether nothing after the
+/// node ends the definition, as the close of a group it is in would, one not
+/// run yet for all the line says.
+struct Own {
+    value: ValueId,
+    rel: bool,
+    base: bool,
 }
 
 /// How far down the line every node has committed, and the counts of the
@@ -988,7 +1006,9 @@ fn certain(
         (None, b) => b.ok_or(None)?,
     };
     let ok = *settled.entry(last.id).or_insert_with(|| is_final(eng, last));
-    if ok && !r.provisional {
+    // (another's than the one it had: not one a group may end yet)
+    let stays = r.by == by || now.is_none_or(|d| own_def(eng, d, f).is_some_and(|y| y.base));
+    if ok && stays && !r.provisional {
         Ok((r.value, r.by))
     } else {
         Err(Some(last.id))
