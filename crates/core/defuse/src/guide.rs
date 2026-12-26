@@ -72,9 +72,6 @@ pub(crate) struct Trail {
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
     may: MayTell,
-    /// The fields it says nothing of any more, each from the place told
-    /// after this many ([`unforeseen`]).
-    gone: Lock<FxHashMap<Field, u32>>,
 }
 
 /// The nodes that wait for the guide, by the piece they are of. While it runs
@@ -113,16 +110,11 @@ impl Trail {
         f != eng.depth_field && (self.may)(eng, f)
     }
 
-    /// Whether starts at place `k` answer reads of `f` still.
-    pub(crate) fn tells(&self, eng: &Engine, f: Field, k: u32) -> bool {
-        self.has(eng, f) && self.gone.read().get(&f).is_none_or(|&at| k <= at)
-    }
-
     /// `f` where piece `k` begins: as the guide said, else as it stands
     /// before the guide's own beginning, which nothing the guide ran
     /// changed.
     pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
-        if !self.tells(eng, f, k) {
+        if !self.has(eng, f) {
             return None;
         }
         if let Some(l) = self.shard(f).read().get(&f) {
@@ -314,13 +306,6 @@ impl GuideCx<'_> {
         let i = usize::try_from(k).unwrap_or(usize::MAX);
         if let (Some(b), Some(&n)) = (self.trail.begun.get(i), self.trail.nodes.get(i)) {
             b.store(at + 1, Ordering::Release);
-            if crate::sched::run_log() {
-                elog!(
-                    "guide-piece: {k} node {} t {}",
-                    n.raw(),
-                    crate::sched::log_clock(std::time::Instant::now())
-                );
-            }
             offer(self.eng, self.w, n);
             // (what waits in a piece it has left, at a place it did not name)
             self.trail.came.fetch_max(k + 1, Ordering::SeqCst);
@@ -522,56 +507,6 @@ fn pass(eng: &Engine, w: &Worker, t: &Trail, k: u32) {
     }
 }
 
-/// `node` has committed `defs`. Where the guide left out what a child of it
-/// does (one that begins where it does, [`PlaceOf::Parent`]: a picture), a
-/// value it nowhere says is one it did not foresee: of that field it says
-/// nothing any more past that node, and those on their starts there that read
-/// it are asked, now and not once the front has come to them. So a picture
-/// that ran on "that font was not used yet" runs again as the picture before
-/// it has used it, not a second later. (A start's check asks every read the
-/// start ever answered, `Start::touches`: this only asks sooner.)
-pub(crate) fn unforeseen(eng: &Engine, w: Option<&Worker>, node: &crate::node::Node, r: &crate::node::RunRecord) {
-    if r.placed.is_empty() || r.defs.is_empty() || !eng.front.on.load(Ordering::Acquire) {
-        return;
-    }
-    let Some(t) = eng.guide.trail.read().clone() else {
-        return;
-    };
-    if !(r.placed.iter()).any(|&c| eng.placed_node(c).is_some() && matches!((t.key)(eng, c), Some(PlaceOf::Parent))) {
-        return;
-    }
-    let Some(at) = node.start.lock().as_ref().and_then(|s| s.place()).or_else(|| {
-        let k = usize::try_from(piece_of(eng, &t, node.id)?).ok()?;
-        t.begun[k].load(Ordering::Acquire).checked_sub(1)
-    }) else {
-        return;
-    };
-    let mut new: Vec<Field> = Vec::new();
-    for d in r.defs.iter().filter(|d| t.has(eng, d.f)) {
-        let said = |l: &Line| l.iter().any(|e| e.1 == Some(d.value));
-        if t.shard(d.f).read().get(&d.f).is_some_and(said) {
-            continue;
-        }
-        let mut gone = t.gone.write();
-        let from = gone.entry(d.f).or_insert(u32::MAX);
-        if at < *from {
-            if crate::sched::run_log() {
-                elog!(
-                    "unforeseen: node {} {} t {}",
-                    node.id.raw(),
-                    eng.values().render(d.f.0),
-                    crate::sched::log_clock(std::time::Instant::now())
-                );
-            }
-            *from = at;
-            new.push(d.f);
-        }
-    }
-    if !new.is_empty() {
-        crate::start::ask_readers(eng, w, &new, at);
-    }
-}
-
 /// Runs the guide on `w` if it is ready and no other has taken it.
 pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
     let g = &eng.guide;
@@ -630,7 +565,6 @@ impl Engine {
             key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,
-            gone: Lock::new(FxHashMap::default()),
         }));
         *g.run.write() = Some(Arc::from(run));
         for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {

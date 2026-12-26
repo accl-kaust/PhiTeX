@@ -188,14 +188,9 @@ impl Start {
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
         f != eng.depth_field
             && match &self.trail {
-                Some(OnTrail(t, k, over)) => t.tells(eng, f, *k) || over.as_ref().is_some_and(|o| o.contains_key(&f)),
+                Some(OnTrail(t, ..)) => t.has(eng, f),
                 None => self.fields.contains_key(&f),
             }
-    }
-
-    /// The guide's place it is of.
-    pub(crate) fn place(&self) -> Option<u32> {
-        self.trail.as_ref().map(|t| t.1)
     }
 
     /// What it says of `f` at another node ([`Start::with_at`]).
@@ -208,15 +203,7 @@ impl Start {
 
     /// Whether it may answer some read of `f`: such a read is asked of the
     /// line once, when the node is taken off it.
-    /// (Also one a guide said something of once, [`crate::guide::unforeseen`].)
     pub(crate) fn touches(&self, eng: &Engine, f: Field) -> bool {
-        self.has(eng, f)
-            || self.at_fields.contains(&f)
-            || self.trail.as_ref().is_some_and(|OnTrail(t, ..)| t.has(eng, f))
-    }
-
-    /// Whether it answers reads of `f` now.
-    fn tells(&self, eng: &Engine, f: Field) -> bool {
         self.has(eng, f) || self.at_fields.contains(&f)
     }
 
@@ -446,29 +433,7 @@ pub(crate) fn defers(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     let (Cause::Changed { field, .. } | Cause::Rebind { field, .. }) = wake.cause else {
         return false;
     };
-    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.tells(eng, field))
-}
-
-/// The nodes on a guide's starts past its place `at` that read one of `fields`,
-/// of which it says nothing any more, are asked for it.
-pub(crate) fn ask_readers(eng: &Engine, w: Option<&Worker>, fields: &[Field], at: u32) {
-    let ns: Vec<NodeId> = eng.front.began.lock().clone();
-    for n in ns.into_iter().filter_map(|n| eng.placed_node(n)) {
-        if !n.on_start.load(Ordering::SeqCst)
-            || !n.start.lock().as_ref().and_then(|s| s.place()).is_some_and(|k| k > at)
-        {
-            continue;
-        }
-        // (a run at work looks at what it has read as it is told)
-        let read = |f: Field| {
-            n.state() != State::Clean
-                || n.run_record()
-                    .is_none_or(|r| r.reads.iter().any(|rd| rd.kind().field() == Some(f)))
-        };
-        if let Some(&f) = fields.iter().find(|&&f| read(f)) {
-            crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
-        }
-    }
+    n.on_start.load(Ordering::SeqCst) && n.start.lock().as_ref().is_some_and(|s| s.touches(eng, field))
 }
 
 /// `n` goes off its start: what it read of it is the line's to answer from
