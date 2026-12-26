@@ -13,7 +13,10 @@ one() { local d=$1 j=$2 u=$w/one m log=$3; m=$(main_of $d); shift 3
   gzip -c "$u/wd/err.txt" > "$log"; echo "$d j$j $(md5sum < "$u/wd/${m%.tex}.pdf" | cut -c1-10)" >> "$S"; }
 for d in ${DOCS//,/ }; do doc $d; one $d 8 /dev/null A=1; rm -rf "$w/c-$d"; cp -a "$w/one/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; done
 for i in $(seq $REPS); do for d in ${DOCS//,/ }; do for j in ${JS//,/ }; do
-  l=$O/$d-j$j-$i; one $d $j $l.gz PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1 PHITEX_RUN_TIMES=1 PHITEX_TEX_TIME=1 PHITEX_TIMELINE_ALL=1 ${ENVS//+/ }
+  l=$O/$d-j$j-$i
+  # (LIGHT=1: the runs' times alone, near a build's own pace)
+  [ -z "${LIGHT:-}" ] || { one $d $j $l.gz PHITEX_RUN_LOG=1 PHITEX_TEX_TIME=1 PHITEX_TIMELINE_ALL=1 ${ENVS//+/ }; continue; }
+  one $d $j $l.gz PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1 PHITEX_RUN_TIMES=1 PHITEX_TEX_TIME=1 PHITEX_TIMELINE_ALL=1 ${ENVS//+/ }
   python3 -I bench/intermed/parse.py $l.gz $l.pkl >> "$S" 2>&1 && python3 -I bench/intermed/classify.py $l.pkl --json $l.json > /dev/null 2>> "$S"
 done; done; done
 exit 0
