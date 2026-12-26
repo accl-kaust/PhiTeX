@@ -133,73 +133,70 @@ again only where it gives back something else.
 **Mergeless.** No lock beyond a node's and a list's; no thread of its own; no
 commit order. What advances in text order is the cursor.
 
-## 4. Results (2026-12-25)
+## 4. Results (2026-12-26, `4fd45c39f`)
 
 Starts are on only where a client gives them (`PHITEX_STARTS_IN`, a measure).
 
 **Clean builds on the starts of a finished build**, each a new process, the
 packages' kept loads on disk in every column; medians of the whole build's wall,
-s (accl 58418, acclnode13, n=7, 188 PDFs, each the plain -j1's byte for byte).
+s (accl 58720, acclnode13, n=7, 188 PDFs, each the plain -j1's byte for byte).
 "Own -j1" is the same build on the same file at one thread.
 
-| document | plain -j1 | plain -j8 | plain -j16 | own -j1 | starts -j8 | starts -j16 | -j8 of own -j1 |
-|---|---|---|---|---|---|---|---|
-| amsldoc | 1.416 | 1.571 | 1.689 | 1.235 | 0.620 | 0.589 | 0.50 |
-| acm | 1.914 | 1.393 | 1.538 | 1.176 | 0.710 | 0.713 | 0.60 |
-| para4000 | 1.614 | 0.619 | 0.598 | 1.719 | 0.572 | 0.511 | 0.33 |
-| Grail | 10.376 | 8.212 | 8.160 | 7.149 | 3.481 | 3.578 | 0.49 |
+| document | own -j1 | starts -j8 | starts -j16 | -j8 of own -j1 | refuted at -j8, before and now |
+|---|---|---|---|---|---|
+| Grail | 7.102 | 3.463 | 3.604 | 0.49 | 259, 14 |
+| acm | 1.181 | 0.699 | 0.746 | 0.59 | 64, 12 |
+| amsldoc | 1.238 | 0.630 | 0.601 | 0.51 | about 120, 9 |
+| para4000 | 1.725 | 0.570 | 0.500 | 0.33 | 422, 0 |
 
 The bar was 0.5 of the own -j1 for Grail and acm at -j8, and -j16 faster than
 -j8 wherever work is left. Grail meets the first, acm does not. At -j16 amsldoc
-and para4000 are faster, acm is the same and Grail 3% slower.
+and para4000 are faster, Grail 4% and acm 7% slower.
 
-**Refuted starts at -j8**, one traced build of each: Grail 259 before, 17 now;
-amsldoc about 120, 9; acm 64, 14; para4000 422, 0. The causes, each fixed where
-the start or the check was made: values holding ids of the process that made
-them (lines' owners, `pages:used`, a sealed line's head, now by content,
-`Values::name_across`); a read made at another node, which the start did not
-say; a finisher's whole read log taken for its reads; a check made before the
-text above was final, now asked again once it is (`start::ask_again`); a file's
-`\input` held up by environment reads made at a start; and an export that lacked
-what a run read through a replayed load.
+What bounds acm: on an earlier commit (accl 58063, no kept loads) one run of its
+preamble took 621 ms, the link 77, the last page's finisher 50 and the process
+itself about 85. Not measured again with kept loads.
 
-**With no start** (accl 58417, acclnode13, against dev `551aa3f15`, alternating,
-n=9, 216 PDFs identical), s, base then new, at -j1: acm 1.903 1.896, amsldoc
-1.411 1.423, Grail 10.298 10.281, para4000 1.613 1.616: none slower by more than
-0.9%. At -j8 and -j16 none by more than 1.8%. Edits of amsldoc (accl 58409, n=32),
-ms: a letter 7.5 7.3, a line broken again 18.2 17.3, a label 88.9 87.3.
+**Why right starts were refuted**, each fixed where the start or the check was
+made: values holding ids of the process that made them (lines' owners,
+`pages:used`, a sealed line's head, now by content, `Values::name_across`); a
+read made at another node, which the start did not say; a finisher's whole read
+log taken for its reads; a check made before the text above was final, now asked
+again once it is (`start::ask_again`); a file's `\input` held up by environment
+reads made at a start; and an export that lacked what a run read through a
+replayed load.
 
-**What bounds acm.** On an earlier commit (accl 58063) one run of its preamble
-took 621 ms, the link 77, the last page's finisher 50 and the process itself
-about 85. What is left past those is the page loop's chain of finishers.
+**With no start** (accl 58719, acclnode13, against dev `47c1622c9`, alternating,
+n=11, 264 PDFs identical), at -j1: acm +0.8%, amsldoc +0.9%, Grail +0.7%,
+para4000 +0.2%. At -j8 and -j16 all within 1.1% but amsldoc at -j16, +2.1%, the
+two ranges overlapping. Edits of amsldoc (accl 58722, n=32), ms, base then new: a
+letter 8.3 6.9, a line broken again 19.7 17.0, a label 72.7 67.7.
 
-**Defects found by looping whole builds**, each fixed at its root with a test
-that fails without the fix (`bench/par106/mutant-relocate.sh`), but the first,
-which has the loops of `tests/start.rs`. The last five are in code `dev` has too:
+**Defects found by looping whole builds.** Each but the first has a test that
+fails without its fix (`bench/par106/mutant-relocate.sh`); the first has the
+loops of `tests/start.rs`. All but the first are in code `dev` had too.
 
-- a node put back on its start was unflagged after its lock, not under it, and a
-  wrong start stood (`da2332b57`);
-- a contributor moved from just after the node a range begins at did not ask the
-  range's reader (`0576604d1`);
+- A node put back on its start was unflagged after its lock, not under it, and a
+  wrong start stood (`da2332b57`).
+- A contributor moved from just after the node a range begins at did not ask the
+  range's reader (`0576604d1`).
 - `Ranges::sweep` asked twice whether a reader lives and could drop it from one of
   its two orders only: changes missed the field's readers from then on
-  (`bb79fd49b`);
-- a walk that stopped at a node not committed yet went on from where the node was
-  moved to, not from where it had stopped (`45eb08bf0`, `4006bba15`,
-  `ab259c57b`): LaTeX's "Float(s) lost", Grail at -j8, 1 build in 300;
-- a relation's input was searched for on no one layout of the line
-  (`rel_value_at`): the segment the index named split before it was looked into,
-  and the search went on past the definition. A counter was stepped from an
-  earlier section's value: appendix A.3 numbered A.2, Grail at -j16, 1 build in
-  200, exit 0, every read holding.
+  (`bb79fd49b`).
+- A walk that stopped at a node not committed yet went on from where the node was
+  moved to (`45eb08bf0`, `4006bba15`, `ab259c57b`): "Float(s) lost", Grail at
+  -j8, 1 build in 300.
+- A relation's input was searched for on no one layout of the line
+  (`49ca0b881`): the segment the index named split before it was looked into.
+  Appendix A.3 was numbered A.2, Grail at -j16, 1 build in 200, exit 0, every
+  read holding.
+- A walk forward lost a relation that a rebalance moved behind it (`e2603efdb`),
+  and one whose own segment had split came into the new ones at their start and
+  stopped at a definition before its own (`c726942a1`): a counter one step behind.
+- What a commit took back of its contributions was asked for from where the node
+  was moved to meanwhile (`8ed5092cb`, `4fd45c39f`).
 
 `PHITEX_END_CHECK=1` asks every read, and now every relation, again at the end of
-a build on starts. The relations were added for the last of these: no read showed
-it.
-
-**Not fixed here.** A forward walk (`reask_from`) notes no layout either: a
-rebalance that moves a relation from the next segment into the one the walk has
-just left would hide it. Found by reading, never seen in a build.
+a build on starts.
 
 @@LOOPS@@
-
