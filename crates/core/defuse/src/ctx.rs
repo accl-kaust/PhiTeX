@@ -280,10 +280,10 @@ impl<'a> Ctx<'a> {
 
     /// Whether my placer's overlay ([`Ctx::read_before_placer_over`]) has a
     /// key for `f`, read where the overlay is, at my own position: before
-    /// my placer, which defines it, it is never seen, and a guarded read
-    /// of a name the placer had bound was answered by what the name was
-    /// before it (a picture appending to a list of names one of which its
-    /// paragraph had made a macro kept the name).
+    /// my placer, which defines it, it is never seen, and a name the placer
+    /// had bound was answered by what it was before it (a picture appending
+    /// to a list of names one of which its paragraph had made a macro kept
+    /// the name).
     fn overlay_holds(&mut self, f: Field) -> Result<bool, Stop> {
         let Some(o) = self.overlay.filter(|&o| o != f) else {
             return Ok(false);
@@ -1001,70 +1001,6 @@ impl<'a> Ctx<'a> {
         }
         let x = through(self.eng, r, p);
         self.record(ReadKind::Field { f, at: anchor }, p, x);
-        Ok(x)
-    }
-
-    /// `read_path` of `f` through `p` by a run that looks at it only
-    /// because `elem` is an element of what path `names` gives of field
-    /// `list` reaching me (read by the run itself): a guarded read
-    /// (`Step::Member`), which holds, checked again, once `elem` has left
-    /// that list there, whatever it would answer. Where my placer's
-    /// overlay holds `f` or `list` (or either is an alias), a plain read.
-    pub fn read_path_member(
-        &mut self,
-        f: Field,
-        p: PathId,
-        list: Field,
-        names: PathId,
-        elem: ValueId,
-    ) -> Result<Option<ValueId>, Stop> {
-        self.check()?;
-        if let Some(o) = self.overlay {
-            let mut held = f == o || list == o;
-            for g in [f, list] {
-                held = held || self.overlay_holds(g)?;
-            }
-            if held {
-                return self.read_path(f, p);
-            }
-        }
-        self.read_path_member_(f, p, list, names, elem)
-    }
-
-    fn read_path_member_(
-        &mut self,
-        f: Field,
-        p: PathId,
-        list: Field,
-        names: PathId,
-        elem: ValueId,
-    ) -> Result<Option<ValueId>, Stop> {
-        self.before_read(f);
-        let (at, anchor) = self.here();
-        let r = reaching_at(self.eng, f, at, false).ok_or_else(stop)?;
-        self.note_source(r.by);
-        if let Some(x) = r.value
-            && read::alias_of(self.values(), x).is_some()
-        {
-            self.record(ReadKind::Field { f, at: anchor }, PathId::WHOLE, r.value);
-            let y = self.follow_aliases(r.value)?;
-            return Ok(read::apply_path(self.eng, y, p));
-        }
-        let x = through(self.eng, r, p);
-        let key = (list, names, elem, p);
-        let known = self.eng.member_paths.read().get(&key).copied();
-        let q = known.unwrap_or_else(|| {
-            let v = self.values();
-            let spec = v.list(vec![list.0, v.int(i64::from(names.0)), elem]);
-            let mut steps = vec![Step::Member(spec)];
-            if p != PathId::WHOLE {
-                steps.extend_from_slice(self.eng.path_steps(p).unwrap_or_default());
-            }
-            let q = self.eng.path(&steps);
-            self.eng.member_paths.write().insert(key, q);
-            q
-        });
-        self.record(ReadKind::Field { f, at: anchor }, q, x);
         Ok(x)
     }
 
@@ -1792,8 +1728,8 @@ impl<'a> Ctx<'a> {
     /// it for none of them (a child's reads of the bindings its placer
     /// hands it, which the placer defines anew where only keys the child
     /// never read moved). False where that node has not run, or where a
-    /// read of `f` is not a path on its value alone (a derived or guarded
-    /// read, answered with another field). A names read is passed over
+    /// read of `f` is not a path on its value alone (a derived read,
+    /// answered with another field). A names read is passed over
     /// ([`Ctx::read_names`]: whether it holds rests on the list and its
     /// names too): should `x` move it, the walk of my definition asks that
     /// node, and its commit me; answered false on it, I would wait for a
@@ -1812,7 +1748,7 @@ impl<'a> Ctx<'a> {
             p == PathId::WHOLE
                 || eng
                     .path_steps(p)
-                    .is_some_and(|s| !s.iter().any(|x| matches!(x, Step::Derived(_) | Step::Member(_))))
+                    .is_some_and(|s| !s.iter().any(|x| matches!(x, Step::Derived(_))))
         };
         r.reads.of_field(f).all(|rd| {
             matches!(rd.kind(), ReadKind::Field { .. })

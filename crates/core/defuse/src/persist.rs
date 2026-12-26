@@ -39,7 +39,7 @@ use crate::values::{Field, FxHashMap, HashBytes, Value, ValueId, Values, hash_by
 
 const MAGIC: &[u8; 8] = b"PXGRAPH\x01";
 /// The encoding's version: any change of the bytes' layout bumps it.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const HASH_SEED: u64 = 0x7078_6772_6170_6831;
 
 const C_VALUES: u32 = 1;
@@ -528,7 +528,6 @@ fn put_step(out: &mut Vec<u8>, t: &mut ValueTable<'_>, s: &Step) {
         Step::Cmp(x) => (8, t.put(x)),
         Step::Within(x) => (9, t.put(x)),
         Step::Derived(x) => (10, t.put(x)),
-        Step::Member(x) => (11, t.put(x)),
         Step::Each(q) => (12, u64::from(q.0)),
         Step::Indices(x) => (13, t.put(x)),
         Step::Keys(x) => (14, t.put(x)),
@@ -571,7 +570,6 @@ fn get_step(c: &mut Cur<'_>, vals: &Vals, n_paths: usize, n_projs: usize) -> R<S
         8 => Step::Cmp(val(c)?),
         9 => Step::Within(val(c)?),
         10 => Step::Derived(val(c)?),
-        11 => Step::Member(val(c)?),
         12 => {
             let q = c.usize()?;
             if q >= n_paths {
@@ -704,7 +702,6 @@ struct DNode {
 /// Everything decoded, checked, before any of it is installed.
 struct Decoded {
     paths: Vec<Option<Vec<Step>>>,
-    member_paths: Vec<((Field, PathId, ValueId, PathId), PathId)>,
     shapes: Vec<((OpId, Field), i64)>,
     settle_exact: Vec<Field>,
     marked: Vec<NodeId>,
@@ -737,7 +734,6 @@ enum Part {
     /// The operations' names, the projections, the paths' count.
     Head,
     Paths,
-    MemberPaths,
     Shapes,
     SettleExact,
     /// The nodes marked and the movers.
@@ -765,7 +761,6 @@ enum Part {
 /// them.
 enum Taken {
     None,
-    MemberPaths(Vec<((Field, PathId, ValueId, PathId), PathId)>),
     Shapes(Vec<((OpId, Field), i64)>),
     Fields(Vec<Field>),
     Settled(Vec<crate::api::Settled>),
@@ -962,26 +957,6 @@ impl Engine {
                                 }
                             }
                         }
-                        tick!();
-                    }
-                    next!(Part::MemberPaths);
-                }
-                Part::MemberPaths => {
-                    if x.i == 0 && matches!(x.taken, Taken::None) {
-                        let mp: Vec<_> = self.member_paths.read().iter().map(|(&k, &r)| (k, r)).collect();
-                        put(&mut x.meta, mp.len() as u64);
-                        x.taken = Taken::MemberPaths(mp);
-                    }
-                    let Taken::MemberPaths(mp) = &x.taken else {
-                        unreachable!("the member paths taken")
-                    };
-                    while let Some(&((f, p, v, q), r)) = mp.get(x.i) {
-                        pre!(f.0, v);
-                        put(&mut x.meta, t.put(f.0));
-                        put(&mut x.meta, u64::from(p.0));
-                        put(&mut x.meta, t.put(v));
-                        put(&mut x.meta, u64::from(q.0));
-                        put(&mut x.meta, u64::from(r.0));
                         tick!();
                     }
                     next!(Part::Shapes);
@@ -1468,16 +1443,6 @@ impl Engine {
             }
             Ok(PathId(u32::try_from(k).map_err(|_| bad("a path id"))?))
         };
-        let k = c.count(5)?;
-        let mut member_paths = Vec::with_capacity(k);
-        for _ in 0..k {
-            let f = vals.field(&mut c)?;
-            let p = path(&mut c)?;
-            let x = vals.get(&mut c)?;
-            let q = path(&mut c)?;
-            let r = path(&mut c)?;
-            member_paths.push(((f, p, x, q), r));
-        }
         let k = c.count(3)?;
         let mut shapes = Vec::with_capacity(k);
         for _ in 0..k {
@@ -1706,7 +1671,6 @@ impl Engine {
             .collect::<R<Vec<_>>>()?;
         Ok(Decoded {
             paths,
-            member_paths,
             shapes,
             settle_exact,
             marked: ids(marked_raw)?,
@@ -1756,7 +1720,6 @@ impl Engine {
                 }
             }
         }
-        self.member_paths.write().extend(d.member_paths);
         {
             let mut sh = self.shapes.write();
             sh.extend(d.shapes);

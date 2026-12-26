@@ -99,8 +99,7 @@ The line:
 - the paths table (`Paths::steps`). Path ids are interned in the order
   runs first meet them, which differs between runs at -j8, so the whole
   table is saved and reads keep their ids.
-- the relations learnt (`Engine::shapes`) and the member paths
-  (`member_paths`).
+- the relations learnt (`Engine::shapes`).
 
 Not saved, because they are derived, rebuilt by filing the records
 (§4.3):

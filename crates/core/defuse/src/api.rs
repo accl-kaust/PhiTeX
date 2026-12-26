@@ -229,15 +229,6 @@ pub enum Step {
     /// reader standing. Answered only where a read has a position
     /// ([`crate::Ctx::read_derived`]); elsewhere it gives none.
     Derived(ValueId),
-    /// A guarded read's first step (`Ctx::read_path_member`), `spec` the
-    /// list `[list, names, elem]`: the value itself, read by a reader
-    /// whose answer matters only while `elem` is an element of what path
-    /// `names` (its id as an integer) gives of field `list` where the
-    /// reader reads. Checked again, a read whose element has left that
-    /// list holds whatever it answers: the run that made it would not
-    /// look at it (a list of names appended to, each name's meaning
-    /// checked, a name's first append moved past the reader).
-    Member(ValueId),
     /// Whether no name of a list needs a look ([`crate::Ctx::read_names`]),
     /// `spec` the list `[list, projection, index, known, own, class,
     /// overlay]`: true where each field named by element `index` of what
@@ -249,7 +240,7 @@ pub enum Step {
     /// the list grows by names that pass, a name's meaning asked again where
     /// it changes. With `overlay` (else the unit value), the fields are read
     /// before the reader's placer, and one the association list `overlay`,
-    /// read at the reader, has a key for does not pass.
+    /// read at the reader, has a key for is what it gives there.
     Names(ValueId),
     Each(PathId),
     Indices(ValueId),

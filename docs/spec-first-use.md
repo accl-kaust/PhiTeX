@@ -387,14 +387,21 @@ picture asked every later picture that had added one of its own again, though
 the new name expands no more than the others.
 
 - **`Ctx::read_names`** (`Step::Names`) reads what the append needs: no name of
-  the list, where the run reads it, expands. A name the run did not check is
-  looked at where the read is asked again, and its field gets a witness, as a
-  derived read's has, so that its own change asks the run too. In a picture's
-  child a name the figure's bindings hold does not pass, and the read is filed
-  on those bindings as well.
-- **Once a run** (`Run::append_bases`). The base was read again, each name of
-  the list looked up, whenever a run with an append pending selected a font.
-  That was a third of a picture's time.
+  the list, where the run reads it, expands. All the names are looked at each
+  time the read is asked, a picture's figure's binding first, and each one's
+  field gets a witness, as a derived read's has, so that its own change asks
+  the run too. One read stands for what was a guarded read of each name
+  (`Step::Member`, gone): that held while its name was off the list, and a
+  meaning that moved meanwhile was seen by none once the name was back.
+- **The run's own bindings.** TeX expands the list where the append stands. The
+  read carries the names the run has bound there to what expands
+  (`State::own_expanding`): a list that names one, then or once it has grown,
+  does not pass. What the run appended before is looked at too
+  (`Run::append_stays`); where a name of it expands now, the append before is
+  made and the `\xdef` runs as any. Each append asks this anew.
+- **The list's tail alone where an item is asked for** (`Run::append_tail`, once
+  a run). The whole base was read again, each name looked up, whenever a run
+  with an append pending selected a font: a third of a picture's time.
 - **`Ctx::placed_reads_hold` passes a names read over.** A figure's run goes
   on as if its picture were empty only where the child is sure to commit again.
   A names read's answer rests on the list as well, which can move back. Asked
