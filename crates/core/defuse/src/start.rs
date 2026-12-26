@@ -653,9 +653,28 @@ impl Doubts {
 fn is_final(eng: &Engine, n: &Node) -> bool {
     n.state() == State::Clean
         && !unsettled(n)
-        && n.run_record().is_some()
         && n.pos_hint().0 < eng.front.passed_pos.load(Ordering::Acquire)
         && settled_before(eng, n)
+        && n.run_record().is_some_and(|r| !takes_unsettled(eng, n, &r))
+}
+
+/// Whether `n` takes the output of a node it placed that is yet to settle: it
+/// has gone on as if a picture were empty, and runs again once that is made.
+/// (The fonts Grail's first picture loads are its placer's to define; none
+/// there before the picture had run, starts that were right were put right for
+/// certain, and half of the builds at -j16 made the text after it twice.)
+fn takes_unsettled(eng: &Engine, n: &Node, r: &crate::node::RunRecord) -> bool {
+    let open = |c: &NodeId| {
+        eng.placed_node(*c).is_some_and(|c| match c.state() {
+            State::Gone | State::Inert | State::RunningInert => false,
+            State::Clean => unsettled(c),
+            _ => true,
+        })
+    };
+    r.placed.iter().any(|c| *c != n.id && open(c))
+        && r.reads
+            .iter()
+            .any(|rd| matches!(*rd.kind(), ReadKind::Placed { i, .. } if r.placed.get(i).is_some_and(open)))
 }
 
 /// Queues the nodes in doubt that can be told now ([`Doubts::due`]): any
@@ -1593,6 +1612,9 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             if stops {
                 // (before the node is looked at, `begin`)
                 fr.at_pos.store(place, Ordering::SeqCst);
+                // (gone back, to where a node had moved from: what is after it
+                // is to be passed again)
+                fr.passed_pos.fetch_min(place, Ordering::SeqCst);
                 fr.at.store(id.raw() + 1, Ordering::SeqCst);
                 fence(Ordering::SeqCst);
             }
