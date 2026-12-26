@@ -18,7 +18,7 @@ n=0; for E in ${ENVS//,/ }; do n=$((n+1)); echo "v$n $E" >> "$S"; done
 for i in $(seq $REPS); do for d in ${DOCS//,/ }; do for j in ${JS//,/ }; do n=0; for E in ${ENVS//,/ }; do n=$((n+1))
   l=$O/$d-j$j-v$n-$i
   # (LIGHT=1: the runs' times alone, near a build's own pace)
-  [ -z "${LIGHT:-}" ] || { one $d $j $l.gz PHITEX_RUN_LOG=1 PHITEX_TEX_TIME=1 PHITEX_TIMELINE_ALL=1 ${E//+/ }; continue; }
+  [ -z "${LIGHT:-}" ] || { one $d $j $l.gz PHITEX_RUN_LOG=1 PHITEX_TEX_TIME=1 PHITEX_TIMELINE_ALL=1 ${LOGS_ENV:-A=1} ${E//+/ }; continue; }
   one $d $j $l.gz PHITEX_RUN_LOG=1 PHITEX_INTERMED_LOG=1 PHITEX_RUN_TIMES=1 PHITEX_TEX_TIME=1 PHITEX_TIMELINE_ALL=1 ${E//+/ }
   python3 -I bench/intermed/parse.py $l.gz $l.pkl >> "$S" 2>&1 && python3 -I bench/intermed/classify.py $l.pkl --json $l.json > /dev/null 2>> "$S"
 done; done; done; done

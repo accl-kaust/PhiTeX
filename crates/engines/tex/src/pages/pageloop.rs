@@ -1216,10 +1216,26 @@ impl Run<'_, '_> {
         let Some(gave) = gave else {
             if crate::exec::obs_flag!("PHITEX_SCAN_TRACE") {
                 eprintln!(
-                    "pages {}: rest waits for page {}:{}'s give-back",
+                    "pages {}: rest waits for page {}:{}'s give-back: {}",
                     me.raw(),
                     r.key.piece.raw(),
-                    r.key.nth
+                    r.key.nth,
+                    match out {
+                        phitex_defuse::FieldAt::Def(x, _) => page_out_parts(v, x).map_or_else(
+                            || "no parts".to_owned(),
+                            |o| {
+                                let show =
+                                    |x: ValueId| v.render(x).chars().take(700).collect::<String>();
+                                format!(
+                                    "same page {}, last gave {} guess {}",
+                                    o.1 == r.page,
+                                    show(o.0),
+                                    show(r.guess)
+                                )
+                            }
+                        ),
+                        _ => "none yet".to_owned(),
+                    }
                 );
             }
             return Ok(None);
