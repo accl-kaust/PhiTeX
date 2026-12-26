@@ -544,6 +544,7 @@ impl Run<'_, '_> {
                 if nodes::tag(v, x) == nodes::T_INS {
                     let n = u16::try_from(nodes::int_field(v, x, 1)).unwrap_or(0);
                     self.ins_pending.push(n);
+                    self.name_insert(n);
                 }
             }
         }
@@ -577,6 +578,7 @@ impl Run<'_, '_> {
             if nodes::tag(v, node) == nodes::T_INS {
                 let n = u16::try_from(nodes::int_field(v, node, 1)).unwrap_or(0);
                 self.ins_pending.push(n);
+                self.name_insert(n);
             }
         }
         let e = v.list(vec![v.int(lid), node]);
