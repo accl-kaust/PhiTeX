@@ -410,8 +410,9 @@ that finds the item there is given the fields as the first use found them. All
 but a few of microtype's set-ups qualify, and the PDF is right, but Grail got
 slower: -j1 8.79 -> 9.08, -j8 5.98 -> 7.90 (58891).
 
-- One picture stopped five times where a definition reaching it was not the
-  one it had made. Why was not found.
+- One picture's run stopped five times over: most likely each time a
+  definition reaching it was not yet the one it had made, where the run goes
+  again at once. Not looked into.
 - The second pass's flips stay: the font's own control sequence, §2.4, is asked
   as well (`cs:TU/LinLibertine(0)/b/n/8`). Its load leaves log lines, a mark on the
   main list and `fontlast`, each of which is the first load's alone.
