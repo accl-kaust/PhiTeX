@@ -760,9 +760,13 @@ fn note(n: &Node, what: &str) {
 /// that waits for a settled prefix: `makeindex`, the pages behind it, and the
 /// index, judged on a line without its pages and run a second time.
 fn behind(eng: &Engine, n: &Node) -> bool {
-    let last = eng.front.passed.load(Ordering::SeqCst).checked_sub(1);
-    let last = last.and_then(|i| eng.placed_node(NodeId::from_raw(i)));
-    last.is_some_and(|last| n.pos_hint() < last.pos_hint())
+    // (where it stands, or the last it passed: it goes on after the one it
+    // stands at, and does not look again between the two)
+    [&eng.front.at, &eng.front.passed].into_iter().any(|x| {
+        let x = x.load(Ordering::SeqCst).checked_sub(1);
+        let x = x.and_then(|i| eng.placed_node(NodeId::from_raw(i)));
+        x.is_some_and(|x| n.pos_hint() < x.pos_hint())
+    })
 }
 
 /// A run at work on its start, told to (`told`), asks the line for what it
