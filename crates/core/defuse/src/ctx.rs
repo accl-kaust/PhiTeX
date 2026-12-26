@@ -401,7 +401,12 @@ impl<'a> Ctx<'a> {
             Some(Cause::Range { by, .. } | Cause::Changed { site: Some(by), .. }) => Some(by),
             _ => None,
         };
+        // (woken for a read it kept, of the field it parked on, it was taken for
+        // one woken by that answer, its kept reads went unchecked, and one that
+        // had moved stood in its record: acm with a section moved, on starts at
+        // -j16, 1 build in 6, the PDF right)
         self.product.on_park = !self.woke_merged
+            && !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)
             && match &self.woke {
                 Some(Cause::Range { field, .. } | Cause::Changed { field, .. } | Cause::Rebind { field, .. }) => {
                     *self.me.parked_on.lock() == Some(*field)

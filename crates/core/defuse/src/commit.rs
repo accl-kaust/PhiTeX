@@ -2521,6 +2521,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // unseen. One that took none clears that.)
     let mut causes: Vec<Cause> = Vec::new();
     let mut stale = false;
+    let mut kept_moved = false;
     if let Some(i) = refuted
         && refute_log()
         && let Some(f) = reads[i].kind().field()
@@ -2568,6 +2569,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let rests = |j: usize| kept(j) || parks;
         if kept(i) {
             stale = !range(reads[i].kind(), &c);
+            kept_moved = true;
         }
         causes.push(c);
         if rests(i) {
@@ -2594,6 +2596,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                     continue;
                 }
                 let c = cause_of_read(r);
+                kept_moved |= kept(j);
                 if !kept(j) || range(r.kind(), &c) {
                     causes.push(c);
                 } else {
@@ -2636,6 +2639,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         }
     }
     node.state_stale.store(stale, Ordering::Release);
+    node.kept_moved.store(kept_moved, Ordering::Release);
     // (a read at a node gone: for a run that parks a state, the change
     // lies where that node stood, so the next run, resuming from it, goes
     // back before it; the read, which nothing asks again, is not kept by
