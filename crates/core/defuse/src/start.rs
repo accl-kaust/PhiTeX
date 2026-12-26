@@ -845,8 +845,12 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
 /// reader, so nothing is missed between the two. One not clean any more has
 /// a run due that reads the line.
 pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
-    if n.start_doubt.swap(false, Ordering::SeqCst) && n.on_start.load(Ordering::SeqCst) {
-        correct(eng, w, n, true);
+    // (queued for that, and taken off its start since: the entry of that check
+    // is another, one of the two asks its reads)
+    if n.start_doubt.swap(false, Ordering::SeqCst) {
+        if n.on_start.load(Ordering::SeqCst) {
+            correct(eng, w, n, true);
+        }
         return;
     }
     if !n.start_checked.load(Ordering::SeqCst) {
