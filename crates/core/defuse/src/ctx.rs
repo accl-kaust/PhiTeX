@@ -452,6 +452,10 @@ impl<'a> Ctx<'a> {
     fn there(&self, n: Option<NodeId>) -> bool {
         let ok = n.is_none_or(|n| self.eng.placed_node(n).is_some());
         if !ok {
+            if self.me.runs.load(std::sync::atomic::Ordering::Relaxed) == 300 {
+                // (`PHITEX_END_LINE`: lost again and again)
+                crate::start::line_out(self.eng);
+            }
             if crate::sched::run_log() {
                 elog!(
                     "lost: node {} ({}) on its start {} names node {} not on the line, read {} last {:?}",

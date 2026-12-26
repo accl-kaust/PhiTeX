@@ -943,6 +943,8 @@ pub(crate) fn end(eng: &Engine) {
 /// or as it fails: each node in its order, how it was placed, and what it
 /// made, by content. Two builds of one document give the same; the first line
 /// that differs names the node that is wrong where every read holds.
+/// `PHITEX_END_VALUES=1`: with the values, cut short, and each node's reads
+/// that do not hold.
 pub(crate) fn line_out(eng: &Engine) {
     use std::fmt::Write as _;
     let Some(path) = std::env::var_os("PHITEX_END_LINE") else {
@@ -950,6 +952,12 @@ pub(crate) fn line_out(eng: &Engine) {
     };
     let v = eng.values();
     let raw = |n: Option<NodeId>| n.map_or(-1, |n| i64::try_from(n.raw()).unwrap_or(-1));
+    let values = std::env::var_os("PHITEX_END_VALUES").is_some();
+    let show = |x: Option<ValueId>| {
+        x.filter(|_| values).map_or_else(String::new, |x| {
+            format!(" {}", v.render(x).chars().take(1500).collect::<String>())
+        })
+    };
     let mut out = String::new();
     for sid in eng.order.all() {
         let ids: Vec<NodeId> = eng.seg(sid).inner.read().nodes.values().copied().collect();
@@ -968,6 +976,30 @@ pub(crate) fn line_out(eng: &Engine) {
                 n.rank(),
                 raw(n.claimer())
             );
+            if values {
+                let _ = write!(
+                    out,
+                    " runs {} on start {} checked {} kept {} held {} parked on {:?}",
+                    n.runs.load(Ordering::Relaxed),
+                    n.on_start.load(Ordering::SeqCst),
+                    n.start_checked.load(Ordering::SeqCst),
+                    n.start_kept.load(Ordering::SeqCst),
+                    n.held_panic.load(Ordering::SeqCst),
+                    n.parked_on.lock()
+                );
+                if let Some(r) = n.run_record() {
+                    let mut memo = crate::read::FoldMemo::new();
+                    for rd in r.reads.iter().filter(|rd| !crate::read::holds(eng, n, rd, &mut memo)) {
+                        let _ = write!(
+                            out,
+                            "\n  MOVED {} {:?}{}",
+                            rd.kind().field().map_or_else(String::new, |f| v.render(f.0)),
+                            rd.kind(),
+                            show(rd.seen())
+                        );
+                    }
+                }
+            }
             if let Some(r) = n.run_record() {
                 let _ = write!(out, " claims {} out {:x} placed", r.claim, v.digest(r.output));
                 for p in &r.placed {
@@ -984,6 +1016,7 @@ pub(crate) fn line_out(eng: &Engine) {
                 }
                 for c in &r.contribs {
                     let _ = write!(out, "\n  {} += {:x}", v.render(c.0.0), v.digest(c.1));
+                    out.push_str(&show(Some(c.1)));
                 }
             }
             out.push('\n');
