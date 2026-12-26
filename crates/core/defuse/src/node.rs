@@ -334,6 +334,10 @@ pub(crate) struct Node {
     /// A run of it at work on its start is asked for the line
     /// (`start::ASK`, `start::HAND_OVER`; 0: not).
     pub(crate) start_told: std::sync::atomic::AtomicU8,
+    /// A read the last run kept of the run before it had moved by its commit,
+    /// which asked it again for that: the run that comes is not woken by the
+    /// answer it parked on (`RunProduct::on_park`), though it be of that field.
+    pub(crate) kept_moved: AtomicBool,
     /// A guess it went on where starts are given was wrong in this
     /// evaluation (`Ctx::guess_missed`).
     pub(crate) guess_missed: AtomicBool,
@@ -477,6 +481,7 @@ impl Node {
             start_missed: AtomicBool::new(false),
             start_again: AtomicBool::new(false),
             start_told: std::sync::atomic::AtomicU8::new(0),
+            kept_moved: AtomicBool::new(false),
             guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
