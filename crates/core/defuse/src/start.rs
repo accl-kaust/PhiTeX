@@ -346,7 +346,12 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
             // left on the line may be wrong yet, and a run on it wasted)
             && final_before(eng, node)
     };
-    if at_front() {
+    // (placed or woken where the front has gone by: all before it has
+    // committed, and nothing but a quiet point would check a start of it. The
+    // guide's was the first pass's, too: a rest placed in the second stood
+    // unsettled on one until the line was quiet, and each long run after it
+    // waited for that, Grail's pictures 0.9 s)
+    if at_front() || passed(eng, node) {
         return false;
     }
     if node.start.lock().is_none() {
@@ -480,6 +485,11 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     }
     n.start_checked.store(false, Ordering::SeqCst);
     crate::sched::mark_stale_now(eng, w, n, wake(eng, eng.depth_field));
+}
+
+/// Whether the front stands past `n`.
+pub(crate) fn passed(eng: &Engine, n: &Node) -> bool {
+    front_node(eng).is_some_and(|f| f.pos_hint() > n.pos_hint())
 }
 
 /// The node the front stands at.

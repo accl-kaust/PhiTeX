@@ -328,11 +328,6 @@ impl GuideCx<'_> {
     }
 }
 
-/// Whether the front stands past `n`.
-fn passed(eng: &Engine, n: &crate::node::Node) -> bool {
-    crate::start::front_node(eng).is_some_and(|f| f.pos_hint() > n.pos_hint())
-}
-
 /// A start for node `n` is there: one that asked for it and was put off is
 /// queued again.
 fn offer(eng: &Engine, w: &Worker, n: NodeId) {
@@ -341,7 +336,7 @@ fn offer(eng: &Engine, w: &Worker, n: NodeId) {
     // (one taken by a claim, or passed by the front: it stands on what is
     // there)
     if matches!(n.state(), State::Inert | State::RunningInert | State::Gone)
-        || passed(eng, n)
+        || crate::start::passed(eng, n)
         || n.on_start.load(Ordering::SeqCst)
     {
         g.late.fetch_add(1, Ordering::Relaxed);
