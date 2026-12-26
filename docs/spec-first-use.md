@@ -1,4 +1,7 @@
-# First-use reads that do not flip (design, not built)
+# First-use reads that do not flip
+
+Built 2026-12-26: the reads of §9, which were most of what §4's traces show.
+§2.2-§2.4 are not built; §9.3 says what they could still give.
 
 Status: design (agent "resume", 2026-11-14), following
 docs/spec-resume-moved-read.md §10. Agent "firstuse", 2026-11-14:
@@ -358,3 +361,60 @@ Three new mechanisms (a macro-number relation, symbolic csname ids in
 definitions, a guarded contribution with renaming) for about one re-ask a
 picture on Grail. Not built; `MT@font@list` (§2.2) comes first, and what
 is left is measured after it.
+
+## 9. What moved the pictures (2026-12-26)
+
+### 9.1 The bound
+
+`bench/par106/firstuse/bound.sh` builds a document as it is and with every
+first use of a finished build (its fonts loaded and set up by microtype, its
+arrow tips instantiated) made at `\begin{document}`: what a clean build takes
+when no first use moves a picture. Grail on 75e837b0c (accl 58863, acclnode14,
+medians of 7, s; the PDF is the same in all):
+
+| | as it is | fonts first | tips first | both first |
+|---|---|---|---|---|
+| -j1 | 10.17 | 8.59 | 10.16 | 8.58 |
+| -j8 | 8.28 | 5.65 | 7.09 | 5.07 |
+
+### 9.2 Built: an append's base names
+
+Most of the moves were not the question of §2.2 but the append after it.
+`\xdef\MT@font@list{\MT@font@list\MT@font,}` is a relation (`Run::append_def`)
+where no name in the list expands, and that was read as "the list holds no
+name but those I checked" (`Step::Within`). So a font first used by one
+picture asked every later picture that had added one of its own again, though
+the new name expands no more than the others.
+
+- **`Ctx::read_names`** (`Step::Names`) reads what the append needs: no name of
+  the list, where the run reads it, expands. A name the run did not check is
+  looked at where the read is asked again, and its field gets a witness, as a
+  derived read's has, so that its own change asks the run too. In a picture's
+  child a name the figure's bindings hold does not pass, and the read is filed
+  on those bindings as well.
+- **Once a run** (`Run::append_bases`). The base was read again, each name of
+  the list looked up, whenever a run with an append pending selected a font.
+  That was a third of a picture's time.
+- **`Ctx::placed_reads_hold` passes a names read over.** A figure's run goes
+  on as if its picture were empty only where the child is sure to commit again.
+  A names read's answer rests on the list as well, which can move back. Asked
+  there, it left a figure without its picture, on reads that all held.
+
+### 9.3 Tried: the block of a first use
+
+3967bb984 (reverted) builds §5 for a comma list, in both directions: a run
+asks nothing, runs the block, adds the item where the list has not got it, and
+records `[item there: each definition of the block reaches me as I made it; not
+there: what the block read of them is as it was]` (`Step::FirstUse`). A picture
+that finds the item there is given the fields as the first use found them. All
+but a few of microtype's set-ups qualify, and the PDF is right, but Grail got
+slower: -j1 8.79 -> 9.08, -j8 5.98 -> 7.90 (58891).
+
+- One picture stopped five times where a definition reaching it was not the
+  one it had made. Why was not found.
+- The second pass's flips stay: the font's own control sequence, §2.4, is asked
+  as well (`cs:TU/LinLibertine(0)/b/n/8`). Its load leaves log lines, a mark on the
+  main list and `fontlast`, each of which is the first load's alone.
+- Tips need §8.
+
+What is left to gain by all of it is about the distance from §9.2 to the bound.

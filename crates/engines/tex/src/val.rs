@@ -1139,7 +1139,7 @@ fn append_made(x: ValueId, v: &Values) -> ValueId {
     };
     let fields = names
         .iter()
-        .filter_map(|t| t.field_name())
+        .filter_map(Tok::field_name)
         .map(|n| v.field(&n).0)
         .collect();
     let names = names.iter().map(|t| toks_value(v, &[*t])).collect();
