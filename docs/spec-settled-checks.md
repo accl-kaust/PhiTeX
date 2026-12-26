@@ -133,25 +133,25 @@ again only where it gives back something else.
 **Mergeless.** No lock beyond a node's and a list's; no thread of its own; no
 commit order. What advances in text order is the cursor.
 
-## 4. Results (2026-12-26, `4fd45c39f`)
+## 4. Results (2026-12-26, `d0b56045a`)
 
 Starts are on only where a client gives them (`PHITEX_STARTS_IN`, a measure).
 
 **Clean builds on the starts of a finished build**, each a new process, the
 packages' kept loads on disk in every column; medians of the whole build's wall,
-s (accl 58720, acclnode13, n=7, 188 PDFs, each the plain -j1's byte for byte).
+s (accl 58727, acclnode13, n=7, 188 PDFs, each the plain -j1's byte for byte).
 "Own -j1" is the same build on the same file at one thread.
 
 | document | own -j1 | starts -j8 | starts -j16 | -j8 of own -j1 | refuted at -j8, before and now |
 |---|---|---|---|---|---|
-| Grail | 7.102 | 3.463 | 3.604 | 0.49 | 259, 14 |
-| acm | 1.181 | 0.699 | 0.746 | 0.59 | 64, 12 |
-| amsldoc | 1.238 | 0.630 | 0.601 | 0.51 | about 120, 9 |
-| para4000 | 1.725 | 0.570 | 0.500 | 0.33 | 422, 0 |
+| Grail | 7.073 | 3.484 | 3.561 | 0.49 | 259, 16 |
+| acm | 1.177 | 0.718 | 0.700 | 0.61 | 64, 11 |
+| amsldoc | 1.237 | 0.627 | 0.599 | 0.51 | about 120, 6 |
+| para4000 | 1.721 | 0.576 | 0.507 | 0.33 | 422, 0 |
 
 The bar was 0.5 of the own -j1 for Grail and acm at -j8, and -j16 faster than
--j8 wherever work is left. Grail meets the first, acm does not. At -j16 amsldoc
-and para4000 are faster, Grail 4% and acm 7% slower.
+-j8 wherever work is left. Grail meets the first, acm does not. At -j16 acm,
+amsldoc and para4000 are 3, 4 and 12% faster, Grail 2% slower.
 
 What bounds acm: on an earlier commit (accl 58063, no kept loads) one run of its
 preamble took 621 ms, the link 77, the last page's finisher 50 and the process
@@ -166,11 +166,11 @@ again once it is (`start::ask_again`); a file's `\input` held up by environment
 reads made at a start; and an export that lacked what a run read through a
 replayed load.
 
-**With no start** (accl 58719, acclnode13, against dev `47c1622c9`, alternating,
-n=11, 264 PDFs identical), at -j1: acm +0.8%, amsldoc +0.9%, Grail +0.7%,
-para4000 +0.2%. At -j8 and -j16 all within 1.1% but amsldoc at -j16, +2.1%, the
-two ranges overlapping. Edits of amsldoc (accl 58722, n=32), ms, base then new: a
-letter 8.3 6.9, a line broken again 19.7 17.0, a label 72.7 67.7.
+**With no start** (accl 58726, acclnode13, against dev `47c1622c9`, alternating,
+n=11, 264 PDFs identical), at -j1: acm -0.5%, amsldoc +0.3%, Grail +0.2%,
+para4000 +0.7%; at -j8 and -j16 none slower by more than 0.7%. Edits of amsldoc
+(accl 58728, n=32), ms, base then new: a letter 7.7 6.3, a line broken again 18.0
+16.5, a label 66.3 68.0.
 
 **Defects found by looping whole builds.** Each but the first has a test that
 fails without its fix (`bench/par106/mutant-relocate.sh`); the first has the
@@ -195,8 +195,25 @@ loops of `tests/start.rs`. All but the first are in code `dev` had too.
   stopped at a definition before its own (`c726942a1`): a counter one step behind.
 - What a commit took back of its contributions was asked for from where the node
   was moved to meanwhile (`8ed5092cb`, `4fd45c39f`).
+- The place a moved node had left was looked up once for a long pass of walks, and
+  by a neighbour that might have moved too (`d0b56045a`).
 
 `PHITEX_END_CHECK=1` asks every read, and now every relation, again at the end of
 a build on starts.
 
-@@LOOPS@@
+**Loops on the final code**, on starts, the end check on (accl 58725, mc 104471):
+Grail 4000 builds at -j16; amsldoc, acm and para4000 600 each at -j8 and at -j16:
+none failed, no PDF wrong. acm 6000 more at -j16: one failed.
+
+**Open**, acm at -j16 on starts only (dev with none: 8000 builds, none failed, mc
+104436):
+
+- LaTeX's "Float(s) lost", exit 1, with every read and relation holding: 1 build
+  in 6600. Not the same as Grail's above; never caught in a traced build.
+- Once in about 2900 traced builds, the panic "no page fires on the real nodes:
+  the page builder over the profiles and the finisher's page part" (mc 104490).
+- Once in 8327 traced builds, on `8ed5092cb`, a `gdefs` fold that no longer held;
+  the PDF was right. The finisher whose lines it kept had been moved past it.
+
+And in dev with no starts: Grail at -j16 on `e99a3eee9`, one build that made no
+PDF, "the pages' writers ran before every page had finished" (accl 58438).
