@@ -400,6 +400,17 @@ the new name expands no more than the others.
   A names read's answer rests on the list as well, which can move back. Asked
   there, it left a figure without its picture, on reads that all held.
 
+Clean builds, s, medians of 9, interleaved with 75e837b0c on one node (accl
+58917, acclnode14); every PDF equal:
+
+| | -j1 | -j8 | -j16 |
+|---|---|---|---|
+| Grail before | 10.09 | 8.06 | 8.08 |
+| Grail after | 8.80 | 5.95 | 6.36 |
+| acm | 1.88, 1.88 | 1.43, 1.42 | 1.55, 1.58 |
+| amsldoc | 1.40, 1.41 | 1.59, 1.61 | 1.71, 1.69 |
+| para4000 | 1.61, 1.61 | 0.63, 0.63 | 0.60, 0.60 |
+
 ### 9.3 Tried: the block of a first use
 
 3967bb984 (reverted) builds §5 for a comma list, in both directions: a run
