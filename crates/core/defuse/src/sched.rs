@@ -1865,9 +1865,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             }
             // (every piece has run: a guide has nothing left to give)
             eng.guide.enough();
-            if std::env::var_os("PHITEX_STARTS_STAY").is_none() {
-                crate::start::first_pass_done(eng);
-            }
+            crate::start::first_pass_done(eng);
             let t_finals = Instant::now();
             let (k, pass) = crate::commit::publish_finals(eng, w);
             crate::obs::task("finals", t_finals);
@@ -2942,19 +2940,13 @@ fn on_last_pass(pool: &Pool, node: &Node) -> bool {
     let k = if was >> 16 == pass { was & 0xffff } else { 0 };
     node.ahead_pass
         .store(pass << 16 | (k + 1).min(0xffff), Ordering::Release);
-    k < ahead_a_pass()
+    k < AHEAD_A_PASS
 }
 
+/// (Once and then held, a node corrected twice in a pass waited for the text
+/// before it: Grail -j8 5.53 s against 5.31. Without end, the runs on what
+/// that text was still changing cost amsldoc 10%.)
 const AHEAD_A_PASS: u64 = 3;
-fn ahead_a_pass() -> u64 {
-    static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *F.get_or_init(|| {
-        std::env::var("PHITEX_AHEAD_PASS")
-            .ok()
-            .and_then(|x| x.parse().ok())
-            .unwrap_or(AHEAD_A_PASS)
-    })
-}
 
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);

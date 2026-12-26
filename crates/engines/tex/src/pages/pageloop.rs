@@ -1164,11 +1164,8 @@ impl Run<'_, '_> {
         // moved by what was read back are made anew, one by one, each after
         // the one before's routine had run. The last few guesses held: those
         // the first pass missed, with little to go on, say nothing of these)
-        let later = (if crate::exec::env_flag!("PHITEX_X4") {
-            holds
-        } else {
-            self.ops.give_back_streak.load(ordering) >= 4
-        }) && self.cx.after_first_pass()
+        let later = self.ops.give_back_streak.load(ordering) >= 4
+            && self.cx.after_first_pass()
             && !self.cx.guess_was_wrong();
         let trusted = beside
             && (given
@@ -2076,7 +2073,7 @@ impl Run<'_, '_> {
     /// chain of pages grows on guesses. A dead cycle after one of the
     /// same routine and class, not one `\end` fired (§1054): the page
     /// before's give-back one item longer and `\deadcycles` one more
-    /// ([`step_rtn`]), unless the last such page was shipped. It depends on the pages before `j` alone.
+    /// ([`step_rtn`]). It depends on the pages before `j` alone.
     pub(crate) fn guess_give_back(
         &self,
         lc: &LoopCarry,
@@ -2093,13 +2090,6 @@ impl Run<'_, '_> {
             .then_some(lc.prev_rtn)
             .flatten()
             .filter(|p| p.0.0 == key.0 && p.0.1 == key.1)
-            // (not where the routine shipped after a dead cycle the last
-            // time: a two-column routine keeps the first column, one dead
-            // cycle, and ships with the second, page after page)
-            .filter(|_| {
-                crate::exec::env_flag!("PHITEX_X2")
-                    || last.is_none_or(|x| list_of(v, x).get(2).is_some_and(|&d| int_of(v, d) > 0))
-            })
             .and_then(|p| step_rtn(v, p.1));
         if in_material {
             empty()
@@ -2119,13 +2109,7 @@ impl Run<'_, '_> {
                 None if ordinary || output_penalty == END_PENALTY => markers(),
                 None => Some(self.rtn_guess(hint, key.1))
                     .filter(|&x| x != empty())
-                    .unwrap_or_else(|| {
-                        if crate::exec::env_flag!("PHITEX_X3") {
-                            empty()
-                        } else {
-                            markers()
-                        }
-                    }),
+                    .unwrap_or_else(markers),
             }
         }
     }

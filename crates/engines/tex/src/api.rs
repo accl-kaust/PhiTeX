@@ -7595,7 +7595,8 @@ impl Build {
                 .collect(),
         );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
-        if doc && crate::exec::env_flag!("PHITEX_GUIDE") {
+        // (`PHITEX_GUIDE=0`, a measure: none)
+        if doc && g.threads > 1 && crate::exec::env_str!("PHITEX_GUIDE").as_deref() != Some("0") {
             g.guide(&nodes);
         }
         // (the lines before each node's text: a run reads a line of a
