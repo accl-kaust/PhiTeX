@@ -2117,6 +2117,12 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// The threads of this evaluation: how far a run may split its own
+    /// work. Never for what it makes.
+    pub fn threads(&self) -> usize {
+        self.worker.map_or(1, |w| w.shared.n)
+    }
+
     /// Whether this evaluation has more than one thread: work done ahead
     /// on a guess can stand beside what it guesses at, not only before it.
     /// Never for what a run makes, only for how far it goes on a guess.

@@ -679,8 +679,6 @@ pub(crate) enum Applied {
     /// No record holds here; the first read that did not, of the last one
     /// tried (for the trace).
     No(Option<Field>),
-    /// None holds yet, some text before the load still to run.
-    Waits,
     /// (`PHITEX_MEMO_CHECK`) One holds, and the load is to run all the
     /// same, for the two to be compared.
     Check(Arc<Memo>),
@@ -765,6 +763,31 @@ impl Memo {
                 Def::Add(_) | Def::Append(_) => None,
             })
             .collect()
+    }
+
+    /// The values of [`Memo::predicted`] made in `v` on `threads` threads,
+    /// each made once whoever asks first (17,700 definitions of acmart's
+    /// class, 49 ms on one). By the table's nodes in their order, a list's
+    /// parts before it, up to the last a definition has: by definition, the
+    /// threads met at the values many of them share, each making them all.
+    pub(crate) fn warm(&self, v: &Values, threads: usize) {
+        const PART: usize = 1024;
+        let last = self.defs.iter().map(|(f, _, d)| match d {
+            Def::Is(x) | Def::Append(x) => *f.max(x),
+            Def::Add(_) => *f,
+        });
+        let n = last.max().map_or(0, |k| k as usize + 1);
+        let t0 = std::time::Instant::now();
+        crate::exec::Fan::for_each(&mut crate::exec::Inner(threads), n.div_ceil(PART), &|i| {
+            for k in i * PART..((i + 1) * PART).min(n) {
+                self.table
+                    .value(v, u32::try_from(k).unwrap_or(0), &self.made);
+            }
+        });
+        crate::timeline::note(
+            &format!("a load's record warmed: {n} nodes in"),
+            t0.elapsed(),
+        );
     }
 
     /// The values made of it so far, for a collection.
@@ -1441,8 +1464,19 @@ impl Memos {
             return Vec::new();
         };
         let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
-        cell.get_or_init(|| source(key).map(|b| read(&b)).unwrap_or_default())
-            .clone()
+        cell.get_or_init(|| {
+            let t0 = std::time::Instant::now();
+            let b = source(key);
+            let t1 = t0.elapsed();
+            let ms = b.as_ref().map(|b| read(b)).unwrap_or_default();
+            crate::timeline::note(
+                &format!("a load's records, {} bytes: read", b.map_or(0, |b| b.len())),
+                t1,
+            );
+            crate::timeline::note("a load's records: decoded", t0.elapsed().saturating_sub(t1));
+            ms
+        })
+        .clone()
     }
 
     /// The loads applied, and those with records none of which held.
@@ -1521,7 +1555,13 @@ pub(crate) fn predicted(
     let m = memos
         .iter()
         .find(|m| m.text == sibling_key(v, m.node, args, m.placed))?;
-    Some(m.predicted(v))
+    let t0 = std::time::Instant::now();
+    let ds = m.predicted(v);
+    crate::timeline::note(
+        &format!("a load's record: {} definitions predicted", ds.len()),
+        t0.elapsed(),
+    );
+    Some(ds)
 }
 
 /// (observe) Field `f`, whose answer refuses a record: the answer now.
@@ -1539,11 +1579,14 @@ fn why_not(cx: &Ctx<'_>, f: Field, kind: &str, now: Option<ValueId>) {
 }
 
 /// The load of `cx` applied from a record of it, if one holds
-/// ([`Applied::Yes`]: the run is over). One that has records none of which
-/// holds waits for the text before it to have run once, where some has
-/// not: read before that, a record is judged on what is still to come, and
-/// a load run for nothing costs what the record saves
-/// ([`Applied::Waits`]).
+/// ([`Applied::Yes`]: the run is over). Whether none holds is judged only by
+/// reads made once all the text before the load has run: read before that, a
+/// record is judged on what is still to come, and a load run for nothing
+/// costs what the record saves (Grail's class: 1.3 s, a piece two lines
+/// above it committing between the read that refused its record and the
+/// question whether any text was still to run). Where some has not run, the
+/// load stops until it has, what it is predicted to define left standing:
+/// the loads after it apply their records on that.
 pub(crate) fn load(
     cx: &mut Ctx<'_>,
     o: &Ops,
@@ -1556,7 +1599,21 @@ pub(crate) fn load(
         l.memos.runs(n);
         return Ok(Applied::No(None));
     };
-    let got = apply(cx, o, &**base, &memos)?;
+    let got = loop {
+        // (asked before the reads: what they find is final only then. The
+        // question is no read of the load's, should a record hold)
+        let ran = cx.hole_before()?.is_none();
+        if !ran {
+            cx.begin_again(0);
+        }
+        let got = apply(cx, o, &**base, &memos)?;
+        if ran || !matches!(got, Applied::No(_)) {
+            break got;
+        }
+        if let Some(h) = cx.hole_before()? {
+            return Err(cx.wait_for_hole(h, true));
+        }
+    };
     match got {
         Applied::Yes => {
             l.memos.end(cx.node().raw(), true);
@@ -1566,11 +1623,7 @@ pub(crate) fn load(
             l.memos.runs(n);
         }
         Applied::No(f) => {
-            if cx.hole_before()?.is_some() {
-                cx.keep_last_at_hole();
-                return Ok(Applied::Waits);
-            }
-            // (and for one asked to run again since)
+            // (the text asked to run again since)
             cx.wait_text_before()?;
             l.memos.end(cx.node().raw(), false);
             l.memos.runs(n);
@@ -1585,7 +1638,6 @@ pub(crate) fn load(
                 );
             }
         }
-        Applied::Waits => {}
     }
     Ok(got)
 }

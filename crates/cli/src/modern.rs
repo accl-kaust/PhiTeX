@@ -5,6 +5,7 @@
 //! a document session (`session.rs`), to the cross-run fixpoint,
 //! BibTeX and makeindex included; the terminal is `ui.rs`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1038,6 +1039,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
     // phitex.toml's `inputs` come first on TEXINPUTS as the rc files see
     // it: a .latexmkrc that sets TEXINPUTS outright is over them)
     let exact = o.exact_latexmk || cfg.latexmk.as_deref() == Some("exact");
+    phitex_tex::timeline::lap("target: phitex.toml");
     let start = toml_inputs.map(|(dirs, base)| {
         let base = base.to_string_lossy();
         let mut v: Vec<String> = dirs
@@ -1048,6 +1050,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
         v.join(":")
     });
     let rc = config::latexmkrc(&started, start.as_deref());
+    phitex_tex::timeline::lap("target: the .latexmkrc files");
     // (what a change of rereads: the rc files read, those latexmk run here
     // would read if they were there, phitex.toml, the user's)
     let mut config_files: Vec<PathBuf> = rc.read.iter().map(|f| started.join(f)).collect();
@@ -1216,6 +1219,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
         text = read(&file, false)?;
         program = config::magic_comments(&text).0;
     }
+    phitex_tex::timeline::lap("target: the main file's head");
     // (where the engine was named, for an error that says which to fix)
     let named = o
         .engine
@@ -1289,6 +1293,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
             tex::engine(if latex { "pdflatex" } else { "pdftex" })?
         }
     };
+    phitex_tex::timeline::lap("target: the engine");
     if let Some(out) = o.output {
         engine = engine.with_output(out)?;
     }
@@ -1336,6 +1341,9 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
     // (TeX Live asked for, none here: said, with the way to Shelf; never
     // a switch to it on our own, one source a run)
     // (`clean` reads no TeX file: it needs none)
+    // (its `ls-R` databases as the cache keeps them, as the session's: not
+    // parsed for this question alone, 13 ms)
+    phitex_kpse::set_db_cache(Some(tex::cache_dir().join("kpse")));
     if files == tex::Files::TexLive && o.command != Some(Command::Clean) && !tex::has_texlive() {
         return Err(
             "no TeX Live found on this machine (kpathsea finds no texmf.cnf); \
@@ -1344,6 +1352,7 @@ pub(crate) fn resolve(o: &Options) -> Result<Target, String> {
                 .to_owned(),
         );
     }
+    phitex_tex::timeline::lap("target: whether TeX Live is there");
     Ok(Target {
         file,
         engine,
@@ -1547,6 +1556,7 @@ pub fn report(
     {
         ui.error(f);
     }
+    phitex_tex::timeline::lap("report: the log's text");
     // (the engine's places when it gave them, else the transcript's)
     let placed = crate::problems::rendered(s, r, false, st.color, o.verbose > 0 || ui.verbose > 0);
     if placed.is_empty() {
@@ -1586,9 +1596,11 @@ pub fn report(
             )));
         }
     }
+    phitex_tex::timeline::lap("report: the errors rendered");
     // (the problems as `phitex session problems` has them: the engine's,
     // each at its file and line, one count for both)
     let problems = phitex_live::watch::diagnostics(s, r, &log.display().to_string());
+    phitex_tex::timeline::lap("report: the problems placed");
     let warned: Vec<&Value> = problems
         .iter()
         .filter(|p| p["severity"] == "warning")
@@ -1649,6 +1661,7 @@ pub fn report(
             .collect();
         if !layout.is_empty() {
             let labels = layout_labels(s, &layout);
+            phitex_tex::timeline::lap("report: the layout's labels");
             ui.line(&st.dim(&if labels.is_empty() {
                 format!(
                     "  see the pages: phitex png {} --page N draws one as a PNG",
@@ -1691,17 +1704,20 @@ pub fn report(
 /// `[h]`. In their order, each once.
 fn layout_labels(s: &Session, layout: &[&Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    // (each file read and looked through once, not once a warning)
+    let mut files: BTreeMap<&str, Option<(String, Vec<Env>)>> = BTreeMap::new();
     for p in layout {
         let Some(file) = p["file"].as_str() else {
             continue;
         };
-        let Some(text) = s
-            .source(file)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-        else {
+        let read = files.entry(file).or_insert_with(|| {
+            let text = String::from_utf8_lossy(&s.source(file)?).into_owned();
+            let envs = environments(&text);
+            Some((text, envs))
+        });
+        let Some((text, envs)) = read else {
             continue;
         };
-        let envs = environments(&text);
         let found: Vec<String> = match p["line"].as_u64() {
             Some(line) => {
                 let at = text
@@ -1752,7 +1768,9 @@ fn environments(text: &str) -> Vec<Env> {
     let mut open: Vec<(String, usize)> = Vec::new();
     let b = text.as_bytes();
     let mut i = 0;
-    while i < b.len() {
+    // (only a `%` or a backslash begins anything)
+    while let Some(k) = text[i..].find(['%', '\\']) {
+        i += k;
         if b[i] == b'%' && (i == 0 || b[i - 1] != b'\\') {
             i = text[i..].find('\n').map_or(b.len(), |k| i + k);
             continue;
@@ -1774,7 +1792,7 @@ fn environments(text: &str) -> Vec<Env> {
                 label: None,
             });
         }
-        i += rest.chars().next().map_or(1, char::len_utf8);
+        i += 1;
     }
     let labels: Vec<(usize, String)> = text
         .match_indices("\\label{")
@@ -1855,6 +1873,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
         }
     };
     s.keep_graphs(t.graph);
+    s.one_build = true;
     // (a package that could not be had, `--shelf`: said)
     {
         let ui = std::sync::Mutex::new(ui.clone());
@@ -1894,7 +1913,9 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     }
     // (the records the build changed, stored once it is done: by a worker
     // of `build_detached` once it has said so, below)
-    let worker = std::env::var_os(GRAPH_DONE);
+    // (a worker whose settings keep no graph leaves nothing to do after its
+    // caller has gone, and ends as any build does)
+    let worker = std::env::var_os(GRAPH_DONE).filter(|_| t.graph);
     if worker.is_none() {
         s.flush_records();
         phitex_tex::timeline::lap("cli: the records stored");
@@ -1967,6 +1988,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     if let Some(done) = worker {
         let held = s.lock_graph();
         done_with(Path::new(&done), code);
+        phitex_tex::timeline::lap("cli: the exit status told");
         s.flush_records();
         let _ = s.save_graph_locked();
         drop(held);
@@ -1994,23 +2016,20 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
 /// report said.
 const GRAPH_DONE: &str = "PHITEX_GRAPH_DONE";
 
-/// `phitex build` keeping its graph (`PHITEX_GRAPH=1`,
+/// `phitex build`, where its graph may be kept (the default, `graph` in
+/// `phitex.toml`, which the worker reads;
 /// docs/spec-persisted-graph.md §6: the save off the build's wall): the
 /// build in a worker, this program again with the same arguments and
 /// [`GRAPH_DONE`] (its terminal this one's), which saves the graph after
 /// it has told its exit status; this process exits with that status at
-/// once. None: no worker could be started (the build runs here).
+/// once, or as the worker ends where it keeps no graph. None: no worker
+/// could be started (the build runs here).
 fn build_detached() -> Option<i32> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let done = std::env::temp_dir().join(format!("phitex-graph-{}-{nanos:x}", std::process::id()));
     let mut cmd = std::process::Command::new(std::env::current_exe().ok()?);
-    // (from where this one started: its target resolved, this process
-    // is in the build's folder, and the arguments name files from there)
-    if let Some(d) = STARTED_IN.get() {
-        cmd.current_dir(d);
-    }
     let mut child = cmd
         .args(std::env::args_os().skip(1))
         .env(GRAPH_DONE, &done)
@@ -2407,6 +2426,19 @@ pub fn main(args: &[String]) -> ! {
     if command == Command::Upgrade {
         std::process::exit(crate::upgrade::upgrade(&ui, o.no_confirm));
     }
+    // (a build keeping its graph runs in a worker, which says all a build
+    // says: this process nothing, and it finds nothing out either, the
+    // settings and the main file read there alone, once, not here first,
+    // the worker begun only then: 15 ms of every build, 50 of one whose
+    // main file is 3 MB)
+    if command == Command::Build
+        && phitex_live::graph::env() != Some(false)
+        && !phitex_live::graph::sync()
+        && std::env::var_os(GRAPH_DONE).is_none()
+        && let Some(code) = build_detached()
+    {
+        std::process::exit(code);
+    }
     // (a folder watch's session: its folder watch said them)
     if !o.lsp && !o.json && !o.quiet && !ui.relay {
         crate::news::once(&ui);
@@ -2465,16 +2497,6 @@ pub fn main(args: &[String]) -> ! {
         ui.error(&e);
         std::process::exit(crate::EXIT_USAGE);
     });
-    // (a build keeping its graph runs in a worker, which says all a
-    // build says, the target's warnings first: this process nothing)
-    if command == Command::Build
-        && t.graph
-        && !phitex_live::graph::sync()
-        && std::env::var_os(GRAPH_DONE).is_none()
-        && let Some(code) = build_detached()
-    {
-        std::process::exit(code);
-    }
     for n in &t.notes {
         ui.note(n);
     }

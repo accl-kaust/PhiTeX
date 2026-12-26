@@ -324,6 +324,10 @@ pub(crate) fn hash64(b: &[u8]) -> u64 {
     h
 }
 
+/// How a caller runs `f(i)` for each `i` below a count: in any order, on as
+/// many threads as it has, back when all are done.
+pub type Fan<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) + Sync));
+
 impl PdfState {
     /// Moves the bytes written since the last flush to `bytes` as one
     /// chunk (possibly empty): a step's end.
@@ -433,11 +437,20 @@ impl PdfState {
     ///
     /// # Errors
     /// A font that cannot be embedded, or what pdfTeX stops at.
-    pub fn tail(mut self) -> Result<Option<Tail>, PdfError> {
+    pub fn tail(self) -> Result<Option<Tail>, PdfError> {
+        self.tail_on(None)
+    }
+
+    /// [`PdfState::tail`], the font programs made on `fan`'s threads if given: the
+    /// same bytes.
+    ///
+    /// # Errors
+    /// As [`PdfState::tail`]'s.
+    pub fn tail_on(mut self, fan: Option<Fan<'_>>) -> Result<Option<Tail>, PdfError> {
         if self.total_pages == 0 || self.fixed_draftmode != 0 {
             return Ok(None);
         }
-        let (root, info) = self.tail_objects()?;
+        let (root, info) = self.tail_objects(fan)?;
         if self.os.enable {
             self.os_flush();
         }
@@ -505,7 +518,10 @@ impl PdfState {
     /// The objects at the end of the file (pdfTeX §794 ff.): the fonts,
     /// the pages tree, outlines, names, threads, the catalog and `/Info`;
     /// the catalog's number and `/Info`'s.
-    pub(crate) fn tail_objects(&mut self) -> Result<(usize, Option<usize>), PdfError> {
+    pub(crate) fn tail_objects(
+        &mut self,
+        fan: Option<Fan<'_>>,
+    ) -> Result<(usize, Option<usize>), PdfError> {
         if self.total_pages % PAGES_TREE_KIDS_MAX != 0 {
             self.objs[self.last_pages].info = self.total_pages % PAGES_TREE_KIDS_MAX;
         }
@@ -535,7 +551,7 @@ impl PdfState {
         }
         self.head[OBJ_TYPE_PAGES] = l;
         self.fix_dests();
-        self.output_fonts()?;
+        self.output_fonts(fan)?;
         self.output_pages_tree(pages_tail);
         let outlines = self.output_outlines();
         let names = self.output_name_tree();

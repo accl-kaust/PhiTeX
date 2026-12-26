@@ -1290,6 +1290,66 @@ pub(crate) fn holds(eng: &Engine, me: &Node, rd: &crate::node::ReadRec, memo: &m
     answer_in(eng, me, rd.kind(), rd.path(), memo) == rd.seen()
 }
 
+/// What reached a field at a node when last looked for, over the checks of
+/// one commit's reads ([`holds_filed`]): direct mapped, a read of another
+/// field in the same place taking it over.
+#[allow(clippy::type_complexity)]
+pub(crate) struct ReachMemo(Box<[Option<(Field, Anchor, Option<Reaching>)>]>);
+
+impl ReachMemo {
+    const SLOTS: usize = 1024;
+
+    /// Room for a check of `reads` reads; none for a few, looked for each.
+    pub(crate) fn new(reads: usize) -> ReachMemo {
+        let n = if reads < Self::SLOTS { 0 } else { Self::SLOTS };
+        ReachMemo(vec![None; n].into_boxed_slice())
+    }
+}
+
+/// [`holds`] of a read of `me` that is filed, one of many checked one after
+/// another: what reaches a field at a node is looked for once and each read
+/// of it takes its own path from there. A definition filed since then found
+/// the reads filed and asked `me` again, as one filed after this check does.
+/// (A picture reads some 5 300 fields of its parent in 93 000 reads: 167 ms
+/// of its commit, each looked for anew.)
+pub(crate) fn holds_filed(
+    eng: &Engine,
+    me: &Node,
+    rd: &crate::node::ReadRec,
+    memo: &mut FoldMemo,
+    reach: &mut ReachMemo,
+) -> bool {
+    let path = rd.path();
+    let ReadKind::Field { f, at } = *rd.kind() else {
+        return holds(eng, me, rd, memo);
+    };
+    let (n, incl) = match at {
+        Anchor::Me => (me.id, false),
+        Anchor::Before(n) => (n, false),
+        Anchor::AfterOwn(n) => (n, true),
+        Anchor::End(_) | Anchor::Final => return holds(eng, me, rd, memo),
+    };
+    // (one that looks elsewhere on the line too: its own way)
+    if reach.0.is_empty()
+        || f == eng.depth_field
+        || derived_spec(eng, path).is_some()
+        || member_spec(eng, path).is_some()
+    {
+        return holds(eng, me, rd, memo);
+    }
+    let h = crate::values::hash_words(n.raw(), &[f.0.raw(), u64::from(incl)]);
+    let k = usize::try_from(h % ReachMemo::SLOTS as u64).unwrap_or(0);
+    let r = match reach.0[k] {
+        Some((g, a, r)) if g == f && a == at => r,
+        _ => {
+            let r = on_one_layout(eng, || reaching_at(eng, f, n, incl));
+            reach.0[k] = Some((f, at, r));
+            r
+        }
+    };
+    r.and_then(|r| through(eng, r, path)) == rd.seen()
+}
+
 /// [`answer`], its folds from `memo`, on one layout ([`on_one_layout`]).
 pub(crate) fn answer_in(
     eng: &Engine,

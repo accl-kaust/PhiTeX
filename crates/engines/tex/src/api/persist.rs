@@ -532,6 +532,7 @@ impl Build {
     #[must_use]
     pub fn save_start(&self) -> Save {
         self.merge_due();
+        self.tidy();
         Save {
             part: SavePart::Client(0),
             j: 0,
@@ -734,7 +735,7 @@ impl Build {
                     e.u(*k);
                     e.s(s);
                 }
-                e.ox(g.xpages_pruned);
+                e.ox(*g.xpages_pruned.locked());
                 e.u(g.env_calls);
                 e.fxs(&g.job);
                 e.fxs(&g.files);
@@ -1120,6 +1121,7 @@ impl Build {
         g.ops.fin_predict.store(opts.finisher_predictions, Relaxed);
         g.ops.origins.store(opts.origins, Relaxed);
         g.ops.node_rec.store(opts.node_records, Relaxed);
+        g.ops.one_build.store(opts.one_build, Relaxed);
         (*g.ops.out_ok.locked()).clone_from(&opts.out_name_ok);
         if let Some(s) = &opts.analyses {
             let _ = g.ops.hints.store.set(s.clone());
@@ -1198,7 +1200,7 @@ impl Build {
             let s = d.s()?;
             g.marks_pushed.insert(k, Arc::from(s));
         }
-        g.xpages_pruned = d.ox()?;
+        *g.xpages_pruned.locked() = d.ox()?;
         g.env_calls = d.u()?;
         g.job = d.fxs()?;
         g.files = d.fxs()?;

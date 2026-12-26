@@ -921,10 +921,10 @@ before the build ends). With no cache (`cache-limit = 0`) none is kept.
 loaded, or why not (`graph: not loaded: none saved`, `... its key
 `$SOURCE_DATE_EPOCH` differs`, `... chunk 10's hash is wrong`).
 
-The worker of an asynchronous save starts from the folder `phitex`
-started in (the target resolved, the process stands in the build's
-folder) and before anything is said (the target's warnings were said by
-both).
+The worker of an asynchronous save is started before `phitex` reads
+anything (settings, main file), in the folder it was started in, and says
+all a build says. Where the settings then keep no graph (`graph` off, which
+the worker reads), it ends as any build does, its caller waiting.
 
 The CI's runs take the default: the second-process sweep's histories
 run with no variable (its clean references `PHITEX_GRAPH=0`), every

@@ -1506,17 +1506,18 @@ const ENGINE_TESTS: [&str; 9] = [
 #[must_use]
 pub fn native_engine(text: &str) -> Option<(&'static str, String)> {
     let text = uncommented(text);
-    if ENGINE_TESTS.iter().any(|t| has_command(&text, t)) {
+    let commands = Commands::of(&text);
+    if ENGINE_TESTS.iter().any(|t| commands.has(t)) {
         return None;
     }
-    let packages = packages(&text);
+    let packages = commands.packages();
     for (name, engine) in NATIVE_PACKAGES {
         if packages.contains(&name) {
             return Some((engine, format!("loads {name}")));
         }
     }
     for (cmd, engine) in NATIVE_COMMANDS {
-        if has_command(&text, cmd) {
+        if commands.has(cmd) {
             return Some((engine, format!("uses {cmd}")));
         }
     }
@@ -1548,26 +1549,77 @@ pub fn native_program(native: &str, latex: bool) -> &'static str {
 fn uncommented(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        let mut escaped = false;
-        let mut end = line.len();
-        for (i, c) in line.char_indices() {
-            if c == '%' && !escaped {
-                end = i;
-                break;
-            }
-            escaped = c == '\\' && !escaped;
-        }
+        // (escaped: after an odd number of backslashes)
+        let end = line
+            .match_indices('%')
+            .map(|(i, _)| i)
+            .find(|&i| {
+                let before = line[..i].bytes().rev().take_while(|&c| c == b'\\');
+                before.count() % 2 == 0
+            })
+            .unwrap_or(line.len());
         out.push_str(&line[..end]);
         out.push('\n');
     }
     out
 }
 
-/// Whether `text` has the control sequence `cmd` (not a longer name it
-/// begins).
-fn has_command(text: &str, cmd: &str) -> bool {
-    text.match_indices(cmd)
-        .any(|(i, _)| !text[i + cmd.len()..].starts_with(|c: char| c.is_ascii_alphabetic()))
+/// A text and where its backslashes are, found once: each question about
+/// its commands looks there alone. (Some 25 names looked for in the whole
+/// text one after another, to guess the engine, took 36 ms of the build of
+/// a 3 MB file.)
+struct Commands<'a> {
+    text: &'a str,
+    at: Vec<usize>,
+}
+
+impl<'a> Commands<'a> {
+    fn of(text: &'a str) -> Commands<'a> {
+        let at = text.match_indices('\\').map(|(i, _)| i).collect();
+        Commands { text, at }
+    }
+
+    /// What follows each `cmd` (a backslash and what is to come after it).
+    fn after(&self, cmd: &str) -> impl Iterator<Item = &'a str> {
+        self.at
+            .iter()
+            .filter_map(move |&i| self.text[i..].strip_prefix(cmd))
+    }
+
+    /// Whether the text has the control sequence `cmd` (not a longer name
+    /// it begins).
+    fn has(&self, cmd: &str) -> bool {
+        self.after(cmd)
+            .any(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()))
+    }
+
+    /// [`packages`] of the text.
+    fn packages(&self) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        for cmd in [
+            "\\documentclass",
+            "\\LoadClass",
+            "\\usepackage",
+            "\\RequirePackage",
+        ] {
+            for rest in self.after(cmd) {
+                let mut rest = rest.trim_start();
+                if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                    continue;
+                }
+                if let Some(r) = rest.strip_prefix('[') {
+                    let Some(j) = r.find(']') else { continue };
+                    rest = r[j + 1..].trim_start();
+                }
+                let Some(r) = rest.strip_prefix('{') else {
+                    continue;
+                };
+                let Some(j) = r.find('}') else { continue };
+                out.extend(r[..j].split(',').map(str::trim).filter(|n| !n.is_empty()));
+            }
+        }
+        out
+    }
 }
 
 /// The classes and packages `text` loads by name (`\documentclass`,
@@ -1575,30 +1627,7 @@ fn has_command(text: &str, cmd: &str) -> bool {
 /// lists split), in order.
 #[must_use]
 pub fn packages(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    for cmd in [
-        "\\documentclass",
-        "\\LoadClass",
-        "\\usepackage",
-        "\\RequirePackage",
-    ] {
-        for (i, _) in text.match_indices(cmd) {
-            let mut rest = text[i + cmd.len()..].trim_start();
-            if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                continue;
-            }
-            if let Some(r) = rest.strip_prefix('[') {
-                let Some(j) = r.find(']') else { continue };
-                rest = r[j + 1..].trim_start();
-            }
-            let Some(r) = rest.strip_prefix('{') else {
-                continue;
-            };
-            let Some(j) = r.find('}') else { continue };
-            out.extend(r[..j].split(',').map(str::trim).filter(|n| !n.is_empty()));
-        }
-    }
-    out
+    Commands::of(text).packages()
 }
 
 /// The files `text` inputs by name in braces (`\input{name}`,
@@ -1623,6 +1652,28 @@ pub fn braced_inputs(text: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    /// A `%` after an even number of backslashes begins a comment, after an
+    /// odd one it is `\%`; a command is one by its whole name; what a
+    /// comment loads is not loaded.
+    #[test]
+    fn commands_are_found_outside_comments_by_their_whole_names() {
+        let t = super::uncommented("a\\%b\n\\\\%c\n5\\% d % e\né%\n%\n\\");
+        assert_eq!(t, "a\\%b\n\\\\\n5\\% d \né\n\n\\\n");
+        let c = super::Commands::of("\\directluaX \\def\\x{} \\");
+        assert!(c.has("\\def") && c.has("\\x") && !c.has("\\directlua"));
+        assert_eq!(
+            super::packages(
+                "\\usepackage[a,b]{one, two}\\documentclass {c}\\usepackagex{no}\\RequirePackage{r}"
+            ),
+            ["c", "one", "two", "r"]
+        );
+        assert_eq!(
+            super::native_engine("% \\usepackage{fontspec}\n\\documentclass{article}\n"),
+            None
+        );
+        assert!(super::native_engine("50\\% \\usepackage{fontspec}\n").is_some());
+    }
+
     /// `phitex config --init`'s file: every setting there, commented out
     /// (it reads as no setting at all), and every line uncommented reads
     /// as a valid phitex.toml too; a project's has the keys that are yours

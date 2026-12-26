@@ -206,7 +206,10 @@ impl Reads {
                 )
             })
             .collect();
-        by_field.sort_unstable();
+        // (a stable sort, which merges the runs already in order: a run
+        // that went on from its last one gives its new reads, then the last
+        // record's, coded in this order before)
+        by_field.sort();
         let mut keys: Vec<(SortKey, u32)> = by_field.iter().map(|&(_, i)| (sort_key(&v[i as usize]), i)).collect();
         let mut a = 0;
         while a < keys.len() {

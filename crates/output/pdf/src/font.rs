@@ -34,6 +34,7 @@ struct Fo {
 }
 
 /// `fd_entry`.
+#[derive(Clone)]
 struct Fd {
     objnum: usize,
     fm: MapEntry,
@@ -74,6 +75,54 @@ enum MapMode {
     DupIgnore,
     Replace,
     Delete,
+}
+
+/// [`t1::write_t1`] of `file` for `fd`, by a memo of the process: the
+/// font program is a function of the file, the map entry, the
+/// descriptor as it comes in, the subset tags taken before and
+/// `last_arg_other_subr3`; it gives the program, the descriptor as it
+/// goes out and those two after (a link writes the same fonts again
+/// for every edit, subsetting each).
+fn write_t1_memo(
+    file: &std::sync::Arc<[u8]>,
+    fd: &mut Fd,
+    tags: &mut BTreeSet<[u8; 6]>,
+    last_arg: &mut i32,
+) -> Result<t1::Embedded, PdfError> {
+    type Made = (t1::Embedded, t1::FontDesc, i32);
+    static MEMO: std::sync::Mutex<Vec<(u128, std::sync::Arc<Made>)>> =
+        std::sync::Mutex::new(Vec::new());
+    // (the subset tags taken before are not in the key: the program
+    // depends on them only through the tag chosen, chosen again here
+    // from what chose it, as `make_subset_tag` would)
+    let key = crate::digest::debug_hash(&(crate::digest::Blob(file), &fd.fm, &fd.desc, *last_arg));
+    let hit = MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|e| e.0 == key)
+        .map(|e| e.1.clone());
+    if let Some(m) = hit {
+        let mut e = m.0.clone();
+        fd.desc = m.1.clone();
+        if let Some((at, glyphs, name)) = &e.tag_at {
+            let tag = t1::make_subset_tag(glyphs, name, tags);
+            e.bytes[*at..*at + 6].copy_from_slice(&tag);
+            fd.desc.subset_tag = Some(tag);
+        }
+        *last_arg = m.2;
+        return Ok(e);
+    }
+    let e = t1::write_t1(file, &fd.fm, &mut fd.desc, tags, last_arg)?;
+    let made = std::sync::Arc::new((e.clone(), fd.desc.clone(), *last_arg));
+    let mut m = MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if m.len() >= 256 {
+        m.remove(0);
+    }
+    m.push((key, made));
+    Ok(e)
 }
 
 impl PdfState {
@@ -300,64 +349,6 @@ impl PdfState {
         self.pdf_out(b'\n');
     }
 
-    /// [`t1::write_t1`] of `file` for `fd`, by a memo of the process: the
-    /// font program is a function of the file, the map entry, the
-    /// descriptor as it comes in, the subset tags taken before and
-    /// `last_arg_other_subr3`; it gives the program, the descriptor as it
-    /// goes out and those two after (a link writes the same fonts again
-    /// for every edit, subsetting each).
-    fn write_t1_memo(
-        &mut self,
-        file: &std::sync::Arc<[u8]>,
-        fd: &mut Fd,
-    ) -> Result<t1::Embedded, PdfError> {
-        type Made = (t1::Embedded, t1::FontDesc, i32);
-        static MEMO: std::sync::Mutex<Vec<(u128, std::sync::Arc<Made>)>> =
-            std::sync::Mutex::new(Vec::new());
-        // (the subset tags taken before are not in the key: the program
-        // depends on them only through the tag chosen, chosen again here
-        // from what chose it, as `make_subset_tag` would)
-        let key = crate::digest::debug_hash(&(
-            crate::digest::Blob(file),
-            &fd.fm,
-            &fd.desc,
-            self.last_arg_other_subr3,
-        ));
-        let hit = MEMO
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .find(|e| e.0 == key)
-            .map(|e| e.1.clone());
-        if let Some(m) = hit {
-            let mut e = m.0.clone();
-            fd.desc = m.1.clone();
-            if let Some((at, glyphs, name)) = &e.tag_at {
-                let tag = t1::make_subset_tag(glyphs, name, &mut self.subset_tags);
-                e.bytes[*at..*at + 6].copy_from_slice(&tag);
-                fd.desc.subset_tag = Some(tag);
-            }
-            self.last_arg_other_subr3 = m.2;
-            return Ok(e);
-        }
-        let e = t1::write_t1(
-            file,
-            &fd.fm,
-            &mut fd.desc,
-            &mut self.subset_tags,
-            &mut self.last_arg_other_subr3,
-        )?;
-        let made = std::sync::Arc::new((e.clone(), fd.desc.clone(), self.last_arg_other_subr3));
-        let mut m = MEMO
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if m.len() >= 256 {
-            m.remove(0);
-        }
-        m.push((key, made));
-        Ok(e)
-    }
-
     /// `write_fontfile`.
     fn write_fontfile(&mut self, fd: &mut Fd) -> Result<(), PdfError> {
         let name =
@@ -393,7 +384,12 @@ impl PdfState {
             self.print(format!("/Length1 {l1}\n/Length2 {l2}\n/Length3 {l3}\n").as_bytes());
             self.put_made_stream(&z);
         } else if fd.fm.is_type1() {
-            let e = self.write_t1_memo(&file, fd)?;
+            let e = write_t1_memo(
+                &file,
+                fd,
+                &mut self.subset_tags,
+                &mut self.last_arg_other_subr3,
+            )?;
             fd.ff_found = true;
             fd.ff_objnum = self.new_objnum_();
             self.begin_dict(fd.ff_objnum, 0);
@@ -740,8 +736,40 @@ impl PdfState {
         self.end_dict();
     }
 
+    /// The Type 1 programs of descriptors `order`, and their streams'
+    /// compression, made on `fan`'s threads into the memos the writes after
+    /// take them from in order ([`write_t1_memo`], `crate::compress_memo`).
+    /// What an earlier font leaves a later one, its subset tag taken and
+    /// `last_arg_other_subr3`, is taken as what is there now: where it is
+    /// not, the write makes that font's anew.
+    fn make_programs(&self, t: &FontTables, order: &[usize], fan: crate::finish::Fan<'_>) {
+        let todo: Vec<&Fd> = order
+            .iter()
+            .map(|&i| &t.fds[i])
+            .filter(|fd| fd.fm.is_fontfile() && fd.fm.is_type1() && fd.file.is_some())
+            .collect();
+        if todo.len() < 2 || self.stream_memo.is_some() {
+            return;
+        }
+        let level = self.p.compress_level;
+        fan(todo.len(), &|i| {
+            let mut fd = todo[i].clone();
+            let Some(file) = fd.file.take() else { return };
+            let (mut tags, mut last) = (self.subset_tags.clone(), self.last_arg_other_subr3);
+            // (one that fails: the write's to say)
+            if let Ok(e) = write_t1_memo(&file, &mut fd, &mut tags, &mut last)
+                && level > 0
+            {
+                crate::compress_memo(&e.bytes, level);
+            }
+        });
+    }
+
     /// "Output fonts definition" (pdfTeX §801) and `write_fontstuff`.
-    pub(crate) fn output_fonts(&mut self) -> Result<(), PdfError> {
+    pub(crate) fn output_fonts(
+        &mut self,
+        fan: Option<crate::finish::Fan<'_>>,
+    ) -> Result<(), PdfError> {
         let ids: Vec<FontId> = self.fonts.keys().copied().collect();
         for k in ids {
             let st = self.font(k);
@@ -806,6 +834,9 @@ impl PdfState {
         }
         // write_fontdescriptors
         let order: Vec<usize> = t.fd_tree.values().copied().collect();
+        if let Some(fan) = fan {
+            self.make_programs(&t, &order, fan);
+        }
         for i in order {
             let mut fd = std::mem::replace(
                 &mut t.fds[i],

@@ -29,6 +29,11 @@ use phitex_defuse::{FxHashMap, FxHashSet, ValueId, Values};
 
 use crate::val::{int_of, list_of, str_of};
 
+/// The most threads the values of the kept runs are made on
+/// ([`LoadHints::warm`]): they share the store's index, and more of them
+/// gain nothing.
+const WARM_THREADS: usize = 7;
+
 /// The commands whose slice is a package load.
 const LOADERS: [&str; 4] = ["documentclass", "usepackage", "RequirePackage", "LoadClass"];
 
@@ -97,6 +102,41 @@ pub(crate) fn load_key(text: &str) -> Option<String> {
     let rest = body.strip_prefix('\\')?;
     let name_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
     LOADERS.contains(&&rest[..name_len]).then_some(body)
+}
+
+/// The keys the loads of `text`'s preamble have, as far as its lines tell
+/// before the text is cut: a line that begins with a loader's name, with
+/// those after it up to the brace that ends its argument. A guess, to have
+/// what is kept of them read meanwhile; one no load turns out to have is a
+/// record asked for and not used.
+pub(crate) fn likely_keys(text: &str) -> Vec<String> {
+    let preamble = text.find("\\begin{document}").map_or(text, |k| &text[..k]);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < preamble.len() {
+        let rest = &preamble[at..];
+        let line = rest.find('\n').map_or(rest.len(), |k| k + 1);
+        let end = if load_key(&rest[..line]).is_some() {
+            // (the lines till one ends with every brace closed)
+            let (mut depth, mut opened, mut end) = (0i64, false, 0);
+            for l in rest.split_inclusive('\n') {
+                end += l.len();
+                for c in l.split('%').next().unwrap_or("").bytes() {
+                    depth += i64::from(c == b'{') - i64::from(c == b'}');
+                    opened |= c == b'{';
+                }
+                if depth <= 0 && opened {
+                    break;
+                }
+            }
+            out.extend(load_key(&rest[..end]));
+            end
+        } else {
+            line
+        };
+        at += end;
+    }
+    out
 }
 
 /// The key of a node's record: a package load's [`load_key`], else
@@ -400,6 +440,9 @@ pub(crate) struct LoadHints {
     /// The build has one thread: no reader runs before the load it reads,
     /// nothing is predicted of one with kept runs.
     pub alone: std::sync::atomic::AtomicBool,
+    /// The loads whose kept runs are read ahead ([`LoadHints::read_ahead`]).
+    ahead: std::sync::OnceLock<Vec<String>>,
+    warming: Mutex<Option<crate::exec::Beside<()>>>,
 }
 
 impl LoadHints {
@@ -424,6 +467,55 @@ impl LoadHints {
             memo_source: std::sync::OnceLock::new(),
             given: Default::default(),
             alone: std::sync::atomic::AtomicBool::new(false),
+            ahead: std::sync::OnceLock::new(),
+            warming: Mutex::new(None),
+        }
+    }
+
+    /// The kept runs of the loads `text` seems to have ([`likely_keys`])
+    /// read and decoded on a thread of their own, from where the build
+    /// begins: a large class's are 17 MB, and its load would wait for them.
+    pub(crate) fn read_ahead(self: &std::sync::Arc<Self>, text: &str) {
+        let keys = likely_keys(text);
+        if keys.is_empty() || self.memo_source.get().is_none() {
+            return;
+        }
+        let _ = self.ahead.set(keys.clone());
+        let l = self.clone();
+        crate::exec::thread(move || {
+            for k in &keys {
+                l.memos(k);
+            }
+        });
+    }
+
+    /// The values the runs read ahead define made in `eng`'s store
+    /// ([`crate::pkgmemo::Memo::warm`]) beside what the caller goes on
+    /// with, [`LoadHints::warmed`] waiting for them: what the prediction of
+    /// each load, asked for as its node is made, hands out.
+    pub(crate) fn warm(
+        self: &std::sync::Arc<Self>,
+        eng: &std::sync::Arc<phitex_defuse::Engine>,
+        threads: usize,
+    ) {
+        if threads < 2 || self.ahead.get().is_none() {
+            return;
+        }
+        let (l, eng) = (self.clone(), eng.clone());
+        let n = threads.min(WARM_THREADS);
+        *self.warming.locked() = Some(crate::exec::thread(move || {
+            for k in l.ahead.get().into_iter().flatten() {
+                if let Some(m) = l.memos(k).first() {
+                    m.warm(eng.values(), n);
+                }
+            }
+        }));
+    }
+
+    /// The values [`LoadHints::warm`] makes are made.
+    pub(crate) fn warmed(&self) {
+        if let Some(t) = self.warming.locked().take() {
+            let _ = t.join();
         }
     }
 
@@ -824,6 +916,27 @@ pub(crate) fn parse(b: &[u8]) -> Recs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The loads' keys told from the text before it is cut are those of its
+    /// slices, options over several lines and comments included; none after
+    /// the preamble.
+    #[test]
+    fn keys_told_before_the_cut() {
+        let t = "% a paper\n\\documentclass[a,% one\n  b]{c}\n\n\\def\\x{\\usepackage{no}}\n  \\usepackage{d,\n  e}\n% \\usepackage{f}\n\\usepackage\n  [g]{h} \n\\usepackage{i}\n\\begin{document}\n\\usepackage{j}\n";
+        let want = [
+            "\\documentclass[a,b]{c}",
+            "\\usepackage{d,e}",
+            "\\usepackage[g]{h}",
+            "\\usepackage{i}",
+        ];
+        assert_eq!(super::likely_keys(t), want);
+        assert_eq!(
+            super::load_key("\\usepackage{d,\n  e}\n").as_deref(),
+            Some(want[1])
+        );
+        assert!(super::likely_keys("\\usepackage").len() <= 1);
+        assert_eq!(super::likely_keys(""), Vec::<String>::new());
+    }
 
     #[test]
     fn keys_of_loads_only() {

@@ -340,6 +340,11 @@ pub struct Options {
     /// is recorded as a package load is (`crate::pkgrec::is_recorded`):
     /// off, its runs record nothing and [`Self::noderec`] is not read.
     pub node_records: bool,
+    /// The host makes this one build and no edit of it (`phitex build`,
+    /// whose process ends): the link keeps nothing for a next one, the
+    /// writer's state every so many records above all (17 ms of acmart's
+    /// sample). An edit made all the same is linked from the start.
+    pub one_build: bool,
     /// Whether the records carry the values each load published, and a
     /// load whose key matches is given them as the prediction of its
     /// outputs (also `PHITEX_PKG_PREDICT=1`).
@@ -1216,6 +1221,7 @@ impl Default for Options {
             pkgmemo_source: None,
             noderec: Vec::new(),
             node_records: true,
+            one_build: false,
             pkg_predict: false,
             finisher_predictions: true,
             shell_escape: 2,
@@ -3133,7 +3139,9 @@ impl Stats {
 
 /// An engine with the operations registered.
 struct Graph {
-    eng: Engine,
+    /// (shared with the thread that makes the loads' values meanwhile,
+    /// [`crate::pkgrec::LoadHints::warm`])
+    eng: Arc<Engine>,
     /// The values the job's environment sets at the start of the
     /// document ([`job_env`]), for `PHITEX_RECORD_CHECK`
     /// ([`crate::run::record_check`]).
@@ -3177,7 +3185,12 @@ struct Graph {
     ini: crate::chunks::Chunks,
     /// The PDF line (`crate::pdfout::XPAGES`) the last evaluation's
     /// pruning kept the commands and pages of.
-    xpages_pruned: Option<ValueId>,
+    xpages_pruned: Mutex<Option<ValueId>>,
+    /// The unit whose last evaluation's leavings are still there
+    /// ([`Graph::tidy`]), and whether an evaluation leaves them to be
+    /// dropped later (the clean build's).
+    untidy: Mutex<Option<UnitId>>,
+    tidy_later: bool,
     pub(crate) env_calls: u64,
     /// The job's bindings (the format's state, the job's names and
     /// dates: [`job_env`]), pushed with the environment.
@@ -3714,6 +3727,7 @@ impl Graph {
             fmt_made: Arc::default(),
             held: Arc::default(),
             node_rec: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            one_build: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pdf_cmds: Arc::default(),
             xe,
             tcx: Arc::default(),
@@ -3736,7 +3750,7 @@ impl Graph {
         declare_fields(&eng);
         Graph {
             start_env: FxHashMap::default(),
-            eng,
+            eng: Arc::new(eng),
             ops,
             mark,
             dvi,
@@ -3745,7 +3759,9 @@ impl Graph {
             absent_pushed: Vec::new(),
             marks_pushed: FxHashMap::default(),
             ini: crate::chunks::Chunks::default(),
-            xpages_pruned: None,
+            xpages_pruned: Mutex::default(),
+            untidy: Mutex::default(),
+            tidy_later: false,
             env_calls: 0,
             job: Vec::new(),
             files_op,
@@ -4431,6 +4447,33 @@ impl Graph {
         env
     }
 
+    /// The PDF commands and pages no record of the last evaluation names
+    /// dropped: they are room taken, nothing reads them.
+    fn tidy(&self) {
+        let Some(unit) = self.untidy.locked().take() else {
+            return;
+        };
+        let v = self.eng.values();
+        // (the line the last pruning kept: the same value, the
+        // same records named, nothing to drop that it did not)
+        let now = self.eng.acc_value(unit, v.field(crate::pdfout::XPAGES));
+        let mut pruned = self.xpages_pruned.locked();
+        if let Some(line) = now.filter(|_| now != *pruned) {
+            *pruned = now;
+            let mut memo = crate::val::CatMemo::default();
+            let mut line: Vec<ValueId> = memo.walk(v, line, Some);
+            // (and what a record a run may take again names: its
+            // pages and commands are on the line once more then.
+            // Left out, a definition put back in amsldoc found
+            // its piece's commands gone: the link wrote no file)
+            for x in self.eng.named_off_line(v.field(crate::pdfout::XPAGES)) {
+                line.extend(memo.walk(v, x, Some));
+            }
+            crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
+            crate::pdfout::prune_pieces(v, &line);
+        }
+    }
+
     /// Evaluates; when the graph asks for files, supplies them and
     /// evaluates again.
     #[allow(clippy::too_many_lines)]
@@ -4533,25 +4576,12 @@ impl Graph {
             });
             crate::timeline::lap("engine: the evaluation proper");
             {
-                // (the PDF commands no record names any more: dropped now,
-                // with no run in work)
-                let v = self.eng.values();
-                // (the line the last pruning kept: the same value, the
-                // same records named, nothing to drop that it did not)
-                let now = self.eng.acc_value(unit, v.field(crate::pdfout::XPAGES));
-                if let Some(line) = now.filter(|_| now != self.xpages_pruned) {
-                    self.xpages_pruned = now;
-                    let mut memo = crate::val::CatMemo::default();
-                    let mut line: Vec<ValueId> = memo.walk(v, line, Some);
-                    // (and what a record a run may take again names: its
-                    // pages and commands are on the line once more then.
-                    // Left out, a definition put back in amsldoc found
-                    // its piece's commands gone: the link wrote no file)
-                    for x in self.eng.named_off_line(v.field(crate::pdfout::XPAGES)) {
-                        line.extend(memo.walk(v, x, Some));
-                    }
-                    crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
-                    crate::pdfout::prune_pieces(v, &line);
+                // (the PDF commands no record names any more dropped, with
+                // no run in work; a clean build's once it has been told of,
+                // [`Build::tidy`])
+                *self.untidy.locked() = Some(unit);
+                if !self.tidy_later {
+                    self.tidy();
                 }
                 crate::timeline::lap("engine: the PDF commands pruned");
                 // (the hints of nodes gone, by their arguments: a
@@ -4991,6 +5021,8 @@ impl Graph {
         crate::timeline::lap("push: the nodes' slices and keys");
         // (the nodes' arguments made on the pool: values are named by
         // their content, whichever worker makes them)
+        // (the loads' values meanwhile, waited for before the nodes are
+        // made with them)
         let args = {
             let v = self.eng.values();
             let loads = self.loads.as_deref();
@@ -5004,6 +5036,10 @@ impl Graph {
         };
         let t2 = t0.elapsed();
         crate::timeline::lap("push: the nodes' arguments (on the pool)");
+        if let Some(l) = &self.loads {
+            l.warmed();
+        }
+        crate::timeline::lap("push: the loads' values waited for");
         if crate::exec::obs_flag!("PHITEX_TEX_TRACE") {
             for (k, _) in &nodes {
                 eprintln!("node {k:?}");
@@ -7194,28 +7230,75 @@ impl Build {
         let crs = crate::expand::cr_lines(document);
         let document = crs.as_deref().unwrap_or(document);
         let t0 = std::time::Instant::now();
-        let (cached, check) = prelude_env(prelude, &opts);
+        // the package loads' records (`crate::pkgrec`); a load never seen
+        // runs optimistically under speculation
+        // (the document nodes' records, the document's own, beside them)
+        let mut recs = crate::pkgrec::parse(&opts.pkgrec);
+        recs.extend(crate::pkgrec::parse(&opts.noderec));
+        let loads = Arc::new(crate::pkgrec::LoadHints::new(
+            recs,
+            opts.pkgrec_source.clone(),
+            opts.finder.clone(),
+            opts.speculation != Speculation::Off,
+            opts.pkg_predict,
+        ));
+        if let Some(s) = &opts.pkgmemo_source {
+            let _ = loads.memo_source.set(Arc::clone(s));
+        }
+        if opts.threads != Some(1) && opts.pkg_predict && is_doc(prelude, document) {
+            loads.read_ahead(document);
+        }
+        // (the format beside the document's graph, which is made of nothing
+        // of it: the graph on a thread of its own where the build has more
+        // than one, the format here, where the first runs find what it
+        // left warm)
+        let format = || {
+            let (cached, check) = prelude_env(prelude, &opts);
+            let t_env = t0.elapsed();
+            let defs = prelude_defs(&cached, prelude, opts.prelude_finder());
+            crate::timeline::note("the format loaded (its environment)", t_env);
+            crate::timeline::note(
+                "the format's definitions",
+                t0.elapsed().saturating_sub(t_env),
+            );
+            (cached, check, defs)
+        };
+        let graph = || {
+            let g = Graph::new(
+                opts.time_limit,
+                opts.threads,
+                opts.stuck_after,
+                opts.memory_limit,
+            );
+            // (from here on, the values the loads' kept runs define: the
+            // nodes' predictions hand them out as they are made,
+            // `push_text`)
+            loads.warm(&g.eng, g.threads);
+            g
+        };
+        let (mut g, (cached, check, defs)) =
+            if crate::exec::THREADED && crate::exec::threads(opts.threads) > 1 {
+                std::thread::scope(|s| {
+                    let g = std::thread::Builder::new()
+                        .stack_size(phitex_defuse::WORKER_STACK)
+                        .spawn_scoped(s, graph)
+                        .expect("a thread");
+                    let f = format();
+                    match g.join() {
+                        Ok(g) => (g, f),
+                        Err(e) => std::panic::resume_unwind(e),
+                    }
+                })
+            } else {
+                let f = format();
+                (graph(), f)
+            };
         if let Some(p) = &opts.progress {
             p.note_format(true);
         }
-        let t_env = t0.elapsed();
-        crate::timeline::lap("engine: the format loaded (its environment)");
-        let env = cached.env.clone();
-        let defs = prelude_defs(&cached, prelude, opts.prelude_finder());
         let t1 = t0.elapsed();
-        crate::timeline::lap("engine: the format's definitions");
-        if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
-            eprintln!(
-                "time: prelude env (format load or build) {t_env:?}, prelude definitions {:?}",
-                t1.checked_sub(t_env).unwrap_or_default()
-            );
-        }
-        let mut g = Graph::new(
-            opts.time_limit,
-            opts.threads,
-            opts.stuck_after,
-            opts.memory_limit,
-        );
+        let env = cached.env.clone();
+        crate::timeline::lap("engine: the format loaded, the graph made");
         if let Some(x) = &opts.xetex {
             let _ = g.ops.xe.set(x.clone());
         }
@@ -7235,6 +7318,9 @@ impl Build {
         g.ops
             .node_rec
             .store(opts.node_records, std::sync::atomic::Ordering::Relaxed);
+        g.ops
+            .one_build
+            .store(opts.one_build, std::sync::atomic::Ordering::Relaxed);
         (*g.ops.out_ok.locked()).clone_from(&opts.out_name_ok);
         if let Some(s) = &opts.analyses {
             let _ = g.ops.hints.store.set(s.clone());
@@ -7252,7 +7338,7 @@ impl Build {
             g.watch = crate::exec::Watch::new(g.threads, Some(p.clone()));
         }
         let unit = g.eng.new_unit();
-        crate::timeline::lap("engine: the graph made");
+        crate::timeline::lap("engine: the graph set up");
         // (the files the format read are not supplied up front: a run
         // reading one gets it from the provider in place, `Graph::provide`,
         // and one no run reads is never read, hashed or made a value)
@@ -7309,25 +7395,9 @@ impl Build {
         }
         *g.ops.defs.locked() = defs.clone();
         let doc = is_doc(prelude, document);
-        // the package loads' records (`crate::pkgrec`); a load never seen
-        // runs optimistically under speculation
-        let optimistic = opts.speculation != Speculation::Off;
-        let predict = opts.pkg_predict;
-        // (the document nodes' records, the document's own, beside them)
-        let mut recs = crate::pkgrec::parse(&opts.pkgrec);
-        recs.extend(crate::pkgrec::parse(&opts.noderec));
-        g.loads = Some(Arc::new(crate::pkgrec::LoadHints::new(
-            recs,
-            opts.pkgrec_source.clone(),
-            opts.finder.clone(),
-            optimistic,
-            predict,
-        )));
+        g.loads = Some(loads);
         if let (Some(l), Some(b)) = (&g.loads, &g.env_base) {
             let _ = l.memos.base.set(Arc::clone(b));
-            if let Some(s) = &opts.pkgmemo_source {
-                let _ = l.memo_source.set(Arc::clone(s));
-            }
             l.alone
                 .store(g.threads <= 1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -7609,6 +7679,13 @@ impl Build {
         }
     }
 
+    /// What the clean build's evaluation left that nothing names dropped:
+    /// off its wall, once it has been told of, before the build is saved or
+    /// evaluated again.
+    pub fn tidy(&self) {
+        self.g.tidy();
+    }
+
     /// `PHITEX_TEX_TIME`: the evaluation's phases (ends `t_before`,
     /// `t_apply`, `t_settle` from its start `t_all`) and the sizes.
     fn note_edit_phases(
@@ -7694,6 +7771,7 @@ impl Build {
             return;
         }
         self.merge_due();
+        self.tidy();
         // (a loaded build's date, kept while nothing else changed: this
         // evaluation runs, so its date is now the job's)
         if let Some(job) = self.date_due.take() {
@@ -7779,6 +7857,7 @@ impl Build {
             self.opts.spec_window && self.settles == 1,
             std::sync::atomic::Ordering::Release,
         );
+        self.g.tidy_later = self.settles == 1;
         self.g.settle(
             self.unit,
             &self.opts.finder,
