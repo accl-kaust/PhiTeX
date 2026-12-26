@@ -11,6 +11,7 @@ The sites are found by shape, never by the document's words. After every
 edit the PDF's md5 is kept: one kind must give one md5 at every -j, and
 taking the edit back must give the first build's.
 """
+import atexit
 import collections
 import hashlib
 import json
@@ -121,6 +122,7 @@ class Watch:
         t = time.monotonic()
         self.p = subprocess.Popen(["taskset", "-c", cores, binary, "watch", "--no-view", "--json", *flags, "-j", str(j), main], cwd=d,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(err, "w"), env=dict(os.environ, **env))
+        atexit.register(self.p.kill)  # (a script that fails leaves no watch behind)
         self.build()
         self.cold = time.monotonic() - t
 
@@ -156,6 +158,18 @@ def edited(text, fn):
     return "\n".join(ls)
 
 
+def sites(text):
+    """The kinds this document has a place for (the others are named)."""
+    ks = []
+    for kind, fn in KINDS:
+        try:
+            edited(text, fn)
+            ks.append((kind, fn))
+        except (SystemExit, TypeError) as e:
+            print(f"  {kind}: no place in this document ({e})", flush=True)
+    return ks
+
+
 def acct(text):
     """The edit's evaluations summed (PHITEX_ROUND_ACCT, PHITEX_TEX_TIME)."""
     r = collections.Counter()
@@ -177,6 +191,7 @@ def main():
     name = os.path.splitext(main_)[0]
     base = os.path.dirname(src.rstrip("/"))
     res = {}
+    kinds = sites(open(os.path.join(src, main_), encoding="latin-1").read())
     # (EDITS_SHARED=1: one cache for every -j, each session loading the
     # graph the one before saved)
     own = (lambda j: "") if os.environ.get("EDITS_SHARED") else (lambda j: f"-{j}")
@@ -185,7 +200,7 @@ def main():
         time.sleep(1.5)
         first = md5(w.pdf)
         print(f"{name} -j{j}: first build {w.cold * 1e3:.0f} ms md5 {first}", flush=True)
-        for kind, fn in KINDS:
+        for kind, fn in kinds:
             t2 = edited(w.text, fn)
             ts, ms, back = [], set(), set()
             for k in range(reps):
@@ -205,7 +220,7 @@ def main():
         w = Watch(prof, src, main_, f"{base}/wp-{name}", j, cores, flags,
                   {"PHITEX_CACHE_DIR": f"{base}/pc-{name}{own(j)}", "PHITEX_ROUND_ACCT": "1", "PHITEX_TEX_TIME": "1", "PHITEX_CHAIN_ALL": "1"}, f"{out}/{name}-prof-j{j}.err")
         time.sleep(1.5)
-        for kind, fn in KINDS:
+        for kind, fn in kinds:
             n0 = os.path.getsize(w.err)
             w.save(edited(w.text, fn))
             time.sleep(1.0)
@@ -221,7 +236,7 @@ def main():
         w.close()
     print(f"\n{name}: median ms from the save to the build event (runs/busy ms/critical path ms, profiled build)")
     print("kind       " + " ".join(f"{'-j' + str(j):>26s}" for j in js) + "  one md5 at every -j, back to the first")
-    for kind, _ in KINDS:
+    for kind, _ in kinds:
         c = []
         for j in js:
             r = res[(kind, j)]
