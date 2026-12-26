@@ -310,9 +310,9 @@ pub(crate) struct Front {
     /// Starts are given in this evaluation ([`Engine::set_starts`]).
     pub(crate) on: AtomicBool,
     /// The node the cursor stands at (raw id plus one; 0: the line's first).
-    at: AtomicU64,
+    pub(crate) at: AtomicU64,
     /// The last node it went past (raw id plus one; 0: none), told as it goes.
-    passed: AtomicU64,
+    pub(crate) passed: AtomicU64,
     /// A worker moves it (one at a time, none waits), and it is to be
     /// looked at again.
     moving: AtomicBool,
@@ -323,10 +323,10 @@ pub(crate) struct Front {
     pub(crate) failed: crate::lock::Mx<Vec<Failed>>,
     /// The nodes taken off their starts and not settled since: asked, put
     /// back (`early`), or run again.
-    asking: crate::lock::Mx<Vec<NodeId>>,
+    pub(crate) asking: crate::lock::Mx<Vec<NodeId>>,
     /// The nodes put back on their starts: the line did not say what the
     /// start does, and a node before them was not settled ([`verify`]).
-    early: crate::lock::Mx<Vec<NodeId>>,
+    pub(crate) early: crate::lock::Mx<Vec<NodeId>>,
     early_n: std::sync::atomic::AtomicUsize,
     /// The front stands at a node that waits for one before it to settle.
     stands: AtomicBool,
@@ -355,7 +355,7 @@ pub(crate) struct Front {
     pub(crate) moved: Moved,
     pub(crate) doubts: Doubts,
     /// The nodes that wait to be claimed, let go as the front reaches one.
-    kept: crate::lock::Mx<Vec<NodeId>>,
+    pub(crate) kept: crate::lock::Mx<Vec<NodeId>>,
 }
 
 /// Who has the starts (`Engine::set_starts`).

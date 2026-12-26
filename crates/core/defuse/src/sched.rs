@@ -2472,6 +2472,81 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
     eprint!("{out}");
 }
 
+/// (profile, `PHITEX_ENDLESS=1`) `me`'s run has gone on for 2^24 of its steps:
+/// what is at work and what waits for a worker, once a process. `stall_dump`
+/// is an idle worker's; with every worker in such a run there is none.
+pub(crate) fn endless_dump(eng: &Engine, w: Option<&Worker>, me: &Node) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let Some(w) = w else { return };
+    if std::env::var_os("PHITEX_ENDLESS").is_none() || DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let sh = &w.shared;
+    let name = |id: NodeId| {
+        eng.placed_node(id).map_or_else(
+            || format!("{} not placed", id.raw()),
+            |n| {
+                let flags = [
+                    ("start", &n.on_start),
+                    ("checked", &n.start_checked),
+                    ("doubt", &n.start_doubt),
+                    ("kept", &n.start_kept),
+                    ("held", &n.held),
+                    ("stale", &n.stale),
+                ];
+                let on = flags.iter().filter(|f| f.1.load(Ordering::SeqCst));
+                let on: Vec<&str> = on.map(|f| f.0).collect();
+                let past = past_frontier(eng, n, eng.frontier.load(Ordering::SeqCst));
+                format!(
+                    "{} {:?} pos {:x} {on:?} told {}{}",
+                    id.raw(),
+                    n.state(),
+                    n.pos_hint().0,
+                    n.start_told.load(Ordering::SeqCst),
+                    if past { " past the frontier" } else { "" }
+                )
+            },
+        )
+    };
+    let mut out = format!(
+        "endless: node {} of {} workers ({} idle), {} outstanding\n",
+        me.id.raw(),
+        sh.n,
+        sh.idle.load(Ordering::SeqCst),
+        sh.outstanding.load(Ordering::SeqCst)
+    );
+    for raw in sh
+        .at_work
+        .iter()
+        .filter_map(|s| s.load(Ordering::SeqCst).checked_sub(1))
+    {
+        out.push_str(&format!("  at work: {}\n", name(NodeId::from_raw(raw))));
+    }
+    for r in &sh.ready {
+        let q = r.heap.lock();
+        let ids = q
+            .placed
+            .iter()
+            .map(|x| (x.0).3)
+            .chain(q.at_frontier.iter().map(|x| (x.0).2));
+        for raw in ids {
+            out.push_str(&format!("  queued: {}\n", name(NodeId::from_raw(raw))));
+        }
+    }
+    let fr = &eng.front;
+    for (what, x) in [("front at", &fr.at), ("front passed", &fr.passed)] {
+        let at = x.load(Ordering::SeqCst).checked_sub(1).map(NodeId::from_raw);
+        out.push_str(&format!("  {what}: {}\n", at.map_or_else(|| "none".to_owned(), name)));
+    }
+    for (what, l) in [("asking", &fr.asking), ("early", &fr.early), ("kept", &fr.kept)] {
+        let ids: Vec<NodeId> = l.lock().iter().copied().collect();
+        for id in ids {
+            out.push_str(&format!("  {what}: {}\n", name(id)));
+        }
+    }
+    eprint!("{out}");
+}
+
 /// (`PHITEX_WAKE_LOG`, profile) Whether every wake of a committed node is
 /// printed: the node, the field and the cause, as the re-ask happens.
 /// (`PHITEX_RUN_LOG`, profile) Whether every run is printed as it ends:

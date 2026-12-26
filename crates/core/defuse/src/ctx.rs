@@ -2891,6 +2891,9 @@ impl<'a> Ctx<'a> {
             Worker::add(&w.ticks, 1);
         }
         self.ticks += 1;
+        if crate::obs::enabled() && self.ticks == 1 << 24 {
+            crate::sched::endless_dump(self.eng, self.worker, self.me);
+        }
         if self.ticks >= LONG_RUN_TICKS
             && (self.ticks.is_power_of_two() || self.me.stale.load(std::sync::atomic::Ordering::Acquire))
         {
