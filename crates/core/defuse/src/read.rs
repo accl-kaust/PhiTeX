@@ -663,9 +663,7 @@ pub(crate) fn step(eng: &Engine, v: Option<ValueId>, s: Step) -> Option<ValueId>
             }))
         }
         // (answered at a position only, `through_at`)
-        Step::Derived(_) => None,
-        // (a guard, checked by `holds`: the value itself)
-        Step::Member(_) => v,
+        Step::Derived(_) | Step::Names(_) => None,
         Step::Each(_) | Step::Indices(_) | Step::Keys(_) | Step::Rank(_) | Step::Ranks(_) | Step::Distinct => {
             unimplemented!("path step: next run")
         }
@@ -785,7 +783,7 @@ pub(crate) fn client_path(eng: &Engine, p: PathId) -> bool {
         && p != SITE
         && eng.path_steps(p).is_some_and(|s| {
             s.iter()
-                .any(|x| matches!(x, Step::Proj(_) | Step::Derived(_) | Step::Member(_)))
+                .any(|x| matches!(x, Step::Proj(_) | Step::Derived(_) | Step::Names(_)))
         })
 }
 
@@ -800,80 +798,155 @@ pub(crate) fn derived_spec(eng: &Engine, p: PathId) -> Option<ValueId> {
     }
 }
 
-/// The spec of a guarded path's first step (`Step::Member`), if it has one.
-pub(crate) fn member_spec(eng: &Engine, p: PathId) -> Option<ValueId> {
+/// Whether path `p`'s answer rests on fields found from others where its
+/// reader reads (`Step::Derived`, `Step::Names`): which they are may change
+/// with no field the read recorded.
+pub(crate) fn finds_fields(eng: &Engine, p: PathId) -> bool {
+    p != PathId::WHOLE
+        && p != SITE
+        && eng
+            .path_steps(p)
+            .is_some_and(|s| matches!(s.first(), Some(Step::Derived(_) | Step::Names(_))))
+}
+
+/// The fields a read through `p` by `me`, recorded on `f`, rests on now
+/// beside those it recorded ([`finds_fields`]): each gets a witness.
+pub(crate) fn found_fields(
+    eng: &Engine,
+    me: NodeId,
+    f: Field,
+    p: PathId,
+    anchor: NodeId,
+    inclusive: bool,
+) -> Vec<Field> {
+    if let Some(spec) = derived_spec(eng, p) {
+        return derived_field_at(eng, spec, anchor, inclusive)
+            .filter(|&g| g != f)
+            .into_iter()
+            .collect();
+    }
+    names_spec(eng, p)
+        .and_then(|s| s.fields_at(eng, me, anchor, inclusive, &|_, _| None))
+        .map_or_else(Vec::new, |(gs, _)| gs.into_iter().filter(|&g| g != f).collect())
+}
+
+/// Whether `p` is a names read's path (`Step::Names`).
+pub(crate) fn is_names(eng: &Engine, p: PathId) -> bool {
+    names_spec(eng, p).is_some()
+}
+
+/// The list of a names read's path, whose value says which fields it reads.
+pub(crate) fn names_list(eng: &Engine, p: PathId) -> Option<Field> {
+    names_spec(eng, p).map(|s| s.list)
+}
+
+/// The answer of names path `p` to a run of `me` on start `s`, reading at `at`:
+/// the list, the overlay and each field named as the start has them.
+pub(crate) fn names_on(eng: &Engine, me: NodeId, p: PathId, at: NodeId, s: &crate::start::Start) -> Option<ValueId> {
+    let x = names_spec(eng, p)?.answer(eng, me, at, false, &|f, n| s.look(eng, n, f));
+    Some(eng.values().bool(x))
+}
+
+/// What a field holds at a node, where the asker says.
+type Say<'a> = &'a dyn Fn(Field, NodeId) -> Option<Option<ValueId>>;
+
+/// What reaches `at` of `f`, as `say` has it or else the line. None: `at` gone.
+fn reaches(eng: &Engine, f: Field, at: (NodeId, bool), say: Say<'_>) -> Option<Option<ValueId>> {
+    say(f, at.0).or_else(|| reaching_at(eng, f, at.0, at.1).map(|r| r.value))
+}
+
+/// A names read's spec (`Step::Names`).
+struct Names {
+    list: Field,
+    proj: ProjId,
+    index: u32,
+    known: ValueId,
+    own: ValueId,
+    class: ProjId,
+    overlay: Option<Field>,
+}
+
+fn names_spec(eng: &Engine, p: PathId) -> Option<Names> {
     if p == PathId::WHOLE || p == SITE {
         return None;
     }
-    match eng.path_steps(p)?.first()? {
-        Step::Member(s) => Some(*s),
-        _ => None,
-    }
+    let Step::Names(s) = *eng.path_steps(p)?.first()? else {
+        return None;
+    };
+    let v = eng.values();
+    let parts = v.with_list(s, <[ValueId]>::to_vec)?;
+    let [list, proj, index, known, own, class, overlay] = parts[..] else {
+        return None;
+    };
+    let proj_of = |x| v.as_int(x).and_then(|i| u16::try_from(i).ok()).map(ProjId);
+    Some(Names {
+        list: Field(list),
+        proj: proj_of(proj)?,
+        index: u32::try_from(v.as_int(index)?).ok()?,
+        known,
+        own,
+        class: proj_of(class)?,
+        overlay: (overlay != ValueId::UNIT).then_some(Field(overlay)),
+    })
 }
 
-/// Whether a guarded read (`Step::Member`) at `at` of reader `me` still
-/// matters: its element is in its list where the reader reads, or that
-/// cannot be told (the anchor gone, the list an alias or none, an anchor
-/// not at a node), which checks the read as any other.
-fn member_now(eng: &Engine, me: &Node, at: Anchor, spec: ValueId) -> bool {
-    match at {
-        Anchor::Me => member_at(eng, me.id, false, spec),
-        Anchor::Before(n) => member_at(eng, n, false, spec),
-        Anchor::AfterOwn(n) => member_at(eng, n, true, spec),
-        Anchor::End(_) | Anchor::Final => true,
-    }
-}
-
-/// Whether reader record `r`, a guarded read's (`Step::Member`), still
-/// matters where it reads ([`member_now`]); true for any other.
-pub(crate) fn member_reader(eng: &Engine, r: &Reader) -> bool {
-    member_spec(eng, r.path()).is_none_or(|spec| on_one_layout(eng, || member_at(eng, r.anchor(), r.inclusive(), spec)))
-}
-
-/// [`member_now`] at node `at` (with its own definitions: `inclusive`).
-fn member_at(eng: &Engine, at: NodeId, inclusive: bool, spec: ValueId) -> bool {
-    let vals = eng.values();
-    let Some(parts) = vals.with_list(spec, <[ValueId]>::to_vec) else {
-        return true;
-    };
-    let [list, names, elem] = parts[..] else {
-        return true;
-    };
-    let Some(names) = vals.as_int(names).and_then(|n| u32::try_from(n).ok()).map(PathId) else {
-        return true;
-    };
-    let r = reaching_at(eng, Field(list), at, inclusive);
-    let Some(x) = r.and_then(|r| r.value) else {
-        return true;
-    };
-    if alias_of(vals, x).is_some() {
-        return true;
-    }
-    // (the names of the list's value, made once for the reads checked
-    // one after another: a run's guarded reads are of one list, each
-    // name of it one read, and the names a projection of its body)
-    let epoch = vals.epoch();
-    let l = MEMBER_NAMES.with_borrow_mut(|m| match *m {
-        Some((e, y, p, l)) if e == epoch && y == x && p == names => l,
-        _ => {
-            let l = apply_path(eng, Some(x), names);
-            *m = Some((epoch, x, names, l));
-            l
+impl Names {
+    /// The list's fields not known, and where they are read: at the read's
+    /// anchor, or with an overlay before `me`'s placer. None where the list
+    /// is none, or an alias.
+    /// `say`: what a field holds there, where the asker knows better than the
+    /// line ([`names_on`]).
+    fn fields_at(
+        &self,
+        eng: &Engine,
+        me: NodeId,
+        anchor: NodeId,
+        inclusive: bool,
+        say: Say<'_>,
+    ) -> Option<(Vec<Field>, (NodeId, bool))> {
+        let v = eng.values();
+        let at = match self.overlay {
+            Some(_) => (eng.node(me).parent?, false),
+            None => (anchor, inclusive),
+        };
+        let x = reaches(eng, self.list, at, say)??;
+        if alias_of(v, x).is_some() {
+            return None;
         }
-    });
-    l.and_then(|l| vals.with_list(l, |xs| xs.contains(&elem)))
-        .unwrap_or(true)
-}
+        let names = step(eng, step(eng, Some(x), Step::Proj(self.proj)), Step::Index(self.index))?;
+        let known = v.with_list(self.known, <[ValueId]>::to_vec)?;
+        let gs = v.with_list(names, |xs| {
+            xs.iter().filter(|x| !known.contains(x)).map(|&x| Field(x)).collect()
+        })?;
+        Some((gs, at))
+    }
 
-/// The store's epoch, a list's value, a names path, and the names.
-type MemberNames = (u64, ValueId, PathId, Option<ValueId>);
-
-thread_local! {
-    /// [`member_now`]'s last list value, names path and names, with the
-    /// store's epoch they were made at (`Values::epoch`: a collection
-    /// since may have taken them).
-    static MEMBER_NAMES: std::cell::RefCell<Option<MemberNames>> =
-        const { std::cell::RefCell::new(None) };
+    /// The read's answer.
+    fn answer(&self, eng: &Engine, me: NodeId, anchor: NodeId, inclusive: bool, say: Say<'_>) -> bool {
+        let v = eng.values();
+        let Some((gs, at)) = self.fields_at(eng, me, anchor, inclusive, say) else {
+            return false;
+        };
+        if gs.is_empty() {
+            return true;
+        }
+        // (the reader's own are many, the names of a list few)
+        let names: crate::values::FxHashSet<ValueId> = gs.iter().map(|g| g.0).collect();
+        if v.with_list(self.own, |xs| xs.iter().any(|x| names.contains(x))) != Some(false) {
+            return false;
+        }
+        let held = self.overlay.map(|o| reaches(eng, o, (me, false), say).flatten());
+        gs.into_iter().all(|g| {
+            let x = match held.filter(|&o| step(eng, o, Step::Has(g.0)) == Some(v.bool(true))) {
+                Some(o) => step(eng, o, Step::Key(g.0)),
+                None => reaches(eng, g, at, say).flatten(),
+            };
+            x.filter(|&x| alias_of(v, x).is_none())
+                .and_then(|x| step(eng, Some(x), Step::Proj(self.class)))
+                .and_then(|c| v.as_int(c))
+                .is_some_and(|c| c >= 0)
+        })
+    }
 }
 
 /// The field a derived read's spec names where `base` has value `v`:
@@ -903,8 +976,19 @@ pub(crate) fn derived_field_at(eng: &Engine, spec: ValueId, anchor: NodeId, incl
 
 /// A read through path `p` at `anchor` (`At::Before`/`AfterOwn`, the
 /// reader's own position as `Before` itself) of the definition `r`: a
-/// derived path answers its composed look-up there, any other `through`.
-pub(crate) fn through_at(eng: &Engine, r: Reaching, p: PathId, anchor: NodeId, inclusive: bool) -> Option<ValueId> {
+/// derived path answers its composed look-up there, a names path its own
+/// for reader `me`, any other `through`.
+pub(crate) fn through_at(
+    eng: &Engine,
+    me: NodeId,
+    r: Reaching,
+    p: PathId,
+    anchor: NodeId,
+    inclusive: bool,
+) -> Option<ValueId> {
+    if let Some(s) = names_spec(eng, p) {
+        return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive, &|_, _| None)));
+    }
     let Some(spec) = derived_spec(eng, p) else {
         return through(eng, r, p);
     };
@@ -1218,12 +1302,6 @@ pub(crate) fn fold_in(eng: &Engine, f: Field, from: Pos, to: Pos, memo: &mut Fol
 /// (no placement of a run before stands for it: a run again is answered
 /// the guess again).
 pub(crate) fn holds(eng: &Engine, me: &Node, rd: &crate::node::ReadRec, memo: &mut FoldMemo) -> bool {
-    if let ReadKind::Field { at, .. } = *rd.kind()
-        && let Some(spec) = member_spec(eng, rd.path())
-        && !member_now(eng, me, at, spec)
-    {
-        return true;
-    }
     if let ReadKind::Placed { i, guess: true } = *rd.kind() {
         let Some(r) = me.run_record() else {
             return true;
@@ -1278,11 +1356,7 @@ pub(crate) fn holds_filed(
         Anchor::End(_) | Anchor::Final => return holds(eng, me, rd, memo),
     };
     // (one that looks elsewhere on the line too: its own way)
-    if reach.0.is_empty()
-        || f == eng.depth_field
-        || derived_spec(eng, path).is_some()
-        || member_spec(eng, path).is_some()
-    {
+    if reach.0.is_empty() || f == eng.depth_field || finds_fields(eng, path) {
         return holds(eng, me, rd, memo);
     }
     let h = crate::values::hash_words(n.raw(), &[f.0.raw(), u64::from(incl)]);
@@ -1324,7 +1398,7 @@ fn answer_on_layout(eng: &Engine, me: &Node, kind: &ReadKind, path: PathId, memo
                 Anchor::Final => (final_reaching(eng, *f), None),
             };
             match pos {
-                Some((n, incl)) => through_at(eng, r, path, n, incl),
+                Some((n, incl)) => through_at(eng, me.id, r, path, n, incl),
                 None => through(eng, r, path),
             }
         }
@@ -1925,7 +1999,7 @@ pub(crate) fn reader_answer(eng: &Engine, f: Field, r: &Reader) -> Option<ValueI
             return apply_path(eng, Some(eng.values().int(i64::from(d))), r.path());
         }
         let rc = reaching_at(eng, f, r.anchor(), r.inclusive())?;
-        through_at(eng, rc, r.path(), r.anchor(), r.inclusive())
+        through_at(eng, r.node(), rc, r.path(), r.anchor(), r.inclusive())
     })
 }
 

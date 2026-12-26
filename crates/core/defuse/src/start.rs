@@ -173,6 +173,11 @@ impl Start {
         let ReadKind::Field { f, at } = *rd.kind() else {
             return false;
         };
+        // (filed on the overlay too: the list says whose answer it is)
+        let f = match at {
+            Anchor::Me => crate::read::names_list(eng, rd.path()).unwrap_or(f),
+            _ => f,
+        };
         match at {
             // (who defines it the line alone says, `Ctx::def_site`)
             Anchor::Me => rd.path() != crate::read::SITE && self.has(eng, f),
@@ -729,8 +734,13 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
             bad = Some(f);
             break;
         }
+        // (one that finds its fields rests on more than this one's count)
         if told == HAND_OVER {
-            rd.epoch = e;
+            rd.epoch = if crate::read::finds_fields(eng, rd.path()) {
+                u64::MAX
+            } else {
+                e
+            };
         }
     }
     if bad.is_none() && told != HAND_OVER {
@@ -990,12 +1000,21 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
             } if n.parent == Some(p) => Some((f, p)),
             _ => None,
         };
-        if let Some((f, place)) = place
-            && !to.contains_key(&f)
-            && let Some(&(_, by)) = s.fields.get(&f)
-            && s.has(eng, f)
-            && !r.read_holds(eng, n, &rd, moved, &mut memo)
-        {
+        let Some((f, place)) = place else { continue };
+        let names = crate::read::names_list(eng, rd.path()).is_some();
+        if !(s.has(eng, f) && (names || !to.contains_key(&f))) || r.read_holds(eng, n, &rd, moved, &mut memo) {
+            continue;
+        }
+        // (a names read rests on each field it names, the list's value aside)
+        let mut of = vec![f];
+        if names {
+            of.extend(crate::read::found_fields(eng, n.id, f, rd.path(), place, false));
+        }
+        for f in of {
+            if to.contains_key(&f) {
+                continue;
+            }
+            let Some(&(_, by)) = s.fields.get(&f) else { continue };
             match certain(eng, place, f, by, &mut settled) {
                 Ok(x) => {
                     to.insert(f, x);

@@ -95,9 +95,7 @@ pub type StepCode = (u8, u64, Option<ValueId>);
 
 impl Engine {
     /// The steps of `p`, coded; none for one that names a place on the
-    /// line (the defining node, a path number in a guarded read's spec).
-    /// A guarded read's guard (`Step::Member`) is left out: the read
-    /// without it depends on more, never on less.
+    /// line (the defining node, a names read's).
     pub fn path_code(&self, p: PathId) -> Option<Vec<StepCode>> {
         if p == PathId::WHOLE {
             return Some(Vec::new());
@@ -108,7 +106,6 @@ impl Engine {
         let steps = self.path_steps(p)?;
         steps
             .iter()
-            .filter(|s| !matches!(s, Step::Member(_)))
             .map(|s| {
                 Some(match *s {
                     Step::Index(i) => (0, u64::from(i), None),
@@ -127,7 +124,7 @@ impl Engine {
                     Step::Rank(x) => (13, 0, Some(x)),
                     Step::Ranks(x) => (14, 0, Some(x)),
                     Step::Distinct => (15, 0, None),
-                    Step::Member(_) | Step::Each(_) => return None,
+                    Step::Names(_) | Step::Each(_) => return None,
                 })
             })
             .collect()

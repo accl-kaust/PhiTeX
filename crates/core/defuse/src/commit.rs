@@ -523,7 +523,7 @@ fn file_reader(eng: &Engine, inner: &mut Inner, f: Field, r: Reader, witness: bo
         drop(fo);
         a.has_foreign.store(true, Ordering::Release);
     }
-    if read::derived_spec(eng, r.path()).is_some() {
+    if read::finds_fields(eng, r.path()) {
         crate::segment::guard_insert(&mut inner.derived, f, r.anchor());
     }
     crate::segment::guard_insert(&mut inner.guarded, f, r.anchor())
@@ -3174,12 +3174,12 @@ pub(crate) fn plan_reads(
                 // name gives now as well, before the lock, so a change of
                 // that field asks it again)
                 if matches!(at, Anchor::Me | Anchor::Before(_) | Anchor::AfterOwn(_))
-                    && let Some(spec) = read::derived_spec(eng, path)
-                    && read::derived_base(eng.values(), spec) != Some(*f)
-                    && let Some(g) = read::derived_field_at(eng, spec, anchor, inclusive)
-                    && g != *f
+                    && read::finds_fields(eng, path)
+                    && read::derived_spec(eng, path).is_none_or(|s| read::derived_base(eng.values(), s) != Some(*f))
                 {
-                    here_reads.push((g, rec, true));
+                    for g in read::found_fields(eng, node.id, *f, path, anchor, inclusive) {
+                        here_reads.push((g, rec, true));
+                    }
                 }
                 match at {
                     // (a loop-back read: filed under the field, re-asked when
@@ -3397,9 +3397,9 @@ pub(crate) fn commit_stood(
     Some(st)
 }
 
-/// A read of `node`'s standing record `r` that holds, where it is a derived
-/// one whose name moved: its witness filed on the field named now
-/// (`file_witness`), and the read asked again, for a change of that field
+/// A read of `node`'s standing record `r` that holds, where it finds its
+/// fields (`read::finds_fields`): its witnesses filed on those it finds now
+/// (`file_witnesses`), and the read asked again, for a change of that field
 /// whose walk passed before the witness was there. Whether it still holds.
 pub(crate) fn witnessed(eng: &Engine, node: &Arc<Node>, r: &RunRecord, rd: &crate::node::ReadRec) -> bool {
     let ReadKind::Field { f, at } = *rd.kind() else {
@@ -3411,17 +3411,18 @@ pub(crate) fn witnessed(eng: &Engine, node: &Arc<Node>, r: &RunRecord, rd: &crat
         Anchor::AfterOwn(n) => (n, true),
         Anchor::End(_) | Anchor::Final => return true,
     };
-    if let Some(spec) = read::derived_spec(eng, rd.path())
-        && read::derived_base(eng.values(), spec) != Some(f)
-        && let Some(g) = read::derived_field_at(eng, spec, anchor, inclusive)
-        && g != f
+    if read::finds_fields(eng, rd.path())
+        && read::derived_spec(eng, rd.path()).is_none_or(|s| read::derived_base(eng.values(), s) != Some(f))
     {
-        file_witness(
-            eng,
-            g,
-            &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
-        );
-        return read::holds(eng, node, rd, &mut read::FoldMemo::new());
+        let gs = read::found_fields(eng, node.id, f, rd.path(), anchor, inclusive);
+        if !gs.is_empty() {
+            file_witnesses(
+                eng,
+                gs,
+                &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
+            );
+            return read::holds(eng, node, rd, &mut read::FoldMemo::new());
+        }
     }
     true
 }
@@ -4698,7 +4699,25 @@ fn note_refute(
             .iter()
             .position(|x| matches!(&x.kind(), ReadKind::Field { f: g, .. } if *g == f))
             .unwrap_or(r.reads.len());
-        format!("{k}/{}", r.reads.len())
+        // (and through which path: the first of its reads of the field that
+        // saw this)
+        let v = eng.values();
+        let p = r
+            .reads
+            .iter()
+            .find(|x| x.seen() == seen && matches!(&x.kind(), ReadKind::Field { f: g, .. } if *g == f))
+            .and_then(|x| eng.path_steps(x.path()))
+            .unwrap_or_default()
+            .iter()
+            .map(|s| match *s {
+                crate::api::Step::Has(x) => format!("Has {}", v.render(x)),
+                crate::api::Step::Key(x) => format!("Key {}", v.render(x)),
+                s => format!("{s:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(".");
+        let p: String = p.chars().take(200).collect::<String>().replace(['\t', '\n'], " ");
+        format!("{k}/{} by {p}", r.reads.len())
     });
     let v = eng.values();
     let show = |x: Option<ValueId>| {
@@ -4753,11 +4772,6 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
         },
         None => Cause::Environment { field: f },
     };
-    // (a guarded read whose element has left its list where it reads:
-    // a run would not look at it, `read::member_reader`)
-    if !read::member_reader(eng, r) {
-        return;
-    }
     let now = reader_answer(eng, f, r);
     if now != r.seen() {
         note_refute(eng, f, r.node(), by, r.seen(), now);
@@ -4797,12 +4811,13 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
     // asked again, for a definition of that field landing meanwhile, whose
     // walk passed before the witness was there)
     let now = if now == r.seen()
-        && let Some(spec) = read::derived_spec(eng, r.path())
-        && let Some(g) = read::derived_field_at(eng, spec, r.anchor(), r.inclusive())
-        && g != f
-        && file_witness(eng, g, r)
-    {
-        reader_answer(eng, g, r)
+        && read::finds_fields(eng, r.path())
+        && file_witnesses(
+            eng,
+            read::found_fields(eng, r.node(), f, r.path(), r.anchor(), r.inclusive()),
+            r,
+        ) {
+        reader_answer(eng, f, r)
     } else {
         now
     };
@@ -4820,6 +4835,24 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
     {
         st.woken += 1;
     }
+}
+
+/// [`file_witness`] on each of `gs`: those filed already looked up at once,
+/// a list's names asked again each time it grows. True where one was new.
+fn file_witnesses(eng: &Engine, mut gs: Vec<Field>, r: &Reader) -> bool {
+    if gs.len() > 1 {
+        let had: FxHashSet<Field> = eng
+            .node(r.anchor())
+            .foreign
+            .lock()
+            .witness
+            .iter()
+            .filter(|(_, x)| x.node() == r.node() && x.serial == r.serial && x.path() == r.path())
+            .map(|(h, _)| *h)
+            .collect();
+        gs.retain(|g| !had.contains(g));
+    }
+    gs.into_iter().fold(false, |new, g| file_witness(eng, g, r) | new)
 }
 
 /// Files reader `r` again on field `g` (a derived read's witness,
@@ -8131,7 +8164,7 @@ fn readers_of_fields(
                 continue;
             }
             crate::guard::readers_at(eng, x, Some(f), &mut |g, r| {
-                if (!derived_only || read::derived_spec(eng, r.path()).is_some()) && live(eng, r.node(), r.serial) {
+                if (!derived_only || read::finds_fields(eng, r.path())) && live(eng, r.node(), r.serial) {
                     readers.push((g, r));
                 }
             });
@@ -8166,7 +8199,7 @@ fn readers_of_fields(
                 // has not filed yet against the answer now (`read::holds`),
                 // which is this change's. Owed here, and asserted there and at
                 // the quiet point, `OWED`)
-                if (moves(&f) || read::derived_spec(eng, r.path()).is_some()) && live(eng, r.node(), r.serial) {
+                if (moves(&f) || read::finds_fields(eng, r.path())) && live(eng, r.node(), r.serial) {
                     if !found.contains(&key(f, &r)) && eng.node(r.node()).committing.load(Ordering::SeqCst) {
                         OWED.lock()
                             .get_or_insert_with(FxHashMap::default)

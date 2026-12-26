@@ -4410,7 +4410,24 @@ fn a_font_list_append_does_not_run_again_when_a_first_use_is_edited_away() {
     });
 }
 
-/// The two font list tests: `head(first)` the document's first paragraph.
+/// [`a_font_list_append_does_not_run_again_when_the_list_moves`] with a
+/// font no other paragraph uses put first, and taken away: the list before
+/// every later appender has a name none of them checked, which expands no
+/// more than those they did (`Ctx::read_names`). Read as the names they
+/// checked and no other, each of Grail's pictures ran again once the one
+/// before it had set a font up, half a second each.
+#[test]
+fn a_font_list_append_does_not_run_again_when_another_font_is_used_before() {
+    font_list_append("mt-append-other", |first| {
+        if first {
+            "A paragraph that first uses \\textbf{\\textit{bold italic type}}.\n\n"
+        } else {
+            "A paragraph that uses no bold italic type.\n\n"
+        }
+    });
+}
+
+/// The font list tests: `head(first)` the document's first paragraph.
 fn font_list_append(name: &str, head: fn(bool) -> &'static str) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("latexmk")
@@ -4476,6 +4493,179 @@ fn font_list_append(name: &str, head: fn(bool) -> &'static str) {
             );
         }
     }
+}
+
+/// An append to a list (`\xdef\L{\L\fb,}`) expands a name of it the
+/// paragraph itself has made a macro: one the list held, one a paragraph put
+/// first adds, and one redefined between two appends of one paragraph.
+/// Every edited PDF equals a cold build's, at one and eight threads, and the
+/// list is TeX's.
+#[test]
+fn an_append_expands_a_name_its_own_paragraph_made_a_macro() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("latexmk/append-own");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    // (`plain`: the same lists written out, no append)
+    let doc = |first: bool, plain: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\gdef\\L{}\\gdef\\M{}\
+             \\font\\fa=cmr10 \\font\\fb=cmr12 \\font\\fc=cmr8\n\\begin{document}\n",
+        );
+        s.push_str(match (first, plain) {
+            (true, false) => "First \\xdef\\L{\\L\\fa,}\\xdef\\M{\\M\\fa,}named.\n\n",
+            (true, true) => "First named.\n\n",
+            (false, _) => "First unnamed.\n\n",
+        });
+        s.push_str(match (first, plain) {
+            (_, false) => "Own {\\def\\fa{x}\\xdef\\L{\\L\\fb,}}words.\n\n",
+            (true, true) => "Own {\\gdef\\L{x,\\fb,}}words.\n\n",
+            (false, true) => "Own {\\gdef\\L{\\fb,}}words.\n\n",
+        });
+        s.push_str(match (first, plain) {
+            (_, false) => {
+                "Twice {\\xdef\\M{\\M\\fb,}\\def\\fa{x}\\def\\fb{y}\\xdef\\M{\\M\\fc,}}words.\n\n"
+            }
+            (true, true) => "Twice {\\gdef\\M{x,y,\\fc,}}words.\n\n",
+            (false, true) => "Twice {\\gdef\\M{y,\\fc,}}words.\n\n",
+        });
+        s.push_str("The lists: \\meaning\\L; \\meaning\\M.\n\n\\end{document}\n");
+        s
+    };
+    let mut bad = Vec::new();
+    for threads in [1, 8] {
+        let opts = || Options {
+            fixpoint: true,
+            threads: Some(threads),
+            ..pdf_opts("appendown", &dir)
+        };
+        let mut b = common::build(opts(), Some(&prelude(true)), &doc(false, false));
+        for first in [true, false, true] {
+            b.edit(&doc(first, false));
+            let cold = common::build(opts(), Some(&prelude(true)), &doc(first, false));
+            let want = common::build(opts(), Some(&prelude(true)), &doc(first, true));
+            if common::first_difference(&cold.output().0, &want.output().0).is_some() {
+                bad.push(format!("-j{threads} first {first}: cold is not TeX's"));
+            }
+            if common::first_difference(&b.output().0, &cold.output().0).is_some() {
+                bad.push(format!("-j{threads} first {first}: edited is not cold's"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// [`an_append_expands_a_name_its_own_paragraph_made_a_macro`] where the
+/// name is one the append before it left unexpanded, one bound in a group a
+/// cut paragraph goes on in, one bound again after an append, and one that a
+/// `\protected` macro keeps; a comma list asked for an item meanwhile.
+#[test]
+fn an_append_expands_the_names_that_expand_where_it_stands() {
+    appends_are_tex(
+        "append-stands",
+        "",
+        &[
+            "Left {\\def\\fd{z}\\xdef\\N{\\N\\noexpand\\fd,}\\xdef\\N{\\N\\fc,}}words.",
+            "Cut \\begingroup\\def\\fa{x}\\def\\fb{y}here \\[a\\] on \\xdef\\P{\\P\\fc,}and \
+             on.\n\nThen \\xdef\\P{\\P\\fc,}\\endgroup words \\xdef\\P{\\P\\fc,}again.",
+            "After {\\xdef\\N{\\N\\fb,}\\def\\fb{y}}and \\xdef\\N{\\N\\fc,}{\\def\\fa{x}\\def\\fb{y}}words.",
+            "Kept {\\protected\\def\\fa{x}\\xdef\\Q{\\Q\\fb,}}and {\\let\\fa\\relax\\xdef\\Q{\\Q\\fc,}}words.",
+            "Asked {\\makeatletter\\def\\fa{x}\\xdef\\P{\\P\\fb,}\\MT@in@clist{\\fc}\\P\\ifMT@inlist@ in\\else \
+             not in\\fi\\MT@in@clist{\\fa}\\P\\ifMT@inlist@ in\\else not in\\fi}words.",
+        ],
+    );
+}
+
+/// The same in a picture, a child of its paragraph's run: the name bound by
+/// the paragraph before it, by the picture itself, by the paragraph after an
+/// append the picture goes on from, and by the picture before one the
+/// paragraph makes after it.
+#[test]
+fn a_pictures_append_expands_the_names_that_expand_where_it_stands() {
+    let pic =
+        |s: &str| format!("\\begin{{tikzpicture}}{s}\\draw (0,0) -- (1,0);\\end{{tikzpicture}}");
+    appends_are_tex(
+        "append-stands-pic",
+        "\\usepackage{tikz}",
+        &[
+            &format!(
+                "Its figure's {{\\def\\fa{{x}}{}}}words.",
+                pic("\\xdef\\N{\\N\\fb,}")
+            ),
+            &format!("Its own {}words.", pic("\\def\\fa{x}\\xdef\\P{\\P\\fb,}")),
+            &format!(
+                "Gone on {{\\xdef\\Q{{\\Q\\fb,}}\\def\\fb{{y}}{}}}words.",
+                pic("\\xdef\\Q{\\Q\\fc,}")
+            ),
+            &format!(
+                "After {{{}\\xdef\\R{{\\R\\fb,}}}}words.",
+                pic("\\xdef\\R{\\R\\fd,}\\gdef\\fd{z}")
+            ),
+        ],
+    );
+}
+
+/// The paragraphs `ps`, whose appends (`\xdef\N{\N…}`) to the lists `\N`,
+/// `\P`, `\Q` and `\R` come after one, there or not, that appends `\fa` to
+/// each: every edited PDF equals a cold build's, and a cold build's that of
+/// the document with its appends spelled so that the engine sees none, at
+/// one and eight threads.
+fn appends_are_tex(name: &str, head: &str, ps: &[&str]) {
+    use std::fmt::Write as _;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("latexmk")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let lists = ["\\N", "\\P", "\\Q", "\\R"];
+    let doc = |first: bool, plain: bool| {
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\usepackage{{microtype}}\n{head}\n\
+             \\gdef\\N{{}}\\gdef\\P{{}}\\gdef\\Q{{}}\\gdef\\R{{}}\
+             \\font\\fa=cmr10 \\font\\fb=cmr12 \\font\\fc=cmr8 \\font\\fd=cmr9\n\\begin{{document}}\n"
+        );
+        s.push_str("First ");
+        if first {
+            for l in lists {
+                let _ = write!(s, "\\xdef{l}{{{l}\\fa,}}");
+            }
+        }
+        s.push_str("words.\n\n");
+        for p in ps {
+            s.push_str(p);
+            s.push_str("\n\n");
+        }
+        s.push_str("The lists: \\meaning\\N; \\meaning\\P; \\meaning\\Q; \\meaning\\R.\n\n\\end{document}\n");
+        if plain {
+            for l in lists {
+                s = s.replace(
+                    &format!("\\xdef{l}{{{l}"),
+                    &format!("\\xdef{l}{{\\empty{l}"),
+                );
+            }
+        }
+        s
+    };
+    let mut bad = Vec::new();
+    for threads in [1, 8] {
+        let opts = || Options {
+            fixpoint: true,
+            threads: Some(threads),
+            ..pdf_opts("appendtex", &dir)
+        };
+        let mut b = common::build(opts(), Some(&prelude(true)), &doc(false, false));
+        for first in [true, false, true] {
+            b.edit(&doc(first, false));
+            let cold = common::build(opts(), Some(&prelude(true)), &doc(first, false));
+            let want = common::build(opts(), Some(&prelude(true)), &doc(first, true));
+            if common::first_difference(&cold.output().0, &want.output().0).is_some() {
+                bad.push(format!("-j{threads} first {first}: cold is not TeX's"));
+            }
+            if common::first_difference(&b.output().0, &cold.output().0).is_some() {
+                bad.push(format!("-j{threads} first {first}: edited is not cold's"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// A `\csname` whose control sequence the next command assigns globally

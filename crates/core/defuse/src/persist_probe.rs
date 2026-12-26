@@ -570,13 +570,13 @@ impl Engine {
                     Step::Cmp(x) => (8, u64::from(t.put(x))),
                     Step::Within(x) => (9, u64::from(t.put(x))),
                     Step::Derived(x) => (10, u64::from(t.put(x))),
-                    Step::Member(x) => (11, u64::from(t.put(x))),
                     Step::Each(q) => (12, u64::from(q.0)),
                     Step::Indices(x) => (13, u64::from(t.put(x))),
                     Step::Keys(x) => (14, u64::from(t.put(x))),
                     Step::Rank(x) => (15, u64::from(t.put(x))),
                     Step::Ranks(x) => (16, u64::from(t.put(x))),
                     Step::Distinct => (17, 0),
+                    Step::Names(x) => (18, u64::from(t.put(x))),
                 };
                 misc.push(tag);
                 put(&mut misc, x);

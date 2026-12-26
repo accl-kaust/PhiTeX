@@ -137,7 +137,7 @@ pub(crate) fn file_at(eng: &Engine, x: NodeId, g: &mut Guarded, d: &mut Guarded)
         if crate::segment::guard_insert(g, f, x) {
             first.push(f);
         }
-        if crate::read::derived_spec(eng, r.path()).is_some() {
+        if crate::read::finds_fields(eng, r.path()) {
             crate::segment::guard_insert(d, f, x);
         }
     });

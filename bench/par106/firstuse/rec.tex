@@ -1,0 +1,14 @@
+% rec.tex: a run that says what it is the first to set up: each font
+% (LaTeX's \define@newfont), microtype's list, each arrow tip of pgf with
+% what its instantiation defined. Input after \begin{document}.
+\makeatletter
+\newwrite\fu@w \immediate\openout\fu@w=firstuse.rec\relax
+\let\fu@dnf\define@newfont
+\def\define@newfont{\immediate\write\fu@w{\@backslashchar fufont{\f@encoding/\f@family/\f@series/\f@shape/\f@size}}\fu@dnf}
+\AtEndDocument{\@ifundefined{MT@font@list}{}{{\escapechar\m@ne\immediate\write\fu@w{\@backslashchar fulist{\MT@font@list}}}}}
+\@ifundefined{pgf@arrows@instantiate}{}{%
+  \let\fu@inst\pgf@arrows@instantiate
+  \def\fu@one#1{{\expandafter\expandafter\expandafter\unexpanded\expandafter\expandafter\expandafter{\csname pgf@ar@#1@\pgf@arrow@id\endcsname}}}%
+  \def\pgf@arrows@instantiate#1{\fu@inst{#1}%
+    \immediate\write\fu@w{\@backslashchar futip{\pgf@arrow@fullname{#1}}{\pgf@arrow@id}\fu@one{saves}\fu@one{hull}\fu@one{ends}\fu@one{visual}\fu@one{inst@code}\fu@one{cache}}}}
+\makeatother

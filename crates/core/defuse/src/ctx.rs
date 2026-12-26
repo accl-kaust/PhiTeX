@@ -293,6 +293,25 @@ impl<'a> Ctx<'a> {
         r
     }
 
+    /// Whether my placer's overlay ([`Ctx::read_before_placer_over`]) has a
+    /// key for `f`, read where the overlay is, at my own position: before
+    /// my placer, which defines it, it is never seen, and a name the placer
+    /// had bound was answered by what it was before it (a picture appending
+    /// to a list of names one of which its paragraph had made a macro kept
+    /// the name).
+    fn overlay_holds(&mut self, f: Field) -> Result<bool, Stop> {
+        let Some(o) = self.overlay.filter(|&o| o != f) else {
+            return Ok(false);
+        };
+        let has = self.eng.path(&[Step::Has(f.0)]);
+        let bp = self.before_placer.take();
+        self.overlay = None;
+        let r = self.read_path(o, has);
+        self.before_placer = bp;
+        self.overlay = Some(o);
+        Ok(r? == Some(self.values().bool(true)))
+    }
+
     fn overlay_answer_(&mut self, o: Field, f: Field, p: PathId) -> Result<Option<Option<ValueId>>, Stop> {
         let has = self.eng.path(&[Step::Has(f.0)]);
         if self.read_path(o, has)? != Some(self.values().bool(true)) {
@@ -1035,7 +1054,7 @@ impl<'a> Ctx<'a> {
         if r.value.is_some_and(|x| read::alias_of(self.values(), x).is_some()) {
             return None;
         }
-        Some(read::through_at(self.eng, r, p, at, false))
+        Some(read::through_at(self.eng, self.me.id, r, p, at, false))
     }
 
     /// Where the overlay ([`Ctx::read_before_placer_over`]) has a key for
@@ -1125,71 +1144,63 @@ impl<'a> Ctx<'a> {
         Ok(x)
     }
 
-    /// `read_path` of `f` through `p` by a run that looks at it only
-    /// because `elem` is an element of what path `names` gives of field
-    /// `list` reaching me (read by the run itself): a guarded read
-    /// (`Step::Member`), which holds, checked again, once `elem` has left
-    /// that list there, whatever it would answer. Where my placer's
-    /// overlay holds `f` or `list` (or either is an alias), a plain read.
-    pub fn read_path_member(
+    /// Whether each field named by element `index` of what `proj` gives of
+    /// field `list` reaching me, but those of `known`, holds a value whose
+    /// `class` projection is 0 or more: a names read ([`Step::Names`]), which
+    /// a list grown by names that pass leaves standing. `own`: the fields
+    /// I have bound to values that do not pass, where I ask (what reaches
+    /// me is not what I would see of them); a list that names one, now or
+    /// once it has grown, does not pass. A list my placer's
+    /// overlay holds, or an alias: none, nothing recorded but that.
+    pub fn read_names(
         &mut self,
-        f: Field,
-        p: PathId,
         list: Field,
-        names: PathId,
-        elem: ValueId,
-    ) -> Result<Option<ValueId>, Stop> {
+        proj: crate::ProjId,
+        index: u32,
+        known: &[Field],
+        own: &[Field],
+        class: crate::ProjId,
+    ) -> Result<Option<bool>, Stop> {
         self.check()?;
-        if let Some(o) = self.overlay {
-            let mut held = f == o || list == o;
-            for g in [f, list] {
-                if !held {
-                    let has = self.eng.path(&[Step::Has(g.0)]);
-                    held = self.read_path(o, has)? == Some(self.values().bool(true));
-                }
-            }
-            if held {
-                return self.read_path(f, p);
-            }
+        let v = self.values();
+        if self.overlay_holds(list)? {
+            return Ok(None);
         }
-        self.read_path_member_(f, p, list, names, elem)
-    }
-
-    fn read_path_member_(
-        &mut self,
-        f: Field,
-        p: PathId,
-        list: Field,
-        names: PathId,
-        elem: ValueId,
-    ) -> Result<Option<ValueId>, Stop> {
-        self.before_read(f);
+        let known = v.list(known.iter().map(|f| f.0).collect());
+        let own = v.list(own.iter().map(|f| f.0).collect());
+        let spec = v.list(vec![
+            list.0,
+            v.int(i64::from(proj.0)),
+            v.int(i64::from(index)),
+            known,
+            own,
+            v.int(i64::from(class.0)),
+            self.overlay.map_or(ValueId::UNIT, |o| o.0),
+        ]);
+        let p = self.eng.path(&[Step::Names(spec)]);
+        self.before_read(list);
         let (at, anchor) = self.here();
-        let r = self.reach(f, at)?;
+        let r = self.reach(list, at)?;
+        let given = self.from_start;
         self.note_source(r.by);
-        if let Some(x) = r.value
-            && read::alias_of(self.values(), x).is_some()
-        {
-            self.record(ReadKind::Field { f, at: anchor }, PathId::WHOLE, r.value);
-            let y = self.follow_aliases(r.value)?;
-            return Ok(read::apply_path(self.eng, y, p));
+        if r.value.is_some_and(|x| read::alias_of(v, x).is_some()) {
+            return Ok(None);
         }
-        let x = through(self.eng, r, p);
-        let key = (list, names, elem, p);
-        let known = self.eng.member_paths.read().get(&key).copied();
-        let q = known.unwrap_or_else(|| {
-            let v = self.values();
-            let spec = v.list(vec![list.0, v.int(i64::from(names.0)), elem]);
-            let mut steps = vec![Step::Member(spec)];
-            if p != PathId::WHOLE {
-                steps.extend_from_slice(self.eng.path_steps(p).unwrap_or_default());
-            }
-            let q = self.eng.path(&steps);
-            self.eng.member_paths.write().insert(key, q);
-            q
-        });
-        self.record(ReadKind::Field { f, at: anchor }, q, x);
-        Ok(x)
+        // (the list the start's: so is each field it names, where it has it;
+        // the line's are asked when the read is checked)
+        let x = match self.start.as_ref().filter(|_| given) {
+            Some(s) => read::names_on(self.eng, self.me.id, p, at, s),
+            None => read::through_at(self.eng, self.me.id, r, p, at, false),
+        };
+        // (its fields are found where it is asked: its answer is checked at
+        // the commit whatever `list`'s change count says,
+        // `RunRecord::read_holds`)
+        self.record(ReadKind::Field { f: list, at: anchor }, p, x);
+        if let Some(o) = self.overlay {
+            self.before_read(o);
+            self.record(ReadKind::Field { f: o, at: Anchor::Me }, p, x);
+        }
+        Ok(Some(x == Some(v.bool(true))))
     }
 
     /// A derived read (`Step::Derived`): the field named `prefix`, the
@@ -1252,7 +1263,7 @@ impl<'a> Ctx<'a> {
         let x = if self.start.is_some() {
             read::apply_path(self.eng, rg.value, then)
         } else {
-            read::through_at(self.eng, rg, p, at, false)
+            read::through_at(self.eng, self.me.id, rg, p, at, false)
         };
         self.ep = ep_base;
         self.record(ReadKind::Field { f: base, at: anchor }, p, x);
@@ -1882,8 +1893,13 @@ impl<'a> Ctx<'a> {
     /// it for none of them (a child's reads of the bindings its placer
     /// hands it, which the placer defines anew where only keys the child
     /// never read moved). False where that node has not run, or where a
-    /// read of `f` is not a path on its value alone (a derived or guarded
-    /// read, answered with another field). Not recorded, a peek.
+    /// read of `f` is not a path on its value alone (a derived read,
+    /// answered with another field). A names read is passed over
+    /// ([`Ctx::read_names`]: whether it holds rests on the list and its
+    /// names too): should `x` move it, the walk of my definition asks that
+    /// node, and its commit me; answered false on it, I would wait for a
+    /// commit that never comes once the list has moved back. Not recorded,
+    /// a peek.
     pub fn placed_reads_hold(&mut self, i: usize, f: Field, x: ValueId) -> bool {
         let Some(c) = self.placed_node_id(i) else {
             return false;
@@ -1897,12 +1913,12 @@ impl<'a> Ctx<'a> {
             p == PathId::WHOLE
                 || eng
                     .path_steps(p)
-                    .is_some_and(|s| !s.iter().any(|x| matches!(x, Step::Derived(_) | Step::Member(_))))
+                    .is_some_and(|s| !s.iter().any(|x| matches!(x, Step::Derived(_))))
         };
         r.reads.of_field(f).all(|rd| {
             matches!(rd.kind(), ReadKind::Field { .. })
-                && plain(rd.path())
-                && read::apply_path(eng, Some(x), rd.path()) == rd.seen()
+                && (read::is_names(eng, rd.path())
+                    || plain(rd.path()) && read::apply_path(eng, Some(x), rd.path()) == rd.seen())
         })
     }
 

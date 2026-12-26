@@ -1,4 +1,7 @@
-# First-use reads that do not flip (design, not built)
+# First-use reads that do not flip
+
+Built 2026-12-26: the reads of §9, which were most of what §4's traces show.
+§2.2-§2.4 are not built; §9.3 says what they could still give.
 
 Status: design (agent "resume", 2026-11-14), following
 docs/spec-resume-moved-read.md §10. Agent "firstuse", 2026-11-14:
@@ -358,3 +361,80 @@ Three new mechanisms (a macro-number relation, symbolic csname ids in
 definitions, a guarded contribution with renaming) for about one re-ask a
 picture on Grail. Not built; `MT@font@list` (§2.2) comes first, and what
 is left is measured after it.
+
+## 9. What moved the pictures (2026-12-26)
+
+### 9.1 The bound
+
+`bench/par106/firstuse/bound.sh` builds a document as it is and with every
+first use of a finished build (its fonts loaded and set up by microtype, its
+arrow tips instantiated) made at `\begin{document}`: what a clean build takes
+when no first use moves a picture. Grail on 75e837b0c (accl 58863, acclnode14,
+medians of 7, s; the PDF is the same in all):
+
+| | as it is | fonts first | tips first | both first |
+|---|---|---|---|---|
+| -j1 | 10.17 | 8.59 | 10.16 | 8.58 |
+| -j8 | 8.28 | 5.65 | 7.09 | 5.07 |
+
+### 9.2 Built: an append's base names
+
+Most of the moves were not the question of §2.2 but the append after it.
+`\xdef\MT@font@list{\MT@font@list\MT@font,}` is a relation (`Run::append_def`)
+where no name in the list expands, and that was read as "the list holds no
+name but those I checked" (`Step::Within`). So a font first used by one
+picture asked every later picture that had added one of its own again, though
+the new name expands no more than the others.
+
+- **`Ctx::read_names`** (`Step::Names`) reads what the append needs: no name of
+  the list, where the run reads it, expands. All the names are looked at each
+  time the read is asked, a picture's figure's binding first, and each one's
+  field gets a witness, as a derived read's has, so that its own change asks
+  the run too. One read stands for what was a guarded read of each name
+  (`Step::Member`, gone): that held while its name was off the list, and a
+  meaning that moved meanwhile was seen by none once the name was back.
+- **The run's own bindings.** TeX expands the list where the append stands. The
+  read carries the names the run has bound there to what expands
+  (`State::own_expanding`): a list that names one, then or once it has grown,
+  does not pass. What the run appended before is looked at too
+  (`Run::append_stays`); where a name of it expands now, the append before is
+  made and the `\xdef` runs as any. Each append asks this anew, so the names
+  are found among the run's definitions, not among all it touched, which took
+  1% of a clean build.
+- **The list's tail alone where an item is asked for** (`Run::append_tail`, once
+  a run). The whole base was read again, each name looked up, whenever a run
+  with an append pending selected a font: a third of a picture's time.
+- **`Ctx::placed_reads_hold` passes a names read over.** A figure's run goes
+  on as if its picture were empty only where the child is sure to commit again.
+  A names read's answer rests on the list as well, which can move back. Asked
+  there, it left a figure without its picture, on reads that all held.
+
+Clean builds, s, medians of 15, interleaved with dev at cb5b83b8d on one node
+(accl 58967, acclnode13); every PDF equal:
+
+| dev → here | -j1 | -j8 | -j16 |
+|---|---|---|---|
+| Grail | 10.05 → 8.77 | 7.65 → 5.66 | 7.72 → 5.99 |
+| acm | 1.84 → 1.83 | 1.28 → 1.31 | 1.38 → 1.40 |
+| amsldoc | 1.37 → 1.38 | 1.40 → 1.40 | 1.45 → 1.46 |
+| para4000 | 1.49 → 1.49 | 0.47 → 0.47 | 0.45 → 0.45 |
+
+### 9.3 Tried: the block of a first use
+
+3967bb984 (reverted) builds §5 for a comma list, in both directions: a run
+asks nothing, runs the block, adds the item where the list has not got it, and
+records `[item there: each definition of the block reaches me as I made it; not
+there: what the block read of them is as it was]` (`Step::FirstUse`). A picture
+that finds the item there is given the fields as the first use found them. All
+but a few of microtype's set-ups qualify, and the PDF is right, but Grail got
+slower: -j1 8.79 -> 9.08, -j8 5.98 -> 7.90 (58891).
+
+- One picture's run stopped five times over: most likely each time a
+  definition reaching it was not yet the one it had made, where the run goes
+  again at once. Not looked into.
+- The second pass's flips stay: the font's own control sequence, §2.4, is asked
+  as well (`cs:TU/LinLibertine(0)/b/n/8`). Its load leaves log lines, a mark on the
+  main list and `fontlast`, each of which is the first load's alone.
+- Tips need §8.
+
+What is left to gain by all of it is about the distance from §9.2 to the bound.

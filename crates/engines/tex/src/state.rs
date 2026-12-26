@@ -497,6 +497,9 @@ pub(crate) struct State {
     numbered: FxHashMap<(usize, i64), u32>,
     touched: Vec<Loc>,
     metas: Vec<Meta>,
+    /// The control sequences given a value in place of the engine's
+    /// (`PRELOADED`), whether or not it is still there.
+    preloaded: std::collections::BTreeSet<Loc>,
     /// The scope's definitions of locations the run's base level also
     /// publishes, at another value: the field's second entry, the scope's
     /// ([`State::abandon_to_scope`]); with several frames left open, each
@@ -687,6 +690,7 @@ impl Clone for State {
             read_across: self.read_across.clone(),
             across_merge_at: self.across_merge_at.clone(),
             floors: self.floors.clone(),
+            preloaded: self.preloaded.clone(),
             undo: None,
             tainted: self.tainted.clone(),
             taint_read: self.taint_read.clone(),
@@ -830,6 +834,7 @@ impl State {
             read_across: std::cell::RefCell::new(Vec::new()),
             across_merge_at: std::cell::Cell::new(ACROSS_MERGE),
             floors: Vec::new(),
+            preloaded: std::collections::BTreeSet::new(),
             undo: None,
             tainted: Vec::new(),
             taint_read: std::cell::Cell::new(false),
@@ -1541,9 +1546,16 @@ impl State {
         self.muts += 1;
         let mut e = Entry::raw_seen(v, x);
         e.flags |= LOADED | PRELOADED;
+        self.note_preloaded(loc);
         let s = self.slot(loc);
         s.e = e;
         s.lazy = None;
+    }
+
+    fn note_preloaded(&mut self, loc: Loc) {
+        if loc & SPILL == 0 && loc as usize >= crate::fields::MEAN_BASE {
+            self.preloaded.insert(loc);
+        }
     }
 
     /// A value given for `loc` where the run first uses it, read then
@@ -3129,6 +3141,49 @@ impl State {
         out
     }
 
+    /// The control sequences the run has bound, as [`State::defined_now`]
+    /// says, to a meaning that expands ([`crate::val::class_projection`]'s
+    /// -1, or none), the active characters left out: each once, found among
+    /// what the run defined and preloaded, not among all it touched (asked
+    /// at each append of a run).
+    pub(crate) fn own_expanding(&self, v: &Values) -> Vec<Loc> {
+        let name = |l: Loc| l & SPILL == 0 && l as usize >= crate::fields::MEAN_BASE;
+        let mut out: Vec<Loc> = self
+            .metas
+            .iter()
+            .filter(|m| m.ldef_stamp > 0 && name(m.loc))
+            .map(|m| m.loc)
+            .filter(|&l| {
+                self.slot_ref(l)
+                    .is_some_and(|s| s.e.flags & LOADED != 0 && self.expands(&s.e, v))
+            })
+            .collect();
+        for &l in &self.preloaded {
+            if self.slot_ref(l).is_some_and(|s| {
+                s.e.flags & LOADED != 0 && s.e.flags & PRELOADED != 0 && self.expands(&s.e, v)
+            }) && !out.contains(&l)
+            {
+                out.push(l);
+            }
+        }
+        out
+    }
+
+    /// Whether meaning `e` expands.
+    fn expands(&self, e: &Entry, v: &Values) -> bool {
+        match e.kind {
+            K_ABSENT | K_UNDEF => true,
+            K_FONT | K_CHAR | K_CHARDEF | K_MATHCHARDEF | K_REG => false,
+            K_MACRO => self
+                .macros
+                .get(e.payload as usize)
+                .is_none_or(|m| m.flags & crate::etex::PROTECTED == 0 || m.flags & 2 != 0),
+            _ => self
+                .encode(e, v)
+                .is_none_or(|x| crate::val::int_of(v, crate::val::class_projection(x, v)) < 0),
+        }
+    }
+
     /// Every location the run defined so far (locally or globally, in a
     /// group or not), every integer register it loaded and stepped, and
     /// every value it holds in place of the engine's (preloaded), with
@@ -3332,6 +3387,7 @@ impl State {
         let st = self.stamp;
         let mut e = Entry::raw_seen(v, x);
         e.flags |= LOADED | PRELOADED;
+        self.note_preloaded(loc);
         let now = self.past_n;
         let s = self.slot(loc);
         s.e = e;

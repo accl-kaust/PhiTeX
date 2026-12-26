@@ -127,11 +127,6 @@ pub struct Engine {
     append: std::sync::OnceLock<AppendFn>,
     /// Relations each operation has made: (op, field) -> c (`commit::learn_shape`).
     pub(crate) shapes: Lock<FxHashMap<(OpId, Field), i64>>,
-    /// A guarded read's path by its list, names path, element and inner
-    /// path (`Ctx::read_path_member`): made once, its spec a value and its
-    /// steps a path, each interned (an appender to a font list reads the
-    /// meaning of every name on it at each run).
-    pub(crate) member_paths: Lock<FxHashMap<(Field, PathId, ValueId, PathId), PathId>>,
     pub(crate) shapes_n: AtomicUsize,
     /// `Ctx::apply`'s memo.
     pub(crate) memo: Lock<Memo>,
@@ -584,7 +579,6 @@ impl Engine {
             proj_none: Lock::new(FxHashMap::default()),
             append: std::sync::OnceLock::new(),
             shapes: Lock::new(FxHashMap::default()),
-            member_paths: Lock::new(FxHashMap::default()),
             shapes_n: AtomicUsize::new(0),
             memo: Lock::new(FxHashMap::default()),
             marked: Lock::new(FxHashSet::default()),
@@ -1458,19 +1452,28 @@ impl Engine {
         let r = n.run_record()?;
         let mut m: FxHashMap<Field, crate::start::Defined> = FxHashMap::default();
         let mut there = Vec::new();
-        let last = r.reads.iter().filter_map(|rd| match *rd.kind() {
-            crate::node::ReadKind::Field { f, at } => Some((f, at)),
-            _ => None,
-        });
         // (and what its first run read, where kept: a first run elsewhere
         // may go as the first did here)
         let first = self.front.first.lock().get(&n.id).cloned();
-        let ever = first.iter().flat_map(|r| r.reads.iter());
-        let ever = ever.filter_map(|rd| match *rd.kind() {
-            crate::node::ReadKind::Field { f, at } => Some((f, at)),
-            _ => None,
-        });
-        for (f, at) in last.chain(ever) {
+        let mut read = Vec::new();
+        for rd in r.reads.iter().chain(first.iter().flat_map(|r| r.reads.iter())) {
+            let crate::node::ReadKind::Field { f, at } = *rd.kind() else {
+                continue;
+            };
+            read.push((f, at));
+            // (the fields a names read finds: filed on the list alone)
+            let list = read::names_list(self, rd.path()).filter(|&l| l == f);
+            if let (Some(_), crate::node::Anchor::Me | crate::node::Anchor::Before(_)) = (list, at) {
+                let p = if let crate::node::Anchor::Before(p) = at {
+                    p
+                } else {
+                    n.id
+                };
+                let gs = read::found_fields(self, n.id, f, rd.path(), p, false);
+                read.extend(gs.into_iter().map(|g| (g, at)));
+            }
+        }
+        for (f, at) in read {
             // (at another node, what reaches there and from which)
             let (p, own) = match at {
                 crate::node::Anchor::Me => (n.id, false),
@@ -2597,7 +2600,7 @@ impl Engine {
             | Step::Cmp(x)
             | Step::Within(x)
             | Step::Derived(x)
-            | Step::Member(x)
+            | Step::Names(x)
             | Step::Indices(x)
             | Step::Keys(x)
             | Step::Rank(x)
