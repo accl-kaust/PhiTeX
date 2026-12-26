@@ -306,6 +306,28 @@ impl Kept {
         (&self.ids.0, self.ids.1)
     }
 
+    /// The table's values and names made in `v` on `threads` threads, each once,
+    /// in the table's order: an element before the lists of it. Made as the
+    /// nodes ask, the state the preamble leaves, which every start of the text
+    /// after it is made of, was made by each worker at once (acm, six of them for
+    /// 90 ms, none running a node).
+    pub(crate) fn warm(&self, v: &Values, threads: usize) {
+        const PART: usize = 512;
+        let mut fan = crate::exec::Inner(threads);
+        let (vals, names) = (self.vals.len(), self.names.len());
+        let part = |i: usize, n: usize| (i * PART..((i + 1) * PART).min(n)).map(len32);
+        crate::exec::Fan::for_each(&mut fan, names.div_ceil(PART), &|i| {
+            part(i, names).for_each(|k| {
+                let _ = self.field(v, k);
+            });
+        });
+        crate::exec::Fan::for_each(&mut fan, vals.div_ceil(PART), &|i| {
+            part(i, vals).for_each(|k| {
+                let _ = self.value(v, k);
+            });
+        });
+    }
+
     pub(crate) fn syms(&self, v: &Values) -> Vec<Symbol> {
         self.value(v, self.syms)
             .map_or_else(Vec::new, |x| crate::seeds::syms_of(v, x))

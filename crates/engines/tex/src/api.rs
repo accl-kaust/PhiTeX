@@ -7550,6 +7550,14 @@ impl Build {
             if g.ops.syms.counts() == (0, 0) {
                 g.ops.syms.restore(k.syms(v));
             }
+            if g.threads > 1 {
+                let (k, eng, n) = (k.clone(), g.eng.clone(), g.threads.min(7));
+                crate::exec::thread(move || {
+                    let t0 = std::time::Instant::now();
+                    k.warm(eng.values(), n);
+                    crate::timeline::note("the starts' values made in", t0.elapsed());
+                });
+            }
             g.eng.set_starts(k);
             crate::timeline::lap("engine: the starts' finals, ids and symbols");
         }
