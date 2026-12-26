@@ -2171,6 +2171,7 @@ impl Engine {
             | Step::Within(x)
             | Step::Derived(x)
             | Step::Member(x)
+            | Step::Names(x)
             | Step::Indices(x)
             | Step::Keys(x)
             | Step::Rank(x)

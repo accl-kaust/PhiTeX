@@ -660,7 +660,7 @@ pub(crate) fn step(eng: &Engine, v: Option<ValueId>, s: Step) -> Option<ValueId>
             }))
         }
         // (answered at a position only, `through_at`)
-        Step::Derived(_) => None,
+        Step::Derived(_) | Step::Names(_) => None,
         // (a guard, checked by `holds`: the value itself)
         Step::Member(_) => v,
         Step::Each(_) | Step::Indices(_) | Step::Keys(_) | Step::Rank(_) | Step::Ranks(_) | Step::Distinct => {
@@ -782,7 +782,7 @@ pub(crate) fn client_path(eng: &Engine, p: PathId) -> bool {
         && p != SITE
         && eng.path_steps(p).is_some_and(|s| {
             s.iter()
-                .any(|x| matches!(x, Step::Proj(_) | Step::Derived(_) | Step::Member(_)))
+                .any(|x| matches!(x, Step::Proj(_) | Step::Derived(_) | Step::Member(_) | Step::Names(_)))
         })
 }
 
@@ -794,6 +794,125 @@ pub(crate) fn derived_spec(eng: &Engine, p: PathId) -> Option<ValueId> {
     match eng.path_steps(p)?.first()? {
         Step::Derived(s) => Some(*s),
         _ => None,
+    }
+}
+
+/// Whether path `p`'s answer rests on fields found from others where its
+/// reader reads (`Step::Derived`, `Step::Names`): which they are may change
+/// with no field the read recorded.
+pub(crate) fn finds_fields(eng: &Engine, p: PathId) -> bool {
+    p != PathId::WHOLE
+        && p != SITE
+        && eng
+            .path_steps(p)
+            .is_some_and(|s| matches!(s.first(), Some(Step::Derived(_) | Step::Names(_))))
+}
+
+/// The fields a read through `p` by `me`, recorded on `f`, rests on now
+/// beside those it recorded ([`finds_fields`]): each gets a witness.
+pub(crate) fn found_fields(
+    eng: &Engine,
+    me: NodeId,
+    f: Field,
+    p: PathId,
+    anchor: NodeId,
+    inclusive: bool,
+) -> Vec<Field> {
+    if let Some(spec) = derived_spec(eng, p) {
+        return derived_field_at(eng, spec, anchor, inclusive)
+            .filter(|&g| g != f)
+            .into_iter()
+            .collect();
+    }
+    names_spec(eng, p)
+        .and_then(|s| s.fields_at(eng, me, anchor, inclusive))
+        .map_or_else(Vec::new, |(gs, _)| gs.into_iter().filter(|&g| g != f).collect())
+}
+
+/// A names read's spec (`Step::Names`).
+struct Names {
+    list: Field,
+    proj: ProjId,
+    index: u32,
+    known: ValueId,
+    class: ProjId,
+    overlay: Option<Field>,
+}
+
+fn names_spec(eng: &Engine, p: PathId) -> Option<Names> {
+    if p == PathId::WHOLE || p == SITE {
+        return None;
+    }
+    let Step::Names(s) = *eng.path_steps(p)?.first()? else {
+        return None;
+    };
+    let v = eng.values();
+    let parts = v.with_list(s, <[ValueId]>::to_vec)?;
+    let [list, proj, index, known, class, overlay] = parts[..] else {
+        return None;
+    };
+    let proj_of = |x| v.as_int(x).and_then(|i| u16::try_from(i).ok()).map(ProjId);
+    Some(Names {
+        list: Field(list),
+        proj: proj_of(proj)?,
+        index: u32::try_from(v.as_int(index)?).ok()?,
+        known,
+        class: proj_of(class)?,
+        overlay: (overlay != ValueId::UNIT).then_some(Field(overlay)),
+    })
+}
+
+impl Names {
+    /// The list's fields not known, and where they are read: at the read's
+    /// anchor, or with an overlay before `me`'s placer. None where the list
+    /// is none, or an alias.
+    fn fields_at(
+        &self,
+        eng: &Engine,
+        me: NodeId,
+        anchor: NodeId,
+        inclusive: bool,
+    ) -> Option<(Vec<Field>, (NodeId, bool))> {
+        let v = eng.values();
+        let at = match self.overlay {
+            Some(_) => (eng.node(me).parent?, false),
+            None => (anchor, inclusive),
+        };
+        let x = reaching_at(eng, self.list, at.0, at.1)?.value?;
+        if alias_of(v, x).is_some() {
+            return None;
+        }
+        let names = step(eng, step(eng, Some(x), Step::Proj(self.proj)), Step::Index(self.index))?;
+        let known = v.with_list(self.known, <[ValueId]>::to_vec)?;
+        let gs = v.with_list(names, |xs| {
+            xs.iter().filter(|x| !known.contains(x)).map(|&x| Field(x)).collect()
+        })?;
+        Some((gs, at))
+    }
+
+    /// The read's answer.
+    fn answer(&self, eng: &Engine, me: NodeId, anchor: NodeId, inclusive: bool) -> bool {
+        let v = eng.values();
+        let Some((gs, at)) = self.fields_at(eng, me, anchor, inclusive) else {
+            return false;
+        };
+        if gs.is_empty() {
+            return true;
+        }
+        let held = self
+            .overlay
+            .map(|o| reaching_at(eng, o, me, false).and_then(|r| r.value));
+        gs.into_iter().all(|g| {
+            if held.is_some_and(|o| step(eng, o, Step::Has(g.0)) != Some(v.bool(false))) {
+                return false;
+            }
+            reaching_at(eng, g, at.0, at.1)
+                .and_then(|r| r.value)
+                .filter(|&x| alias_of(v, x).is_none())
+                .and_then(|x| step(eng, Some(x), Step::Proj(self.class)))
+                .and_then(|c| v.as_int(c))
+                .is_some_and(|c| c >= 0)
+        })
     }
 }
 
@@ -900,8 +1019,19 @@ pub(crate) fn derived_field_at(eng: &Engine, spec: ValueId, anchor: NodeId, incl
 
 /// A read through path `p` at `anchor` (`At::Before`/`AfterOwn`, the
 /// reader's own position as `Before` itself) of the definition `r`: a
-/// derived path answers its composed look-up there, any other `through`.
-pub(crate) fn through_at(eng: &Engine, r: Reaching, p: PathId, anchor: NodeId, inclusive: bool) -> Option<ValueId> {
+/// derived path answers its composed look-up there, a names path its own
+/// for reader `me`, any other `through`.
+pub(crate) fn through_at(
+    eng: &Engine,
+    me: NodeId,
+    r: Reaching,
+    p: PathId,
+    anchor: NodeId,
+    inclusive: bool,
+) -> Option<ValueId> {
+    if let Some(s) = names_spec(eng, p) {
+        return Some(eng.values().bool(s.answer(eng, me, anchor, inclusive)));
+    }
     let Some(spec) = derived_spec(eng, p) else {
         return through(eng, r, p);
     };
@@ -1261,7 +1391,7 @@ fn answer_on_layout(eng: &Engine, me: &Node, kind: &ReadKind, path: PathId, memo
                 Anchor::Final => (final_reaching(eng, *f), None),
             };
             match pos {
-                Some((n, incl)) => through_at(eng, r, path, n, incl),
+                Some((n, incl)) => through_at(eng, me.id, r, path, n, incl),
                 None => through(eng, r, path),
             }
         }
@@ -1860,7 +1990,7 @@ pub(crate) fn reader_answer(eng: &Engine, f: Field, r: &Reader) -> Option<ValueI
             return apply_path(eng, Some(eng.values().int(i64::from(d))), r.path());
         }
         let rc = reaching_at(eng, f, r.anchor(), r.inclusive())?;
-        through_at(eng, rc, r.path(), r.anchor(), r.inclusive())
+        through_at(eng, r.node(), rc, r.path(), r.anchor(), r.inclusive())
     })
 }
 

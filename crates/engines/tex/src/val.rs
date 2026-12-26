@@ -1084,12 +1084,13 @@ pub(crate) fn clist_projection(x: ValueId, v: &Values) -> ValueId {
 /// it (`\\xdef\\x{\\x...}`, [`crate::run::Run::append_def`]): `0` where it
 /// cannot (not a macro; one with parameters, `\\outer` or `\\protected`; a
 /// body holding a brace, a parameter or an active character), else
-/// `[tail, names]`: `tail` 1 where the body is empty or ends with a comma
+/// `[tail, names, fields]`: `tail` 1 where the body is empty or ends with a comma
 /// (its comma-list items are those before plus the appended ones), 2
 /// otherwise; `names` the control sequences the body holds, each once in
 /// a fixed order (a list of one-token lists), whose meanings decide
 /// whether its expansion is itself
-/// (microtype's list of fonts: font identifiers, which do not expand). A
+/// (microtype's list of fonts: font identifiers, which do not expand);
+/// `fields` those names' meanings' fields, in the same order. A
 /// pure projection for the engine: a list grown by appends of names it
 /// holds keeps its answer, and its appenders stand.
 pub(crate) fn append_projection(x: ValueId, v: &Values) -> ValueId {
@@ -1114,8 +1115,13 @@ pub(crate) fn append_projection(x: ValueId, v: &Values) -> ValueId {
         Some(t) if t.cat() == Some(12) && t.chr() == u32::from(b',') => 1,
         Some(_) => 2,
     };
+    let fields = names
+        .iter()
+        .filter_map(|t| t.field_name())
+        .map(|n| v.field(&n).0)
+        .collect();
     let names = names.iter().map(|t| toks_value(v, &[*t])).collect();
-    v.list(vec![v.int(tail), v.list(names)])
+    v.list(vec![v.int(tail), v.list(names), v.list(fields)])
 }
 
 /// The engine's append (`phitex_defuse::Rel::Append`): the macro reaching

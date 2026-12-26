@@ -523,7 +523,7 @@ fn file_reader(eng: &Engine, inner: &mut Inner, f: Field, r: Reader, witness: bo
         drop(fo);
         a.has_foreign.store(true, Ordering::Release);
     }
-    if read::derived_spec(eng, r.path()).is_some() {
+    if read::finds_fields(eng, r.path()) {
         crate::segment::guard_insert(&mut inner.derived, f, r.anchor());
     }
     crate::segment::guard_insert(&mut inner.guarded, f, r.anchor())
@@ -3134,12 +3134,12 @@ pub(crate) fn plan_reads(
                 // name gives now as well, before the lock, so a change of
                 // that field asks it again)
                 if matches!(at, Anchor::Me | Anchor::Before(_) | Anchor::AfterOwn(_))
-                    && let Some(spec) = read::derived_spec(eng, path)
-                    && read::derived_base(eng.values(), spec) != Some(*f)
-                    && let Some(g) = read::derived_field_at(eng, spec, anchor, inclusive)
-                    && g != *f
+                    && read::finds_fields(eng, path)
+                    && read::derived_spec(eng, path).is_none_or(|s| read::derived_base(eng.values(), s) != Some(*f))
                 {
-                    here_reads.push((g, rec, true));
+                    for g in read::found_fields(eng, node.id, *f, path, anchor, inclusive) {
+                        here_reads.push((g, rec, true));
+                    }
                 }
                 match at {
                     // (a loop-back read: filed under the field, re-asked when
@@ -3329,16 +3329,20 @@ pub(crate) fn commit_stood(
                 Anchor::AfterOwn(n) => Some((n, true)),
                 Anchor::End(_) | Anchor::Final => None,
             }
-            && let Some(spec) = read::derived_spec(eng, rd.path())
-            && read::derived_base(eng.values(), spec) != Some(f)
-            && let Some(g) = read::derived_field_at(eng, spec, anchor, inclusive)
-            && g != f
+            && read::finds_fields(eng, rd.path())
+            && read::derived_spec(eng, rd.path()).is_none_or(|s| read::derived_base(eng.values(), s) != Some(f))
         {
-            file_witness(
-                eng,
-                g,
-                &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
-            );
+            let gs = read::found_fields(eng, node.id, f, rd.path(), anchor, inclusive);
+            if gs.is_empty() {
+                continue;
+            }
+            for g in gs {
+                file_witness(
+                    eng,
+                    g,
+                    &Reader::new(node.id, r.serial, anchor, inclusive, rd.path(), rd.seen()),
+                );
+            }
             if !read::holds(eng, node, &rd, &mut memo) {
                 return None;
             }
@@ -4739,12 +4743,12 @@ fn reask_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &Reader, by: Opti
     // asked again, for a definition of that field landing meanwhile, whose
     // walk passed before the witness was there)
     let now = if now == r.seen()
-        && let Some(spec) = read::derived_spec(eng, r.path())
-        && let Some(g) = read::derived_field_at(eng, spec, r.anchor(), r.inclusive())
-        && g != f
-        && file_witness(eng, g, r)
+        && read::finds_fields(eng, r.path())
+        && read::found_fields(eng, r.node(), f, r.path(), r.anchor(), r.inclusive())
+            .into_iter()
+            .fold(false, |new, g| file_witness(eng, g, r) | new)
     {
-        reader_answer(eng, g, r)
+        reader_answer(eng, f, r)
     } else {
         now
     };
@@ -8032,7 +8036,7 @@ fn readers_of_fields(
                 continue;
             }
             crate::guard::readers_at(eng, x, Some(f), &mut |g, r| {
-                if (!derived_only || read::derived_spec(eng, r.path()).is_some()) && live(eng, r.node(), r.serial) {
+                if (!derived_only || read::finds_fields(eng, r.path())) && live(eng, r.node(), r.serial) {
                     readers.push((g, r));
                 }
             });
@@ -8067,7 +8071,7 @@ fn readers_of_fields(
                 // has not filed yet against the answer now (`read::holds`),
                 // which is this change's. Owed here, and asserted there and at
                 // the quiet point, `OWED`)
-                if (moves(&f) || read::derived_spec(eng, r.path()).is_some()) && live(eng, r.node(), r.serial) {
+                if (moves(&f) || read::finds_fields(eng, r.path())) && live(eng, r.node(), r.serial) {
                     if !found.contains(&key(f, &r)) && eng.node(r.node()).committing.load(Ordering::SeqCst) {
                         OWED.lock()
                             .get_or_insert_with(FxHashMap::default)

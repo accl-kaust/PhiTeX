@@ -4400,13 +4400,16 @@ impl<'c, 'a> Run<'c, 'a> {
             return Ok(None);
         };
         // (the names, each checked not to expand; the run then depends on
-        // the list holding none it did not check, `Step::Within`, not on
-        // which: a name's first append moving later, or going, leaves it
-        // standing)
+        // the list holding none that expands where it reads, not on which:
+        // a name's first append moving later, or going, leaves it standing,
+        // and so does another's before it, `Ctx::read_names`: read as no
+        // name but those checked, each picture that used a font first ran
+        // again when the one before it had)
         let names_p = self.cx.path(&[proj, Step::Index(1)]);
         let mut seen = self.cx.peek_path(f, names_p)?;
         for _ in 0..2 {
             let names = seen.map(|x| list_of(v, x)).unwrap_or_default();
+            let mut known = Vec::with_capacity(names.len());
             for &n in &names {
                 for t in crate::val::toks_of(v, Some(n)) {
                     if !self.does_not_expand(t, Some((f, names_p, n)))? {
@@ -4421,8 +4424,23 @@ impl<'c, 'a> Run<'c, 'a> {
                         }
                         return Ok(None);
                     }
+                    if let Some(tl) = self.mean_loc(t) {
+                        known.push(self.loc_field_peek(tl));
+                    }
                 }
             }
+            match self
+                .cx
+                .read_names(f, self.ops.append_proj, 2, &known, self.ops.class_proj)?
+            {
+                Some(true) => return Ok(Some(int_of(v, tail))),
+                Some(false) => {
+                    seen = self.cx.read_path(f, names_p)?;
+                    continue;
+                }
+                None => {}
+            }
+            // (a list the picture's figure holds)
             let within = self
                 .cx
                 .path(&[proj, Step::Index(1), Step::Within(v.list(names))]);

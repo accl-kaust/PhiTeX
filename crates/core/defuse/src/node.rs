@@ -860,7 +860,7 @@ impl RunRecord {
             && !scope_moved
             && rd.epoch != u64::MAX
             && rd.kind().field().is_some_and(|f| eng.field_epoch(f) == rd.epoch)
-            && crate::read::derived_spec(eng, rd.path()).is_none()
+            && !crate::read::finds_fields(eng, rd.path())
         {
             return true;
         }
