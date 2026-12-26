@@ -4,11 +4,11 @@
 \makeatletter
 \newwrite\fu@w \immediate\openout\fu@w=firstuse.rec\relax
 \let\fu@dnf\define@newfont
-\def\define@newfont{\immediate\write\fu@w{\string\fufont{\f@encoding/\f@family/\f@series/\f@shape/\f@size}}\fu@dnf}
-\AtEndDocument{\@ifundefined{MT@font@list}{}{\immediate\write\fu@w{\string\fulist{\MT@font@list}}}}
+\def\define@newfont{\immediate\write\fu@w{\@backslashchar fufont{\f@encoding/\f@family/\f@series/\f@shape/\f@size}}\fu@dnf}
+\AtEndDocument{\@ifundefined{MT@font@list}{}{\immediate\write\fu@w{\@backslashchar fulist{\MT@font@list}}}}
 \@ifundefined{pgf@arrows@instantiate}{}{%
   \let\fu@inst\pgf@arrows@instantiate
   \def\fu@one#1{{\expandafter\expandafter\expandafter\unexpanded\expandafter\expandafter\expandafter{\csname pgf@ar@#1@\pgf@arrow@id\endcsname}}}%
   \def\pgf@arrows@instantiate#1{\fu@inst{#1}%
-    \immediate\write\fu@w{\string\futip{\pgf@arrow@fullname{#1}}{\pgf@arrow@id}\fu@one{saves}\fu@one{hull}\fu@one{ends}\fu@one{visual}\fu@one{inst@code}\fu@one{cache}}}}
+    \immediate\write\fu@w{\@backslashchar futip{\pgf@arrow@fullname{#1}}{\pgf@arrow@id}\fu@one{saves}\fu@one{hull}\fu@one{ends}\fu@one{visual}\fu@one{inst@code}\fu@one{cache}}}}
 \makeatother
