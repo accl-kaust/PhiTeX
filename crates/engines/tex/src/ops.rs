@@ -574,6 +574,12 @@ impl Operation for Exec {
     }
     #[allow(clippy::too_many_lines)]
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let first = std::time::Instant::now();
+        let tell = |n: u64, w: &str| {
+            if n < 2 && std::env::var_os("PHITEX_FIRST").is_some() {
+                eprintln!("first: node {n} {w} {:?}", first.elapsed());
+            }
+        };
         let args = cx.args().to_vec();
         // (a package load: its run recorded, publishing its net effect,
         // `crate::pkgrec`; a document node's run is recorded at its end,
@@ -587,6 +593,7 @@ impl Operation for Exec {
             std::time::Instant::now(),
             cx.is_speculative(),
         );
+        tell(node, "hint");
         let o = ops(&self.0);
         let log = o.pkg_log.clone();
         // (a load whose run is kept and whose reads all give what they
@@ -608,8 +615,10 @@ impl Operation for Exec {
                 crate::pkgmemo::Applied::No(_) | crate::pkgmemo::Applied::Check(_) => {}
             }
         }
+        tell(node, "load asked");
         let res = run_node(cx, o, |r| {
             {
+                tell(node, "body");
                 // (a load at the unit's top level only: there a global
                 // definition back to the value in force is no effect, and
                 // the run publishes its net effect, `State::published`)
@@ -643,7 +652,9 @@ impl Operation for Exec {
             // expansion leaves (docs/TARGET_GRAPH.md); a paragraph the
             // text did not close, or a group, reads on into the siblings
             // until it is closed (`Run::run_all`)
+            tell(node, "set up");
             r.run_all()?;
+            tell(node, "ran");
             crate::hints::debug_defs(r, &hint);
             // (a hint whose regime the run found violated bounds nothing:
             // its definitions are not checked against it)
@@ -675,6 +686,7 @@ impl Operation for Exec {
             }
             Ok(())
         });
+        tell(node, "end");
         if load && res.is_ok() {
             log.locked()
                 .push((node, t0, std::time::Instant::now(), spec));

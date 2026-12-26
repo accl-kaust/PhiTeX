@@ -11,6 +11,6 @@ cores=$(lscpu -p=CPU,CORE,SOCKET | grep -v '^#' | awk -F, -v al="$(taskset -pc $
 for d in "$@"; do m=$d.tex; [ $d = acm ] && m=sample-sigconf.tex
   one() { rm -rf "$w/wd"; cp -a "$D/$d" "$w/wd"; (cd "$w/wd"; t=$(date +%s%N); env PHITEX_CACHE_DIR=$w/cc "$@" taskset -c $cores "$b" build -v --exact-pdf --no-synctex -j $J $m > out.txt 2> err.txt; echo "wall $((($(date +%s%N)-t)/1000000)) ms"); while pgrep -f "^$b " > /dev/null; do sleep .05; done; }
   rm -rf "$w/cc"; one PHITEX_STARTS=1
-  for k in 1 2; do for v in PHITEX_STARTS=0 PHITEX_STARTS=1; do find "$w/cc" -name graph -delete; echo "== $d -j$J $v"; one PHITEX_TEX_TIME=1 PHITEX_MEMO_WHY=1 $v; cp "$w/wd/err.txt" "$r/$d-$v-$k.txt"; grep -aE "engine: |session: |cli: |push: |watch: |starts|^time|memo|kept" "$w/wd/err.txt" | cut -c1-150 | head -${LINES_:-120}; done; done
+  for k in 1 2; do for v in PHITEX_STARTS=0 PHITEX_STARTS=1; do find "$w/cc" -name graph -delete; echo "== $d -j$J $v"; one PHITEX_TEX_TIME=1 PHITEX_MEMO_WHY=1 PHITEX_FIRST=1 $v; cp "$w/wd/err.txt" "$r/$d-$v-$k.txt"; grep -aE "engine: |session: |cli: |push: |watch: |starts|^time|memo|kept|first:|warmed" "$w/wd/err.txt" | cut -c1-150 | head -${LINES_:-120}; done; done
 done > "$S" 2>&1
 cat "$S"
