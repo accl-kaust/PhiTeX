@@ -286,3 +286,11 @@ load, is applied in 0.2 s (23 305 reads, 17 725 definitions); amsldoc's node 17 
 - With every worker on a guess that goes round, none was idle to tell them; a long
   run does it now (`start::beside`).
 - A node in doubt was queued twice and verified by two workers at once.
+- A run asked again for a range read it had kept, of the field it parked on, was
+  taken for one woken by the answer it parked on; its kept reads went unchecked and
+  a moved one stood in its record (acm with a section moved, 33 builds in 200 at
+  -j16, the PDF right in each). The code is dev's; without starts it did not happen
+  in 800 builds. `Node::kept_moved`; 0 in 1000 since.
+
+Ordinary edits of amsldoc (accl 58971, acclnode05, n=80), ms, dev then this: a letter
+8.3 8.3, a line broken again 20.5 20.7, a label 95.5 94.7.
