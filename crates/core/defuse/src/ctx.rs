@@ -278,6 +278,25 @@ impl<'a> Ctx<'a> {
         r
     }
 
+    /// Whether my placer's overlay ([`Ctx::read_before_placer_over`]) has a
+    /// key for `f`, read where the overlay is, at my own position: before
+    /// my placer, which defines it, it is never seen, and a guarded read
+    /// of a name the placer had bound was answered by what the name was
+    /// before it (a picture appending to a list of names one of which its
+    /// paragraph had made a macro kept the name).
+    fn overlay_holds(&mut self, f: Field) -> Result<bool, Stop> {
+        let Some(o) = self.overlay.filter(|&o| o != f) else {
+            return Ok(false);
+        };
+        let has = self.eng.path(&[Step::Has(f.0)]);
+        let bp = self.before_placer.take();
+        self.overlay = None;
+        let r = self.read_path(o, has);
+        self.before_placer = bp;
+        self.overlay = Some(o);
+        Ok(r? == Some(self.values().bool(true)))
+    }
+
     fn overlay_answer_(&mut self, o: Field, f: Field, p: PathId) -> Result<Option<Option<ValueId>>, Stop> {
         let has = self.eng.path(&[Step::Has(f.0)]);
         if self.read_path(o, has)? != Some(self.values().bool(true)) {
@@ -1003,10 +1022,7 @@ impl<'a> Ctx<'a> {
         if let Some(o) = self.overlay {
             let mut held = f == o || list == o;
             for g in [f, list] {
-                if !held {
-                    let has = self.eng.path(&[Step::Has(g.0)]);
-                    held = self.read_path(o, has)? == Some(self.values().bool(true));
-                }
+                held = held || self.overlay_holds(g)?;
             }
             if held {
                 return self.read_path(f, p);
@@ -1071,11 +1087,8 @@ impl<'a> Ctx<'a> {
     ) -> Result<Option<bool>, Stop> {
         self.check()?;
         let v = self.values();
-        if let Some(o) = self.overlay {
-            let has = self.eng.path(&[Step::Has(list.0)]);
-            if self.read_path(o, has)? == Some(v.bool(true)) {
-                return Ok(None);
-            }
+        if self.overlay_holds(list)? {
+            return Ok(None);
         }
         let known = v.list(known.iter().map(|f| f.0).collect());
         let own = v.list(own.iter().map(|f| v.list(vec![f.0])).collect());
