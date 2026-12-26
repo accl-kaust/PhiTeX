@@ -6,6 +6,7 @@
 # and a wrong PDF is kept, with the right one, and the line as it ended
 # (PHITEX_END_LINE: compare with DOC-line.gz, a right build's; its log DOC-err.gz). PAR=n: n builds at a time.
 # EDIT="kind ...": the text edited (redo.py; - for not) after its starts were written.
+# A build whose report of its starts is not found is said, its log kept.
 # LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
@@ -35,7 +36,8 @@ for de in $(for d in $DOCS; do for k in $(echo ${EDIT:--} | tr , " "); do echo $
         rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; mv "$w/cc.new" "$w/cc"; m=$(main_of $d); rm -f "$w/wd/${m%.tex}.pdf"
         rm -f "$w/line.txt"; (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc PHITEX_END_CHECK=1 PHITEX_END_LINE=$w/line.txt PHITEX_STARTS_REPORT=1 PHITEX_STARTS_IN=$w0/starts-$d $x timeout ${LIMIT:-60} "$w/b/phitex" build -v --exact-pdf --no-synctex -j $J $m > out.txt 2> err.txt); e=$?
         m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10); n=$(sed -n 's/^starts:.*nodes, \([0-9]*\) runs.*/\1/p' "$w/wd/err.txt" | head -1); c=$(grep -ac "^end-check" "$w/wd/err.txt")
-        echo "$i $e $m5 ${n:-0} $c" >> "$w0/res.txt"
+        echo "$i $e ${m5:-none} ${n:--} $c" >> "$w0/res.txt"
+        [ -n "$n" ] || { gzip -c "$w/wd/err.txt" > "$r/$d-${EDIT:-none}-j$J-noreport-$i.gz"; say "no report: $d j$J build $i exit $e md5 $m5"; }
         if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
           x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-${EDIT:+$EDIT-}j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
           say "BAD $d${EDIT:+ $EDIT} j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
@@ -43,7 +45,7 @@ for de in $(for d in $DOCS; do for k in $(echo ${EDIT:--} | tr , " "); do echo $
         fi); done
     }
     rm -f "$w/res.txt"; for k in $(seq ${PAR:-1}); do one $k & done; wait
-    f=$(awk '$2!=0' "$w/res.txt" | wc -l) q=$(awk -v m="$want" '$2==0 && ($3!=m || $5!=0)' "$w/res.txt" | wc -l) runs=$(awk '{print $4}' "$w/res.txt")
+    f=$(awk '$2!=0' "$w/res.txt" | wc -l) q=$(awk -v m="$want" '$2==0 && ($3!=m || $5!=0)' "$w/res.txt" | wc -l) runs=$(awk '$4!="-"{print $4}' "$w/res.txt")
     [ $f = 0 ] && [ $q = 0 ] || bad=1
     say "$d${EDIT:+ $EDIT} j$J [$v] $N builds: $f failed, $q wrong; runs min/median/max $(echo $runs | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{print a[1], a[int((NR+1)/2)], a[NR]}')"
   done
