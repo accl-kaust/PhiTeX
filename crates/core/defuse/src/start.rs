@@ -1004,6 +1004,7 @@ pub(crate) fn end(eng: &Engine) {
         for l in eng.unheld() {
             eprintln!("end-check: {l}");
         }
+        eprintln!("end-checked");
     }
     eng.guide.clear();
     eng.front.at.store(0, Ordering::Release);
