@@ -11,6 +11,7 @@ b rel & b po "${FEAT:-phitex-tex/profile,phitex-tex/observe}" & wait
 . bench/par106/common.sh
 [ -z "${ENVS:-}" ] || export ${ENVS//+/ }
 for d in "$@"; do doc $d
+  [ -z "${KEEP:-}" ] || export EDITS_KEEP=$O
   python3 -I bench/par106/edits.py "$w/b/rel/phitex" "$w/b/po/phitex" "$D/$d" "$(main_of $d)" "$O" "$cores" "$JS" "$REPS" --exact-pdf 2>&1 | tee -a "$S"
 done
 gzip -f "$O"/*.log "$O"/*.err
