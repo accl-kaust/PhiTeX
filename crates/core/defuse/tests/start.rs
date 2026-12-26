@@ -630,3 +630,41 @@ fn a_long_run_on_a_right_start_is_kept_when_the_front_comes() {
         }
     }
 }
+
+/// A node pushed (a few, or many as segments of their own) or placed by a run
+/// takes the id an earlier build gave the same one, wherever others come
+/// between; one the earlier build did not have takes an id it gave to none.
+#[test]
+fn a_node_pushed_takes_the_id_an_earlier_build_gave_the_same_one() {
+    for n in [40i64, 3000] {
+        let push = |e: &Engine, xs: &[i64]| -> Vec<u64> {
+            let op = e.register(Arc::new(Mix::default()));
+            let (u, v) = (e.new_unit(), e.values());
+            let args = |&x: &i64| vec![v.int(x), v.int(0), v.field("f").0];
+            let mut ids = e.push_named(u, op, xs.iter().map(args).collect(), &[], 2);
+            ids.push(e.push(u, op, args(&-1)));
+            ids.push(e.insert_before(ids[0], op, args(&-2)));
+            ids.iter().map(|x| x.raw()).collect()
+        };
+        let old: Vec<i64> = (0..n).collect();
+        let first = Engine::new();
+        let was = push(&first, &old);
+        let (ids, count) = first.ids_out();
+        // (one more in the middle, one gone)
+        let mut xs = old.clone();
+        xs.insert(20, 1_000_000);
+        xs.remove(30);
+        let e = Engine::new();
+        e.set_ids(&ids, count);
+        let now = push(&e, &xs);
+        for (k, x) in xs.iter().enumerate() {
+            match usize::try_from(*x).ok().and_then(|i| was[..old.len()].get(i)) {
+                Some(&id) => assert_eq!(now[k], id, "{n}: node {x}"),
+                None => assert!(now[k] >= count, "{n}: a new node took {}", now[k]),
+            }
+        }
+        assert_eq!(now[xs.len()..], was[old.len()..], "{n}: the two pushed alone");
+        e.evaluate(4).expect("evaluates");
+        assert!(e.check_invariants().is_empty(), "{n}");
+    }
+}

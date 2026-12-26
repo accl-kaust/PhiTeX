@@ -2,6 +2,7 @@
 """Builds that redo most of a document built before, by how they begin.
 
     redo.py DEV NEW DOCDIR MAIN OUTDIR CORES JS REPS
+    redo.py edit DIR MAIN KIND
 
 DEV: dev's release binary, NEW: this tree's. For each edit (three of the
 preamble, two of the text; the sites found by shape), at each -j, median s:
@@ -76,8 +77,9 @@ def edit(src, main, kind, fn):
     raise SystemExit(f"{main}: nowhere for {kind}")
 
 
-def gone():
-    while subprocess.run(["pgrep", "-x", "phitex"], stdout=subprocess.DEVNULL).returncode == 0:
+def gone(*bins):
+    """The builds' own workers have ended (not another job's on the node)."""
+    while any(subprocess.run(["pgrep", "-f", f"^{b} "], stdout=subprocess.DEVNULL).returncode == 0 for b in bins):
         time.sleep(0.05)
 
 
@@ -110,7 +112,7 @@ def main():
         r = subprocess.run(["taskset", "-c", cores, b, "build", "--exact-pdf", "--no-synctex", "-j", str(j), mainf], cwd=wd,
                            env=dict(os.environ, PHITEX_CACHE_DIR=cc, PHITEX_STARTS_REPORT="1", **env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         d = time.monotonic() - a
-        gone()
+        gone(b)
         return d, r.returncode, E.md5(pdf), r.stderr.decode(errors="replace")
 
     warm, graph, starts = {}, f"{base}/graph-{name}", f"{base}/starts-{name}"
@@ -145,7 +147,7 @@ def main():
                 d, _ = w.save(x); time.sleep(0.6)
                 t[kind, "watch", j].append(d); md[kind][E.md5(w.pdf)] += 1
                 w.save(was); time.sleep(0.6)
-        w.close(); gone()
+        w.close(); gone(dev)
     print(f"\n{name}: median s (n={reps}); starts: used/stood/refuted of nodes, runs")
     print(f"{'edit':11s}" + "".join(f"{h + ' -j' + str(j):>12s}" for h in hows for j in js) + "   starts at the widest -j; PDFs")
     for kind in [None] + [k for k, _ in KINDS]:
@@ -157,4 +159,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1] == "edit":  # DIR MAIN KIND: the edit made in place
+        d, m, kind = sys.argv[2:5]
+        f, x = edit(d, m, kind, dict(KINDS)[kind])
+        open(os.path.join(d, f), "w", encoding="latin-1").write(x)
+    else:
+        main()

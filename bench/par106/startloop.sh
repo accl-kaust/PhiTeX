@@ -5,6 +5,7 @@
 # Every build is asked at its end for reads that hold no more (PHITEX_END_CHECK),
 # and a wrong PDF is kept, with the right one, and the line as it ended
 # (PHITEX_END_LINE: compare with DOC-line.gz, a right build's). PAR=n: n builds at a time.
+# EDIT=kind: the text edited (redo.py) after its starts were written.
 # LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
@@ -23,7 +24,7 @@ b() {  # DOC J [env...]: leaves $e, $m5
   (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc "$@" timeout ${LIMIT:-60} "$w/b/phitex" build -v --exact-pdf --no-synctex -j $j $m > out.txt 2> err.txt); e=$?; m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)
 }
 for d in $DOCS; do
-  b $d 8; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; want=$m5; say "$d j1 md5 $want exit $e"; cp "$w/wd/$(basename "$(main_of $d)" .tex).pdf" "$r/$d-right.pdf"
+  b $d 8; cp -a "$w/cc" "$w/c-$d"; rm -rf "$w/c-$d/docs"; b $d 1 PHITEX_STARTS_OUT=$w/starts-$d; [ -n "${EDIT:-}" ] && { python3 -I bench/par106/redo.py edit "$D/$d" "$(main_of $d)" $EDIT || exit 1; b $d 1; }; want=$m5; say "$d${EDIT:+ $EDIT} j1 md5 $want exit $e"; cp "$w/wd/$(basename "$(main_of $d)" .tex).pdf" "$r/$d-right.pdf"
   IFS=';' read -ra vs <<< "$ENVS"
   for v in "${vs[@]}"; do x=$v; [ "$v" = - ] && x=A=1; f=0 q=0 runs=""
     one() {  # SLOT: every PAR-th build, each with a folder of its own
@@ -35,7 +36,7 @@ for d in $DOCS; do
         m5=$(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10); n=$(sed -n 's/^starts:.*nodes, \([0-9]*\) runs.*/\1/p' "$w/wd/err.txt" | head -1); c=$(grep -ac "^end-check" "$w/wd/err.txt")
         echo "$i $e $m5 ${n:-0} $c" >> "$w0/res.txt"
         if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
-          x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
+          x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-${EDIT:+$EDIT-}j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
           say "BAD $d j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
         elif [ ! -e "$r/$d-line.gz" ]; then gzip -c "$w/line.txt" > "$r/$d-line.gz"
         fi); done
