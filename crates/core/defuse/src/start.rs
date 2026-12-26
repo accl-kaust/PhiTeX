@@ -331,6 +331,10 @@ pub(crate) struct Front {
     pub(crate) at: AtomicU64,
     /// The last node it went past (raw id plus one; 0: none), told as it goes.
     pub(crate) passed: AtomicU64,
+    /// The places those stood at then (plus one; 0: none): a node may move on
+    /// the line since, and what is before the front does not with it.
+    at_pos: AtomicU64,
+    passed_pos: AtomicU64,
     /// A worker moves it (one at a time, none waits), and it is to be
     /// looked at again.
     moving: AtomicBool,
@@ -412,6 +416,8 @@ impl Front {
             on: AtomicBool::new(false),
             at: AtomicU64::new(0),
             passed: AtomicU64::new(0),
+            at_pos: AtomicU64::new(0),
+            passed_pos: AtomicU64::new(0),
             moving: AtomicBool::new(false),
             again: AtomicBool::new(false),
             began: crate::lock::Mx::new(Vec::new()),
@@ -625,13 +631,7 @@ fn is_final(eng: &Engine, n: &Node) -> bool {
     n.state() == State::Clean
         && !unsettled(n)
         && n.run_record().is_some()
-        && eng
-            .front
-            .passed
-            .load(Ordering::Acquire)
-            .checked_sub(1)
-            .and_then(|i| eng.placed_node(NodeId::from_raw(i)))
-            .is_some_and(|last| n.pos_hint() <= last.pos_hint())
+        && n.pos_hint().0 < eng.front.passed_pos.load(Ordering::Acquire)
         && settled_before(eng, n)
 }
 
@@ -879,11 +879,12 @@ fn note(n: &Node, what: &str) {
 fn behind(eng: &Engine, n: &Node) -> bool {
     // (where it stands, or the last it passed: it goes on after the one it
     // stands at, and does not look again between the two)
-    [&eng.front.at, &eng.front.passed].into_iter().any(|x| {
-        let x = x.load(Ordering::SeqCst).checked_sub(1);
-        let x = x.and_then(|i| eng.placed_node(NodeId::from_raw(i)));
-        x.is_some_and(|x| n.pos_hint() < x.pos_hint())
-    })
+    let fr = &eng.front;
+    let at = fr
+        .at_pos
+        .load(Ordering::SeqCst)
+        .max(fr.passed_pos.load(Ordering::SeqCst));
+    n.pos_hint().0 + 1 < at
 }
 
 /// A run at work on its start, told to (`told`), asks the line for what it
@@ -1446,17 +1447,26 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
     let fr = &eng.front;
     // (the last node looked at, looked at again: the rest of its segment
     // after it, then the segments after)
-    let mut last = fr
-        .at
-        .load(Ordering::Acquire)
-        .checked_sub(1)
-        .and_then(|i| eng.placed_node(NodeId::from_raw(i)));
-    let mut ids: Vec<NodeId> = last.iter().map(|n| n.id).collect();
+    let at = fr.at.load(Ordering::Acquire).checked_sub(1);
+    let mut last = at
+        .and_then(|i| eng.placed_node(NodeId::from_raw(i)))
+        .map(|n| (n, n.pos_hint().0 + 1));
+    let mut ids: Vec<NodeId> = last.iter().map(|x| x.0.id).collect();
     let mut seg = eng.order.first();
+    // (moved since: on from where it stood, `rest_of_segment`)
+    if let Some((n, _)) = last
+        && let Some(at) = fr.at_pos.load(Ordering::Acquire).checked_sub(1).map(Pos)
+        && n.pos_hint() != at
+    {
+        ids.clear();
+        seg = rest_of_segment(eng, n, at, &mut ids);
+        last = None;
+    }
     loop {
         for &id in &ids {
             let n = eng.node(id);
-            last = Some(n);
+            let place = n.pos_hint().0 + 1;
+            last = Some((n, place));
             let op = eng.op(n.op());
             // (nor for one whose run panicked on what the line holds: it
             // waits for the quiet point's decision, `Node::held_panic`)
@@ -1471,6 +1481,7 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             let stops = past || state != State::Clean;
             if stops {
                 // (before the node is looked at, `begin`)
+                fr.at_pos.store(place, Ordering::SeqCst);
                 fr.at.store(id.raw() + 1, Ordering::SeqCst);
                 fence(Ordering::SeqCst);
             }
@@ -1504,18 +1515,20 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
             if n.on_start.load(Ordering::SeqCst) {
                 note(n, "front leaves on its start");
             }
+            fr.passed_pos.store(place, Ordering::Release);
             fr.passed.store(id.raw() + 1, Ordering::Release);
         }
         ids.clear();
-        if let Some(n) = last {
-            seg = Some(rest_of_segment(eng, n, &mut ids));
+        if let Some((n, place)) = last {
+            seg = rest_of_segment(eng, n, Pos(place - 1), &mut ids);
         } else if let Some(s) = seg {
             // (the line's first segment)
             ids.extend(eng.seg(s).inner.read().nodes.values().copied());
         }
         while ids.is_empty() {
             let Some(next) = seg.and_then(|s| eng.order.next(s, eng.seg(s).lo)) else {
-                fr.at.store(last.map_or(0, |n| n.id.raw() + 1), Ordering::Release);
+                fr.at_pos.store(last.map_or(0, |x| x.1), Ordering::Release);
+                fr.at.store(last.map_or(0, |x| x.0.id.raw() + 1), Ordering::Release);
                 return;
             };
             ids.extend(eng.seg(next).inner.read().nodes.values().copied());
@@ -1524,22 +1537,26 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
     }
 }
 
-/// The nodes after `n` in its segment, by where `n` stands under that
-/// segment's lock: a split or a rebalance moves the labels, and from a
-/// label read before it the nodes moved below would be passed unseen. A
-/// node gone: from its last label (what is passed over is checked at the
-/// quiet point).
-fn rest_of_segment(eng: &Engine, n: &Node, ids: &mut Vec<NodeId>) -> SegId {
-    loop {
-        let sid = n.seg_hint();
-        let inner = eng.seg(sid).inner.read();
-        let p = n.pos_hint();
-        if inner.nodes.get(&p) != Some(&n.id) && n.state() != State::Gone {
-            continue;
+/// The nodes after `n`, which stood at `at` when it was looked at, in their
+/// segment. Where it has moved since, the whole of the segment of the earlier
+/// place: a page's finisher moves as its page takes another's place, and gone on
+/// from there the front left what stood between unasked until a quiet point (a
+/// node of Grail's text on a wrong start for 0.9 s, and the pictures that rest
+/// on it after); a split or a rebalance moves the labels within a segment, and
+/// from either label alone nodes moved below it would be passed unseen. One
+/// looked at twice loses nothing.
+fn rest_of_segment(eng: &Engine, n: &Node, at: Pos, ids: &mut Vec<NodeId>) -> Option<SegId> {
+    let s = eng.seg_for_pos(at)?;
+    {
+        let inner = s.inner.read();
+        if inner.nodes.get(&at) == Some(&n.id) {
+            ids.extend(inner.nodes.range((Excluded(at), Unbounded)).map(|(_, &x)| x));
+            return Some(s.id);
         }
-        ids.extend(inner.nodes.range((Excluded(p), Unbounded)).map(|(_, &x)| x));
-        return sid;
     }
+    let s = eng.seg_for_pos(at.min(n.pos_hint()))?;
+    ids.extend(s.inner.read().nodes.values().copied());
+    Some(s.id)
 }
 
 /// At a quiet point: every node still on its start is checked, wherever the
@@ -1591,6 +1608,8 @@ pub(crate) fn end(eng: &Engine) {
     report_failed(eng);
     eng.front.at.store(0, Ordering::Release);
     eng.front.passed.store(0, Ordering::Release);
+    eng.front.at_pos.store(0, Ordering::Release);
+    eng.front.passed_pos.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
     eng.front.began.lock().clear();
