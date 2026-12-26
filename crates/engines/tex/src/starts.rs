@@ -405,6 +405,28 @@ impl Kept {
     }
 }
 
+/// A cut piece's continuation (`crate::pages::piece::Run::cont_encode`) with
+/// its lines `by` bytes further on in their file.
+fn cont_moved(v: &Values, x: ValueId, by: i64) -> ValueId {
+    let mut c = list_of(v, x);
+    let Some(cont) = c.first_mut() else { return x };
+    let mut parts = list_of(v, *cont);
+    let Some(frames) = parts.first_mut() else {
+        return x;
+    };
+    let moved = list_of(v, *frames).into_iter().map(|f| {
+        let mut xs = list_of(v, f);
+        if !is_line(v, &xs) {
+            return f;
+        }
+        xs[LINE_AT] = v.int(int_of(v, xs[LINE_AT]) + by);
+        v.list(xs)
+    });
+    *frames = v.list(moved.collect());
+    *cont = v.list(parts);
+    v.list(c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,26 +495,4 @@ mod tests {
             }
         }
     }
-}
-
-/// A cut piece's continuation (`crate::pages::piece::Run::cont_encode`) with
-/// its lines `by` bytes further on in their file.
-fn cont_moved(v: &Values, x: ValueId, by: i64) -> ValueId {
-    let mut c = list_of(v, x);
-    let Some(cont) = c.first_mut() else { return x };
-    let mut parts = list_of(v, *cont);
-    let Some(frames) = parts.first_mut() else {
-        return x;
-    };
-    let moved = list_of(v, *frames).into_iter().map(|f| {
-        let mut xs = list_of(v, f);
-        if !is_line(v, &xs) {
-            return f;
-        }
-        xs[LINE_AT] = v.int(int_of(v, xs[LINE_AT]) + by);
-        v.list(xs)
-    });
-    *frames = v.list(moved.collect());
-    *cont = v.list(parts);
-    v.list(c)
 }
