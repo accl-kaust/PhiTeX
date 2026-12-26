@@ -109,7 +109,7 @@ pub(crate) struct Inner {
     /// Records of its nodes replaced (or cleared) since its `guarded` set
     /// was last counted: the quiet-point sweep counts again only a
     /// segment where they are as many as half its nodes
-    /// (`Engine::sweep_readers`).
+    /// (`Engine::sweep_begin`).
     pub(crate) replaced: u32,
 }
 

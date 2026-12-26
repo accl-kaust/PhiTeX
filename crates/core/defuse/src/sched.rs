@@ -257,9 +257,6 @@ pub(crate) struct WorkerLog {
     /// The edits taken during the evaluation: their version and the runs
     /// made before (the caller's worker only).
     pub(crate) absorbed: Vec<(u64, u64)>,
-    /// The reader records of earlier runs dropped at the passes' quiet
-    /// points (`Engine::sweep_readers`; the caller's worker only).
-    pub(crate) swept: u64,
     /// The collections this worker made, with the time each held the
     /// workers (ns).
     pub(crate) collections: Vec<(crate::Collected, u64)>,
@@ -1499,6 +1496,11 @@ impl Pool {
             if released {
                 continue;
             }
+            // (nothing to run: a part of the sweep the pass began, then
+            // looked again)
+            if eng.sweep_some() {
+                continue;
+            }
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
             }
@@ -1823,12 +1825,20 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             if pass {
                 let k = pool.shared.passes.fetch_add(1, Ordering::SeqCst) + 1;
                 Worker::max(&w.final_max, k);
-                // (the line quiet between passes: the records of the runs
-                // the pass before threw away dropped)
-                let swept = eng.sweep_readers() as u64;
-                let mut log = w.log.lock();
-                log.pass_starts.push(pool.shared.runs_now.load(Ordering::SeqCst));
-                log.swept += swept;
+                // (the records of the runs the pass before threw away dropped,
+                // by the workers with nothing to run while the pass goes
+                // on; one alone has no such time, and makes it now)
+                if eng.sweep_begin() {
+                    if pool.n > 1 {
+                        pool.shared.wake_all();
+                    } else {
+                        while eng.sweep_some() {}
+                    }
+                }
+                w.log
+                    .lock()
+                    .pass_starts
+                    .push(pool.shared.runs_now.load(Ordering::SeqCst));
             }
             if k > 0 {
                 continue;

@@ -161,7 +161,7 @@ pub struct Engine {
     pub(crate) field_epochs: Box<[AtomicU64]>,
     /// Reader records filed by runs no longer their node's last (a run
     /// committed after them, the node gone), since the last sweep; and
-    /// the records the last sweep left ([`Engine::sweep_readers`]).
+    /// the records the last sweep left ([`Engine::sweep_begin`]).
     pub(crate) stale_reads: AtomicU64,
     /// Predictions a commit replaced with another value or depth: the
     /// node, the field, the predicted value and depth. Judged when the
@@ -170,6 +170,10 @@ pub struct Engine {
     /// run again is a rerun, not a wrong prediction.
     pub(crate) pred_pending: Mx<Vec<(NodeId, Field, ValueId, u16)>>,
     pub(crate) swept_left: AtomicU64,
+    /// The segments a sweep begun at a pass has yet to come to, and what it
+    /// has dropped ([`Engine::sweep_begin`]).
+    pub(crate) to_sweep: Mx<Vec<SegId>>,
+    pub(crate) swept: AtomicU64,
     /// Counts the changes of any node's brackets: a chain of open scopes
     /// cached at an older count is stale (`read::chain_start`), and a run
     /// that began before one checks every read at its commit.
@@ -489,6 +493,8 @@ impl Engine {
             stale_reads: AtomicU64::new(0),
             pred_pending: Mx::new(Vec::new()),
             swept_left: AtomicU64::new(0),
+            to_sweep: Mx::new(Vec::new()),
+            swept: AtomicU64::new(0),
             scope_gen: AtomicU64::new(1),
             moves_gen: AtomicU64::new(1),
             struct_gen: AtomicU64::new(1),
@@ -1895,11 +1901,8 @@ impl Engine {
                 lines.len()
             );
         }
-        let swept = self.sweep_readers() as u64
-            + workers
-                .iter()
-                .map(|w| std::mem::take(&mut w.log.lock().swept))
-                .sum::<u64>();
+        self.sweep_begin();
+        let swept = self.sweep_end();
         let mut rep = Report {
             readers_swept: swept,
             scanned: self.scanned.swap(0, Ordering::Relaxed),
@@ -2313,28 +2316,57 @@ impl Engine {
     /// The segments' sets of fields read at their nodes counted again
     /// (`guard::recount`), the fields no record reads there now taken
     /// out of them and of the readers' index, and each node's foreign
-    /// readers and witnesses that no longer read at it dropped: at a
-    /// quiet point (the end of an evaluation, a pass's quiescence), where
-    /// nothing files a read, once the reads of records replaced since
-    /// the last outnumber those it left. A field left in a set costs a
-    /// walk a scan of that segment's nodes, no answer. What was dropped.
-    pub(crate) fn sweep_readers(&self) -> usize {
+    /// readers and witnesses that no longer read at it dropped, once the
+    /// reads of records replaced since the last outnumber those it left. A
+    /// field left in a set costs a walk a scan of that segment's nodes, no
+    /// answer. Each segment on its own, under its lock, where a read
+    /// anchored in it is filed too: a commit beside it installs its record
+    /// first and files its reads after, so the sweep either finds the record
+    /// reading there or comes before the filing
+    /// (docs/spec-guard-reads.md §4).
+    ///
+    /// Begun here, where a pass begins, and made by the workers that have
+    /// nothing to run ([`Engine::sweep_some`]); what is left of it when the
+    /// evaluation ends, by [`Engine::sweep_end`].
+    pub(crate) fn sweep_begin(&self) -> bool {
+        let mut todo = self.to_sweep.lock();
         // (a sweep costs every record's reads: only once the replaced
         // ones outnumber those the last sweep counted, so it costs each
         // replaced read a few looks, and an edit of a few nodes nothing)
         let stale = self.stale_reads.load(Ordering::Relaxed);
-        if stale < (1 << 16).max(self.swept_left.load(Ordering::Relaxed)) {
-            return 0;
+        if !todo.is_empty() || stale < (1 << 16).max(self.swept_left.load(Ordering::Relaxed)) {
+            return false;
         }
-        self.sweep_readers_now()
+        self.stale_reads.store(0, Ordering::Relaxed);
+        self.swept_left.store(0, Ordering::Relaxed);
+        *todo = self.order.all();
+        true
     }
 
-    /// [`Engine::sweep_readers`] whatever the count.
-    fn sweep_readers_now(&self) -> usize {
-        self.stale_reads.store(0, Ordering::Relaxed);
-        let mut dropped = 0;
-        let mut left = 0;
-        for sid in self.order.all() {
+    /// One segment of the sweep begun swept; none left: false.
+    pub(crate) fn sweep_some(&self) -> bool {
+        let Some(sid) = self.to_sweep.lock().pop() else {
+            return false;
+        };
+        let t = std::time::Instant::now();
+        let (dropped, left) = self.sweep_segment(sid);
+        self.swept.fetch_add(dropped as u64, Ordering::Relaxed);
+        self.swept_left.fetch_add(left as u64, Ordering::Relaxed);
+        crate::obs::task("sweep", t);
+        true
+    }
+
+    /// What is left of the sweep begun swept here; what it all dropped.
+    pub(crate) fn sweep_end(&self) -> u64 {
+        while self.sweep_some() {}
+        self.swept.swap(0, Ordering::Relaxed)
+    }
+
+    /// [`Engine::sweep_begin`]'s work on segment `sid`: what it dropped, and
+    /// the reads of the records its nodes have.
+    fn sweep_segment(&self, sid: SegId) -> (usize, usize) {
+        let (mut dropped, mut left) = (0, 0);
+        {
             let s = self.seg(sid);
             let mut inner = s.inner.write();
             // (only where half its nodes' records were replaced since it
@@ -2348,7 +2380,7 @@ impl Engine {
                 for &x in inner.nodes.values() {
                     left += self.node(x).record().map_or(0, |r| r.reads.len());
                 }
-                continue;
+                return (dropped, left);
             }
             let nodes: Vec<NodeId> = inner.nodes.values().copied().collect();
             for &x in &nodes {
@@ -2403,8 +2435,7 @@ impl Engine {
                 .retain(|(_, _, r)| crate::segment::live(self, r.node, r.serial));
             dropped += n - inner.stops.len();
         }
-        self.swept_left.store(left as u64, Ordering::Relaxed);
-        dropped
+        (dropped, left)
     }
 
     /// (measure) The readers at the segments' nodes (their records' reads
