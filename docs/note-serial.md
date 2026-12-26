@@ -40,7 +40,7 @@ most under 1 ms) and no part of them stands out. By part, on
 acclnode13 [58802], ms of amsldoc's 118: under the segment's lock 20, waking the readers 26,
 merging the reads kept from the last run 20, the placements 11, coding the
 reads 10, planning them 7, the commit's own check 7. A commit is not split
-among threads: a tenth of a millisecond is what waking a thread costs.
+among threads: its parts are tens of microseconds each.
 
 On start states given from a file (`PHITEX_STARTS_IN`,
 docs/spec-settled-checks.md §1) the time outside runs of acm at -j8 is 200 ms,
