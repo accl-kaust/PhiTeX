@@ -9,7 +9,7 @@ set -u
 S=$r/summary.txt; O=$r/log; mkdir -p "$O"; DOCS=${DOCS:-"acm amsldoc para4000 grail"} JS=${JS:-"1 8 16"} REPS=${REPS:-3} ENVS=${ENVS:-A=1}
 CARGO_TARGET_DIR=$w/t-po cargo build -q --release -p phitex-cli --features "${FEAT:-phitex-tex/profile}" > "$r/build.txt" 2>&1 || { grep -A12 '^error' "$r/build.txt" | head -40 | tee "$S"; exit 1; }
 . bench/par106/common.sh; P=$w/t-po/release/phitex
-gone() { while pgrep -x phitex > /dev/null; do sleep 0.05; done; }
+gone() { while pgrep -f "^$P " > /dev/null; do sleep 0.05; done; }
 one() { # DOC J LOG ENV...: a build of a fresh copy on the warm cache
   local d=$1 j=$2 u=$w/one m a b; m=$(main_of $d); local log=$3; shift 3
   rm -rf "$u"; mkdir -p "$u"; cp -a "$D/$d" "$u/wd"; [ -d "$w/c-$d" ] && cp -a "$w/c-$d" "$u/cc"; rm -f "$u/wd/${m%.tex}.pdf"

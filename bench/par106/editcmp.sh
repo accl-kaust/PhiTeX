@@ -18,7 +18,7 @@ for d in "$@"; do
     o="base new"; [ $((i % 2)) = 0 ] && o="new base"
     for v in $o; do
       mkdir -p "$w/e/$v-$j"; [ -d "$w/e/$v-$j/$d" ] || cp -a "$D/$d" "$w/e/$v-$j/$d"
-      while pgrep -x phitex > /dev/null; do sleep 0.1; done
+      while pgrep -f "^$w/b/" > /dev/null; do sleep 0.1; done
       python3 -I bench/par106/edits.py "$w/b/$v/phitex" - "$w/e/$v-$j/$d" "$(main_of $d)" "$r/log/$d-$v-j$j-$i" "$cores" "$j" "$REPS" --exact-pdf > "$r/$d-$v-j$j-$i.txt" 2>&1 || { echo "FAILED $d $v j$j $i" >> "$S"; tail -3 "$r/$d-$v-j$j-$i.txt" >> "$S"; }
     done
   done; done
