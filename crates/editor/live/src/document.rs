@@ -1301,6 +1301,8 @@ mod tests {
     /// What a session's build kept beside its graph (`Session::save_starts`)
     /// is taken by the next session where the graph is gone: the text the same,
     /// edited, or the bytes not what they were, the PDF is a clean build's.
+    /// (The braces are set up by number: a text that shows it sets them up is a
+    /// format's source, one node, and takes no starts.)
     #[test]
     fn starts_kept_are_taken_where_the_graph_is_gone() {
         let page = |n: usize| {
@@ -1311,7 +1313,7 @@ mod tests {
         let text = |more: &str| {
             let pages: String = (1..40).map(page).collect();
             format!(
-                "\\catcode`\\{{=1 \\catcode`\\}}=2 \\vsize=100pt \\hsize=100pt \\output={{\\shipout\\box255}}\n\n{more}{pages}\\end\n"
+                "\\count9=124 \\advance\\count9 by-1 \\catcode\\count9=1 \\advance\\count9 by2 \\catcode\\count9=2 \\vsize=100pt \\hsize=100pt \\output={{\\shipout\\box255}}\n\n{more}{pages}\\end\n"
             )
         };
         let build = |text: &str, store: &Arc<Graphs>, on: bool| {
