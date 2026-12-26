@@ -38,8 +38,10 @@ pub type Defined = (Option<ValueId>, Option<NodeId>);
 /// out is read from the line.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    /// Each field's value and the node that defined it.
+    /// Each field's value and the node that defined it, if it is known
+    /// (`by`; none there: what is there from before the text).
     fields: FxHashMap<Field, Defined>,
+    by: bool,
     /// What reaches other nodes than its own place, where it reads there
     /// (`At::Before`, `At::AfterOwn`, the last flag), and the node that
     /// defined it, which such a read gives too.
@@ -66,6 +68,7 @@ impl Start {
     #[must_use]
     pub fn defined(fields: impl IntoIterator<Item = (Field, Defined)>) -> Start {
         Start {
+            by: true,
             fields: fields.into_iter().collect(),
             ..Start::default()
         }
@@ -134,7 +137,9 @@ impl Start {
         if !self.has(eng, f) {
             return None;
         }
-        self.fields.get(&f).map(|&x| current(eng, eng.node(at), f, x))
+        self.fields
+            .get(&f)
+            .map(|&x| if self.by { current(eng, eng.node(at), f, x) } else { x.0 })
     }
 
     /// Whether it answers a read of `f` where the node stands. Never the
@@ -889,7 +894,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
     let (Some(s), Some(r)) = (n.start.lock().clone(), n.run_record()) else {
         return false;
     };
-    if n.start_fixes.load(Ordering::Relaxed) >= CORRECTIONS {
+    if !s.by || n.start_fixes.load(Ordering::Relaxed) >= CORRECTIONS {
         return false;
     }
     let mut memo = crate::node::HoldMemo::default();
