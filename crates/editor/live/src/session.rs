@@ -3373,6 +3373,9 @@ impl Session {
     /// (`phitex build` after its build, `watch` when no event came for a
     /// while and when it quits), not after every build.
     pub fn flush_records(&mut self) {
+        if let Some(b) = &self.build {
+            b.tidy();
+        }
         if !self.records_dirty {
             return;
         }

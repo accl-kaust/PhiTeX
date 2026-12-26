@@ -3179,7 +3179,12 @@ struct Graph {
     ini: crate::chunks::Chunks,
     /// The PDF line (`crate::pdfout::XPAGES`) the last evaluation's
     /// pruning kept the commands and pages of.
-    xpages_pruned: Option<ValueId>,
+    xpages_pruned: Mutex<Option<ValueId>>,
+    /// The unit whose last evaluation's leavings are still there
+    /// ([`Graph::tidy`]), and whether an evaluation leaves them to be
+    /// dropped later (the clean build's).
+    untidy: Mutex<Option<UnitId>>,
+    tidy_later: bool,
     pub(crate) env_calls: u64,
     /// The job's bindings (the format's state, the job's names and
     /// dates: [`job_env`]), pushed with the environment.
@@ -3747,7 +3752,9 @@ impl Graph {
             absent_pushed: Vec::new(),
             marks_pushed: FxHashMap::default(),
             ini: crate::chunks::Chunks::default(),
-            xpages_pruned: None,
+            xpages_pruned: Mutex::default(),
+            untidy: Mutex::default(),
+            tidy_later: false,
             env_calls: 0,
             job: Vec::new(),
             files_op,
@@ -4433,6 +4440,33 @@ impl Graph {
         env
     }
 
+    /// The PDF commands and pages no record of the last evaluation names
+    /// dropped: they are room taken, nothing reads them.
+    fn tidy(&self) {
+        let Some(unit) = self.untidy.locked().take() else {
+            return;
+        };
+        let v = self.eng.values();
+        // (the line the last pruning kept: the same value, the
+        // same records named, nothing to drop that it did not)
+        let now = self.eng.acc_value(unit, v.field(crate::pdfout::XPAGES));
+        let mut pruned = self.xpages_pruned.locked();
+        if let Some(line) = now.filter(|_| now != *pruned) {
+            *pruned = now;
+            let mut memo = crate::val::CatMemo::default();
+            let mut line: Vec<ValueId> = memo.walk(v, line, Some);
+            // (and what a record a run may take again names: its
+            // pages and commands are on the line once more then.
+            // Left out, a definition put back in amsldoc found
+            // its piece's commands gone: the link wrote no file)
+            for x in self.eng.named_off_line(v.field(crate::pdfout::XPAGES)) {
+                line.extend(memo.walk(v, x, Some));
+            }
+            crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
+            crate::pdfout::prune_pieces(v, &line);
+        }
+    }
+
     /// Evaluates; when the graph asks for files, supplies them and
     /// evaluates again.
     #[allow(clippy::too_many_lines)]
@@ -4535,25 +4569,12 @@ impl Graph {
             });
             crate::timeline::lap("engine: the evaluation proper");
             {
-                // (the PDF commands no record names any more: dropped now,
-                // with no run in work)
-                let v = self.eng.values();
-                // (the line the last pruning kept: the same value, the
-                // same records named, nothing to drop that it did not)
-                let now = self.eng.acc_value(unit, v.field(crate::pdfout::XPAGES));
-                if let Some(line) = now.filter(|_| now != self.xpages_pruned) {
-                    self.xpages_pruned = now;
-                    let mut memo = crate::val::CatMemo::default();
-                    let mut line: Vec<ValueId> = memo.walk(v, line, Some);
-                    // (and what a record a run may take again names: its
-                    // pages and commands are on the line once more then.
-                    // Left out, a definition put back in amsldoc found
-                    // its piece's commands gone: the link wrote no file)
-                    for x in self.eng.named_off_line(v.field(crate::pdfout::XPAGES)) {
-                        line.extend(memo.walk(v, x, Some));
-                    }
-                    crate::pdfout::prune_cmds(v, &line, &self.ops.pdf_cmds);
-                    crate::pdfout::prune_pieces(v, &line);
+                // (the PDF commands no record names any more dropped, with
+                // no run in work; a clean build's once it has been told of,
+                // [`Build::tidy`])
+                *self.untidy.locked() = Some(unit);
+                if !self.tidy_later {
+                    self.tidy();
                 }
                 crate::timeline::lap("engine: the PDF commands pruned");
                 // (the hints of nodes gone, by their arguments: a
@@ -7646,6 +7667,13 @@ impl Build {
         }
     }
 
+    /// What the clean build's evaluation left that nothing names dropped:
+    /// off its wall, once it has been told of, before the build is saved or
+    /// evaluated again.
+    pub fn tidy(&self) {
+        self.g.tidy();
+    }
+
     /// `PHITEX_TEX_TIME`: the evaluation's phases (ends `t_before`,
     /// `t_apply`, `t_settle` from its start `t_all`) and the sizes.
     fn note_edit_phases(
@@ -7731,6 +7759,7 @@ impl Build {
             return;
         }
         self.merge_due();
+        self.tidy();
         // (a loaded build's date, kept while nothing else changed: this
         // evaluation runs, so its date is now the job's)
         if let Some(job) = self.date_due.take() {
@@ -7816,6 +7845,7 @@ impl Build {
             self.opts.spec_window && self.settles == 1,
             std::sync::atomic::Ordering::Release,
         );
+        self.g.tidy_later = self.settles == 1;
         self.g.settle(
             self.unit,
             &self.opts.finder,
