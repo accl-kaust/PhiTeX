@@ -8,11 +8,11 @@ rm -rf "$w/docs" "$w"/tc-*; mkdir -p "$w/b/po"; cp "$w/t-po/release/phitex" "$w/
 for d in ${DOCS//,/ }; do
   doc $d; m=$(main_of $d); c=$w/tc-$d
   one() { while pgrep -f "^$w/b/" > /dev/null; do sleep 0.05; done; rm -rf "$w/wd" "$w/cc"; cp -a "$D/$d" "$w/wd"; [ -d "$c" ] && cp -a "$c" "$w/cc"; rm -f "$w/wd/${m%.tex}.pdf"; rm -rf "$w/cc/docs"
-    (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc PHITEX_RUN_LOG=${3:-1} ${ENVS//+/ } taskset -c $cores "$w/b/po/phitex" build --exact-pdf --no-synctex -j $1 $m > /dev/null 2> "$O/$2.err"); say "$2 exit $? md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"; }
+    (cd "$w/wd" && env PHITEX_CACHE_DIR=$w/cc PHITEX_RUN_LOG=${3:-1} PHITEX_STARTS_REPORT=1 ${ENVS//+/ } taskset -c $cores "$w/b/po/phitex" build --exact-pdf --no-synctex -j $1 $m > /dev/null 2> "$O/$2.err"); say "$2 exit $? md5 $(md5sum < "$w/wd/${m%.tex}.pdf" 2>/dev/null | cut -c1-10)"; }
   ENVS=${ENVS:-A=1}; one 8 $d-warm 0; while pgrep -f "^$w/b/" > /dev/null; do sleep 0.05; done; cp -a "$w/cc" "$c"
   for i in $(seq $REPS); do one 1 $d-1-$i; one $J $d-$J-$i; done
   for j in 1 $J; do for i in $(seq $REPS); do echo "$(grep -a '^run: ' "$O/$d-$j-$i.err" | sed 's/.*\tt [0-9]* \([0-9]*\) .*/\1/' | sort -n | tail -1) $i"; done | sort -n | sed -n "$(((REPS+1)/2))p" | cut -d' ' -f2 > "$O/mid-$j"; done
   a=$O/$d-1-$(cat "$O/mid-1").err b=$O/$d-$J-$(cat "$O/mid-$J").err; gzip -c "$a" > "$O/$d-1.gz"; gzip -c "$b" > "$O/$d-$J.gz"; rm -f "$O/$d"-*.err
-  say; say "=== $d"; python3 bench/par106/split.py "$O/$d-1.gz" "$O/$d-$J.gz" 2>&1 | tee -a "$S"
+  say; say "=== $d"; python3 bench/par106/split.py "$O/$d-1.gz" "$O/$d-$J.gz" 2>&1 | tee -a "$S"; python3 bench/par106/shape.py "$O/$d-$J.gz" 2>&1 | tee -a "$S"
 done
 exit 0

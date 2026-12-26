@@ -3025,6 +3025,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     let version = eng.version.load(Ordering::Acquire);
     node.held_panic.store(false, Ordering::Release);
     let mut cx = Ctx::new(eng, Some(w), node);
+    // (the run log: whether it began on a start)
+    let began_on = cx.start.is_some();
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     node.held_settled.store(false, Ordering::Release);
     let retries0 = crate::read::retries();
@@ -3228,13 +3230,14 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         // (and its time on the CPU and waiting for locks, ns: a run
         // slow on a busy pool is told from one slow alone)
         elog!(
-            "runr: node {} retries {} reads {} cpu {} lockwait {} core {}",
+            "runr: node {} retries {} reads {} cpu {} lockwait {} core {} start {}",
             n.raw(),
             crate::read::retries() - retries0,
             cx.product.reads.len(),
             crate::lock::thread_cpu_ns().saturating_sub(cpu0),
             crate::lock::wait_so_far().saturating_sub(wait0),
-            crate::obs::cpu_now()
+            crate::obs::cpu_now(),
+            u8::from(began_on)
         );
     }
     // (a resumption: the run woken by the answer its node's last run
