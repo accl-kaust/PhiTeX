@@ -332,6 +332,16 @@ impl Front {
     }
 }
 
+/// Whether the front stands at `node`: all before it is made, and what it
+/// reads of the line is the first pass's last word.
+pub(crate) fn at_front(eng: &Engine, node: &Arc<Node>) -> bool {
+    eng.front.at.load(Ordering::SeqCst) == node.id.raw() + 1
+        && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::SeqCst))
+        // (the front goes past a node as soon as it asks: what one asked
+        // left on the line may be wrong yet, and a run on it wasted)
+        && final_before(eng, node)
+}
+
 /// `node`'s start asked for, at its first run of an evaluation; true where
 /// it is to be claimed and so does not run now: it is kept, dirty and
 /// uncounted, until the front reaches it (`walk`) or the line is quiet.
@@ -339,13 +349,7 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if threads < 2 || !eng.front.on.load(Ordering::Acquire) || node.start_asked.swap(true, Ordering::AcqRel) {
         return false;
     }
-    let at_front = || {
-        eng.front.at.load(Ordering::SeqCst) == node.id.raw() + 1
-            && !crate::sched::past_frontier(eng, node, eng.frontier.load(Ordering::SeqCst))
-            // (the front goes past a node as soon as it asks: what one asked
-            // left on the line may be wrong yet, and a run on it wasted)
-            && final_before(eng, node)
-    };
+    let at_front = || at_front(eng, node);
     // (placed or woken where the front has gone by: all before it has
     // committed, and nothing but a quiet point would check a start of it. The
     // guide's was the first pass's, too: a rest placed in the second stood

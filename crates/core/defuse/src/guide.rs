@@ -337,10 +337,13 @@ impl GuideCx<'_> {
 fn offer(eng: &Engine, w: &Worker, n: NodeId) {
     let Some(n) = eng.placed_node(n) else { return };
     let g = &eng.guide;
-    // (one taken by a claim, or passed by the front: it stands on what is
-    // there)
+    // (one taken by a claim, passed by the front or with the front at it: it
+    // stands on what is there. One at work with the front at it was asked
+    // again as the guide came to it, and ran twice on the same; what moved
+    // under it since it began, its commit sees)
     if matches!(n.state(), State::Inert | State::RunningInert | State::Gone)
         || crate::start::passed(eng, n)
+        || n.state() == State::Running && crate::start::at_front(eng, n)
         || n.on_start.load(Ordering::SeqCst)
     {
         g.late.fetch_add(1, Ordering::Relaxed);
