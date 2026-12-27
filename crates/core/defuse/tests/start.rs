@@ -851,3 +851,222 @@ fn the_starts_a_build_leaves_are_right() {
         assert_eq!(t.eng.unheld(), Vec::<String>::new(), "-j{n}");
     }
 }
+
+/// An operation given by a function.
+struct Fun<F>(&'static str, F);
+
+impl<F: Fn(&mut Ctx<'_>) -> Result<ValueId, Stop> + Send + Sync> Operation for Fun<F> {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn text(&self) -> bool {
+        true
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        (self.1)(cx)
+    }
+}
+
+/// Runs on, at a run's own steps, until `f` holds or for so long that nothing
+/// in the text would bring it any more: whether it holds.
+fn until(cx: &mut Ctx<'_>, f: impl Fn() -> bool) -> Result<bool, Stop> {
+    let t = std::time::Instant::now();
+    while !f() && t.elapsed() < std::time::Duration::from_secs(20) {
+        cx.tick(1)?;
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
+    Ok(f())
+}
+
+/// What two nodes tell the text around them: the reader has begun, and has run
+/// as it should.
+#[derive(Clone, Default)]
+struct Told(Arc<[std::sync::atomic::AtomicBool; 2]>);
+
+impl Told {
+    fn say(&self, i: usize) {
+        self.0[i].store(true, Ordering::SeqCst);
+    }
+
+    fn said(&self, i: usize) -> bool {
+        self.0[i].load(Ordering::SeqCst)
+    }
+
+    /// A node that works on until the reader has run right: the front stands at
+    /// it. Outputs whether it did.
+    fn slow(&self, e: &Engine) -> OpId {
+        let told = self.clone();
+        e.register(Arc::new(Fun("slow", move |cx: &mut Ctx<'_>| {
+            let x = until(cx, || told.said(1))?;
+            Ok(cx.values().bool(x))
+        })))
+    }
+
+    /// `[f, x]`: defines `f` := `x`, once the reader has begun.
+    fn set(&self, e: &Engine) -> OpId {
+        let told = self.clone();
+        e.register(Arc::new(Fun("set", move |cx: &mut Ctx<'_>| {
+            until(cx, || told.said(0))?;
+            let (f, x) = (Field(cx.args()[0]), cx.args()[1]);
+            cx.define(f, x);
+            Ok(x)
+        })))
+    }
+}
+
+/// A start wrong in what a node before the reader defines now is put right as
+/// soon as that node is settled, whatever stands between the two, at work still:
+/// where the reader has ended on it, and where it is at work. (Nothing told a
+/// run of what moved while its reads were on file nowhere; and the run a
+/// correction asked for stood on what the start had said before.)
+#[test]
+fn a_start_is_put_right_past_a_node_at_work() {
+    for (n, long) in [(4, false), (4, true), (8, false), (8, true)] {
+        let (e, told) = (Engine::new(), Told::default());
+        let (set, slow) = (told.set(&e), told.slow(&e));
+        let t = told.clone();
+        let read = e.register(Arc::new(Fun("read", move |cx: &mut Ctx<'_>| {
+            t.say(0);
+            let v = cx.values();
+            let x = cx.read(v.field("len"))?.unwrap_or(ValueId::UNIT);
+            if x == v.int(2) {
+                t.say(1);
+            } else if long {
+                until(cx, || t.said(1))?;
+            }
+            Ok(x)
+        })));
+        let (u, v) = (e.new_unit(), e.values());
+        let by = e.push(u, set, vec![v.field("len").0, v.int(2)]);
+        let mid = e.push(u, slow, vec![]);
+        let r = e.push(u, read, vec![]);
+        e.set_starts(Arc::new(By(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+            let v = e.values();
+            (op == read).then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(1)), Some(by)))])))
+        })));
+        e.evaluate(n).expect("evaluates");
+        assert_eq!(e.output(r), Some(v.int(2)), "long {long} -j{n}");
+        assert_eq!(
+            e.output(mid),
+            Some(v.bool(true)),
+            "long {long} -j{n}: put right too late"
+        );
+        assert_eq!(e.unheld(), Vec::<String>::new(), "long {long} -j{n}");
+        assert!(e.check_invariants().is_empty(), "long {long} -j{n}");
+    }
+}
+
+/// A names read is answered by the start, the list and each field it names; one
+/// of those defined otherwise now, it is asked again.
+#[test]
+fn a_names_read_on_a_start_rests_on_the_fields_it_finds() {
+    for (n, x) in [(4, 1), (4, -1), (8, 1), (8, -1)] {
+        let (e, told) = (Engine::new(), Told::default());
+        let list = e.register_projection(Arc::new(|x, v| v.list(vec![x])));
+        let class = e.register_projection(Arc::new(|x, _| x));
+        let (set, slow) = (told.set(&e), told.slow(&e));
+        let (t, runs) = (told.clone(), Arc::new(AtomicU64::new(0)));
+        let ran = runs.clone();
+        let read = e.register(Arc::new(Fun("names", move |cx: &mut Ctx<'_>| {
+            t.say(0);
+            ran.fetch_add(1, Ordering::SeqCst);
+            let v = cx.values();
+            let ok = cx.read_names(v.field("list"), list, 0, &[v.field("a")], &[], class)? == Some(true);
+            if ok == (x > 0) {
+                t.say(1);
+            }
+            Ok(v.bool(ok))
+        })));
+        let (u, v) = (e.new_unit(), e.values());
+        let b = e.push(u, set, vec![v.field("b").0, v.int(x)]);
+        let names = v.list(vec![v.str("a"), v.str("b")]);
+        let l = e.push(u, set, vec![v.field("list").0, names]);
+        let mid = e.push(u, slow, vec![]);
+        let r = e.push(u, read, vec![]);
+        e.set_starts(Arc::new(By(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+            let v = e.values();
+            let of = [
+                (v.field("list"), (Some(names), Some(l))),
+                (v.field("b"), (Some(v.int(1)), Some(b))),
+            ];
+            (op == read).then(|| Arc::new(Start::defined(of)))
+        })));
+        e.evaluate(n).expect("evaluates");
+        assert_eq!(e.output(r), Some(v.bool(x > 0)), "{x} -j{n}");
+        assert_eq!(e.output(mid), Some(v.bool(true)), "{x} -j{n}: put right too late");
+        if x > 0 {
+            assert_eq!(runs.load(Ordering::SeqCst), 1, "-j{n}: a right start");
+        }
+        assert_eq!(e.unheld(), Vec::<String>::new(), "{x} -j{n}");
+        assert!(e.check_invariants().is_empty(), "{x} -j{n}");
+    }
+}
+
+/// A run whose start names a node not placed yet goes again as that node is,
+/// not when the front comes.
+#[test]
+fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
+    let doc = |e: &Engine, told: &Told| -> (OpId, [NodeId; 3]) {
+        let slow = told.slow(e);
+        let own = e.register(Arc::new(Fun("own", |cx: &mut Ctx<'_>| {
+            let (f, me) = (cx.values().field("who"), cx.node().raw().cast_signed());
+            let me = cx.values().int(me);
+            cx.define(f, me);
+            Ok(me)
+        })));
+        let t = told.clone();
+        let place = e.register(Arc::new(Fun("place", move |cx: &mut Ctx<'_>| {
+            until(cx, || t.said(0))?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.child(own, vec![]);
+            Ok(ValueId::UNIT)
+        })));
+        let t = told.clone();
+        let read = e.register(Arc::new(Fun("read", move |cx: &mut Ctx<'_>| {
+            t.say(0);
+            let f = cx.values().field("who");
+            let x = cx.read(f)?.and_then(|x| cx.values().as_int(x));
+            let Some(x) = x else { return Ok(ValueId::UNIT) };
+            let made = cx.read_at(f, At::AfterOwn(NodeId::from_raw(x.cast_unsigned())))?;
+            if let FieldAt::Def(..) = made {
+                t.say(1);
+            }
+            Ok(cx.values().int(x))
+        })));
+        let u = e.new_unit();
+        (
+            read,
+            [
+                e.push(u, place, vec![]),
+                e.push(u, slow, vec![]),
+                e.push(u, read, vec![]),
+            ],
+        )
+    };
+    for n in [4, 8] {
+        let first = Engine::new();
+        let (_, at) = doc(&first, &Told::default());
+        first.evaluate(4).expect("evaluates");
+        let who = first.children(at[0])[0];
+        let (ids, count) = first.ids_out();
+        let (e, told) = (Engine::new(), Told::default());
+        e.set_ids(&ids, count);
+        let (read, at) = doc(&e, &told);
+        e.set_starts(Arc::new(By(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+            let v = e.values();
+            let x = Some(v.int(who.raw().cast_signed()));
+            (op == read).then(|| Arc::new(Start::defined([(v.field("who"), (x, Some(who)))])))
+        })));
+        e.evaluate(n).expect("evaluates");
+        assert_eq!(e.children(at[0]), [who], "-j{n}");
+        assert_eq!(
+            e.output(at[1]),
+            Some(e.values().bool(true)),
+            "-j{n}: gone again too late"
+        );
+        assert_eq!(e.output(at[2]), Some(e.values().int(who.raw().cast_signed())), "-j{n}");
+        assert!(e.check_invariants().is_empty(), "-j{n}");
+    }
+}
