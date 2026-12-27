@@ -7,7 +7,7 @@ use crate::common;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use phitex_tex::{Build, Options};
+use phitex_tex::Options;
 
 /// `\work`: tens of thousands of commands, nothing left of them.
 const WORK: &str =
@@ -121,42 +121,66 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
     }
 }
 
-/// A file the job wrote, read back a paragraph at a time: an entry near
-/// its end changed, the paragraphs before it stand.
+/// A file the job wrote, read back a paragraph at a time: all of it is
+/// read, as if its text stood where it is read (one named as a document's
+/// is, `.tex`, and one that isn't), and, an entry near its end changed, the
+/// paragraphs before it stand. (The rest of one named as a document's was
+/// cut into its paragraphs from no text: all after the first cut was lost.)
 #[test]
 fn a_read_back_files_paragraphs_before_a_change_stand() {
-    let doc = |x: &str| {
-        let mut s = String::from(
-            "\\newwrite\\w \\newread\\r \\openin\\r=d.lst \\ifeof\\r\\else\\closein\\r \\input d.lst \\fi\n\
-             \\immediate\\openout\\w=d.lst\n\\def\\x{",
-        );
-        s.push_str(x);
-        s.push_str("}\n");
-        for i in 0..60 {
-            let e = if i == 55 { "\\x" } else { "the same" };
-            let _ = writeln!(
-                s,
-                "\\immediate\\write\\w{{Entry {i}, {e}, {}}}\\immediate\\write\\w{{}}",
-                "with words after it to fill a line or two of the page it stands on. ".repeat(3)
+    let entry = |i: usize, x: &str| {
+        format!(
+            "Entry {i}, {}, {}",
+            if i == 55 { x } else { "the same" },
+            "with words after it to fill a line or two of the page it stands on. ".repeat(3)
+        )
+    };
+    for name in ["part.tex", "d.lst"] {
+        let doc = |x: &str, inline: bool| {
+            let mut s = format!(
+                "\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\else\\closein\\r "
+            );
+            if inline {
+                s.push('\n');
+                for i in 0..60 {
+                    let _ = write!(s, "{}\n\n", entry(i, x));
+                }
+            } else {
+                let _ = write!(s, "\\input {name} ");
+            }
+            let _ = writeln!(s, "\\fi\n\\immediate\\openout\\w={name}");
+            for i in 0..60 {
+                let _ = writeln!(
+                    s,
+                    "\\immediate\\write\\w{{{}}}\\immediate\\write\\w{{}}",
+                    entry(i, x)
+                );
+            }
+            s.push_str("\\immediate\\closeout\\w\n\nThe text.\\bye\n");
+            s
+        };
+        let dir = common::scratch(&format!("calls-rest-{name}"));
+        let clean = |x: &str, inline: bool| {
+            common::build(opts(&dir, 1), Some(&common::plain()), &doc(x, inline))
+        };
+        let mut b = clean("one", false);
+        for (k, x) in ["one", "two", "a longer one", "one"]
+            .into_iter()
+            .enumerate()
+        {
+            common::rebuild(&mut b, &doc(x, false));
+            for inline in [false, true] {
+                let c = clean(x, inline);
+                if let Some(d) = common::first_difference(&b.output().0, &c.output().0) {
+                    panic!("{name}, edit {k} differs from a clean build (inline: {inline}): {d}");
+                }
+            }
+            let n = common::runs_of(&b, "resume") + common::runs_of(&b, "exec");
+            assert!(
+                n < 30,
+                "{name}, edit {k}: {n} runs of the text for one entry of sixty: {:?}",
+                b.stats.runs_by_op
             );
         }
-        s.push_str("\\immediate\\closeout\\w\n\nThe text.\\bye\n");
-        s
-    };
-    let runs = |b: &Build| common::runs_of(b, "resume") + common::runs_of(b, "exec");
-    let dir = common::scratch("calls-rest");
-    let mut b = common::build(opts(&dir, 1), Some(&common::plain()), &doc("one"));
-    for (k, x) in ["two", "a longer one", "one"].into_iter().enumerate() {
-        common::rebuild(&mut b, &doc(x));
-        let clean = common::build(opts(&dir, 1), Some(&common::plain()), &doc(x));
-        if let Some(d) = common::first_difference(&b.output().0, &clean.output().0) {
-            panic!("edit {k} differs from a clean build: {d}");
-        }
-        let n = runs(&b);
-        assert!(
-            n < 30,
-            "edit {k}: {n} runs of the text for one entry of sixty: {:?}",
-            b.stats.runs_by_op
-        );
     }
 }

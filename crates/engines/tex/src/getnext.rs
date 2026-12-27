@@ -1819,6 +1819,11 @@ impl Run<'_, '_> {
     /// Whether a file `\input` opened is a document's (its rest becomes
     /// paragraph regions), not a format's (run line by line).
     pub(crate) fn doc_file(&self, f: &crate::run::FileRest) -> bool {
+        // (a rest a cut left, its lines in a field, [`Run::cut_files`]: one
+        // node reads them on; there is no text here to slice)
+        if f.win.is_some() {
+            return false;
+        }
         // (a file the client cut: a document's, `api::DocFile`)
         if f.cut.is_some() {
             return true;
