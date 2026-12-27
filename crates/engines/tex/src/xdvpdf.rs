@@ -75,14 +75,17 @@ pub struct XdvPdf {
 }
 
 /// What the link's state depends on beyond the pages: the values'
-/// table, `\mag`, the preamble's comment, the fonts' numbering, the
-/// PDF's name and date.
+/// table, `\mag`, the preamble's comment, the PDF's name and date. Not
+/// the fonts' numbers (TeX's, in the order it loaded them): the file says
+/// none, xdvipdfmx finds a font defined by its number and no more, and so
+/// the writer here keeps the fonts' own ids for them. Numbered as TeX
+/// does, an edit that loaded a font earlier renumbered the others, and the
+/// link began again at the first page.
 #[derive(Clone, PartialEq, Eq)]
 struct Head {
     inst: u64,
     mag: i32,
     comment: String,
-    order: Vec<i64>,
     name: String,
     date: i64,
 }
@@ -627,7 +630,6 @@ struct Fold<'a> {
     start: &'a Mutex<Session>,
     base: Option<&'a Base>,
     files: Arc<dyn Files>,
-    nums: Arc<std::collections::BTreeMap<u32, u32>>,
     mag: i32,
     comment: &'a str,
     defs: &'a Defs,
@@ -751,8 +753,7 @@ fn fold(
         now: AtomicUsize::new(begin),
         pages: walks.iter().map(|_| AheadPage::default()).collect(),
     };
-    let mut w = from.w.clone();
-    w.set_font_numbers(f.nums.clone());
+    let w = from.w.clone();
     // (one walks them, faster than they are written, and tells their
     // specials; the others compress their streams)
     let walker = || ahead.walk_on(f, ids, walks, begin, w);
@@ -963,7 +964,6 @@ fn fold_on(
     } = from.unwrap_or_else(|| Going::new(f, ids));
     s.set_files(f.files.clone());
     s.record_usage(true);
-    w.set_font_numbers(f.nums.clone());
     let mut t = Times {
         from: i,
         ..Times::default()
@@ -1522,12 +1522,8 @@ fn live(
 }
 
 /// What the link takes beyond the pages: `p` with the job's date, its
-/// [`Head`], the fonts' numbers.
-#[allow(clippy::type_complexity)]
-fn inputs(
-    cx: &mut Ctx<'_>,
-    p: &XdvPdf,
-) -> Result<(XdvPdf, Head, Arc<std::collections::BTreeMap<u32, u32>>), Stop> {
+/// [`Head`].
+fn inputs(cx: &mut Ctx<'_>, p: &XdvPdf) -> Result<(XdvPdf, Head), Stop> {
     let v = cx.values();
     // (the PDF's date read as the job's binding, `epoch`, where the job
     // has one: a value the link's run reads, so a build whose date moved
@@ -1542,16 +1538,14 @@ fn inputs(
     let mag =
         i32::try_from(crate::assemble::field(cx, "param:mag")?.map_or(1000, |x| int_of(v, x)))
             .unwrap_or(1000);
-    let (nums, order) = crate::assemble::font_numbers(cx)?;
     let head = Head {
         inst: v.instance(),
         mag,
         comment,
-        order,
         name: p.name.clone(),
         date: p.date,
     };
-    Ok((p, head, nums))
+    Ok((p, head))
 }
 
 /// The exact file's link made ahead of its run ([`ahead`]), on pages as
@@ -1617,7 +1611,7 @@ pub(crate) fn ahead(
     if p.live || pages.is_empty() {
         return told("no page");
     }
-    let (p, head, nums) = inputs(cx, p)?;
+    let (p, head) = inputs(cx, p)?;
     let ids: Vec<u64> = pages.iter().map(|x| x.raw()).collect();
     let mut defs = Defs::default();
     // (not the pages past the frontier's: none of them is written now)
@@ -1697,7 +1691,6 @@ pub(crate) fn ahead(
         start: &start,
         base: b.as_deref(),
         files: Arc::new(Logged { files, log }),
-        nums,
         mag: head.mag,
         comment: &head.comment,
         defs: &defs,
@@ -1759,7 +1752,7 @@ pub(crate) fn file(
     if pages.is_empty() {
         return Ok(v.str(""));
     }
-    let (p, head, nums) = inputs(cx, p)?;
+    let (p, head) = inputs(cx, p)?;
     let (p, comment, mag) = (&p, head.comment.clone(), head.mag);
     let ids: Vec<u64> = pages.iter().map(|x| x.raw()).collect();
     let t_head = t0.elapsed();
@@ -1814,7 +1807,7 @@ pub(crate) fn file(
         let x = crate::assemble::layout_value(v, l.clone());
         let walks = walks.clone();
         *memo().locked() = kept;
-        shown(cx, pages, &walks, &defs, &nums, inst);
+        shown(cx, pages, &walks, &defs, inst);
         if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
             eprintln!(
                 "xdv pdf: the last file kept ({} pages), files checked {t_files:?}, {:?}",
@@ -1866,7 +1859,7 @@ pub(crate) fn file(
             base: base.clone(),
             last: Some((ids, walks.clone(), l)),
         });
-        shown(cx, pages, &walks, &defs, &nums, inst);
+        shown(cx, pages, &walks, &defs, inst);
         if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
             eprintln!(
                 "xdv pdf: every page made ahead, files checked {t_files:?}, in all {:?}",
@@ -1923,9 +1916,7 @@ pub(crate) fn file(
             eprintln!("xdv pdf: live: not ({why}), {:?}", t.elapsed());
         }
         if let Ok((k, l, times)) = r {
-            let make = exact_maker(
-                p, &head, &start, b, &log, &ids, &walks, &defs, &nums, &comment,
-            );
+            let make = exact_maker(p, &head, &start, b, &log, &ids, &walks, &defs, &comment);
             let l = if k == 0 { l } else { l.live(make) };
             let x = crate::assemble::layout_value(v, l.clone());
             *memo().locked() = Some(Memo {
@@ -1935,7 +1926,7 @@ pub(crate) fn file(
                 base: base.clone(),
                 last: Some((ids, walks.clone(), l)),
             });
-            shown(cx, pages, &walks, &defs, &nums, inst);
+            shown(cx, pages, &walks, &defs, inst);
             if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
                 eprintln!(
                     "xdv pdf: live: {k} of {} pages written again: files checked {t_files:?}, {n_decoded} pages decoded {t_decode:?}, link {:?} ({times}), in all {:?}",
@@ -1954,7 +1945,6 @@ pub(crate) fn file(
             start: &start,
             base: b.as_deref(),
             files: logged,
-            nums: nums.clone(),
             mag,
             comment: &comment,
             defs: &defs,
@@ -2042,7 +2032,7 @@ pub(crate) fn file(
         base: Some(Arc::new(Mutex::new(nb))),
         last: Some((ids, walks.clone(), l)),
     });
-    shown(cx, pages, &walks, &defs, &nums, inst);
+    shown(cx, pages, &walks, &defs, inst);
     if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
         eprintln!(
             "xdv pdf: from page {} of {} ({n_ahead} made ahead): {} pages folded{}, head {t_head:?}, fonts {t_defs:?}, files checked {t_files:?}, start {t_start:?}, pages decoded {t_decode:?}, fold's start {:?}, converge checks {:?}, walk {:?}, xdvipdfmx pages {:?}, snapshots {:?}, end {:?}{}, layout {:?}, value {:?}, shown {:?}, in all {:?}",
@@ -2087,7 +2077,6 @@ fn exact_maker(
     ids: &[u64],
     walks: &[Arc<Walk>],
     defs: &Defs,
-    nums: &Arc<std::collections::BTreeMap<u32, u32>>,
     comment: &str,
 ) -> phitex_pdf::MakeExact {
     let (p, head, start, b, log) = (
@@ -2097,11 +2086,10 @@ fn exact_maker(
         b.clone(),
         log.clone(),
     );
-    let (ids, walks, defs, nums, comment) = (
+    let (ids, walks, defs, comment) = (
         ids.to_vec(),
         walks.to_vec(),
         defs.clone(),
-        nums.clone(),
         comment.to_owned(),
     );
     Arc::new(move || {
@@ -2114,7 +2102,6 @@ fn exact_maker(
                 start: &start,
                 base: Some(&b.locked()),
                 files: logged,
-                nums: nums.clone(),
                 mag: head.mag,
                 comment: &comment,
                 defs: &defs,
@@ -2153,7 +2140,6 @@ fn shown(
     pages: &[ValueId],
     walks: &[Arc<Walk>],
     defs: &Defs,
-    nums: &Arc<std::collections::BTreeMap<u32, u32>>,
     origins: Option<u64>,
 ) {
     let v = cx.values();
@@ -2161,7 +2147,6 @@ fn shown(
         for p in walks {
             if !crate::origins::has(inst, p.id) {
                 let mut w = DviWriter::new_xdv_ops(1000, "");
-                w.set_font_numbers(nums.clone());
                 let _ = walk(&mut w, p, defs, Some(inst));
             }
         }
