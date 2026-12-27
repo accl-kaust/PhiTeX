@@ -637,13 +637,13 @@ struct Fold<'a> {
 }
 
 /// What other threads make ready of the pages that changed while the fold
-/// writes the pages before them: their operations, walked from the base's
-/// writer before them, their specials on the document, and their streams
-/// compressed, in the memo ([`packed_put`]), by writing the page on the
-/// base's session before it. The fold takes the operations where its own
-/// writer is what they were walked from, and a stream where its bytes are
-/// the same; what is not ready, or made from another state, it makes
-/// itself.
+/// writes the pages before them: one walks them in order from the fold's
+/// own writer and tells their specials on the document
+/// ([`Ahead::walk_on`]); the others compress their streams, in the memo
+/// ([`packed_put`]), by writing each page on the base's session before it.
+/// The fold takes the operations where its own writer is what they were
+/// walked from, and a stream where its bytes are the same; what is not
+/// ready, or made from another state, it makes itself.
 struct Ahead {
     /// The fold's page now: one it has come to is made ready no more.
     now: std::sync::atomic::AtomicUsize,
@@ -665,20 +665,51 @@ struct Walked {
 }
 
 impl Ahead {
-    /// Page `i` walked from the base's writer before it, if the base kept
-    /// it.
-    fn walk(&self, f: &Fold<'_>, b: &Base, walks: &[Arc<Walk>], i: usize) {
-        let Some(x) = b.snap_at(i) else { return };
-        let mut w = x.w.clone();
-        let ops = walk(&mut w, &walks[i], f.defs, f.origins).map(Arc::<[Op]>::from);
-        let _ = self.pages[i].walked.set(Walked {
-            from: x.w.clone(),
-            ops,
-            after: w,
-        });
+    /// The pages from the fold's on walked one after another from its
+    /// writer `w`, and their specials told ([`Docs`]): the fold's own
+    /// walks, on another thread. A page
+    /// the base has walked from the same writer is passed over, and the
+    /// walks end where it keeps no writer to go on from.
+    fn walk_on(
+        &self,
+        f: &Fold<'_>,
+        ids: &[u64],
+        walks: &[Arc<Walk>],
+        from: usize,
+        mut w: DviWriter,
+    ) {
+        let mut s = f.start.locked().snapshot();
+        for i in from..walks.len() {
+            // (the fold done, or gone on past here: its own pages first)
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            if now == usize::MAX {
+                return;
+            }
+            let was = f.base.and_then(|b| {
+                let same = b.ids.get(i) == Some(&ids[i]) && w.same_ahead(&b.snap_at(i)?.w);
+                same.then(|| b.snap_at(i + 1).map(|x| x.w.clone()))
+            });
+            match was {
+                Some(Some(after)) => {
+                    w = after;
+                    continue;
+                }
+                Some(None) => return,
+                None => {}
+            }
+            let start = w.clone();
+            let ops = walk(&mut w, &walks[i], f.defs, f.origins).map(Arc::<[Op]>::from);
+            let docs = Docs::of(ops.as_deref(), i, &mut s);
+            let _ = self.pages[i].docs.set(Arc::new(docs));
+            let _ = self.pages[i].walked.set(Walked {
+                from: start,
+                ops,
+                after: w.clone(),
+            });
+        }
     }
 
-    /// Page `i`'s streams compressed and its specials told, once walked.
+    /// Page `i`'s streams compressed, once walked.
     fn write(&self, b: &Base, files: &Arc<dyn Files>, i: usize) {
         let Some(ops) = self.pages[i].walked.get().and_then(|x| x.ops.as_ref()) else {
             return;
@@ -686,9 +717,6 @@ impl Ahead {
         let Some(x) = b.snap_at(i) else { return };
         let mut s = x.session();
         s.set_files(files.clone());
-        let _ = self.pages[i]
-            .docs
-            .set(Arc::new(Docs::of(Some(ops), i, &mut s)));
         // (its bytes and any error are the fold's own to make)
         if s.state_before(ops).is_ok() {
             let _ = s.page_ops(ops);
@@ -710,49 +738,51 @@ fn fold(
         (Folded::Whole(b), t) => Ok((b, t)),
         (Folded::Part(g), _) => Err(format!("the fold stopped before page {}", g.i + 1)),
     };
-    let begin = from.as_ref().map_or(0, |g| g.i);
-    let changed: Vec<usize> = f.base.map_or_else(Vec::new, |b| {
-        (begin..walks.len())
-            .filter(|&i| b.ids.get(i) != Some(&ids[i]) && b.snap_at(i).is_some())
-            .collect()
-    });
+    let from = from.unwrap_or_else(|| Going::new(f, ids));
+    let begin = from.i;
+    let kept = |i: usize| f.base.is_some_and(|b| b.ids.get(i) == Some(&ids[i]));
+    let changed: Vec<usize> = (begin..walks.len()).filter(|&i| !kept(i)).collect();
     // (the first is the fold's own, at once)
-    let rest = changed.get(1..).unwrap_or_default();
-    let n = f.threads.saturating_sub(1).min(rest.len());
-    let (Some(b), true) = (f.base, n > 0 && !cfg!(target_arch = "wasm32")) else {
-        return fold_on(f, ids, walks, converge, None, from, &|_| false).and_then(whole);
-    };
+    let n = f.threads.saturating_sub(1).min(changed.len());
+    if n == 0 || changed.len() < 2 || cfg!(target_arch = "wasm32") {
+        return fold_on(f, ids, walks, converge, None, Some(from), &|_| false).and_then(whole);
+    }
     let ahead = Ahead {
-        now: AtomicUsize::new(0),
+        now: AtomicUsize::new(begin),
         pages: walks.iter().map(|_| AheadPage::default()).collect(),
     };
-    let next = AtomicUsize::new(0);
-    let work = || {
-        loop {
-            let k = next.fetch_add(1, Relaxed);
-            let Some(&i) = rest.get(k % rest.len()).filter(|_| k < 2 * rest.len()) else {
-                return;
-            };
-            if i <= ahead.now.load(Relaxed) {
-                continue;
+    let mut w = from.w.clone();
+    w.set_font_numbers(f.nums.clone());
+    // (one walks them, faster than they are written, and tells their
+    // specials; the others compress their streams)
+    let walker = || ahead.walk_on(f, ids, walks, begin, w);
+    let next = AtomicUsize::new(1);
+    let writer = || {
+        let Some(b) = f.base else { return };
+        while let Some(&i) = changed.get(next.fetch_add(1, Relaxed)) {
+            while ahead.pages[i].walked.get().is_none() && ahead.now.load(Relaxed) < i {
+                std::thread::sleep(std::time::Duration::from_micros(50));
             }
-            if k < rest.len() {
-                ahead.walk(f, b, walks, i);
-            } else {
+            if ahead.now.load(Relaxed) < i {
                 ahead.write(b, &f.files, i);
             }
         }
     };
     std::thread::scope(|sc| {
-        for _ in 0..n {
-            // (none started: the fold makes every page itself)
-            let _ = std::thread::Builder::new()
+        // (one not started: the fold makes every page itself)
+        let thread = || {
+            std::thread::Builder::new()
                 .name("phitex-worker".to_owned())
                 .stack_size(phitex_defuse::WORKER_STACK)
-                .spawn_scoped(sc, work);
+        };
+        let _ = thread().spawn_scoped(sc, walker);
+        for _ in 1..n {
+            let _ = thread().spawn_scoped(sc, writer);
         }
-        let r = fold_on(f, ids, walks, converge, Some(&ahead), from, &|_| false);
-        next.store(2 * rest.len(), Relaxed);
+        let r = fold_on(f, ids, walks, converge, Some(&ahead), Some(from), &|_| {
+            false
+        });
+        ahead.now.store(usize::MAX, Relaxed);
         r.and_then(whole)
     })
 }
@@ -1212,18 +1242,32 @@ impl Docs {
         let mut d = Docs::default();
         for o in ops.unwrap_or_default() {
             let Op::Special(x) = o else { continue };
-            let bound = [
+            let keys = [
                 &b"@thispage"[..],
                 b"@prevpage",
                 b"@nextpage",
                 b"@xpos",
                 b"@ypos",
                 b"@page",
-            ]
-            .iter()
-            .any(|k| x.windows(k.len()).any(|w| w == *k))
+            ];
+            // (a picture's page has some thousands of specials, few with an
+            // `@`; the two searches as they were took as long as writing
+            // the page)
+            let ats = x.iter().enumerate().filter(|&(_, &c)| c == b'@');
+            let bound = (x.contains(&b'@')
+                && ats
+                    .into_iter()
+                    .any(|(i, _)| keys.iter().any(|k| x[i..].starts_with(k))))
             .then_some(page);
-            if (x.windows(4).any(|w| w == b"xobj" || w == b"form"))
+            let four = |k: &[u8; 4]| {
+                let k = u32::from_be_bytes(*k);
+                let mut w = 0u32;
+                x.iter().any(|&c| {
+                    w = w << 8 | u32::from(c);
+                    w == k
+                })
+            };
+            if ((x.contains(&b'j') && four(b"xobj")) || (x.contains(&b'm') && four(b"form")))
                 && let Ok(Some(f)) = s.form_defined(x)
             {
                 d.forms.push(f);
