@@ -383,6 +383,11 @@ impl Base {
         xs.find(|x| x.at <= same && x.at < n)
     }
 
+    /// The file, where it is that of the pages `ids`.
+    fn whole(&self, ids: &[u64]) -> Option<phitex_pdf::Layout> {
+        (self.ids == ids).then(|| self.layout.clone())
+    }
+
     /// The page a fold of the pages `ids` begins at from here.
     fn begins(&self, ids: &[u64]) -> usize {
         let same = same_pages(&self.ids, ids);
@@ -1554,8 +1559,14 @@ pub(crate) fn ahead(
 ) -> Result<bool, Stop> {
     let t0 = std::time::Instant::now();
     let v = cx.values();
+    let told = |why: &str| {
+        if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
+            eprintln!("xdv pdf: ahead: nothing: {why}, {:?}", t0.elapsed());
+        }
+        Ok(false)
+    };
     if p.live || pages.is_empty() {
-        return Ok(false);
+        return told("no page");
     }
     let (p, head, nums) = inputs(cx, p)?;
     let ids: Vec<u64> = pages.iter().map(|x| x.raw()).collect();
@@ -1565,7 +1576,7 @@ pub(crate) fn ahead(
         // (a font whose record is not there now)
         let fonts = crate::assemble::page_fonts(v, page);
         if !fonts.iter().all(|f| defs.contains_key(f)) {
-            return Ok(false);
+            return told("a font without its record");
         }
     }
     let mut slot = guess().locked();
@@ -1579,14 +1590,14 @@ pub(crate) fn ahead(
         let base = m.base.clone().filter(|_| *h == head);
         Some((m.start.clone(), m.log.clone(), base))
     }) else {
-        return Ok(false);
+        return told("no link before");
     };
     let files = (p.files)();
     let mut g = match slot.take() {
         Some(g) if g.head == head && Arc::ptr_eq(&g.start, &start) => g,
         _ => {
             if !still(&log, &*files) {
-                return Ok(false);
+                return told("a file moved");
             }
             Guess {
                 head: head.clone(),
@@ -1602,7 +1613,7 @@ pub(crate) fn ahead(
     if b.as_ref().is_some_and(|b| b.ids == ids) {
         drop(b);
         *slot = Some(g);
-        return Ok(false);
+        return told("every page made");
     }
     // (the pages decoded before, and the next to fold; the others' places
     // held by a page that is not shipped, which the fold stops before)
@@ -1794,6 +1805,28 @@ pub(crate) fn file(
         }
     };
     let t_start = t_start.elapsed();
+    // (every page made ahead: that file)
+    if let Some(b) = &base
+        && let Some(l) = b.locked().whole(&ids)
+    {
+        let x = crate::assemble::layout_value(v, l.clone());
+        let walks = b.locked().walks.clone();
+        *memo().locked() = Some(Memo {
+            head,
+            start,
+            log,
+            base: base.clone(),
+            last: Some((ids, walks.clone(), l)),
+        });
+        shown(cx, pages, &walks, &defs, &nums, inst);
+        if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
+            eprintln!(
+                "xdv pdf: every page made ahead, files checked {t_files:?}, in all {:?}",
+                t0.elapsed()
+            );
+        }
+        return Ok(x);
+    }
     // (a link that compresses: what the last two such did not use dropped)
     packed_next();
     // (each page decoded once while it is the same)

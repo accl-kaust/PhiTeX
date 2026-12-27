@@ -2090,6 +2090,9 @@ fn defer(eng: &Engine, sh: &Shared, n: NodeId) -> bool {
     sh.deferred.lock().push(n);
     // (a worker for what can be made of it ahead, one started if need be)
     if op.works_ahead() && sh.ahead.load(Ordering::Relaxed) < AHEAD_NOW {
+        if run_log() {
+            elog!("deferred: {} node {}", log_clock(Instant::now()), n.raw());
+        }
         sh.wake_one();
     }
     true
