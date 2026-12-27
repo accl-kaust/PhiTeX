@@ -318,19 +318,20 @@ impl Run<'_, '_> {
     /// Why a call is read inline here whatever it is: the state is one a
     /// child is not handed.
     fn call_not_here(&self) -> Option<&'static str> {
-        let checks: [(bool, &'static str); 15] = [
+        let checks: [(bool, &'static str); 17] = [
             (self.pic_child.is_some(), "a child"),
             (self.interp.is_some(), "interpreting a line"),
             (self.in_skip || self.mode_zero, "a skip"),
             (!self.closed.is_empty(), "streams closed"),
             (
-                self.rb.is_some()
-                    || (self.read_back_done && !self.read_point_here)
-                    || self.read_point_pending.is_some()
-                    || !self.pending_pre.is_empty()
-                    || !self.seeded.is_empty(),
-                "a read-back",
+                self.read_back_done && !self.read_point_here,
+                "past another node's read-back point",
             ),
+            (
+                self.read_point_pending.is_some() || !self.pending_pre.is_empty(),
+                "a read-back point not known to be one",
+            ),
+            (self.rb.is_some() || !self.seeded.is_empty(), "a read-back"),
             (
                 !self.lig_buf.is_empty() || self.rd.chars_live.is_some(),
                 "a word in progress",
