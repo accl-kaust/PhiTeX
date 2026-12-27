@@ -351,6 +351,15 @@ elsewhere since, which is looked at under the lock that lifts it:
 last look the float was still lost, 1 build in 10 000; that the look is what that
 build lacked is read from the code and the test, not from a log of the build.
 
+**A build that never ended**, Grail at -j16 on starts, once, in the timing runs of
+this round. A start may name a definer that this build placed too and, its placer
+run again, no longer has. Gone, it was taken for one still to settle; the doubt left
+of it was due at once, as it was gone; and the reader was asked again, by the one
+worker with anything to do, so that no quiet point ever came. A node gone defines
+nothing (`certain`): `start::a_start_that_names_a_node_gone_since_is_put_right`.
+`PHITEX_TIME_LIMIT_SECS` did not end that build: the limit is looked at in runs, and
+none was made.
+
 **The `gdefs` fold.** A run asked again for a range it had kept, of the field it
 parked on, was taken for one woken by the answer it parked on, and what it kept went
 unchecked (§5, last defect; `park::a_kept_read_of_the_field_parked_on_is_checked`).
