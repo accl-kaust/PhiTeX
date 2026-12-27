@@ -3111,9 +3111,13 @@ const TRY_NS: u64 = 5_000_000;
 /// A node just held for one before it, for an idle worker to try
 /// ([`Pool::try_held`]), where its runs are long and are the text's (a
 /// settling node's is a step of the page layer's chain, on what the step
-/// before it makes).
-fn to_try(eng: &Engine, sh: &Shared, node: &Node) {
+/// before it makes). Not where the one before it, `on`, is one the edit
+/// changed: what it defines now is what this one waits to read.
+fn to_try(eng: &Engine, sh: &Shared, node: &Node, on: NodeId) {
     let op = eng.op(node.op());
+    if eng.placed_node(on).is_some_and(|x| x.edited.load(Ordering::Acquire)) {
+        return;
+    }
     if sh.ahead.load(Ordering::Relaxed) == u64::MAX
         || node.full_ns.load(Ordering::Relaxed) < TRY_NS
         || node.run_record().is_none()
@@ -3167,7 +3171,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
-        to_try(eng, &pool.shared, node);
+        to_try(eng, &pool.shared, node, x);
         return Ok(());
     }
     // (one of a chain waits for the node before it that moved a read of
@@ -3186,7 +3190,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
-        to_try(eng, &pool.shared, node);
+        to_try(eng, &pool.shared, node, x);
         return Ok(());
     }
     if await_trial(node, quiet) {
@@ -4693,6 +4697,8 @@ mod awake_tests {
         let (p, mut w) = pool(2);
         let sh = &p.shared;
         sh.outstanding.store(1, Ordering::SeqCst);
+        // (no work to do ahead, for which it would go)
+        sh.ahead.store(u64::MAX, Ordering::SeqCst);
         let worked = |w: &Worker| w.worked.store(ns(sh.t0), Ordering::Relaxed);
         worked(&w[1]);
         let t = Instant::now();

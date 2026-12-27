@@ -1904,13 +1904,13 @@ impl<'a> Ctx<'a> {
         if self.me.wanted.load(std::sync::atomic::Ordering::SeqCst) {
             return true;
         }
-        let Some(r) = self
-            .me
-            .parent
-            .and_then(|p| self.eng.placed_node(p))
-            .and_then(|p| p.run_record())
-        else {
+        let Some(p) = self.me.parent.and_then(|p| self.eng.placed_node(p)) else {
             return true;
+        };
+        // (its first commit, which placed me, not done: it can have read
+        // nothing of mine)
+        let Some(r) = p.run_record() else {
+            return false;
         };
         r.reads
             .iter()
