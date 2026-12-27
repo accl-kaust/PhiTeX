@@ -3461,6 +3461,13 @@ impl<'c, 'a> Run<'c, 'a> {
             .map(|l| l.a as usize)
             .collect();
         for i in slots {
+            // (a document's, whose lines are pieces of their own once the
+            // run after the cut stops at it ([`Run::stops_at_doc_file`]):
+            // left as its text. As a field, one node read it on, and each
+            // cut's rest waited for the one before: acm's bibliography)
+            if self.stops_at_doc_file() && self.doc_file(self.input.file_at(i)) {
+                continue;
+            }
             let f = self.input.file_at_mut(i);
             if !f.cut_apart() {
                 continue;
