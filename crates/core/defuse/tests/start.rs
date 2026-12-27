@@ -887,25 +887,10 @@ impl<F: Fn(&mut Ctx<'_>) -> Result<ValueId, Stop> + Send + Sync> Operation for F
 /// in the text would bring it any more: whether it holds.
 fn until(cx: &mut Ctx<'_>, f: impl Fn() -> bool) -> Result<bool, Stop> {
     let t = std::time::Instant::now();
-    eprintln!("{:?} node {:?} begins", std::time::SystemTime::now(), cx.node());
     while !f() && t.elapsed() < std::time::Duration::from_secs(20) {
-        if let Err(e) = cx.tick(1) {
-            eprintln!(
-                "{:?} node {:?} stopped after {:?}",
-                std::time::SystemTime::now(),
-                cx.node(),
-                t.elapsed()
-            );
-            return Err(e);
-        }
+        cx.tick(1)?;
         std::thread::sleep(std::time::Duration::from_micros(50));
     }
-    eprintln!(
-        "{:?} node {:?} ends after {:?}",
-        std::time::SystemTime::now(),
-        cx.node(),
-        t.elapsed()
-    );
     Ok(f())
 }
 
@@ -916,7 +901,6 @@ struct Told(Arc<[std::sync::atomic::AtomicBool; 2]>);
 
 impl Told {
     fn say(&self, i: usize) {
-        eprintln!("{:?} said {i}", std::time::SystemTime::now());
         self.0[i].store(true, Ordering::SeqCst);
     }
 
