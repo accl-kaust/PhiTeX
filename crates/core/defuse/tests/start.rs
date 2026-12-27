@@ -1117,12 +1117,13 @@ fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
 
 /// A start names a node that its placer places at first and, once another node has
 /// defined what it reads, no more: gone, it defines nothing, and the reader is put
-/// right by the definer before it. (It was waited for, found gone, and waited for
-/// again: the evaluation never ended.)
+/// right by the definer before it, whatever is at work between the two. (It was
+/// waited for, found gone, and waited for again, for as long as the front did not
+/// come: where that waited for all to be quiet, the evaluation never ended.)
 #[test]
 fn a_start_that_names_a_node_gone_since_is_put_right() {
     let doc = |e: &Engine, told: &Told, g: &str| -> (OpId, OpId, Vec<NodeId>) {
-        let (late, done) = (told.set(e, true), told.done(e));
+        let (late, slow, done) = (told.set(e, true), told.slow(e), told.done(e));
         let def = e.register(Arc::new(Fun("def", |cx: &mut Ctx<'_>| {
             let (f, x) = (Field(cx.args()[0]), cx.args()[1]);
             cx.define(f, x);
@@ -1142,16 +1143,17 @@ fn a_start_that_names_a_node_gone_since_is_put_right() {
             let v = cx.values();
             let x = cx.read(v.field("f"))?.unwrap_or(ValueId::UNIT);
             cx.define(v.field("done"), x);
+            if x == v.int(2) {
+                t.say(1);
+            }
             Ok(x)
         })));
         let (u, v) = (e.new_unit(), e.values());
         let two = vec![v.field("f").0, v.int(2)];
         let g = vec![v.field(g).0, v.int(0)];
-        let at = Told::push(
-            e,
-            u,
-            vec![(def, two), (late, g), (place, vec![]), (read, vec![]), (done, vec![])],
-        );
+        let mut nodes = vec![(def, two), (late, g), (place, vec![])];
+        nodes.extend([slow, read, done].map(|op| (op, vec![])));
+        let at = Told::push(e, u, nodes);
         (place, read, at)
     };
     for n in [4, 8] {
@@ -1181,7 +1183,12 @@ fn a_start_that_names_a_node_gone_since_is_put_right() {
         rx.recv_timeout(std::time::Duration::from_secs(60)).expect("ends");
         t.join().expect("evaluates");
         assert!(e.children(at[2]).is_empty(), "-j{n}");
-        assert_eq!(e.output(at[3]), Some(e.values().int(2)), "-j{n}");
+        assert_eq!(e.output(at[4]), Some(e.values().int(2)), "-j{n}");
+        assert_eq!(
+            e.output(at[3]),
+            Some(e.values().bool(true)),
+            "-j{n}: put right too late"
+        );
         assert_eq!(e.unheld(), Vec::<String>::new(), "-j{n}");
         assert!(e.check_invariants().is_empty(), "-j{n}");
     }
