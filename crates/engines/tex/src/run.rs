@@ -3502,13 +3502,23 @@ impl<'c, 'a> Run<'c, 'a> {
             if !f.cut_apart() {
                 continue;
             }
-            // (one that is a document's by its text: the run after the cut
-            // stops at it and its lines are pieces of their own. As a
-            // field, one node read it on, and each cut's rest waited for
-            // the one before: acm's bibliography. On one thread nothing
-            // runs beside, and the pieces cost more than the chain: 3% of
-            // acm -j1, 2% of Grail)
-            if self.cx.has_other_threads() && self.stops_at_doc_file() && self.document_by_text(f) {
+            // (one that is a document's by its text, on a clean build: the
+            // run after the cut stops at it and its lines are pieces of
+            // their own. As a field, one node read it on, and each cut's
+            // rest waited for the one before: acm's bibliography, 7% of
+            // its clean build at -j8. An edit's is a field: of a changed
+            // bibliography the entries before the change stand, and as
+            // pieces acm's new `\cite` took 227 ms, not 153. Nor on one
+            // thread, where nothing runs beside: the pieces cost 3% there)
+            if self
+                .ops
+                .edit_stall_ms
+                .load(std::sync::atomic::Ordering::Relaxed)
+                == 0
+                && self.cx.has_other_threads()
+                && self.stops_at_doc_file()
+                && self.document_by_text(f)
+            {
                 continue;
             }
             let f = self.input.file_at_mut(i);
