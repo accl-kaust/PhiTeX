@@ -209,18 +209,18 @@ impl Run<'_, '_> {
                 }
             }
         }
-        // (and each number a box, `\dimen`, `\skip` or `\count` of which the
-        // routine set, under 255, that may be a class (§1008 reads its
-        // registers where its next insertion meets the page, not where the
-        // routine ran). Of one whose `\count` alone it set, only if an
-        // `\insert` on the line names it ([`Run::name_insert`]): `\count0`
-        // given back, LaTeX's routine gave back another value on every page,
-        // no guess of it ever held, the pages after each waited for it, one
-        // after another, and each page's own value, the classes the builder
-        // has where it begins, moved with every page before it. Of the
-        // others it is not asked: `\box\footins`, which every routine
-        // empties, was named by the first footnote after the first pages'
-        // routines had run, and they ran again, 3% of acm at -j1)
+        // (and each number under 255 a register of which the routine set,
+        // where it may be a class: §1008 reads its registers where its next
+        // insertion meets the page, not where the routine ran. Where the
+        // routine left its box alone, only if an `\insert` on the line names
+        // it ([`Run::name_insert`]): `\count0` given back, LaTeX's routine
+        // gave back another value on every page, no guess of it ever held,
+        // the pages after each waited for it, one after another, and each
+        // page's own value, the classes the builder has where it begins,
+        // moved with every page before it. Where it set the box it is not
+        // asked: `\box\footins`, which every routine empties, was named by
+        // the first footnote after the first pages' routines had run, and
+        // they ran again, 3% of acm at -j1)
         let end = phitex_defuse::At::End(self.cx.unit());
         for n in 0..255 {
             if ns.contains(&n) {
@@ -228,8 +228,8 @@ impl Run<'_, '_> {
             }
             let may = match self.ins_registers_defined(n) {
                 None => false,
-                Some(false) => true,
-                Some(true) => matches!(
+                Some(true) => true,
+                Some(false) => matches!(
                     self.cx.read_at(ins_name(v, n), end)?,
                     phitex_defuse::FieldAt::Def(..)
                 ),

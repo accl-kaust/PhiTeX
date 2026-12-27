@@ -959,18 +959,17 @@ impl Run<'_, '_> {
     }
 
     /// Whether this run defined one of class `n`'s registers (its box,
-    /// `\count`, `\dimen` or `\skip`), and if so whether its `\count` alone.
+    /// `\count`, `\dimen` or `\skip`), and if so whether its box is one.
     pub(crate) fn ins_registers_defined(&mut self, n: u16) -> Option<bool> {
         let bl = self.box_loc(i64::from(n));
         if self.st.defined_after(bl, 0) {
-            return Some(false);
+            return Some(true);
         }
-        let set = |r: usize| {
+        let any = (0..3).any(|r| {
             let l = self.reg_loc(r, i32::from(n));
             self.st.defined_after(l, 0)
-        };
-        let [count, dimen, skip] = [0, 1, 2].map(set);
-        (count || dimen || skip).then_some(!dimen && !skip)
+        });
+        any.then_some(false)
     }
 
     pub(crate) fn insert_class(&mut self, n: u16) -> R<InsertClass> {
