@@ -1668,8 +1668,15 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 // a node may place after a node before itself)
                 let (floor, ceiling) = match what {
                     Placement::FollowAfter(at, ..) => {
+                        // (a node that stands nowhere now, lifted by a move
+                        // under way or made and yet to be placed, has no
+                        // place to be after: every label is past none. Not
+                        // kept, it goes after that node once it stands,
+                        // `land`)
                         let (e, before) = children_end(eng, *at);
-                        (eng.node(e).pos_hint(), before)
+                        let place = |n: NodeId| Some(eng.node(n).pos_hint()).filter(|&p| p != Pos(0));
+                        let floor = place(*at).and_then(|_| place(e)).unwrap_or(Pos(u64::MAX));
+                        (floor, before)
                     }
                     Placement::Child(..) | Placement::Follow(..) => (after_pos, None),
                     Placement::FollowAfterPlaced(..) => unreachable!("resolved above"),
@@ -6787,6 +6794,9 @@ pub(crate) fn relocate(
         let Some(left) = lift(eng, &m, under_k.contains(&m.id).then_some(k.id)) else {
             continue;
         };
+        if let Some(h) = eng.move_hook.get() {
+            h("land", placer, m.id);
+        }
         hi = hi.max(left.pos);
         let parent = if first && m.slot() == 2 && before.is_none() {
             m.parent

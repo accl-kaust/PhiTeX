@@ -487,7 +487,13 @@ impl<'a> Ctx<'a> {
     /// taken off its start and runs once the text before it has
     /// (`sched::keep_for_front`).
     fn there(&self, n: Option<NodeId>) -> bool {
-        let ok = n.is_none_or(|n| self.eng.placed_node(n).is_some());
+        // (on the line, not made alone: a page's loop whose start named the piece
+        // its page ends at met it made and not placed, and its commit left the
+        // page's finisher where it stood, before that piece: every place is past
+        // that of a node with none. No read says where a loop put its finisher,
+        // so nothing asked it again, and the float the piece held was lost: acm
+        // at -j16, 1 build in 6000, while a run lost so was let go again at once)
+        let ok = n.is_none_or(|n| self.eng.on_line(n).is_some());
         if !ok {
             if self.me.runs.load(std::sync::atomic::Ordering::Relaxed) == 300 {
                 // (`PHITEX_END_LINE`: lost again and again)

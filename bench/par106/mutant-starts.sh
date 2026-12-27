@@ -3,7 +3,7 @@
 # what does it taken out: green here, one red for each of the others.
 set -u
 export CARGO_TARGET_DIR=$w/t-fix; R=$PWD; mkdir -p "$r"
-t() { cargo test -q --release -p phitex-defuse --test tests -- start::a_start_is_put start::a_names_read start::a_run_lost_on_a_node start::a_read_its start::a_start_in park::a_kept_read 2>&1 | grep -aE "^test .*FAILED|^start::.*FAILED|test result|^error" | cut -c1-160; }
+t() { cargo test -q --release -p phitex-defuse --test tests -- start::a_start_is_put start::a_names_read start::a_run_lost_on_a_node start::a_read_its start::a_start_in park::a_kept_read relocate::a_node_placed_after_one_lifted 2>&1 | grep -aE "^test .*FAILED|^start::.*FAILED|test result|^error" | cut -c1-160; }
 { echo "== here"; t
 f=crates/core/defuse/src
 for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let holds = now == rd.seen() || true;/" \
@@ -11,6 +11,7 @@ for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let ho
          "lost for the front|start.rs|s/if to.raw() >= eng.front.had.load(Ordering::Acquire)/if to.raw() < u64::MAX/" \
          "nothing foreseen|start.rs|s/if !s.by || f == eng.depth_field {/if !s.by || f != eng.depth_field {/" \
          "none taken over|start.rs|s/    } else if !fr.moved_about.load(Ordering::Acquire) {/    } else if true {/" \
+         "an anchor with no place|commit.rs|s/.unwrap_or(Pos(u64::MAX));/.unwrap_or(Pos(0));/" \
          "the kept read not looked at|ctx.rs|s/\&\& !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)/\&\& true/"; do
   IFS='|' read -r name file sub <<< "$m"
   s=$w/src-mut; rm -rf "$s"; mkdir -p "$s"; (cd "$R" && git archive HEAD) | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"; cd "$s"; export CARGO_TARGET_DIR=$w/t-mut

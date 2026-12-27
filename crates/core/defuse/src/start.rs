@@ -386,7 +386,7 @@ pub(crate) fn foresee(eng: &Engine, given: &dyn Starts, s: &Start, at: NodeId, f
     let me = eng.node(at).pos_hint();
     let last = left
         .iter()
-        .filter_map(|&(x, by)| Some((eng.placed_node(by?)?, x)))
+        .filter_map(|&(x, by)| Some((eng.on_line(by?)?, x)))
         .filter(|(n, _)| n.pos_hint() < me && !matches!(n.state(), State::Gone | State::Inert | State::RunningInert))
         .max_by_key(|(n, _)| n.pos_hint());
     let Some((n, x)) = last.filter(|(n, _)| n.run_record().is_none()) else {
@@ -407,7 +407,7 @@ pub(crate) fn foresee(eng: &Engine, given: &dyn Starts, s: &Start, at: NodeId, f
 /// pictures, a section moved to before the text that sets `pgf`'s layers, each
 /// ran on those layers, and again.)
 fn astray(eng: &Engine, me: &Node, by: Option<NodeId>) -> bool {
-    by.and_then(|b| eng.placed_node(b))
+    by.and_then(|b| eng.on_line(b))
         .is_some_and(|b| b.id != me.id && b.pos_hint() > me.pos_hint() && b.state() != State::Gone)
 }
 
@@ -449,7 +449,7 @@ fn taken_over<'a>(
     };
     let (mine, his) = (rank(me)?, from.and_then(|b| rank(b)));
     left.iter()
-        .filter_map(|&(x, by)| Some((eng.placed_node(by?)?, x)))
+        .filter_map(|&(x, by)| Some((eng.on_line(by?)?, x)))
         .filter(|(n, _)| {
             n.pos_hint() < me.pos_hint()
                 && from.is_none_or(|b| n.pos_hint() > b.pos_hint())
@@ -745,7 +745,7 @@ fn let_found(eng: &Engine, w: &Worker) {
                 // (its worker about to put it back: that one looks after)
                 State::Running | State::RunningDirty => true,
                 State::Dirty if n.start_kept.load(Ordering::SeqCst) => {
-                    let there = eng.placed_node(to).is_some();
+                    let there = eng.on_line(to).is_some();
                     if there {
                         found.push(id);
                     }

@@ -623,6 +623,13 @@ impl Engine {
         self.nodes.get(usize::try_from(id.raw()).unwrap_or(usize::MAX))
     }
 
+    /// Node `id` where it stands on the line, or stood: not one made and yet to
+    /// be placed, whose label is none. (Nobody knows the id of such a one but its
+    /// placer, and a run whose start names it.)
+    pub(crate) fn on_line(&self, id: NodeId) -> Option<&Arc<Node>> {
+        self.placed_node(id).filter(|n| n.pos_hint() != Pos(0))
+    }
+
     /// Segment `id`; met by a read on one layout (`read::on_one_layout`).
     pub(crate) fn seg(&self, id: SegId) -> &Arc<Segment> {
         let s = self.seg_unmet(id);

@@ -706,6 +706,62 @@ fn a_node_its_placer_moved_while_another_move_listed_it_stays_where_its_placer_p
     assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
 }
 
+/// Line: A, B, C, P placing X = Mark after A, Q placing Y = Mark after B. Then
+/// P places X after C and Q places Y after X, Q's commit coming while X is
+/// lifted and not landed yet (held there by the engine's move hook), standing
+/// nowhere: Y stands after X where it landed. Every label is past none, and Y
+/// was taken to stand after X already where it was, before C; no read says where
+/// Q put it, so nothing asked Q again (acm at -j16 on starts, 1 build in 6000,
+/// the piece its page's loop named made and not placed yet: the page's finisher
+/// stayed before the float it was to take, "Float(s) lost").
+#[test]
+fn a_node_placed_after_one_lifted_goes_after_it_where_it_lands() {
+    let e = Engine::new();
+    let def = e.register(Arc::new(Def));
+    let mark = e.register(Arc::new(Mark {
+        runs: AtomicU64::new(0),
+        def: std::sync::Mutex::new(Some(def)),
+    }));
+    let placer = e.register(Arc::new(Placer {
+        runs: AtomicU64::new(0),
+        mark: std::sync::Mutex::new(Some(mark)),
+    }));
+    let gq = Arc::new(GatedPlacer {
+        mark,
+        gate: std::sync::Mutex::new(None),
+    });
+    let gated = e.register(gq.clone());
+    let (v, u) = (e.values(), e.new_unit());
+    let raw = |n: NodeId| v.int(i64::try_from(n.raw()).unwrap());
+    let [a, b, c] = ["a", "b", "c"].map(|f| e.push(u, def, vec![v.field(f).0, v.int(1)]));
+    let p = e.push(u, placer, vec![raw(a), v.int(7)]);
+    let z = e.push(u, def, vec![v.field("z").0, v.int(1)]);
+    let q = e.push(u, gated, vec![raw(b), v.int(8)]);
+    e.evaluate(2).unwrap();
+    let (x, y) = (e.placed_by(p)[0], e.placed_by(q)[0]);
+    assert!(e.before(x, b) && e.before(b, y) && e.before(y, c), "{:?}", e.order(u));
+    let (open_gate, gate) = std::sync::mpsc::channel();
+    *gq.gate.lock().unwrap() = Some(gate);
+    let open_gate = std::sync::Mutex::new(open_gate);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let held2 = held.clone();
+    e.set_move_hook(Box::new(move |at, by, n| {
+        if at == "land" && by == p && n == x && !held2.swap(true, Ordering::SeqCst) {
+            open_gate.lock().unwrap().send(()).unwrap();
+            // (Q's commit cannot end before X lands: time enough to come to it)
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }));
+    e.replace(p, placer, vec![raw(c), v.int(7)]);
+    e.replace(z, def, vec![v.field("z").0, v.int(2)]);
+    e.replace(q, gated, vec![raw(x), v.int(8)]);
+    let rep = e.evaluate(4).unwrap();
+    assert!(held.load(Ordering::SeqCst), "X was moved: {rep:?}");
+    assert_eq!((e.placed_by(p), e.placed_by(q)), (vec![x], vec![y]), "{rep:?}");
+    assert!(e.before(c, x) && e.before(x, y), "C, X, Y: {:?}", e.order(u));
+    assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+}
+
 /// `[key]`: contributes key to `k`.
 struct Adds;
 
