@@ -484,7 +484,7 @@ fn most_wrong() -> u32 {
         std::env::var("PHITEX_X6")
             .ok()
             .and_then(|x| x.parse().ok())
-            .unwrap_or(u32::MAX)
+            .unwrap_or(1)
     })
 }
 
