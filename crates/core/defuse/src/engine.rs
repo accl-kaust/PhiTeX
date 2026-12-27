@@ -1560,6 +1560,9 @@ impl Engine {
     pub fn set_ids(&self, ids: &[NamedId], n: u64) {
         *self.front.ids.write() = Some(Arc::new(crate::names::Ids::new(ids)));
         self.front.had.store(n, Ordering::Release);
+        *self.front.ranks.write() = (ids.iter().filter(|x| x.0 == 0).enumerate())
+            .map(|(i, x)| (NodeId::from_raw(x.2), i))
+            .collect();
         let taken = self.nodes.len();
         let all = usize::try_from(n).unwrap_or(0);
         if all > taken {

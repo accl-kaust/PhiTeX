@@ -1153,3 +1153,69 @@ fn a_read_its_start_lacks_is_foreseen() {
         assert!(e.check_invariants().is_empty(), "{said} -j{n}");
     }
 }
+
+/// A reader whose start says what a node left of a field, and another node that
+/// defines it moved in between since: it takes what that one left, and runs
+/// once.
+#[test]
+fn a_start_in_a_text_moved_about_takes_the_nearer_definer() {
+    struct Moved(OpId, Field, Vec<(Option<ValueId>, Option<NodeId>)>, Field, NodeId);
+    impl Starts for Moved {
+        fn start(&self, e: &Engine, _: NodeId, op: OpId, _: &[ValueId]) -> Option<Arc<Start>> {
+            // (another field's definer is behind the reader now: how the engine
+            // knows the text was moved about)
+            let gone = (self.3, (Some(e.values().int(9)), Some(self.4)));
+            (op == self.0).then(|| Arc::new(Start::defined([(self.1, self.2[0]), gone])))
+        }
+
+        fn left(&self, _: &Engine, f: Field) -> &[(Option<ValueId>, Option<NodeId>)] {
+            if f == self.1 { &self.2 } else { &[] }
+        }
+    }
+    let doc = |e: &Engine, told: &Told, runs: &Arc<AtomicU64>, order: &[usize]| {
+        let set = told.set(e, false);
+        let (t, ran) = (told.clone(), runs.clone());
+        let read = e.register(Arc::new(Fun("read", move |cx: &mut Ctx<'_>| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            let v = cx.values();
+            let (g, f) = (v.field("g"), v.field("f"));
+            cx.read(g)?;
+            let x = cx.read(f)?.unwrap_or(ValueId::UNIT);
+            t.say(0);
+            Ok(x)
+        })));
+        let (u, v) = (e.new_unit(), e.values());
+        let all = [
+            (set, vec![v.field("f").0, v.int(1)]),
+            (set, vec![v.field("g").0, v.int(9)]),
+            (read, vec![]),
+            (set, vec![v.field("f").0, v.int(2)]),
+        ];
+        let at = Told::push(e, u, order.iter().map(|&i| all[i].clone()).collect());
+        (read, at)
+    };
+    for n in [4, 8] {
+        let first = Engine::new();
+        let runs = Arc::new(AtomicU64::new(0));
+        let (_, was) = doc(&first, &Told::default(), &runs, &[0, 1, 2, 3]);
+        first.evaluate(4).expect("evaluates");
+        assert_eq!(first.output(was[2]), Some(first.values().int(1)));
+        let (ids, count) = first.ids_out();
+        let (e, told, runs) = (Engine::new(), Told::default(), Arc::new(AtomicU64::new(0)));
+        e.set_ids(&ids, count);
+        let (read, at) = doc(&e, &told, &runs, &[0, 3, 2, 1]);
+        assert_eq!(
+            [at[0], at[1], at[2], at[3]],
+            [was[0], was[3], was[2], was[1]],
+            "-j{n}: the same nodes, moved"
+        );
+        let v = e.values();
+        let left = vec![(Some(v.int(1)), Some(at[0])), (Some(v.int(2)), Some(at[1]))];
+        e.set_starts(Arc::new(Moved(read, v.field("f"), left, v.field("g"), at[3])));
+        e.evaluate(n).expect("evaluates");
+        assert_eq!(e.output(at[2]), Some(v.int(2)), "-j{n}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "-j{n}");
+        assert!(e.check_invariants().is_empty(), "-j{n}");
+        assert_eq!(e.unheld(), Vec::<String>::new(), "-j{n}");
+    }
+}

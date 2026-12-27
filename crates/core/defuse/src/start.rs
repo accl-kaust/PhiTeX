@@ -335,11 +335,17 @@ impl Moved {
 /// its input, which may not be in: the start's stands.
 fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueId> {
     let moved = &eng.front.moved;
-    if astray(eng, me, by) {
-        return crate::read::reaching_at(eng, f, me.id, false)
-            .filter(|r| !r.provisional)
-            .map_or(x, |r| r.value);
-    }
+    let (x, by) = match taken_over(eng, me, f, by) {
+        // (not run yet: what it left there then)
+        Some((n, y)) if n.run_record().is_none() => return y,
+        Some((n, y)) => (y, Some(n.id)),
+        None if astray(eng, me, by) => {
+            return crate::read::reaching_at(eng, f, me.id, false)
+                .filter(|r| !r.provisional)
+                .map_or(x, |r| r.value);
+        }
+        None => (x, by),
+    };
     if !moved.any(eng, f, me, &mut |_| true) {
         return x;
     }
@@ -403,6 +409,54 @@ pub(crate) fn foresee(eng: &Engine, given: &dyn Starts, s: &Start, at: NodeId, f
 fn astray(eng: &Engine, me: &Node, by: Option<NodeId>) -> bool {
     by.and_then(|b| eng.placed_node(b))
         .is_some_and(|b| b.id != me.id && b.pos_hint() > me.pos_hint() && b.state() != State::Gone)
+}
+
+/// In a text moved about since the earlier build, the node whose definition of
+/// `f` reaches `me` now in place of `by`'s, as far as the starts say
+/// ([`Starts::left`]), and what it left there: the last before `me` that has come
+/// between the two, or, with `by` after `me` now, the last at all. One that stood
+/// between them then too is not: the start says that what it defined did not
+/// reach `me`, a group having ended. (A section of Grail moved up: its first
+/// picture took the font list as the node before the move had it, was put right
+/// twice as the front came down the text between, and ran for 2 s, not 0.8.)
+fn taken_over<'a>(
+    eng: &'a Engine,
+    me: &Node,
+    f: Field,
+    by: Option<NodeId>,
+) -> Option<(&'a Arc<Node>, Option<ValueId>)> {
+    let fr = &eng.front;
+    let gone = astray(eng, me, by);
+    if gone {
+        fr.moved_about.store(true, Ordering::Release);
+    } else if !fr.moved_about.load(Ordering::Acquire) {
+        return None;
+    }
+    let from = by.filter(|_| !gone).and_then(|b| eng.placed_node(b));
+    let given = fr.given.read();
+    let left = given.as_ref()?.left(eng, f);
+    if left.is_empty() {
+        return None;
+    }
+    let ranks = fr.ranks.read();
+    // (where the node of the text it comes from stood then)
+    let rank = |n: &Node| {
+        let mut n = n;
+        while let Some(p) = n.parent.and_then(|p| eng.placed_node(p)) {
+            n = p;
+        }
+        ranks.get(&n.id).copied()
+    };
+    let (mine, his) = (rank(me)?, from.and_then(|b| rank(b)));
+    left.iter()
+        .filter_map(|&(x, by)| Some((eng.placed_node(by?)?, x)))
+        .filter(|(n, _)| {
+            n.pos_hint() < me.pos_hint()
+                && from.is_none_or(|b| n.pos_hint() > b.pos_hint())
+                && !matches!(n.state(), State::Gone | State::Inert | State::RunningInert)
+                && (gone || rank(n).is_some_and(|r| r > mine || his.is_some_and(|h| r < h)))
+        })
+        .max_by_key(|(n, _)| n.pos_hint())
 }
 
 /// What `d` defines of `f`, committed, where it stands.
@@ -489,6 +543,10 @@ pub(crate) struct Front {
     pub(crate) ids: crate::lock::Lock<Option<Arc<crate::names::Ids>>>,
     /// The ids an earlier build gave: a node of another is one it had not.
     pub(crate) had: AtomicU64,
+    /// Where each node of the text stood in the earlier build, in its order.
+    pub(crate) ranks: crate::lock::Lock<FxHashMap<NodeId, usize>>,
+    /// Some node's definer then stands after it now ([`taken_over`]).
+    moved_about: AtomicBool,
     pub(crate) moved: Moved,
     pub(crate) doubts: Doubts,
     /// The nodes lost on their starts, each with the node it met there that is
@@ -566,6 +624,8 @@ impl Front {
             lost_n: std::sync::atomic::AtomicUsize::new(0),
             ids: crate::lock::Lock::new(None),
             had: AtomicU64::new(u64::MAX),
+            ranks: crate::lock::Lock::new(FxHashMap::default()),
+            moved_about: AtomicBool::new(false),
             moved: Moved::new(),
             doubts: Doubts::new(),
         }
@@ -975,7 +1035,9 @@ fn read_moved(eng: &Engine, n: &Node, s: &Start, mut reads: impl Iterator<Item =
 /// Whether something says that what the start gives of `f` at `place` is not so:
 /// a node before it has defined it otherwise, or who defined it is not before it.
 fn in_doubt(eng: &Engine, s: &Start, f: Field, place: &Node) -> bool {
-    eng.front.moved.any(eng, f, place, &mut |_| true) || s.says(f).is_some_and(|x| astray(eng, place, x.1))
+    eng.front.moved.any(eng, f, place, &mut |_| true)
+        || s.says(f)
+            .is_some_and(|x| astray(eng, place, x.1) || taken_over(eng, place, f, x.1).is_some())
 }
 
 /// A run at work on its start asks, at a step of its own (`Ctx::tick`), whether
@@ -1649,6 +1711,8 @@ fn certain(
     let Some(r) = crate::read::reaching_at(eng, f, n, false) else {
         return Err(None);
     };
+    // (one that has come between since)
+    let by = taken_over(eng, eng.node(n), f, by).map_or(by, |x| Some(x.0.id));
     // (one the earlier build had and no run has placed yet may still come)
     let was = match by {
         // (after the reader now, or its text another's: it defines nothing here)
@@ -2038,6 +2102,8 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.at_pos.store(0, Ordering::Release);
     eng.front.passed_pos.store(0, Ordering::Release);
     eng.front.lost.lock().clear();
+    eng.front.ranks.write().clear();
+    eng.front.moved_about.store(false, Ordering::Release);
     eng.front.lost_n.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
