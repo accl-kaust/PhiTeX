@@ -99,6 +99,7 @@ pub struct Ctx<'a> {
     pub(crate) goes_on: bool,
     /// Its checks so far ([`Ctx::tick`]).
     ticks: u64,
+    began: std::time::Instant,
     /// The step at which it next looks at what it has read.
     next_look: u64,
     /// The reads `unread` took out, each by its index in the reads as
@@ -206,6 +207,7 @@ impl<'a> Ctx<'a> {
             first_definers: None,
             goes_on: false,
             ticks: 0,
+            began: std::time::Instant::now(),
             next_look: LONG_RUN_TICKS,
             before_placer: None,
             overlay: None,
@@ -2165,11 +2167,19 @@ impl<'a> Ctx<'a> {
     /// of its answer, which may loop where TeX's input does not; so the
     /// earliest work waiting is never kept from a worker by runs on
     /// guesses after it, whatever the speed of the machine.
+    ///
+    /// On my start I rest on no node before me: once at work for some time I
+    /// go on, the work done worth more than the worker, until I have gone on
+    /// for so long that the start may be one that goes round. (Grail's
+    /// pictures, 0.4 to 0.8 s each, gave way at any moment and began again.)
     pub fn yield_to_prefix(&mut self) -> Result<(), Stop> {
         self.check()?;
         let Some(w) = self.worker else {
             return Ok(());
         };
+        if self.start.is_some() && (crate::start::YOUNG..crate::start::ENDLESS).contains(&self.began.elapsed()) {
+            return Ok(());
+        }
         if let Some(x) = crate::sched::starved_by(self.eng, w, self.me) {
             self.wait_on = Some(x);
             self.wait_why = "yield_to_prefix";

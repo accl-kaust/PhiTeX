@@ -1366,7 +1366,10 @@ fn tell_first(eng: &Engine, at_work: impl Iterator<Item = u64>, told: u8) {
 
 /// How long a worker finds nothing to do before [`alone`] asks, and hands over.
 const ALONE: std::time::Duration = std::time::Duration::from_millis(20);
-const ENDLESS: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const ENDLESS: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a run on its start has been at work before it keeps its worker
+/// (`Ctx::yield_to_prefix`).
+pub(crate) const YOUNG: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Whether every node before `n` is settled, of those taken off their
 /// starts: none of them is asked, on its start again or running again.
