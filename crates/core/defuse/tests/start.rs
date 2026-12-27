@@ -1114,3 +1114,42 @@ fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
         assert!(e.check_invariants().is_empty(), "-j{n}");
     }
 }
+
+/// A read its node's start says nothing of is answered by what the node before
+/// it that is to run yet left in the earlier build: right, the reader runs once;
+/// wrong, it is caught.
+#[test]
+fn a_read_its_start_lacks_is_foreseen() {
+    struct Left(OpId, Field, [(Option<ValueId>, Option<NodeId>); 1]);
+    impl Starts for Left {
+        fn start(&self, _: &Engine, _: NodeId, op: OpId, _: &[ValueId]) -> Option<Arc<Start>> {
+            (op == self.0).then(|| Arc::new(Start::defined([])))
+        }
+
+        fn left(&self, _: &Engine, f: Field) -> &[(Option<ValueId>, Option<NodeId>)] {
+            if f == self.1 { &self.2 } else { &[] }
+        }
+    }
+    for (n, said) in [(4, 2), (4, 3), (8, 2), (8, 3)] {
+        let (e, told) = (Engine::new(), Told::default());
+        let set = told.set(&e, false);
+        let (t, runs) = (told.clone(), Arc::new(AtomicU64::new(0)));
+        let ran = runs.clone();
+        let read = e.register(Arc::new(Fun("read", move |cx: &mut Ctx<'_>| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            let f = cx.values().field("f");
+            let x = cx.read(f)?.unwrap_or(ValueId::UNIT);
+            t.say(0);
+            Ok(x)
+        })));
+        let (u, v) = (e.new_unit(), e.values());
+        let at = Told::push(&e, u, vec![(set, vec![v.field("f").0, v.int(2)]), (read, vec![])]);
+        e.set_starts(Arc::new(Left(read, v.field("f"), [(Some(v.int(said)), Some(at[0]))])));
+        e.evaluate(n).expect("evaluates");
+        assert_eq!(e.output(at[1]), Some(v.int(2)), "{said} -j{n}");
+        let want = if said == 2 { 1 } else { 2 };
+        assert_eq!(runs.load(Ordering::SeqCst), want, "{said} -j{n}");
+        assert_eq!(e.unheld(), Vec::<String>::new(), "{said} -j{n}");
+        assert!(e.check_invariants().is_empty(), "{said} -j{n}");
+    }
+}

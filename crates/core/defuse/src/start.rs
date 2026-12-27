@@ -51,7 +51,59 @@ pub struct Start {
     /// The node is expected to be claimed by one before it: it does not
     /// run until the front reaches it unclaimed.
     claimed: bool,
+    found: Found,
 }
+
+/// What a run asked for that its start has nothing of, and the starts say
+/// ([`Starts::left`], [`foresee`]): the start's from there on.
+struct Found {
+    n: std::sync::atomic::AtomicUsize,
+    of: crate::lock::Mx<FxHashMap<Field, Defined>>,
+}
+
+impl Default for Found {
+    fn default() -> Found {
+        Found {
+            n: std::sync::atomic::AtomicUsize::new(0),
+            of: crate::lock::Mx::new(FxHashMap::default()),
+        }
+    }
+}
+
+impl Found {
+    fn get(&self, f: Field) -> Option<Defined> {
+        if self.n.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        self.of.lock().get(&f).copied()
+    }
+}
+
+impl Clone for Found {
+    fn clone(&self) -> Found {
+        let of = self.of.lock().clone();
+        Found {
+            n: std::sync::atomic::AtomicUsize::new(of.len()),
+            of: crate::lock::Mx::new(of),
+        }
+    }
+}
+
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.of.lock().fmt(f)
+    }
+}
+
+impl PartialEq for Found {
+    fn eq(&self, o: &Found) -> bool {
+        // (one after the other: the two may be one)
+        let of = self.of.lock().clone();
+        of == *o.of.lock()
+    }
+}
+
+impl Eq for Found {}
 
 impl Start {
     #[must_use]
@@ -125,7 +177,9 @@ impl Start {
 
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         let at = self.iter_at().map(|(f, _, _, x)| (f, x.0));
-        for (f, x) in self.iter().map(|(f, x)| (f, x.0)).chain(at) {
+        let found: Vec<(Field, Defined)> = self.found.of.lock().iter().map(|(&f, &x)| (f, x)).collect();
+        let found = found.into_iter().map(|(f, x)| (f, x.0));
+        for (f, x) in self.iter().map(|(f, x)| (f, x.0)).chain(found).chain(at) {
             keep(f.0);
             x.into_iter().for_each(&mut *keep);
         }
@@ -137,9 +191,22 @@ impl Start {
         if !self.has(eng, f) {
             return None;
         }
-        self.fields
-            .get(&f)
-            .map(|&x| if self.by { current(eng, eng.node(at), f, x) } else { x.0 })
+        self.says(f)
+            .map(|x| if self.by { current(eng, eng.node(at), f, x) } else { x.0 })
+    }
+
+    /// What it says of `f` where the node stands, and who defined it.
+    fn says(&self, f: Field) -> Option<Defined> {
+        self.fields.get(&f).copied().or_else(|| self.found.get(f))
+    }
+
+    /// The same start with these put right.
+    fn put_right(&self, to: FxHashMap<Field, Defined>) -> Start {
+        let mut new = self.clone();
+        let found = std::mem::take(&mut new.found);
+        new.fields.extend(found.of.lock().drain());
+        new.fields.extend(to);
+        new
     }
 
     /// Whether what it gives of `f`, `now`, is the environment's: no node
@@ -157,7 +224,7 @@ impl Start {
     /// wrong start, a scope the line had not open left readers after it that
     /// no change asked again (a wrong PDF, found on the skeleton's starts).
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
-        f != eng.depth_field && self.fields.contains_key(&f)
+        f != eng.depth_field && (self.fields.contains_key(&f) || self.found.get(f).is_some())
     }
 
     /// What it says of `f` at another node ([`Start::with_at`]).
@@ -295,6 +362,40 @@ fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueI
         .or(x)
 }
 
+/// `node`, at work on its start `s`, asks for `f` as it reaches node `at`, of
+/// which that start says nothing: the last node before `at` that left a value of
+/// `f` in the earlier build and has not run yet in this one is taken to leave it
+/// again, and `s` says so from here on. Read off the line, it was what stood
+/// there before that node had run: with a section moved, a picture that made an
+/// arrow another had made before it took its number from the line, and was
+/// stopped half a second later, when the picture before both had ended.
+pub(crate) fn foresee(eng: &Engine, given: &dyn Starts, s: &Start, at: NodeId, f: Field) {
+    if !s.by || f == eng.depth_field {
+        return;
+    }
+    let left = given.left(eng, f);
+    if left.is_empty() {
+        return;
+    }
+    let me = eng.node(at).pos_hint();
+    let last = left
+        .iter()
+        .filter_map(|&(x, by)| Some((eng.placed_node(by?)?, x)))
+        .filter(|(n, _)| n.pos_hint() < me && !matches!(n.state(), State::Gone | State::Inert | State::RunningInert))
+        .max_by_key(|(n, _)| n.pos_hint());
+    let Some((n, x)) = last.filter(|(n, _)| n.run_record().is_none()) else {
+        return;
+    };
+    // (the line has one after it: that one's)
+    let line = crate::read::reaching_at(eng, f, at, false).and_then(|r| eng.placed_node(r.by?));
+    if line.is_some_and(|d| d.pos_hint() > n.pos_hint()) {
+        return;
+    }
+    let mut found = s.found.of.lock();
+    found.insert(f, (x, Some(n.id)));
+    s.found.n.store(found.len(), Ordering::Release);
+}
+
 /// Whether `by`, which defined it in the earlier build, stands after `me` now,
 /// the text between them moved: what it left cannot reach `me`. (Grail's
 /// pictures, a section moved to before the text that sets `pgf`'s layers, each
@@ -406,6 +507,12 @@ pub trait Starts: Send + Sync {
     /// Of what node `n` defines now, what the starts say it defined otherwise.
     fn moved(&self, _eng: &Engine, _n: NodeId, _defs: Vec<(Field, ValueId)>) -> Vec<(Field, ValueId)> {
         Vec::new()
+    }
+
+    /// What the nodes of the earlier build left of `f` that some node read, and
+    /// which node each: what one that did not read it then may find there.
+    fn left(&self, _eng: &Engine, _f: Field) -> &[Defined] {
+        &[]
     }
 
     /// The values it may give yet, for a collection to keep.
@@ -868,7 +975,7 @@ fn read_moved(eng: &Engine, n: &Node, s: &Start, mut reads: impl Iterator<Item =
 /// Whether something says that what the start gives of `f` at `place` is not so:
 /// a node before it has defined it otherwise, or who defined it is not before it.
 fn in_doubt(eng: &Engine, s: &Start, f: Field, place: &Node) -> bool {
-    eng.front.moved.any(eng, f, place, &mut |_| true) || s.fields.get(&f).is_some_and(|x| astray(eng, place, x.1))
+    eng.front.moved.any(eng, f, place, &mut |_| true) || s.says(f).is_some_and(|x| astray(eng, place, x.1))
 }
 
 /// A run at work on its start asks, at a step of its own (`Ctx::tick`), whether
@@ -893,7 +1000,7 @@ pub(crate) fn correct_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, r
         {
             continue;
         }
-        let Some(&(_, by)) = s.fields.get(&f) else { continue };
+        let Some((_, by)) = s.says(f) else { continue };
         match certain(eng, place, f, by, &mut settled) {
             Ok(x) if crate::read::apply_path(eng, x.0, rd.path()) != rd.seen() => {
                 to.insert(f, x);
@@ -911,8 +1018,7 @@ pub(crate) fn correct_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, r
         return false;
     };
     note_right(eng, n, &s, &to);
-    let mut new = (*s).clone();
-    new.fields.extend(to);
+    let new = s.put_right(to);
     {
         let mut start = n.start.lock();
         if !n.on_start.load(Ordering::SeqCst) {
@@ -1370,7 +1476,7 @@ fn note_right(eng: &Engine, n: &Node, s: &Start, to: &FxHashMap<Field, Defined>)
     };
     let show = |x: Option<ValueId>| x.map(|x| eng.values().render(x).chars().take(80).collect::<String>());
     for (f, (x, by)) in to {
-        let was = s.fields.get(f).copied().unwrap_or_default();
+        let was = s.says(*f).unwrap_or_default();
         elog!(
             "put-right: {} at {:x} {} was {:?} of {} now {:?} of {} front {:x} passed {:x} t {}",
             n.id.raw(),
@@ -1440,7 +1546,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
             if to.contains_key(&f) {
                 continue;
             }
-            let Some(&(_, by)) = s.fields.get(&f) else { continue };
+            let Some((_, by)) = s.says(f) else { continue };
             match certain(eng, place, f, by, &mut settled) {
                 Ok(x) => {
                     to.insert(f, x);
@@ -1466,8 +1572,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
         return false;
     };
     note_right(eng, n, &s, &to);
-    let mut new = (*s).clone();
-    new.fields.extend(to);
+    let new = s.put_right(to);
     {
         let mut start = n.start.lock();
         if n.state() != State::Clean {

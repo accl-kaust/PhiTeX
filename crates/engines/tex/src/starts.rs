@@ -218,6 +218,9 @@ pub(crate) struct Kept {
     /// The value made of each, its raw id plus one, and of each name.
     made: Vec<AtomicU64>,
     made_names: Vec<AtomicU64>,
+    /// What each node left of a field that some node read, by field, once the
+    /// table is made ([`Kept::warm`]).
+    left: std::sync::OnceLock<FxHashMap<Field, Vec<Defined>>>,
 }
 
 pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
@@ -288,6 +291,7 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
     Some(Kept {
         made: zeros(nv),
         made_names: zeros(nn),
+        left: std::sync::OnceLock::new(),
         names,
         vals,
         triples,
@@ -326,6 +330,13 @@ impl Kept {
                 let _ = self.value(v, k);
             });
         });
+        let mut left: FxHashMap<Field, Vec<Defined>> = FxHashMap::default();
+        for i in 0..self.n_triples {
+            if let Some((f, x)) = self.triple(v, len32(i)).filter(|x| x.1.1.is_some()) {
+                left.entry(f).or_default().push(x);
+            }
+        }
+        let _ = self.left.set(left);
     }
 
     pub(crate) fn syms(&self, v: &Values) -> Vec<Symbol> {
@@ -469,6 +480,13 @@ impl Starts for Kept {
         defs.into_iter()
             .filter(|(f, x)| said.get(f).is_some_and(|y| y != x))
             .collect()
+    }
+
+    fn left(&self, _: &Engine, f: Field) -> &[Defined] {
+        self.left
+            .get()
+            .and_then(|x| x.get(&f))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn roots(&self, keep: &mut dyn FnMut(ValueId)) {

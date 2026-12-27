@@ -43,6 +43,9 @@ pub struct Ctx<'a> {
     /// definition last looked up ([`Ctx::reach`]) is the start's.
     pub(crate) start: Option<Arc<crate::start::Start>>,
     from_start: bool,
+    /// Who gives the starts, once I have asked for what mine has not
+    /// (`start::foresee`).
+    given: Option<Option<Arc<dyn crate::start::Starts>>>,
     /// My start named a node not on the line yet ([`Ctx::there`]): what I
     /// make is dropped, and I run again on the line.
     pub(crate) lost: std::cell::Cell<Option<NodeId>>,
@@ -189,6 +192,7 @@ impl<'a> Ctx<'a> {
             last,
             start: crate::start::of(me),
             from_start: false,
+            given: None,
             lost: std::cell::Cell::new(None),
             stuck: None,
             wait_on: None,
@@ -362,6 +366,12 @@ impl<'a> Ctx<'a> {
     /// The definition of `f` reaching where my reads are made (`at`,
     /// [`Ctx::here`]): my start's, where it has the field, else the line's.
     fn reach(&mut self, f: Field, at: NodeId) -> Result<Reaching, Stop> {
+        if let Some(s) = self.start.as_ref().filter(|s| !s.has(self.eng, f)) {
+            let given = self.given.get_or_insert_with(|| self.eng.front.given.read().clone());
+            if let Some(g) = given {
+                crate::start::foresee(self.eng, &**g, s, at, f);
+            }
+        }
         if let Some(x) = self.start.as_ref().and_then(|s| s.look(self.eng, at, f)) {
             // (no change count: the line has yet to say what reaches me)
             self.ep = u64::MAX;
