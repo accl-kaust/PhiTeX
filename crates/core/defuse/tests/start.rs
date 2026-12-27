@@ -918,6 +918,14 @@ impl Told {
         })))
     }
 
+    /// More text after what is there: every worker is woken for its share.
+    fn fill(e: &Engine, u: phitex_defuse::UnitId) {
+        let fill = e.register(Arc::new(Fun("fill", |_: &mut Ctx<'_>| Ok(ValueId::UNIT))));
+        for i in 0..200 {
+            e.push(u, fill, vec![e.values().int(i)]);
+        }
+    }
+
     /// `[f, x]`: defines `f` := `x`, once the reader has begun.
     fn set(&self, e: &Engine) -> OpId {
         let told = self.clone();
@@ -956,6 +964,7 @@ fn a_start_is_put_right_past_a_node_at_work() {
         let by = e.push(u, set, vec![v.field("len").0, v.int(2)]);
         let mid = e.push(u, slow, vec![]);
         let r = e.push(u, read, vec![]);
+        Told::fill(&e, u);
         e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             (op == read).then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(1)), Some(by)))])))
@@ -999,6 +1008,7 @@ fn a_names_read_on_a_start_rests_on_the_fields_it_finds() {
         let l = e.push(u, set, vec![v.field("list").0, names]);
         let mid = e.push(u, slow, vec![]);
         let r = e.push(u, read, vec![]);
+        Told::fill(&e, u);
         e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             let of = [
@@ -1050,14 +1060,13 @@ fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
             Ok(cx.values().int(x))
         })));
         let u = e.new_unit();
-        (
-            read,
-            [
-                e.push(u, place, vec![]),
-                e.push(u, slow, vec![]),
-                e.push(u, read, vec![]),
-            ],
-        )
+        let at = [
+            e.push(u, place, vec![]),
+            e.push(u, slow, vec![]),
+            e.push(u, read, vec![]),
+        ];
+        Told::fill(e, u);
+        (read, at)
     };
     for n in [4, 8] {
         let first = Engine::new();
