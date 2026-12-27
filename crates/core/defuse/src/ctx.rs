@@ -113,6 +113,11 @@ pub struct Ctx<'a> {
     /// and the node's wakes at its last check.
     trial_of: Option<&'a crate::sched::Shared>,
     trial_wakes: u32,
+    /// The node's turn had come at the trial's last check.
+    trial_turn: bool,
+    /// The trial ended because of what moved or the evaluation, not by
+    /// what it runs.
+    pub(crate) trial_moved: bool,
     trial_ns: u64,
 }
 
@@ -168,9 +173,15 @@ impl<'a> Ctx<'a> {
     /// that changed since they were made. Its output, if so.
     pub(crate) fn trial_stands(&mut self) -> Option<ValueId> {
         use std::sync::atomic::Ordering::SeqCst;
-        let m = match std::mem::take(&mut *self.me.trial.lock()) {
-            crate::node::Trial::Made(m) => m,
-            crate::node::Trial::None | crate::node::Trial::Running(_) => return None,
+        let m = {
+            let mut t = self.me.trial.lock();
+            if !matches!(*t, crate::node::Trial::Made(_)) {
+                return None;
+            }
+            match std::mem::take(&mut *t) {
+                crate::node::Trial::Made(m) => m,
+                _ => return None,
+            }
         };
         let p = m.product;
         let text = p.text.0 == self.product.text.0 && p.text.1 == self.product.text.1;
@@ -304,6 +315,8 @@ impl<'a> Ctx<'a> {
             trial: false,
             trial_of: None,
             trial_wakes: 0,
+            trial_turn: false,
+            trial_moved: false,
             trial_ns: 0,
         }
     }
@@ -2888,13 +2901,15 @@ impl<'a> Ctx<'a> {
             // looked at at every wake of its node, and as that turn comes)
             let wakes = self.me.wakes.load(std::sync::atomic::Ordering::SeqCst);
             let turn = matches!(&*self.me.trial.lock(), crate::node::Trial::Running(true));
+            let came = turn && !self.trial_turn;
             if sh.ends()
-                || ((wakes != self.trial_wakes || (turn && self.ticks.is_power_of_two()))
+                || ((wakes != self.trial_wakes || came || (turn && self.ticks.is_power_of_two()))
                     && self.moved_read().is_some())
             {
+                self.trial_moved = true;
                 return Err(stop());
             }
-            self.trial_wakes = wakes;
+            (self.trial_wakes, self.trial_turn) = (wakes, turn);
             return Ok(());
         }
         if self.ticks >= LONG_RUN_TICKS

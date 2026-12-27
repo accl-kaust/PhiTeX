@@ -1109,6 +1109,9 @@ pub(crate) enum Trial {
     /// is the trial's to queue when it ends.
     Running(bool),
     Made(Box<Made>),
+    /// Not made ahead again: its run waits for the nodes before it to
+    /// settle, or claims or tells what only its turn may.
+    Never,
 }
 
 pub(crate) struct Made {

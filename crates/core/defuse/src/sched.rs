@@ -1544,7 +1544,10 @@ impl Pool {
             };
             let Some(x) = eng.placed_node(n) else { continue };
             let mut t = x.trial.lock();
-            if x.state() == State::Dirty && x.held.load(Ordering::Acquire) && !matches!(*t, Trial::Running(_)) {
+            if x.state() == State::Dirty
+                && x.held.load(Ordering::Acquire)
+                && !matches!(*t, Trial::Running(_) | Trial::Never)
+            {
                 *t = Trial::Running(false);
                 drop(t);
                 break x;
@@ -1559,6 +1562,9 @@ impl Pool {
         let op = eng.op(node.op()).clone();
         let r = catch_unwind(AssertUnwindSafe(|| op.run(&mut cx)));
         let why = cx.wait_why;
+        // (stopped by what moved, or on a guess it could not go on from:
+        // tried again another time; by what it is: never)
+        let moved = cx.trial_moved || !why.is_empty() || r.is_err();
         let made = match r {
             Ok(Ok(out)) => Some(cx.into_product(out)).filter(Product::may_wait),
             Ok(Err(_)) | Err(_) => None,
@@ -1567,7 +1573,8 @@ impl Pool {
         let turn = {
             let mut x = node.trial.lock();
             let turn = matches!(*x, Trial::Running(true));
-            *x = made.map_or(Trial::None, |product| {
+            let not = if moved { Trial::None } else { Trial::Never };
+            *x = made.map_or(not, |product| {
                 Trial::Made(Box::new(Made {
                     product,
                     wakes,
@@ -1604,7 +1611,10 @@ impl Pool {
     pub(crate) fn drop_trials(&self, eng: &Engine) {
         for n in std::mem::take(&mut *self.shared.tried.lock()) {
             if let Some(x) = eng.placed_node(n) {
-                *x.trial.lock() = Trial::None;
+                let mut t = x.trial.lock();
+                if !matches!(*t, Trial::Never) {
+                    *t = Trial::None;
+                }
             }
         }
     }
@@ -3107,6 +3117,7 @@ fn to_try(eng: &Engine, sh: &Shared, node: &Node) {
     if sh.ahead.load(Ordering::Relaxed) == u64::MAX
         || node.full_ns.load(Ordering::Relaxed) < TRY_NS
         || node.run_record().is_none()
+        || matches!(*node.trial.lock(), Trial::Never)
         || op.settles_at_quiet()
         || op.works_at_frontier()
         || op.final_only()
