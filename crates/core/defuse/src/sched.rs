@@ -3147,8 +3147,12 @@ fn to_try(eng: &Engine, sh: &Shared, node: &Node, on: NodeId) {
 }
 
 /// Whether `node`, taken to run, waits for its trial under way instead,
-/// which queues it when it ends, in this entry's place.
-fn await_trial(node: &Node, quiet: bool) -> bool {
+/// which queues it when it ends, in this entry's place. One queued twice
+/// (each entry counted, `Shared::outstanding`) may be taken twice meanwhile:
+/// the trial queues it once, and the second entry is over here. (Its count
+/// kept, the line never went quiet: sample-sigconf's edits at -j8, the store
+/// collected at every chance, every worker at rest for good.)
+fn await_trial(sh: &Shared, node: &Node, quiet: bool) -> bool {
     let mut t = node.trial.lock();
     let Trial::Running(turn) = &mut *t else {
         return false;
@@ -3158,7 +3162,11 @@ fn await_trial(node: &Node, quiet: bool) -> bool {
         return false;
     }
     node.held.store(quiet, Ordering::Release);
-    *turn = true;
+    let twice = std::mem::replace(turn, true);
+    drop(t);
+    if twice {
+        sh.done_one();
+    }
     if run_log() {
         elog!("try: node {} waits for its trial", node.id.raw());
     }
@@ -3207,7 +3215,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         to_try(eng, &pool.shared, node, x);
         return Ok(());
     }
-    if await_trial(node, quiet) {
+    if await_trial(&pool.shared, node, quiet) {
         return Ok(());
     }
     // (one that stopped at the frontier before: not begun past it, where
@@ -4795,6 +4803,30 @@ mod trial_tests {
         }
         *node.trial.lock() = Trial::None;
         assert!(e.named_off_line(keys).is_empty());
+    }
+
+    /// A node queued twice is taken twice while its trial goes on: the
+    /// trial queues it once as it ends, for one of the two; the other is
+    /// over, or the line never went quiet.
+    #[test]
+    fn a_node_taken_twice_during_its_trial_is_counted_once() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let _task = v.task();
+        let (p, w) = Pool::new(2, 2, Limits::default(), 0);
+        let (sh, node) = (&p.shared, e.placed_node(n).unwrap());
+        assert!(node.cas_state(State::Clean, State::Dirty));
+        *node.trial.lock() = Trial::Running(false);
+        sh.outstanding.store(2, Ordering::SeqCst);
+        for _ in 0..2 {
+            work(&e, &p, &w[1], n).unwrap();
+        }
+        assert!(matches!(*node.trial.lock(), Trial::Running(true)));
+        assert_eq!(sh.outstanding.load(Ordering::SeqCst), 1);
     }
 }
 
