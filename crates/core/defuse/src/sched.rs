@@ -82,6 +82,8 @@ pub(crate) struct Shared {
     /// ([`Pool::run`]).
     spawner: Mx<Option<Spawner>>,
     pub(crate) n: usize,
+    /// An evaluation after the first: an edit's.
+    edit: bool,
     /// What moving a run to another worker costs ([`move_ns`]).
     move_ns: u64,
     /// How long a worker with nothing to run stays awake ([`awake_ns`]).
@@ -185,6 +187,14 @@ impl Shared {
     /// The loop-back's passes beyond the first so far.
     pub(crate) fn passes(&self) -> u64 {
         self.passes.load(Ordering::Relaxed)
+    }
+
+    /// Those of a clean build, whose first pass left a whole state to run
+    /// ahead on; none in an edit's evaluation, where what stands past the
+    /// frontier is the last build's and what the edit is about to change is
+    /// most of what still runs: run ahead there, it ran again.
+    pub(crate) fn later_passes(&self) -> u64 {
+        if self.edit { 0 } else { self.passes() }
     }
 
     /// One more worker at work: the lowest-numbered at rest, the one whose
@@ -897,6 +907,7 @@ impl Pool {
             spawned: AtomicUsize::new(1),
             spawner: Mx::new(None),
             n,
+            edit,
             move_ns: move_ns(edit),
             awake_ns: awake_ns(edit),
             tries: Mx::new(Vec::new()),
@@ -3157,7 +3168,7 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
 /// Whether `node`, about to run, is let run past the frontier on what the last
 /// pass left there: [`AHEAD_A_PASS`] times a pass, a node with a committed run.
 fn on_last_pass(pool: &Pool, node: &Node) -> bool {
-    let pass = pool.shared.passes();
+    let pass = pool.shared.later_passes();
     if pass == 0 || !node.committed() || node.held_settled.load(Ordering::Acquire) {
         return false;
     }

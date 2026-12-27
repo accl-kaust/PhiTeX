@@ -2342,10 +2342,12 @@ impl<'a> Ctx<'a> {
         self.worker.is_some_and(|w| w.shared.n > 1)
     }
 
-    /// Whether a loop-back pass went before this one, others at work beside me.
+    /// Whether a loop-back pass of a clean build went before this one, others
+    /// at work beside me.
     #[must_use]
     pub fn after_first_pass(&self) -> bool {
-        self.worker.is_some_and(|w| w.shared.n > 1 && w.shared.passes() > 0)
+        self.worker
+            .is_some_and(|w| w.shared.n > 1 && w.shared.later_passes() > 0)
     }
 
     /// A guess of my own, of what a node has not made yet, was wrong.
