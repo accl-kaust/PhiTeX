@@ -1571,7 +1571,8 @@ pub(crate) fn ahead(
     let (p, head, nums) = inputs(cx, p)?;
     let ids: Vec<u64> = pages.iter().map(|x| x.raw()).collect();
     let mut defs = Defs::default();
-    for &page in pages {
+    // (not the pages past the frontier's: none of them is written now)
+    for &page in &pages[..behind.min(pages.len())] {
         crate::assemble::page_defs(cx, page, xe, &mut defs)?;
         // (a font whose record is not there now)
         let fonts = crate::assemble::page_fonts(v, page);
