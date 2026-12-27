@@ -124,3 +124,41 @@ Grail 400 at -j8 (accl 59078, with the guide asked for and refused) and -j16
 105143). `a_fonts_expansion_list_reader_does_not_run_again_when_a_first_ask_moves`
 fails now and then at -j8, at the base too (300 runs each, mc 105167: base 1,
 the merge of the guide 4, this branch 4): not found out.
+
+## The guide by default: not yet (2026-12-28, 3f194cb74)
+
+Three rules on what the guide may say (`guide::wrong`, `guide::defined`):
+
+- A field a routine leaves otherwise than the guide has it is answered by no
+  more starts, unless the routine leaves it as it found it (`\if@newlist`).
+- A refuted start strikes a field off where a routine defines it.
+- A field no routine defines is struck off once it was wrong in one start of
+  sixteen, three at least: floats2col's `\@currbox`, made of the routine's
+  `\@freelist`. Struck off at the first wrong answer, `\parindent` and
+  `\leftskip` cost every later paragraph of amsldoc its start: 1.08 to 1.10 s,
+  not 1.03 to 1.04.
+
+Walls, s, medians of 9 (accl 59484; dev 053056072, this branch, and with the guide):
+
+| | dev -j8, -j16 | without | with |
+|---|---|---|---|
+| amsldoc | 1.385, 1.434 | 1.367, 1.392 | 1.034, 0.984 |
+| acm | 1.264, 1.333 | 1.188, 1.333 | 1.220, 1.253 |
+| Grail | 5.659, 5.812 | 5.329, 5.549 | 5.318, 5.594 |
+| para4000 | 0.475, 0.462 | 0.474, 0.457 | 0.482, 0.471 |
+
+What keeps it off:
+
+- floats2col runs its routines more than 213 times in 2 builds of 40 at -j8 and
+  8 of 40 at -j16, at most 353; without the guide in none of 80 (mc 105467, a
+  commit with one more rule, since taken out). Before these rules it was 568 to
+  2778 in every build. Ten builds showed none over: too few to tell.
+- acm -j8 is 3 to 5% slower with it in each of five jobs. Not for the waiting:
+  `PHITEX_GUIDE_WAIT=0` 1.210, with it 1.204 (accl 59448; amsldoc 1.301 and
+  1.044). Nor for its first routines run side by side: held back until one had
+  given something back, 2.203 and 2.223 s, 2.098 without the guide (accl 59468,
+  a slower node). Letting go what waits where the front is level with the guide
+  gave nothing either. The cause is not known.
+- para4000 -j16 is 3% slower.
+
+No run over more documents of the corpus was made, nor the 400 builds each.
