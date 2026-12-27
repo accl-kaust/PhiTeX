@@ -145,6 +145,13 @@ impl<'a> Ctx<'a> {
         cx
     }
 
+    /// Whether this is work ahead of its node's turn, not a run in it
+    /// (`Operation::ahead`, `sched::Pool::try_held`): what it reads may
+    /// not go together yet.
+    pub fn is_trial(&self) -> bool {
+        self.trial
+    }
+
     /// [`Ctx::trial`] of `me`'s next run (`sched::Pool::try_held`), which
     /// ends early where `sh`'s evaluation stops or collects.
     pub(crate) fn trial_run(eng: &'a Engine, me: &'a Arc<Node>, sh: &'a crate::sched::Shared) -> Ctx<'a> {
