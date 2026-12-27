@@ -224,3 +224,38 @@ fn a_costly_call_no_child_can_make_is_read_and_the_one_inside_it_taken() {
         "the call inside the one that ships taken: {taken:?}"
     );
 }
+
+/// A saved graph has its costly calls and their children: loaded, the
+/// edits' outputs are clean builds', and a call is taken in the first that
+/// runs the routine.
+#[test]
+fn a_loaded_graphs_costly_calls_are_taken() {
+    let doc = |n: usize| {
+        format!(
+            "{WORK}\\def\\first{{\\work\\work\\xdef\\packet{{\\packet one}}}}\n\
+             \\output={{\\gdef\\packet{{all: }}\\first\\shipout\\vbox{{\\hbox{{\\packet}}\\box255 }}\
+             \\global\\advance\\count0 by 1 }}\n\
+             A paragraph. {}\n\n\\vfill\\eject Last words.\\bye\n",
+            sentences(n)
+        )
+    };
+    let dir = common::scratch("calls-loaded");
+    let mut b = common::build(opts(&dir, 1), Some(&common::plain()), &doc(3));
+    b.set_stuck_after(Some(Duration::from_secs(120)));
+    for n in [9, 17] {
+        common::rebuild(&mut b, &doc(n));
+    }
+    assert!(b.stats.calls_taken > 0, "taken before the save");
+    let bytes = b.save();
+    let (mut l, _) =
+        phitex_tex::Build::load(opts(&dir, 1), Some(&common::plain()), &bytes).expect("loaded");
+    l.reask_environment();
+    for (k, n) in [25, 3, 9].into_iter().enumerate() {
+        common::rebuild(&mut l, &doc(n));
+        let clean = common::build(opts(&dir, 1), Some(&common::plain()), &doc(n));
+        if let Some(d) = common::first_difference(&l.output().0, &clean.output().0) {
+            panic!("edit {k} of the loaded graph differs from a clean build: {d}");
+        }
+        assert!(k > 0 || l.stats.calls_taken > 0, "taken in the first edit");
+    }
+}
