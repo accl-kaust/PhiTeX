@@ -805,7 +805,7 @@ impl Operation for GatedDef {
     }
 }
 
-/// Line: D, G, H, A, B, C, P placing X = Mark after A, Q placing Y = Mark after B
+/// Line: D, A, B, C, P placing X = Mark after A, G, H, Q placing Y = Mark after B
 /// while f is 2, after X while it is 0, after A while it is 1. In an edit P moves
 /// X after C. While X is lifted G makes f 0: Q puts Y after X, and P's move is to
 /// see to it that Y stands after X once it is done. As it is about to, H makes f
@@ -834,8 +834,10 @@ fn a_node_its_placer_moved_since_is_not_put_after_the_one_on_the_move() {
     let raw = |n: NodeId| v.int(i64::try_from(n.raw()).unwrap());
     let f = v.field("f").0;
     e.push(u, def, vec![f, v.int(2)]);
-    let [g, h, a, b, c] = ["g", "h", "a", "b", "c"].map(|x| e.push(u, def, vec![v.field(x).0, v.int(1)]));
+    let push = |x: &str| e.push(u, def, vec![v.field(x).0, v.int(1)]);
+    let [a, b, c] = ["a", "b", "c"].map(push);
     let p = e.push(u, placer, vec![raw(a), v.int(7)]);
+    let [g, h] = ["g", "h"].map(push);
     let q = e.push(u, chooser, vec![f, raw(a), raw(a), raw(b), v.int(8)]);
     e.evaluate(2).unwrap();
     let (x, y) = (e.placed_by(p)[0], e.placed_by(q)[0]);
