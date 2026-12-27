@@ -158,6 +158,7 @@ def main():
                     d, e, m, log = one(b, j, cache, kind, env)
                     t[kind, how, j].append(d); md[kind][m] += 1
                     if e:
+                        open(f"{out}/{name}-{kind}-{how}-j{j}-{len(t[kind, how, j])}.err", "w").write(log)
                         err[kind, how, j] = err.get((kind, how, j), 0) + 1
                     passes[kind, how, j] = " ".join(re.findall(r"pass \d+: ([\d.]+) s", log))
                     if how in ("start", "bare", "kept"):
