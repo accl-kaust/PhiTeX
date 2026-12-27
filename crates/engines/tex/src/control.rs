@@ -866,6 +866,9 @@ impl Run<'_, '_> {
             cmd::BREAK_PENALTY => {
                 // §1103
                 let n = self.scan_int()?;
+                if self.sk {
+                    self.skel_fire(n)?;
+                }
                 let node = crate::nodes::penalty_node(self.v, n);
                 self.append(md.lid, node);
                 if md.m == 1 {

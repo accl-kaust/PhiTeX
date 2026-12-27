@@ -367,6 +367,31 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// A penalty of the text: under -10000 it is a word to the output routine
+    /// (§1005: any such ends the page, its value the routine's to read), which
+    /// answers in state the text goes on with, LaTeX's lists of floats.
+    #[cold]
+    pub(crate) fn skel_fire(&mut self, n: i32) -> R<()> {
+        if n >= -10000 || self.feed.as_ref().is_none_or(|f| f.tell.is_none()) {
+            return Ok(());
+        }
+        self.sk_fires += 1;
+        if crate::exec::env_flag!("PHITEX_STARTS_REPORT") {
+            eprintln!(
+                "guide: fire {} at penalty {n}, {}",
+                self.sk_fires,
+                self.where_now()
+            );
+        }
+        let most = crate::exec::env_str!("PHITEX_GUIDE_FIRES")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(4u32);
+        if self.sk_fires >= most {
+            return Err(crate::run::Halt::Cut);
+        }
+        Ok(())
+    }
+
     /// The command just fetched, done the skeleton's way; false: run it.
     #[cold]
     pub(crate) fn skel_instead(&mut self) -> R<bool> {
