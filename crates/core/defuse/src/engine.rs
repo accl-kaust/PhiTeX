@@ -2490,9 +2490,11 @@ impl Engine {
     /// contribute to it, that are not the line's now: the ones the
     /// nodes' last commits replaced (`Node::prior`,
     /// `Ctx::prior_run_stands`), and the last ones of nodes out of the
-    /// line (claimed, or to run). Taken again, their values are on the
-    /// line once more: a client that keeps things outside the store by
-    /// what the line names keeps these too.
+    /// line (claimed, or to run); and what a run made ahead of its turn
+    /// does (`Node::trial`), which that turn may take. Taken, their values
+    /// are on the line (once more): a client that keeps things outside the
+    /// store by what the line names keeps these too, at a collection
+    /// between the trial and its turn as well.
     pub fn named_off_line(&self, f: Field) -> Vec<ValueId> {
         let mut out = Vec::new();
         for n in (0..self.nodes.len()).filter_map(|i| self.nodes.get(i)) {
@@ -2505,6 +2507,11 @@ impl Engine {
             for r in last.iter().chain(&prior) {
                 out.extend(r.defs.iter().filter(|d| d.f == f).map(|d| d.value));
                 out.extend(r.contribs.iter().filter(|c| c.0 == f).map(|c| c.1));
+            }
+            if let crate::node::Trial::Made(m) = &*n.trial.lock() {
+                let p = &m.product;
+                out.extend(p.defs.iter().filter(|d| d.f == f).map(|d| d.value));
+                out.extend(p.contribs.iter().filter(|c| c.0 == f).map(|c| c.1));
             }
         }
         out

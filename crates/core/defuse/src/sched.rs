@@ -4730,3 +4730,58 @@ mod awake_tests {
         assert!(!p.stay_awake(&w[1], 0, None));
     }
 }
+
+#[cfg(test)]
+mod trial_tests {
+    //! What a run made ahead of its turn holds until then
+    //! ([`crate::node::Trial`]).
+    use super::*;
+    use crate::{Operation, Stop, ValueId};
+
+    /// Runs to nothing: what it holds is put there by the test.
+    struct Idle;
+
+    impl Operation for Idle {
+        fn name(&self) -> &'static str {
+            "idle"
+        }
+        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// What it defines and contributes stands through a collection, and is
+    /// named to a client that keeps things by those names
+    /// (`Engine::named_off_line`), until the trial is dropped.
+    #[test]
+    fn a_run_made_ahead_keeps_what_it_names_through_a_collection() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let (keys, line) = (v.field("keys"), v.field("line"));
+        let node = e.placed_node(n).unwrap();
+        let list = |i: i64| v.list(vec![v.int(i), v.int(i + 1)]);
+        let mut cx = Ctx::trial(&e, node);
+        cx.define(keys, list(10));
+        cx.contribute(line, list(20));
+        let product = cx.into_product(list(30));
+        assert!(product.may_wait());
+        *node.trial.lock() = Trial::Made(Box::new(Made {
+            product,
+            wakes: 0,
+            ns: 1,
+        }));
+        e.collect();
+        for (f, i) in [(keys, 10), (line, 20)] {
+            let named = e.named_off_line(f);
+            assert_eq!(named.len(), 1);
+            let held = v.with_list(named[0], |xs| xs.iter().map(|&x| v.as_int(x)).collect::<Vec<_>>());
+            assert_eq!(held, Some(vec![Some(i), Some(i + 1)]));
+        }
+        *node.trial.lock() = Trial::None;
+        assert!(e.named_off_line(keys).is_empty());
+    }
+}
