@@ -371,4 +371,40 @@ arrow tip `\pgf@arrow@id@count` numbers and the font `\MT@font@list` lists in th
 order they first come, so with one moved each later picture reads what the one
 before it leaves. That chain is the document's.
 
-@@TIMES@@
+**Times** (acclnode10, base `e5da37a27`, n=5, seconds to the command's return, each
+PDF the one-thread build's; amsldoc and acm accl 59307 on `27701d479`, Grail accl
+59357 on `1a45ade3d`). "Off" is this engine with no starts, "on" with those of the
+unedited text.
+
+| | base -j1 | off -j1 | on -j1 | base -j8 | off -j8 | on -j8 | off -j16 | on -j16 | on: -j8 of own -j1 |
+|---|---|---|---|---|---|---|---|---|---|
+| amsldoc | 1.369 | 1.380 | 1.103 | 1.640 | 1.618 | 0.505 | 1.913 | 0.564 | 0.46 (bar 0.55) |
+| ... a command | 1.376 | 1.385 | 1.095 | 1.595 | 1.546 | 0.566 | 2.016 | 0.592 | |
+| ... a length | 1.373 | 1.396 | 1.101 | 1.562 | 1.627 | 0.521 | 1.801 | 0.690 | |
+| ... a package | 1.367 | 1.388 | 1.101 | 1.566 | 1.587 | 0.601 | 1.860 | 0.617 | |
+| ... a paragraph | 1.369 | 1.389 | 1.102 | 1.515 | 1.609 | 0.583 | 2.004 | 0.574 | |
+| ... a section moved | 1.376 | 1.390 | 1.134 | 1.564 | 1.533 | 0.690 | 2.009 | 0.734 | |
+| acm | 1.460 | 1.472 | 1.023 | 1.480 | 1.437 | 0.579 | 1.300 | 0.670 | 0.57 (bar 0.65) |
+| ... a command | 1.458 | 1.478 | 1.018 | 1.403 | 1.440 | 0.601 | 1.335 | 0.788 | |
+| ... a length | 1.465 | 1.474 | 1.019 | 1.491 | 1.417 | 0.647 | 1.451 | 0.647 | |
+| ... a package | 1.468 | 1.472 | 1.030 | 1.451 | 1.541 | 0.786 | 1.301 | 0.731 | |
+| ... a paragraph | 1.455 | 1.465 | 1.028 | 1.347 | 1.465 | 0.595 | 1.282 | 0.721 | |
+| ... a section moved | 1.462 | 1.470 | 1.267 | 1.415 | 1.458 | 0.752 | 1.256 | 0.763 | |
+| Grail | 6.355 | 6.452 | 6.585 | 4.823 | 4.941 | 2.842 | 5.133 | 2.807 | 0.43 (bar 0.55) |
+| ... a command | 6.358 | 6.430 | 6.555 | 4.801 | 5.114 | 2.795 | 5.963 | 2.914 | |
+| ... a length | 6.350 | 6.438 | 6.577 | 5.105 | 4.855 | 2.847 | 5.187 | 3.074 | |
+| ... a package | 6.339 | 6.433 | 6.572 | 5.241 | 5.156 | 3.841 | 5.449 | 4.123 | |
+| ... a paragraph | 6.594 | 6.697 | 6.782 | 4.954 | 5.084 | 2.998 | 6.013 | 3.031 | |
+| ... a section moved | 6.839 | 6.926 | 6.896 | 4.910 | 5.016 | 5.292 | 6.596 | 5.459 | |
+
+Of what -j8 saves over off -j8 on the unedited text, kept after an edit (bar 80%):
+amsldoc 88, 99, 89, 92, 76%; acm 98, 90, 88, 101, 82%; Grail 110, 96, 63, 99%, and
+none with a section moved, which is 6% slower at -j8 on starts than off.
+
+At -j1 starts cost Grail 2%, not its reading them (a build on one thread reads the
+file's first part alone: no change), nor the first runs' records kept to save them
+(none kept: no change); the evaluation itself is that much longer, the runs as many.
+Off, this engine runs 0.16% (amsldoc), -0.03% (para4000) and 0.31% (acm) more
+instructions at -j1 than the base (callgrind, accl 59374); its times are 0.8 to 1.5%
+longer.
+
