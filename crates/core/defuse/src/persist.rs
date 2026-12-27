@@ -1762,6 +1762,7 @@ impl Engine {
         let mut on_seg: Vec<Vec<(Pos, NodeId, OpId, bool)>> = vec![Vec::new(); d.segs.len()];
         let mut recs: Vec<(NodeId, Option<DRec>, Option<DRec>)> = Vec::new();
         let mut edited: Vec<NodeId> = Vec::new();
+        let mut exp: Vec<(&'static str, u64, usize)> = Vec::new();
         for (i, dn) in d.nodes.into_iter().enumerate() {
             let Some(dn) = dn else { continue };
             let id = NodeId::from_raw(i as u64);
@@ -1806,6 +1807,9 @@ impl Engine {
             node.effect.store(dn.effect, Ordering::Release);
             *node.parked_on.lock() = dn.parked_on;
             node.full_ns.store(dn.full_ns, Ordering::Release);
+            if dn.state != State::Gone {
+                exp.push((self.op(dn.op).name(), dn.pos, i));
+            }
             node.run_start.store(dn.run_start, Ordering::Release);
             node.run_began.store(dn.run_start, Ordering::Release);
             node.set_state(dn.state);
@@ -1819,6 +1823,38 @@ impl Engine {
                 recs.push((id, dn.last, dn.prior));
             }
         }
+        // (an experiment, not to merge: the saved times told by operation and
+        // place among its nodes, and another graph's put in)
+        exp.sort_unstable();
+        let mut seen: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let other: std::collections::BTreeMap<(String, usize), u64> = std::env::var("PHITEX_EXP_TIMES")
+            .ok()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|t| {
+                t.lines()
+                    .filter_map(|l| {
+                        let mut w = l.split(' ');
+                        Some(((w.next()?.to_owned(), w.next()?.parse().ok()?), w.next()?.parse().ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut told = String::new();
+        let mut put = 0;
+        for &(op, _, i) in &exp {
+            let k = seen.entry(op).or_default();
+            let node = self.node(NodeId::from_raw(i as u64));
+            told.push_str(&format!("{op} {k} {}\n", node.full_ns.load(Ordering::Acquire)));
+            if let Some(&t) = other.get(&(op.to_owned(), *k)) {
+                node.full_ns.store(t, Ordering::Release);
+                put += 1;
+            }
+            *k += 1;
+        }
+        if let Ok(f) = std::env::var("PHITEX_EXP_DUMP") {
+            let _ = std::fs::write(f, told);
+        }
+        eprintln!("exp: {} nodes, {put} given another's time", exp.len());
         for (k, mut xs) in on_seg.into_iter().enumerate() {
             xs.sort_unstable_by_key(|x| x.0);
             let seg = self.seg(SegId(u32::try_from(first_seg + k).expect("segment ids")));
