@@ -501,3 +501,72 @@ a picture's math too), `pgf@arrow@id@count`. A picture child kept from
 yielding its worker (`Ctx::yield_to_prefix`) measured no change (mc
 86408, 5 each: -j8 13.1 / 13.1 s), so §8.5 was not built: the children
 start in time; the text after them does not finish sooner for it.
+
+## 9. Costly calls as children (par106-edits, 2026-12-27)
+
+`crates/engines/tex/src/call.rs`. A run is one node: where one read of it
+moves, all of it runs again. Grail's `\end{document}` sorts a list for
+58 ms and then reads one line of the `.aux`; its and acm's last page's
+routine make the document's metadata for 40 ms. The child of §7 (its view
+of its parent a field, all it did its output, made the parent's where the
+text stands, refusals) serves a macro's call without arguments as well:
+the text is the call's name.
+
+- **Which calls.** Every 4096 commands a run looks at the macros being read
+  and the work since each was first seen; from 20 000 commands and
+  expansions a call is costly. One most of whose work is one costly call
+  inside it is not placed: that one is. What is learned decides only where
+  the work is cut, never what it makes.
+- **When.** In an edit's evaluation, in a run that ran before. A clean build
+  places none.
+- **Never twice.** A run reads the call inline and places its child, which
+  does nothing while its placer does not read its output
+  (`Ctx::output_wanted`). The next run that meets the call asks for it
+  (`Ctx::ask_placed`): it stops, its last products standing, the child runs
+  on the bindings of the run before, and the run goes again. The child's
+  reads say whether its output is this run's (`Ctx::placed_reads_hold`);
+  if not, the call is read inline, and the child costs one run. A call
+  has two such misses, then the costly ones inside it are tried.
+- **What refuses.** What refuses a picture, and what a call may do that a
+  picture does not: look at or add to the page's list where the call stands
+  on it, ship a page, close a stream, read a file back, end inside a scan (a
+  number the text after it goes on with). An inline reading sees most of
+  it: judged where the call ends, an unfit one is given up with no run of a
+  child, and the costly calls inside it are placed in its stead.
+- **An edit taken back.** A run whose placements do nothing unread, and
+  which read none of them, is the run it would be without them
+  (`Operation::idle_unread`): its record may stand again
+  (`Node::prior`), as one that placed nothing.
+
+A page's routine is a parent too. It begins with values given where they
+are first read; they are read before its first child, which is handed them.
+Its registers are no symbols and its appends no relations, in the child as
+in the routine: its publication is the page loop's, which has none.
+
+### 9.1 What building it found
+
+- An append the child made, taken into a routine that had set the list,
+  loaded the list's value at the page's candidate again over the routine's
+  own: Grail's metadata lost all but its last part, and the clean build was
+  right. (`Run::load_base`; the test is
+  `a_routines_costly_calls_are_taken_and_what_they_append_is_kept`.)
+- A written line interpreted as its reader will read it runs the command
+  loop on an input of its own; there the call seemed to have ended.
+- A token the call's last assignment looked at and put back is not the
+  call's.
+
+## 10. A file's rest at a cut (par106-edits, 2026-12-27)
+
+A run that reads a file the job or a tool made and is cut in it
+(`crate::cut`) carried the file's whole text in its continuation, so a change
+anywhere in the file ran every rest again: amsldoc's index, 45 of them for
+one page number. `Run::cut_files` puts the lines left in a field of the piece
+(`crest:<node>:<k>`), and the continuation holds the field's name and the
+line it goes on at; a line is read, as its own path, where the rest reaches
+it (`FileRest::rest_of_cut`, `Run::load_written`). A place in such a file is
+kept by its line, not its byte (`run::BY_LINE`).
+
+Such a rest is lazy, as a file read as units is, and was first encoded as one
+with no units: every document lost all of an `.ind` or `.bbl` after its first
+cut. Its edits agreed with its own clean builds, so nothing but a comparison
+with the revision before could show it: `bench/par106/pdfcmp.sh`.
