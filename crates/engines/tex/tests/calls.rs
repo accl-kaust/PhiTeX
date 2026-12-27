@@ -124,7 +124,8 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
 
 /// A costly call past the point where a file the job writes is read back:
 /// a line written later is read by the next round at that point, on the
-/// meanings there, not those the call left. (The call's child taken, its
+/// meanings there, not those the call left. The file is one read back as
+/// its text, a line of it doing more than define. (The call's child taken, its
 /// definitions' values before it are kept as the run's own would be.)
 #[test]
 fn a_costly_call_past_a_read_back_point_keeps_the_values_there() {
@@ -138,7 +139,7 @@ fn a_costly_call_past_a_read_back_point_keeps_the_values_there() {
              \\begingroup\\start\\endgroup\n\n\
              \\immediate\\write1{{\\string\\ifx\\string\\mark\\string\\old\\string\\gdef\\string\\got{{as at the point \\y}}\
              \\string\\else\\string\\gdef\\string\\got{{as after it \\y}}\\string\\fi}}\n\
-             \\immediate\\write1{{\\string\\message{{a line that does more than define}}}}\n\
+             \\immediate\\write1{{\\string\\penalty0 }}\n\
              \\got, \\mark, \\last, \\x.\n\n\\immediate\\closeout1 {}\\bye\n",
             sentences(3)
         )
