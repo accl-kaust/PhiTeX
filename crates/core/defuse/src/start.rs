@@ -1366,7 +1366,8 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
         let Some((f, place)) = asked_at(n, &rd) else {
             // (one of the line's to answer, of a field the start has too: who
             // changed it left it to this check, `defers`)
-            if let Some(f) = rd.kind().field()
+            if whole
+                && let Some(f) = rd.kind().field()
                 && open.is_none()
                 && s.touches(eng, f)
                 && !s.answers(eng, n, &rd)
