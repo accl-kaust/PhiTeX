@@ -122,19 +122,18 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
     }
 }
 
-/// A costly call past the point where a file the job writes is read back:
-/// a line written later is read by the next round at that point, on the
-/// meanings there, not those the call left. The file is one read back as
-/// its text, a line of it doing more than define. (The call's child taken, its
-/// definitions' values before it are kept as the run's own would be.)
+/// A costly call past the point where a file the job writes is read back
+/// is taken from its child, and what is written after it reads as in a
+/// clean build. (The file is read back as its text, a line of it doing
+/// more than define: one read back a field at a time refuses the call.)
 #[test]
-fn a_costly_call_past_a_read_back_point_keeps_the_values_there() {
+fn a_costly_call_past_a_read_back_point_is_taken() {
     let doc = |x: &str, y: &str| {
         format!(
-            "{WORK}\\def\\old{{old}}\\def\\mark{{old}}\\def\\got{{nothing}}\\def\\last{{none}}\n\
+            "{WORK}\\def\\old{{old}}\\def\\mark{{before the piece}}\\def\\got{{nothing}}\\def\\last{{none}}\n\
              \\def\\sets{{\\work\\gdef\\mark{{new}}\\xdef\\last{{\\last +\\y}}}}\n\
              \\def\\y{{{y}}}\\def\\x{{{x}}}\n\
-             \\def\\start{{\\openin1=d.aux \\ifeof1 \\closein1 \\else\\closein1 \\input d.aux \\fi\n\
+             \\def\\start{{\\gdef\\mark{{old}}\\openin1=d.aux \\ifeof1 \\closein1 \\else\\closein1 \\input d.aux \\fi\n\
              \\immediate\\openout1=d.aux \\sets\\x}}\n\
              \\begingroup\\start\\endgroup\n\n\
              \\immediate\\write1{{\\string\\ifx\\string\\mark\\string\\old\\string\\gdef\\string\\got{{as at the point \\y}}\
