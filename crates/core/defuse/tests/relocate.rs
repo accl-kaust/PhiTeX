@@ -778,7 +778,7 @@ impl Operation for Chooser {
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let args = cx.args().to_vec();
         let v = cx.values();
-        let b = cx.read(Field(args[0])).and_then(|x| v.as_int(x)) == Some(1);
+        let b = cx.read(Field(args[0]))?.and_then(|x| v.as_int(x)) == Some(1);
         let at = v.as_int(args[1 + usize::from(b)]).unwrap_or(0).unsigned_abs();
         cx.follow_after(NodeId::from_raw(at), self.0, vec![args[3]]);
         Ok(ValueId::UNIT)
