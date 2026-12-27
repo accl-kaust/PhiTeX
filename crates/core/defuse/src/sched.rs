@@ -1339,13 +1339,23 @@ impl Pool {
     /// (`Engine::collect`) and lets them go. A worker leaving the
     /// evaluation meanwhile is one fewer to wait for. Nothing runs while
     /// it collects: no run's stack holds a value.
+    ///
+    /// Who arrived, whether one collects and that it is over are told and
+    /// looked at under the park's lock. (Without it, one that waited saw all
+    /// arrived, then nobody collecting, for the collection had just ended:
+    /// it made another beside the runs of those let go, and wiped the
+    /// arrivals at the next.) One that comes when the collection it saw
+    /// wanted is over waits for none.
     fn barrier(&self, eng: &Engine, w: &Worker) {
         let sh = &self.shared;
-        let seen = sh.collect_gen.load(Ordering::SeqCst);
-        sh.arrived.fetch_add(1, Ordering::SeqCst);
         let m = &sh.park;
         let cv = &sh.rest[w.ix].cv;
         let mut g = m.lock().unwrap_or_else(PoisonError::into_inner);
+        if !sh.collect_wanted.load(Ordering::SeqCst) {
+            return;
+        }
+        let seen = sh.collect_gen.load(Ordering::SeqCst);
+        sh.arrived.fetch_add(1, Ordering::SeqCst);
         loop {
             if sh.collect_gen.load(Ordering::SeqCst) != seen || sh.stop.load(Ordering::SeqCst) {
                 break;
@@ -1376,10 +1386,12 @@ impl Pool {
                 if let Some(c) = collected {
                     w.log.lock().collections.push((c, ns(t)));
                 }
+                let g = m.lock().unwrap_or_else(PoisonError::into_inner);
                 sh.arrived.store(0, Ordering::SeqCst);
                 sh.collect_wanted.store(false, Ordering::SeqCst);
                 sh.collecting.store(false, Ordering::SeqCst);
                 sh.collect_gen.fetch_add(1, Ordering::SeqCst);
+                drop(g);
                 sh.wake_all();
                 return;
             }
@@ -1388,11 +1400,11 @@ impl Pool {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        drop(g);
         // (stopped before the collection: no longer waited for)
         if sh.collect_gen.load(Ordering::SeqCst) == seen {
             sh.arrived.fetch_sub(1, Ordering::SeqCst);
         }
+        drop(g);
     }
 
     /// Waits for work while some is outstanding: a node to run, or none
@@ -3135,8 +3147,12 @@ fn to_try(eng: &Engine, sh: &Shared, node: &Node, on: NodeId) {
 }
 
 /// Whether `node`, taken to run, waits for its trial under way instead,
-/// which queues it when it ends, in this entry's place.
-fn await_trial(node: &Node, quiet: bool) -> bool {
+/// which queues it when it ends, in this entry's place. One queued twice
+/// (each entry counted, `Shared::outstanding`) may be taken twice meanwhile:
+/// the trial queues it once, and the second entry is over here. (Its count
+/// kept, the line never went quiet: sample-sigconf's edits at -j8, the store
+/// collected at every chance, every worker at rest for good.)
+fn await_trial(sh: &Shared, node: &Node, quiet: bool) -> bool {
     let mut t = node.trial.lock();
     let Trial::Running(turn) = &mut *t else {
         return false;
@@ -3146,7 +3162,11 @@ fn await_trial(node: &Node, quiet: bool) -> bool {
         return false;
     }
     node.held.store(quiet, Ordering::Release);
-    *turn = true;
+    let twice = std::mem::replace(turn, true);
+    drop(t);
+    if twice {
+        sh.done_one();
+    }
     if run_log() {
         elog!("try: node {} waits for its trial", node.id.raw());
     }
@@ -3195,7 +3215,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         to_try(eng, &pool.shared, node, x);
         return Ok(());
     }
-    if await_trial(node, quiet) {
+    if await_trial(&pool.shared, node, quiet) {
         return Ok(());
     }
     // (one that stopped at the frontier before: not begun past it, where
@@ -4783,5 +4803,142 @@ mod trial_tests {
         }
         *node.trial.lock() = Trial::None;
         assert!(e.named_off_line(keys).is_empty());
+    }
+
+    /// A node queued twice is taken twice while its trial goes on: the
+    /// trial queues it once as it ends, for one of the two; the other is
+    /// over, or the line never went quiet.
+    #[test]
+    fn a_node_taken_twice_during_its_trial_is_counted_once() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let _task = v.task();
+        let (p, w) = Pool::new(2, 2, Limits::default(), 0);
+        let (sh, node) = (&p.shared, e.placed_node(n).unwrap());
+        assert!(node.cas_state(State::Clean, State::Dirty));
+        *node.trial.lock() = Trial::Running(false);
+        sh.outstanding.store(2, Ordering::SeqCst);
+        for _ in 0..2 {
+            work(&e, &p, &w[1], n).unwrap();
+        }
+        assert!(matches!(*node.trial.lock(), Trial::Running(true)));
+        assert_eq!(sh.outstanding.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod barrier_tests {
+    //! A collection is made with every worker at its barrier, once for each
+    //! time one is wanted ([`Pool::barrier`]).
+    use super::*;
+    use crate::values::ValueId;
+    use crate::{Operation, Stop};
+    use std::sync::atomic::AtomicI64;
+
+    /// Asked for its roots, by a collection: whether a worker runs then.
+    #[derive(Default)]
+    struct Watch {
+        running: AtomicI64,
+        beside: AtomicU64,
+        made: AtomicU64,
+    }
+
+    struct Held(Arc<Watch>);
+
+    impl Operation for Held {
+        fn name(&self) -> &'static str {
+            "held"
+        }
+        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            Ok(ValueId::UNIT)
+        }
+        fn roots(&self, _: &Engine, _: &mut dyn FnMut(ValueId)) {
+            self.0.made.fetch_add(1, Ordering::SeqCst);
+            // (looked at for about as long as one at the barrier waits
+            // before it looks again)
+            let t = Instant::now();
+            let mut beside = false;
+            while t.elapsed() < Duration::from_millis(2) {
+                beside |= self.0.running.load(Ordering::SeqCst) != 0;
+                std::hint::spin_loop();
+            }
+            self.0.beside.fetch_add(u64::from(beside), Ordering::SeqCst);
+        }
+    }
+
+    /// A worker that saw a collection wanted and comes once it was made
+    /// waits for none: nobody else would come.
+    #[test]
+    fn a_worker_that_comes_after_the_collection_goes_on() {
+        let e = Engine::new();
+        let (p, mut w) = Pool::new(3, 2, Limits::default(), 0);
+        let (sh, w1) = (&p.shared, w.remove(1));
+        sh.active.store(3, Ordering::SeqCst);
+        let gone = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let (p, e, gone) = (&p, &e, &gone);
+            s.spawn(move || {
+                p.barrier(e, &w1);
+                gone.store(true, Ordering::SeqCst);
+            });
+            let t = Instant::now();
+            while !gone.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let went = gone.load(Ordering::SeqCst);
+            sh.stop.store(true, Ordering::SeqCst);
+            sh.wake_all();
+            assert!(went, "it waits for a collection nobody wants");
+        });
+        assert_eq!(sh.arrived.load(Ordering::SeqCst), 0);
+    }
+
+    /// Workers that want collections as fast as they can: none is made
+    /// while one of them runs, none that nobody wanted, and all end.
+    #[test]
+    fn no_collection_beside_a_run() {
+        const N: usize = 6;
+        let e = Engine::new();
+        let seen = Arc::new(Watch::default());
+        e.register(Arc::new(Held(seen.clone())));
+        // (as an evaluation under way: `Engine::collect_at_barrier`)
+        e.busy.store(1, Ordering::SeqCst);
+        let (p, ws) = Pool::new(N, 2, Limits::default(), 0);
+        let sh = &p.shared;
+        sh.active.store(N, Ordering::SeqCst);
+        let wanted = AtomicU64::new(0);
+        let end = Instant::now() + Duration::from_secs(2);
+        std::thread::scope(|s| {
+            for w in ws {
+                let (e, p, seen, wanted) = (&e, &p, &seen, &wanted);
+                s.spawn(move || {
+                    let sh = &p.shared;
+                    while Instant::now() < end {
+                        if sh.collect_wanted.load(Ordering::SeqCst) {
+                            p.barrier(e, &w);
+                            continue;
+                        }
+                        seen.running.fetch_add(1, Ordering::SeqCst);
+                        // (one it ends its run for, as a node's commit)
+                        if !sh.collect_wanted.swap(true, Ordering::SeqCst) {
+                            wanted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                        seen.running.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    sh.active.fetch_sub(1, Ordering::SeqCst);
+                    sh.wake_all();
+                });
+            }
+        });
+        e.busy.store(0, Ordering::SeqCst);
+        let made = seen.made.load(Ordering::SeqCst);
+        assert_eq!(seen.beside.load(Ordering::SeqCst), 0, "of {made}, made beside a run");
+        let wanted = wanted.load(Ordering::SeqCst);
+        assert!(made > 100 && made <= wanted, "{made} made, {wanted} wanted");
     }
 }
