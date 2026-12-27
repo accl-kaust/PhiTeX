@@ -774,8 +774,16 @@ fn held_trace() -> bool {
 /// How long a queue stands non-empty before another worker is woken for
 /// it and may take from it ([`Worker::offer`]): about what moving a run
 /// costs, a thread's wake and a run's worth of cold caches.
-const fn offer_ns() -> u64 {
-    200_000
+fn offer_ns() -> u64 {
+    x_knob(0)
+}
+/// EXPERIMENT: offer ns, spin ns, workers woken at the start.
+pub(crate) fn x_knob(i: usize) -> u64 {
+    static K: std::sync::OnceLock<[u64; 3]> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let g = |n: &str, d: u64| std::env::var(n).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        [g("X_OFFER_US", 200) * 1000, g("X_SPIN_US", 0) * 1000, g("X_PRE", 0)]
+    })[i]
 }
 
 /// A run this long or longer (its last) is kept on the worker whose
@@ -1512,6 +1520,21 @@ impl Pool {
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
             }
+            if u128::from(x_knob(1)) > t_idle.elapsed().as_nanos() {
+                let mut k = 0u32;
+                while self.shared.wakes.load(Ordering::SeqCst) == seen
+                    && !self.shared.stop.load(Ordering::Relaxed)
+                    && !self.shared.collect_wanted.load(Ordering::Relaxed)
+                    && !(quiet_ends && self.shared.outstanding.load(Ordering::SeqCst) == 0)
+                {
+                    std::hint::spin_loop();
+                    k += 1;
+                    if k.is_multiple_of(256) && u128::from(x_knob(1)) <= t_idle.elapsed().as_nanos() {
+                        break;
+                    }
+                }
+                continue;
+            }
             let g = m.lock().unwrap_or_else(PoisonError::into_inner);
             if self.shared.stop.load(Ordering::SeqCst)
                 || (quiet_ends && self.shared.outstanding.load(Ordering::SeqCst) == 0)
@@ -1564,6 +1587,11 @@ fn run_worker(eng: &Engine, pool: &Pool, w: &Worker, src: Option<&mut dyn EditSo
 }
 
 fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn EditSource>) {
+    if w.ix == 0 {
+        for _ in 0..x_knob(2) {
+            pool.shared.wake_one();
+        }
+    }
     let mut last_absorb = Instant::now();
     loop {
         if pool.shared.stop.load(Ordering::SeqCst) {
