@@ -341,11 +341,15 @@ piece 467; in no right build does one. The judgement is of one layout now
 looks and fails without it. The code is dev's, and nothing in it is of starts: they
 only make a commit's pieces move more often.
 
-**A node on the move**, a second defect of the same judgement, found by looking for the
-first; it was not seen in a build. A node made and not placed yet, or lifted by a move
-under way, has label 0, and every label is past 0. One with no place is none to stand
-after now, and a node placed after one on the move is placed again once the move is
-done (`OnMove`): `relocate::a_node_placed_after_one_lifted_goes_after_it_where_it_lands`.
+**A node on the move**, a second defect of the same judgement. A node made and not
+placed yet, or lifted by a move under way, has label 0, and every label is past 0.
+One with no place is none to stand after now, and a node placed after one on the move
+is placed again by that move once it is done (`OnMove`), unless its placer has put it
+elsewhere since, which is looked at under the lock that lifts it:
+`relocate::a_node_placed_after_one_lifted_goes_after_it_where_it_lands`,
+`commit::tests::a_move_leaves_a_node_where_its_placer_has_put_it_since`. Without that
+last look the float was still lost, 1 build in 10 000; that the look is what that
+build lacked is read from the code and the test, not from a log of the build.
 
 **The `gdefs` fold.** A run asked again for a range it had kept, of the field it
 parked on, was taken for one woken by the answer it parked on, and what it kept went
