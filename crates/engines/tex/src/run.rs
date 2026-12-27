@@ -3468,8 +3468,10 @@ impl<'c, 'a> Run<'c, 'a> {
             // (one that is a document's by its text: the run after the cut
             // stops at it and its lines are pieces of their own. As a
             // field, one node read it on, and each cut's rest waited for
-            // the one before: acm's bibliography)
-            if self.stops_at_doc_file() && self.document_by_text(f) {
+            // the one before: acm's bibliography. On one thread nothing
+            // runs beside, and the pieces cost more than the chain: 3% of
+            // acm -j1, 2% of Grail)
+            if self.cx.has_other_threads() && self.stops_at_doc_file() && self.document_by_text(f) {
                 continue;
             }
             let f = self.input.file_at_mut(i);

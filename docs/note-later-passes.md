@@ -45,5 +45,6 @@ And one found as dev's lines of a cut file (`Run::cut_files`) met these rules:
   paragraphs are nodes side by side. As a field of lines, one node after another
   read it, and acm's bibliography was a chain in each later pass: rules 1 to 4
   gave nothing at -j8, 1.26 s against 1.17 without the field (accl 59269).
+  Not on one thread, where the pieces cost acm 3% and Grail 2% (accl 59274).
   A rest that is not a document's, or stands in a group of the run's own, is a
   field as before.
