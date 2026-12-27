@@ -374,10 +374,14 @@ impl Run<'_, '_> {
                     .first()
                     .map_or(1, |&t| crate::val::int_of(v, t))
             });
-        // (one that made nothing read none of the bindings: it is asked
-        // only on those my last run handed it, which it has)
+        // (one that made nothing has no reads yet to judge by: it is asked
+        // on the bindings my last run handed it, and what it reads of them
+        // says whether its output is this run's too. A routine's bindings
+        // are never all the last ones, its page's box among them)
         let holds = view_held || tag == 0 && self.cx.placed_reads_hold(i, field, locals);
-        if holds && (tag == 0 && self.cx.placed_pending(i) || tag == NOT_MADE && self.asks(name)) {
+        if tag == 0 && holds && self.cx.placed_pending(i)
+            || tag == NOT_MADE && ran && self.asks(name)
+        {
             // (its output of what it reads now: it runs first, and this run
             // goes again once it has)
             say("its child runs first", self.cur.tok);
