@@ -3261,7 +3261,17 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         Ok(Err(_stop)) if cx.wait_on.is_some() => {
             let on = cx.wait_on.take();
             let yielded = cx.yielded;
+            let ask = cx.ask;
             drop(cx);
+            if ask && let Some(x) = on.and_then(|x| eng.placed_node(x)) {
+                x.wanted.store(true, Ordering::SeqCst);
+                let wake = Wake {
+                    cause: Cause::Structure,
+                    by: Some(node.id),
+                    at_ns: eng.now_ns(),
+                };
+                mark_dirty_now(eng, Some(w), x, wake);
+            }
             park_waiting(eng, pool, w, node, on);
             if yielded && let Some(x) = on {
                 park_yielder(eng, pool, w, node, x);
@@ -3418,6 +3428,7 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
         // -j8 201 runs for 200 readers)
         if to != State::Dirty {
             clear_edited(eng, node);
+            node.wanted.store(false, Ordering::SeqCst);
         }
         // (not open any more: the readers filed at it after its commit
         // took its stops, re-asked)

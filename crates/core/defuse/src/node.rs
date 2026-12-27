@@ -163,6 +163,9 @@ pub(crate) struct Node {
     /// it by the commit that releases them; a commit that finds it unset
     /// takes no lock (`sched::release_waiting`).
     pub(crate) awaited: AtomicBool,
+    /// Its placer stopped for its output (`Ctx::ask_placed`) and it has not
+    /// committed since.
+    pub(crate) wanted: AtomicBool,
     /// A run gave its worker to this node (`Ctx::yield_to_prefix`) and
     /// waits in `Shared::yielders` under its id: queued again once this
     /// node is taken to run (`sched::release_yielders`), not only at its
@@ -409,6 +412,7 @@ impl Node {
             final_reruns: AtomicU32::new(0),
             final_epoch: AtomicU64::new(0),
             awaited: AtomicBool::new(false),
+            wanted: AtomicBool::new(false),
             yielded_to: AtomicBool::new(false),
             claimer: AtomicU64::new(0),
             claim_end: AtomicU64::new(0),

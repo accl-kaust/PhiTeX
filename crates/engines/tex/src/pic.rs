@@ -1820,6 +1820,16 @@ impl Operation for Pic {
         let _nt = crate::exec::NodeTimer::new("pic", cx.node().raw());
         let _busy = crate::exec::Busy::new(&ops(&self.0).watch, 1, cx.node().raw());
         let args = cx.args().to_vec();
+        // (a costly call's, its placer reading the call itself: nothing to
+        // do until it asks, `crate::call`)
+        let v = cx.values();
+        let call = args
+            .get(2)
+            .and_then(|&p| list_of(v, p).get(14).copied())
+            .is_some_and(|c| int_of(v, c) != 0);
+        if call && !cx.output_wanted() {
+            return Ok(v.list(vec![v.int(crate::call::NOT_MADE)]));
+        }
         if let Some(h) = ops(&self.0).pic_hook.get() {
             let hash = args
                 .get(3)

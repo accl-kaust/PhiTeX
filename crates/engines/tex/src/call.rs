@@ -23,9 +23,12 @@
 //!   seen. A call most of whose work is one costly call inside it is not
 //!   placed: that one is.
 //! - **Only runs again, in an edit's evaluation**: a clean build places
-//!   none. The first run again reads the call inline and places the child
-//!   for the runs after; a child whose view of its parent has moved is
-//!   read inline too, and each such double work is counted: a call that
+//!   none. The first run again reads the call inline and places the
+//!   child, which does nothing while its output is not read
+//!   ([`phitex_defuse::Ctx::output_wanted`]); the next run asks for it
+//!   ([`Run::asks`]) and goes again once it has run. No call is read
+//!   inline and run in its child for one edit. Where the child's view of
+//!   its parent has moved the call is read inline too; one whose view
 //!   does not stand is given up, and the costly ones inside it tried.
 //! - **What refuses** (the parent reads the call inline, for good):
 //!   everything a picture refuses, and what a call may do that a picture
@@ -45,10 +48,14 @@ use crate::run::{Halt, R, Run};
 /// milliseconds, many times what a node costs.
 const HEAVY: u64 = 20_000;
 
-/// How often a call may be read inline and run in its child too before
-/// one of its outputs is taken, and the most a call that stands saves up.
+/// How often a call may be read inline with its child placed before one of
+/// its outputs is taken, and the most a call that stands saves up.
 const CREDIT: i8 = 2;
 const CREDIT_MAX: i8 = 4;
+
+/// What a call's child whose output its placer does not read gives
+/// ([`phitex_defuse::Ctx::output_wanted`]): nothing made.
+pub(crate) const NOT_MADE: i64 = 2;
 
 /// What is known of a call, by its name.
 #[derive(Clone, Copy)]
@@ -121,20 +128,20 @@ impl Calls {
         self.taken.swap(0, Relaxed)
     }
 
+    /// The most work a call was seen to take.
+    fn work(&self, name: u32) -> u64 {
+        self.costs.locked().get(&name).map_or(0, |c| c.work)
+    }
+
     /// Its output taken.
     fn took(&self, name: u32) {
         self.taken.fetch_add(1, Relaxed);
         self.change(name, |c| c.credit = (c.credit + 1).min(CREDIT_MAX));
     }
 
-    /// Read inline with its child to run too: whether it may be.
-    fn spend(&self, name: u32) -> bool {
-        let mut left = false;
-        self.change(name, |c| {
-            left = c.credit > 0;
-            c.credit = (c.credit - 1).max(0);
-        });
-        left
+    /// Read inline, its child placed: one time less.
+    fn spend(&self, name: u32) {
+        self.change(name, |c| c.credit = (c.credit - 1).max(c.credit.min(0)));
     }
 
     /// Never placed again: its child refused.
@@ -355,50 +362,61 @@ impl Run<'_, '_> {
             self.pic_params(how.code()),
             v.int(i64::from_ne_bytes(body.hash.to_ne_bytes())),
         ];
-        if !self.cx.placed_before_ran(self.ops.pic, &args) {
-            // (no output: read here, its child placed for the runs after)
-            if self.ops.calls.spend(name) {
-                self.cx.define_with(field, locals, Locality::Global);
-                self.cx.child_once(self.ops.pic, args);
-                self.muts += 1;
-                self.call_until = Some(depth);
-                say("inline, its child placed", self.cur.tok);
-            }
-            return Ok(false);
-        }
-        let view_held = self.cx.last_def(field) == Some(locals);
+        let ran = self.cx.placed_before_ran(self.ops.pic, &args);
+        let view_held = ran && self.cx.last_def(field) == Some(locals);
         let i = self.cx.child_once(self.ops.pic, args);
-        let refused = self.cx.placed_output_peek(i).is_none_or(|x| {
-            crate::val::list_of(v, x)
-                .first()
-                .is_none_or(|&t| crate::val::int_of(v, t) != 0)
-        });
-        let holds = view_held || self.cx.placed_reads_hold(i, field, locals);
-        if !refused && holds && self.cx.placed_pending(i) {
-            // (asked again by a read of its own, on the bindings this run
-            // hands it: it runs first (`Operation::runs_before_placer`),
-            // and this run goes again once it has)
+        let tag = self
+            .cx
+            .placed_output_peek(i)
+            .filter(|_| ran)
+            .map_or(NOT_MADE, |x| {
+                crate::val::list_of(v, x)
+                    .first()
+                    .map_or(1, |&t| crate::val::int_of(v, t))
+            });
+        // (one that made nothing read none of the bindings: it is asked
+        // only on those my last run handed it, which it has)
+        let holds = view_held || tag == 0 && self.cx.placed_reads_hold(i, field, locals);
+        if holds && (tag == 0 && self.cx.placed_pending(i) || tag == NOT_MADE && self.asks(name)) {
+            // (its output of what it reads now: it runs first, and this run
+            // goes again once it has)
             say("its child runs first", self.cur.tok);
-            return Err(Halt::Stop(self.cx.wait_for_placed(i)));
+            return Err(Halt::Stop(self.cx.ask_placed(i)));
         }
         self.cx.define_with(field, locals, Locality::Global);
         self.muts += 1;
-        if refused {
+        if tag == 0 && holds {
+            let x = self.cx.placed_output_or(i, ValueId::UNIT);
+            self.pic_apply(&body, x);
+            self.ops.calls.took(name);
+            say("taken", self.cur.tok);
+            return Ok(true);
+        }
+        if tag != 0 && tag != NOT_MADE {
             self.ops.calls.refuse(name);
             say("refused, inline from now on", self.cur.tok);
             return Ok(false);
         }
-        if !holds {
-            self.ops.calls.spend(name);
-            self.call_until = Some(depth);
-            say("its view moved, inline", self.cur.tok);
-            return Ok(false);
-        }
-        let x = self.cx.placed_output_or(i, ValueId::UNIT);
-        self.pic_apply(&body, x);
-        self.ops.calls.took(name);
-        say("taken", self.cur.tok);
-        Ok(true)
+        // (read here: the child, whose output this run does not read, does
+        // nothing until a run asks for it)
+        self.ops.calls.spend(name);
+        self.call_until = Some(depth);
+        say(
+            if ran {
+                "inline, its view moved"
+            } else {
+                "inline, its child placed"
+            },
+            self.cur.tok,
+        );
+        Ok(false)
+    }
+
+    /// Whether the run stops for the child of a call that has made nothing
+    /// yet: where the call costs more than what the run did before it,
+    /// which it does again.
+    fn asks(&self, name: u32) -> bool {
+        self.cmds + self.exps <= self.ops.calls.work(name)
     }
 
     /// A call's child looked at the main list its parent stands on, or
@@ -475,13 +493,15 @@ mod tests {
         assert!(!p.contains(&2) && p.contains(&3) && p.contains(&4));
         // (read twice CREDIT times, never taken: given up)
         for _ in 0..CREDIT {
-            assert!(c.spend(4));
+            assert!(c.placed().contains(&4));
+            c.spend(4);
         }
-        assert!(!c.spend(4) && !c.placed().contains(&4));
+        assert!(!c.placed().contains(&4));
         // (one taken in between goes on)
-        assert!(c.spend(3));
+        c.spend(3);
         c.took(3);
-        assert!(c.spend(3) && c.placed().contains(&3));
+        c.spend(3);
+        assert!(c.placed().contains(&3));
         c.refuse(3);
         c.took(3);
         assert!(!c.placed().contains(&3));
