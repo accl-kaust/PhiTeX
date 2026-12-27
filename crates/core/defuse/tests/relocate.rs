@@ -837,8 +837,10 @@ fn a_node_its_placer_moved_since_is_not_put_after_the_one_on_the_move() {
     let push = |x: &str| e.push(u, def, vec![v.field(x).0, v.int(1)]);
     let [a, b, c] = ["a", "b", "c"].map(push);
     let p = e.push(u, placer, vec![raw(a), v.int(7)]);
-    let [g, h] = ["g", "h"].map(push);
+    // (edited too: what waits behind a node held here is for other workers)
+    let [z0, g, z1, h, z2] = ["z0", "g", "z1", "h", "z2"].map(push);
     let q = e.push(u, chooser, vec![f, raw(a), raw(a), raw(b), v.int(8)]);
+    let z3 = push("z3");
     e.evaluate(2).unwrap();
     let (x, y) = (e.placed_by(p)[0], e.placed_by(q)[0]);
     assert!(e.before(x, b) && e.before(b, y) && e.before(y, c), "{:?}", e.order(u));
@@ -877,9 +879,12 @@ fn a_node_its_placer_moved_since_is_not_put_after_the_one_on_the_move() {
     }));
     e.replace(g, g_op, vec![f, v.int(0)]);
     e.replace(h, h_op, vec![f, v.int(1)]);
+    for (z, name) in [(z0, "z0"), (z1, "z1"), (z2, "z2"), (z3, "z3")] {
+        e.replace(z, def, vec![v.field(name).0, v.int(2)]);
+    }
     e.replace(p, placer, vec![raw(c), v.int(7)]);
     e.replace(q, chooser, vec![f, raw(x), raw(a), raw(b), v.int(8)]);
-    let rep = e.evaluate(6).unwrap();
+    let rep = e.evaluate(8).unwrap();
     assert_eq!(step.load(Ordering::SeqCst), 3, "Y was left to P's move: {rep:?}");
     assert_eq!((e.placed_by(p), e.placed_by(q)), (vec![x], vec![y]), "{rep:?}");
     assert!(e.before(c, x), "X after C: {:?}", e.order(u));
