@@ -1,4 +1,5 @@
 #!/bin/bash
+# (its name says to rustc which options it takes)
 # The linker for layout.sh: the program linked as asked, and once more for each
 # of SEEDS with its functions in another order, into $SHUFFLED.N.
 clang "$@" || exit 1

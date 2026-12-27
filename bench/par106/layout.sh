@@ -5,7 +5,7 @@
 # every binary in turn, REPS times. PATCH_B: applied to REV_B first.
 set -u
 mkdir -p "$r"; S=$r/summary.txt; A=$1 B=$2; shift 2; export SEEDS=${SEEDS:-"1 2 3 4 5 6 7 8"}
-ld=$PWD/bench/par106/shuffle-ld.sh
+ld=$PWD/bench/par106/shuffle-clang
 mk() { local s=$w/src-l$2; rm -rf "$s"; mkdir -p "$s"; git archive "$1" | tar -xm -C "$s"; ln -s "$PWD/upstream" "$s/upstream"
   [ -z "${3:-}" ] || (cd "$s" && patch -p1 < "$3") || return 1
   (cd "$s" && touch crates/cli/src/main.rs && SHUFFLED=$w/l$2 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$ld CARGO_TARGET_DIR=$w/t-l$2 cargo build -q --release -p phitex-cli) > "$r/build-$2.txt" 2>&1 || { tail -20 "$r/build-$2.txt"; return 1; }
