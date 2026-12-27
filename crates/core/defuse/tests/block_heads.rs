@@ -170,9 +170,9 @@ impl Operation for Mid {
     }
 }
 
-/// The rest cut again, at once: it may have run and committed before the
-/// edited node's own commit was over, and what it placed is waited for all the
-/// same.
+/// The rest cut again, at once: from one's commit to the next's mark no new
+/// node finds none to wait for (each edited node was clean before its rest was
+/// marked: 1 edit in 150 ran the new node twice).
 #[test]
 fn a_new_node_waits_for_the_rest_of_a_rest_already_run() {
     let e = Engine::new();
