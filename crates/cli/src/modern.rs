@@ -2519,9 +2519,9 @@ pub fn main(args: &[String]) -> ! {
 }
 
 /// Whether builds keep their starts and take an earlier build's
-/// (`Session::keep_starts`): `PHITEX_STARTS=1`. Not by default while the cause
-/// of two failed builds of an earlier state of them, in thousands at -j16, is
-/// not known (docs/spec-settled-checks.md).
+/// (`Session::keep_starts`): `PHITEX_STARTS=1`. Not by default: a build whose
+/// pictures were moved about is a little slower on them than without, and so is
+/// one on one thread (docs/spec-settled-checks.md §6).
 pub(crate) fn starts_asked() -> bool {
     std::env::var_os("PHITEX_STARTS").is_some_and(|x| x == "1")
 }

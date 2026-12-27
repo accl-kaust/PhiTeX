@@ -364,7 +364,36 @@ none was made.
 parked on, was taken for one woken by the answer it parked on, and what it kept went
 unchecked (§5, last defect; `park::a_kept_read_of_the_field_parked_on_is_checked`).
 
-@@LOOPS@@
+**How often, where it happened** (acm at -j16 on starts, mc, the end check on; the
+engine of §4, `38796f222`, or `b99da264b`, the same but for its reports, with the
+fixes named):
+
+| with | builds | "Float(s) lost" | stale `gdefs` fold |
+|---|---|---|---|
+| none (105003 and before) | 21 600 | 3 | |
+| the kept read checked | 2 596 | 1 | |
+| a node with no place is none to follow (105241) | 4 800 | 0 | 1 |
+| both (105262) | 10 728 | 1 | 0 |
+| ... and `OnMove` (105305) | 744 | 1 | 0 |
+| ... and labels of one layout (105311) | 10 098 | 1, the node named | 0 |
+| ... and `OnMove`'s last look (105395) | 27 573 | 0 | 0 |
+
+So the fold goes with the kept read: 0 in 49 143 builds with it. The float goes with
+the last two together; that each was a cause is shown by its test, and by the lines
+of the builds that failed for the first. The rate of the sixth row would leave 0 in
+27 573 to chance once in 15 times.
+
+`53181ced6` with `0d1cbd582` had made the float rare by themselves (0 in 20 000): the
+front lets a node go once, so fewer runs move their placements. They hid it.
+
+**"No page fires on the real nodes"** was not seen again: 0 in 12 000 traced builds of
+that pair, and in none of the builds above, which were not traced. A finisher standing
+before its piece could make it; that it did is not known.
+
+**Loops on the final code** (`1a45ade3d`, accl 59375), on starts, the end check on, which
+now looks at where nodes stand too: acm, amsldoc, para4000 and Grail 400 at -j8 and 400
+at -j16 each, and 100 at -j16 after each of the five edits of acm, amsldoc and Grail:
+4 700 builds, none failed, no PDF wrong, nothing reported.
 
 **What still holds a build up.** Grail with a section moved: its pictures use the
 arrow tip `\pgf@arrow@id@count` numbers and the font `\MT@font@list` lists in the
@@ -407,4 +436,9 @@ file's first part alone: no change), nor the first runs' records kept to save th
 Off, this engine runs 0.16% (amsldoc), -0.03% (para4000) and 0.31% (acm) more
 instructions at -j1 than the base (callgrind, accl 59374); its times are 0.8 to 1.5%
 longer.
+
+Ordinary edits of amsldoc (accl 59475, acclnode05, n=120), ms, base then this: a
+letter 8.6 8.5, a line broken again 20.8 21.3; two more sessions of nearly this code
+beside them 9.3 to 9.4 and 23.2 to 23.5, so a session's place in the row weighs more
+than any difference between the two.
 
