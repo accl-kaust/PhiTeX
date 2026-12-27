@@ -72,6 +72,9 @@ pub(crate) struct Trail {
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
     may: MayTell,
+    /// How often what it said of a field was not so ([`wrong`]).
+    wrong: Lock<FxHashMap<Field, u32>>,
+    wrong_n: AtomicU32,
 }
 
 /// The nodes that wait for the guide, by the piece they are of. While it runs
@@ -107,7 +110,11 @@ impl Trail {
     /// guess, a scope the line had not open left readers after it that no
     /// change asked again (amsldoc at -j8, 8 builds of 12 wrong).
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
-        f != eng.depth_field && (self.may)(eng, f) && !(unmarked() && eng.settle_marked(f))
+        f != eng.depth_field
+            && (self.may)(eng, f)
+            && !(unmarked() && eng.settle_marked(f))
+            && !(self.wrong_n.load(Ordering::Relaxed) != 0
+                && self.wrong.read().get(&f).is_some_and(|&n| n >= most_wrong()))
     }
 
     /// `f` where piece `k` begins: as the guide said, else as it stands
@@ -428,6 +435,24 @@ pub(crate) fn waits() -> bool {
     *F.get_or_init(|| std::env::var_os("PHITEX_GUIDE_WAIT").is_none_or(|v| v != "0"))
 }
 
+/// What the guide said of `f` was not so where a node began.
+pub(crate) fn wrong(eng: &Engine, f: Field) {
+    if let Some(t) = eng.guide.trail.read().as_ref() {
+        *t.wrong.write().entry(f).or_default() += 1;
+        t.wrong_n.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn most_wrong() -> u32 {
+    static F: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("PHITEX_X6")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(u32::MAX)
+    })
+}
+
 fn unmarked() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("PHITEX_X5").is_none())
@@ -580,6 +605,8 @@ impl Engine {
             key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,
+            wrong: Lock::new(FxHashMap::default()),
+            wrong_n: AtomicU32::new(0),
         }));
         *g.run.write() = Some(Arc::from(run));
         for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {
