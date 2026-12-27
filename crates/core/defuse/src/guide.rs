@@ -75,6 +75,8 @@ pub(crate) struct Trail {
     /// The fields it was wrong of, no more answered ([`wrong`]); how many.
     wrong: Lock<crate::values::FxHashSet<Field>>,
     wrong_n: AtomicU32,
+    /// How many starts it was wrong of a field in that no routine defines.
+    wrong_of: Mx<FxHashMap<Field, u64>>,
 }
 
 /// The nodes that wait for the guide, by the piece they are of. While it runs
@@ -441,13 +443,26 @@ pub(crate) fn waits() -> bool {
 /// from, which the guide does not run: a quarter of the starts were wrong, each
 /// found once the text before it stood, and the routines ran 1000 to 2800 times
 /// for 194 pages; 196 to 211 so, mc 105263.) A field no routine defines is the
-/// guide's to say still, wrong once as it was: every paragraph of amsldoc reads
-/// `\parindent` and `\leftskip`, wrong at one place.
+/// guide's to say still, wrong once as it was (every paragraph of amsldoc reads
+/// `\parindent` and `\leftskip`, wrong at one place), until it was wrong of it
+/// in one start of [`WRONG_SHARE`]: what the text makes of a routine's lists,
+/// floats2col's `\@currbox`, in one of eight.
 pub(crate) fn wrong(eng: &Engine, f: Field, by: Option<&str>) {
+    let trail = eng.guide.trail.read();
     if by.is_none() && !eng.settle_marked(f) {
-        return;
+        let Some(t) = trail.as_ref() else { return };
+        let n = {
+            let mut m = t.wrong_of.lock();
+            let n = m.entry(f).or_default();
+            *n += 1;
+            *n
+        };
+        let checked = eng.front.stood.load(Ordering::Relaxed) + eng.front.refuted.load(Ordering::Relaxed);
+        if n < 3 || n * WRONG_SHARE < checked {
+            return;
+        }
     }
-    if let Some(t) = eng.guide.trail.read().as_ref()
+    if let Some(t) = trail.as_ref()
         && t.wrong.write().insert(f)
     {
         t.wrong_n.fetch_add(1, Ordering::Release);
@@ -457,6 +472,10 @@ pub(crate) fn wrong(eng: &Engine, f: Field, by: Option<&str>) {
         }
     }
 }
+
+/// The guide may be wrong of a field no routine defines in fewer than one start
+/// of so many ([`wrong`]).
+const WRONG_SHARE: u64 = 16;
 
 /// The definitions of a node of the settling layer, which the guide does not
 /// run: a field it leaves otherwise than the guide has it there is not the
@@ -638,6 +657,7 @@ impl Engine {
             may,
             wrong: Lock::new(crate::values::FxHashSet::default()),
             wrong_n: AtomicU32::new(0),
+            wrong_of: Mx::new(FxHashMap::default()),
         }));
         *g.run.write() = Some(Arc::from(run));
         for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {
