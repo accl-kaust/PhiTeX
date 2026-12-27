@@ -3105,10 +3105,10 @@ fn awaited_by(node: &Node, x: NodeId) -> bool {
 }
 
 /// The shortest longest run (`Node::full_ns`) of a held node worth a trial
-/// ([`Pool::try_held`]): what a run moved to another worker costs
-/// ([`move_ns`]). (At 5 ms a bibliography's pieces, seven of 4 to 5 ms,
-/// each held for the one before it, ran one after another.)
-const TRY_NS: u64 = move_ns(true);
+/// ([`Pool::try_held`]): more than waking a rested core for it costs. (At
+/// 2 ms, a bibliography's pieces of 4 to 5 ms tried too, no edit of
+/// sample-sigconf's or Grail's was faster.)
+const TRY_NS: u64 = 5_000_000;
 
 /// A node just held for one before it, for an idle worker to try
 /// ([`Pool::try_held`]), where its runs are long and are the text's (a
