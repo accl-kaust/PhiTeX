@@ -1520,6 +1520,8 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
     let mut settled: FxHashMap<NodeId, bool> = FxHashMap::default();
     let mut to: FxHashMap<Field, Defined> = FxHashMap::default();
     let mut open = None;
+    let mut later: Vec<NodeId> = Vec::new();
+    let mut on_start = OnStart::new(eng, n, Some(s.clone()));
     for rd in r.reads.iter() {
         let Some((f, place)) = asked_at(n, &rd) else {
             // (one of the line's to answer, of a field the start has too: who
@@ -1544,12 +1546,22 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
         if names {
             of.extend(crate::read::found_fields(eng, n.id, f, rd.path(), place, false));
         }
-        for f in of {
+        let root = f;
+        for (i, f) in of.into_iter().enumerate() {
             if to.contains_key(&f) {
                 continue;
             }
             let Some((_, by)) = s.says(f) else { continue };
             match certain(eng, place, f, by, &mut settled) {
+                // (what the start says already is no correction: a list of
+                // names made as before, looked at before the name that had
+                // changed was, used up all the runs a start is put right in)
+                // (but the run may have read it before the start said so)
+                Ok(x) if s.look(eng, place, f) == Some(x.0) => {
+                    if on_start.stands(eng, n, &rd) == Some(false) {
+                        open = Some(root);
+                    }
+                }
                 Ok(x) => {
                     to.insert(f, x);
                 }
@@ -1566,11 +1578,17 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
                     }
                     return false;
                 }
+                // (a field a names read finds: on file for the reader only
+                // where the line had the list as it was read)
+                Err(Some(d)) if i > 0 && !settled.get(&d).copied().unwrap_or(false) => later.push(d),
                 Err(_) => {}
             }
         }
     }
     let Some(f) = to.keys().next().copied().or(open) else {
+        for d in later {
+            eng.front.doubts.add(d, n.id);
+        }
         return false;
     };
     note_right(eng, n, &s, &to);
