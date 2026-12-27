@@ -868,11 +868,8 @@ impl Doubts {
         // has its text asks on. Waited for, it held every doubt after it to the
         // quiet point: Grail with a package more, 1.7 s)
         let Some(first) = first.filter(|&d| {
-            eng.placed_node(d).is_none_or(|d| {
-                matches!(d.state(), State::Gone | State::Inert | State::RunningInert)
-                    || is_final(eng, d)
-                    || is_likely(eng, d)
-            })
+            eng.placed_node(d)
+                .is_none_or(|d| ended(d) || is_final(eng, d) || is_likely(eng, d))
         }) else {
             return Vec::new();
         };
@@ -881,6 +878,11 @@ impl Doubts {
         self.n.store(of.len(), Ordering::Release);
         due.into_iter().flatten().collect()
     }
+}
+
+/// Whether `n` is gone, or claimed: it defines nothing, and nothing is to settle.
+fn ended(n: &Node) -> bool {
+    matches!(n.state(), State::Gone | State::Inert | State::RunningInert)
 }
 
 /// `n` is as it will be: it has committed and rests on nothing of a start, the
@@ -1721,8 +1723,12 @@ fn certain(
         // (after the reader now, or its text another's: it defines nothing here)
         Some(b) if astray(eng, eng.node(n), Some(b)) => None,
         Some(b) => {
+            // (nor one placed in this build and gone since. Taken for one to
+            // settle, a doubt was left of it, due at once as it was gone, and the
+            // reader asked again, and again: a build of Grail that never ended,
+            // 1 in some thousands at -j16)
             let b = eng.placed_node(b).ok_or(None)?;
-            (!matches!(b.state(), State::Inert | State::RunningInert)).then_some(b)
+            (!ended(b)).then_some(b)
         }
         None => None,
     };

@@ -1115,6 +1115,78 @@ fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
     }
 }
 
+/// A start names a node that its placer places at first and, once another node has
+/// defined what it reads, no more: gone, it defines nothing, and the reader is put
+/// right by the definer before it. (It was waited for, found gone, and waited for
+/// again: the evaluation never ended.)
+#[test]
+fn a_start_that_names_a_node_gone_since_is_put_right() {
+    let doc = |e: &Engine, told: &Told, g: &str| -> (OpId, OpId, Vec<NodeId>) {
+        let (late, done) = (told.set(e, true), told.done(e));
+        let def = e.register(Arc::new(Fun("def", |cx: &mut Ctx<'_>| {
+            let (f, x) = (Field(cx.args()[0]), cx.args()[1]);
+            cx.define(f, x);
+            Ok(x)
+        })));
+        let place = e.register(Arc::new(Fun("place", move |cx: &mut Ctx<'_>| {
+            let v = cx.values();
+            let (f, one) = (v.field("f").0, v.int(1));
+            if cx.read(v.field("g"))?.is_none() {
+                cx.child(def, vec![f, one]);
+            }
+            Ok(ValueId::UNIT)
+        })));
+        let t = told.clone();
+        let read = e.register(Arc::new(Fun("read", move |cx: &mut Ctx<'_>| {
+            t.say(0);
+            let v = cx.values();
+            let x = cx.read(v.field("f"))?.unwrap_or(ValueId::UNIT);
+            cx.define(v.field("done"), x);
+            Ok(x)
+        })));
+        let (u, v) = (e.new_unit(), e.values());
+        let two = vec![v.field("f").0, v.int(2)];
+        let g = vec![v.field(g).0, v.int(0)];
+        let at = Told::push(
+            e,
+            u,
+            vec![(def, two), (late, g), (place, vec![]), (read, vec![]), (done, vec![])],
+        );
+        (place, read, at)
+    };
+    for n in [4, 8] {
+        let first = Engine::new();
+        let (_, _, at) = doc(&first, &Told::default(), "other");
+        first.evaluate(4).expect("evaluates");
+        let gone = first.children(at[2])[0];
+        let (ids, count) = first.ids_out();
+        let (e, told) = (Arc::new(Engine::new()), Told::default());
+        e.set_ids(&ids, count);
+        let (place, read, at) = doc(&e, &told, "g");
+        e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+            let v = e.values();
+            let says = if op == place {
+                (v.field("g"), (None, None))
+            } else {
+                (v.field("f"), (Some(v.int(1)), Some(gone)))
+            };
+            (op == place || op == read).then(|| Arc::new(Start::defined([says])))
+        })));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e2 = e.clone();
+        let t = std::thread::spawn(move || {
+            e2.evaluate(n).expect("evaluates");
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(60)).expect("ends");
+        t.join().expect("evaluates");
+        assert!(e.children(at[2]).is_empty(), "-j{n}");
+        assert_eq!(e.output(at[3]), Some(e.values().int(2)), "-j{n}");
+        assert_eq!(e.unheld(), Vec::<String>::new(), "-j{n}");
+        assert!(e.check_invariants().is_empty(), "-j{n}");
+    }
+}
+
 /// A read its node's start says nothing of is answered by what the node before
 /// it that is to run yet left in the earlier build: right, the reader runs once;
 /// wrong, it is caught.
