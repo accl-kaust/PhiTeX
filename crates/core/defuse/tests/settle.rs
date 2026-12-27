@@ -782,3 +782,179 @@ fn routines_flipping_the_text_after_them_settle_within_a_wave() {
         }
     }
 }
+
+/// `[lab, at, set]`: a page-layer node that reads `lab` as the pass before left
+/// it, sets the layer's frontier at node `at` and defines `set` := `lab`.
+/// Settles at quiet points.
+struct FrontEachPass;
+
+impl Operation for FrontEachPass {
+    fn name(&self) -> &'static str {
+        "front-each-pass"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        if let phitex_defuse::FieldAt::Def(x, _) = cx.read_at(Field(a[0]), phitex_defuse::At::Final)? {
+            cx.define(Field(a[2]), x);
+        }
+        let at = cx.values().as_int(a[1]).and_then(|x| u64::try_from(x).ok());
+        cx.set_frontier(at.map(phitex_defuse::NodeId::from_raw));
+        Ok(ValueId::UNIT)
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+}
+
+/// `[set]`: a page-layer node that says when `set` has reached it: the
+/// frontier of the second pass stands.
+struct Told(Arc<AtomicU64>);
+
+impl Operation for Told {
+    fn name(&self) -> &'static str {
+        "told"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        if cx.read(Field(cx.args()[0]))?.is_some() {
+            self.0.store(1, Ordering::SeqCst);
+        }
+        Ok(ValueId::UNIT)
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+}
+
+/// `[lab, w, i]`: a text node, `w` := 0 in the first pass, `i` + 1 in the
+/// second, where it ends only once the frontier stands and a run of the reader
+/// has seen what the `i` before it left (or `most` ms have gone: it does not
+/// run so often).
+struct Later {
+    set: Arc<AtomicU64>,
+    summed: Arc<AtomicU64>,
+    most: u64,
+}
+
+impl Operation for Later {
+    fn name(&self) -> &'static str {
+        "later"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let v = cx.values();
+        let i = v.as_int(a[2]).unwrap_or(0);
+        let x = match cx.read_at(Field(a[0]), phitex_defuse::At::Final)? {
+            phitex_defuse::FieldAt::Def(..) => {
+                let t = std::time::Instant::now();
+                let ready = || {
+                    self.set.load(Ordering::SeqCst) == 1
+                        && self.summed.load(Ordering::SeqCst) >= (i * (i + 1) / 2).unsigned_abs()
+                };
+                while !ready() && t.elapsed() < std::time::Duration::from_millis(self.most) {
+                    // (what waits behind it on its thread is given to others)
+                    cx.tick(1)?;
+                    std::thread::sleep(std::time::Duration::from_micros(100));
+                }
+                i + 1
+            }
+            _ => 0,
+        };
+        cx.define(Field(a[1]), v.int(x));
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[pn, w...]`: the reader past the frontier. Its output is `pn` and the sum
+/// of the `w`; keeps what each run in the second pass saw.
+struct Ahead {
+    seen: Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
+    summed: Arc<AtomicU64>,
+}
+
+impl Operation for Ahead {
+    fn name(&self) -> &'static str {
+        "ahead"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let v = cx.values();
+        let mut sum = 0;
+        for &w in &a[1..] {
+            sum += cx.read(Field(w))?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        }
+        let pn = cx.read(Field(a[0]))?.and_then(|x| v.as_int(x)).unwrap_or(-1);
+        if sum > 0 {
+            self.seen.lock().unwrap().push((pn, sum));
+            self.summed.fetch_max(sum.unsigned_abs(), Ordering::SeqCst);
+        }
+        Ok(v.int(1000 * pn + sum))
+    }
+}
+
+/// After the loop-back's first pass a node past the page layer's frontier runs
+/// on what the last pass left there, three times a pass and no more
+/// (`sched::on_last_pass`): one the text before it asks again and again waits
+/// for the frontier then. Line: F (the frontier at A, each pass), a long run,
+/// A, six text nodes that change what they define in the second pass, each once
+/// the reader has seen what the one before it left, P (a page: `pn`, 1 more
+/// than the last of them left), the reader, and the loop-back's label. The
+/// reader's runs ahead see the last pass's `pn`, which is wrong; it ends on the
+/// right one.
+#[test]
+fn a_node_past_the_frontier_runs_three_times_a_pass_on_the_last_passs_state() {
+    for threads in [10, 12] {
+        let o = setup();
+        let (e, v) = (&o.e, o.e.values());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (set, summed) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let front = e.register(Arc::new(FrontEachPass));
+        let told = e.register(Arc::new(Told(set.clone())));
+        let later = |most| {
+            Arc::new(Later {
+                set: set.clone(),
+                summed: summed.clone(),
+                most,
+            })
+        };
+        let slow = e.register(later(2000));
+        let later = e.register(later(1000));
+        let ahead = e.register(Arc::new(Ahead {
+            seen: seen.clone(),
+            summed: summed.clone(),
+        }));
+        let u = e.new_unit();
+        let (lab, pn, a, at) = (v.field("lab"), v.field("pn"), v.field("a"), v.field("at"));
+        let w: Vec<Field> = (0..6).map(|i| v.field(&format!("w{i}"))).collect();
+        // (the frontier's node named once it is there)
+        let f = e.push(u, front, vec![lab.0, v.int(0), at.0]);
+        e.push(u, told, vec![at.0]);
+        // (a run at work before the frontier: with none, the earliest held
+        // reader is let go for it, `Worker::release_past_only`)
+        e.push(u, slow, vec![lab.0, v.field("s").0, v.int(100)]);
+        let an = e.push(u, o.def_op, vec![a.0, v.int(1)]);
+        let id = v.int(i64::try_from(an.raw()).expect("an id"));
+        e.replace(f, front, vec![lab.0, id, at.0]);
+        for (i, w) in (0..).zip(&w) {
+            e.push(u, later, vec![lab.0, w.0, v.int(i)]);
+        }
+        e.push(u, o.page_op, vec![pn.0, v.int(1), w[5].0]);
+        let mut args = vec![pn.0];
+        args.extend(w.iter().map(|w| w.0));
+        let t = e.push(u, ahead, args);
+        e.push(u, o.def_op, vec![lab.0, v.int(1)]);
+        let rep = e.evaluate(threads).unwrap();
+        // (1 + 2 + ... + 6, and `pn` 6 + 1)
+        assert_eq!(int(e, t), Some(7021), "-j{threads}: {rep:?}");
+        let seen = seen.lock().unwrap().clone();
+        let ahead: Vec<_> = seen.iter().filter(|s| s.0 == 1).copied().collect();
+        assert_eq!(ahead, [(1, 1), (1, 3), (1, 6)], "-j{threads}: on the last pass's page");
+        assert_eq!(seen.last(), Some(&(7, 21)), "-j{threads}: {seen:?}");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}

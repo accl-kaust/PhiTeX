@@ -255,7 +255,7 @@ fn a_kept_read_of_the_field_parked_on_is_checked() {
         let b = e.push(u, contrib, vec![s.0, v.int(2), v.int(0)]);
         let l = e.push(u, short, vec![s.0]);
         e.evaluate(n).unwrap();
-        assert_eq!(e.unheld(), Vec::<String>::new());
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
         // (from here on it parks before the second)
         op.far.store(false, Ordering::Relaxed);
         let before = op.runs.load(Ordering::Relaxed);
@@ -263,7 +263,7 @@ fn a_kept_read_of_the_field_parked_on_is_checked() {
         e.evaluate(n).unwrap();
         assert!(op.runs.load(Ordering::Relaxed) > before, "the change asked it");
         assert_eq!(e.output(l).and_then(|x| v.as_int(x)), Some(1));
-        assert_eq!(e.unheld(), Vec::<String>::new(), "-j{n}");
+        assert_eq!(e.check_invariants(), Vec::<String>::new(), "-j{n}");
         assert!(e.check_invariants().is_empty());
     }
 }
