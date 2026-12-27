@@ -1159,7 +1159,12 @@ impl Run<'_, '_> {
         // their finishers woke each other up to 338 times each in a Grail
         // build.
         // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
-        let given = self.cx.may_guess() && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
+        // (nor where most guesses miss: lineno's routine gives back other
+        // lines at each line's fire, and each page step on a guess placed
+        // the finisher after on a wrong page)
+        let given = self.cx.may_guess()
+            && misses.load(ordering) * 2 <= hits.load(ordering) + 8
+            && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
         // (nor in a later pass, the text run whole in the one before: pages
         // moved by what was read back are made anew, one by one, each after
         // the one before's routine had run. The last few guesses held: those

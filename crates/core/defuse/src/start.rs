@@ -354,7 +354,7 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if at_front() || passed(eng, node) {
         return false;
     }
-    if node.start.lock().is_none() {
+    if !misled(eng) && node.start.lock().is_none() {
         let guided = (node.start_again.swap(false, Ordering::SeqCst) || node.record().is_none())
             .then(|| crate::guide::start_for(eng, node.id))
             .flatten();
@@ -387,6 +387,9 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
         };
         *node.start.lock() = Some(s);
     }
+    if node.start.lock().is_none() {
+        return false;
+    }
     if node.start.lock().as_ref().is_some_and(|s| s.claimed) {
         *node.start.lock() = None;
         // (one that ran already is left as it is)
@@ -408,6 +411,26 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     eng.front.began.lock().push(node.id);
     false
 }
+
+/// Whether the guide has been wrong too often to go by, one start in
+/// [`ONE_IN`] or more: it is then done with, and the evaluation goes on as
+/// with none. What a page's routine leaves and the text reads (LaTeX's lists of
+/// floats, in two columns) it cannot know, and each node on a wrong value ran
+/// and was put right with all after it: 194 pages' routines ran 3200 times.
+fn misled(eng: &Engine) -> bool {
+    let g = &eng.guide;
+    if eng.guide.trail.read().is_none() {
+        return false;
+    }
+    let bad = eng.front.refuted.load(Ordering::Relaxed);
+    if bad > ONE_IN && bad * ONE_IN > eng.front.stood.load(Ordering::Relaxed) + bad {
+        g.silent.store(true, Ordering::Release);
+        g.enough();
+    }
+    g.silent.load(Ordering::Acquire)
+}
+
+const ONE_IN: u64 = 8;
 
 /// Lists `node`, whose run ends with nothing made, to be let go by the front
 /// (`walk`) or a quiet point.
