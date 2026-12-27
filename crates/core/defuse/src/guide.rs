@@ -76,7 +76,7 @@ pub(crate) struct Trail {
     wrong: Lock<crate::values::FxHashSet<Field>>,
     wrong_n: AtomicU32,
     /// How many starts it was wrong of a field in that no routine defines.
-    wrong_of: Mx<FxHashMap<Field, u64>>,
+    wrong_of: crate::lock::Mx<FxHashMap<Field, u64>>,
 }
 
 /// The nodes that wait for the guide, by the piece they are of. While it runs
@@ -657,7 +657,7 @@ impl Engine {
             may,
             wrong: Lock::new(crate::values::FxHashSet::default()),
             wrong_n: AtomicU32::new(0),
-            wrong_of: Mx::new(FxHashMap::default()),
+            wrong_of: crate::lock::Mx::new(FxHashMap::default()),
         }));
         *g.run.write() = Some(Arc::from(run));
         for c in [&g.timely, &g.late, &g.again, &g.placed, &g.astray, &g.began, &g.ended] {
