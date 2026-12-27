@@ -82,6 +82,10 @@ pub(crate) struct Shared {
     /// ([`Pool::run`]).
     spawner: Mx<Option<Spawner>>,
     pub(crate) n: usize,
+    /// What moving a run to another worker costs ([`move_ns`]).
+    move_ns: u64,
+    /// How long a worker with nothing to run stays awake ([`awake_ns`]).
+    awake_ns: u64,
     /// `Limits::final_reruns`.
     final_limit: u32,
     /// When the evaluation began (`Ctx::elapsed`, a run's own check of
@@ -114,7 +118,7 @@ pub(crate) struct Shared {
     /// [`Pool::release_past_only`].
     pub(crate) at_work: Box<[AtomicU64]>,
     /// Whether each worker is in a run expected to be long (its node's
-    /// last run [`offer_ns`] or longer, or none known), by `ix`: a thief
+    /// last run [`move_ns`] or longer, or none known), by `ix`: a thief
     /// takes such a worker's earliest queued node, else the one after it
     /// ([`Ready::steal`]).
     long_run: Box<[AtomicBool]>,
@@ -139,6 +143,9 @@ pub(crate) struct Shared {
 struct Rest {
     cv: Condvar,
     parked: AtomicBool,
+    /// It looks for work without resting ([`Pool::stay_awake`]), and no
+    /// wake is its yet.
+    awake: AtomicBool,
 }
 
 /// [`Shared::spawner`]: the closure of [`Pool::run`], which clears this
@@ -164,9 +171,13 @@ impl Shared {
     /// thread ran most lately and whose caches are the warmest (a condition
     /// shared by all woke the one that had waited longest, so an edit's 200
     /// runs went through 27 of 32 threads, each cold), else one not started.
+    /// One still awake ([`Pool::stay_awake`]) before any at rest.
     fn wake_one(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         if self.idle.load(Ordering::SeqCst) > 0 {
+            if self.rest.iter().any(|r| r.awake.swap(false, Ordering::SeqCst)) {
+                return;
+            }
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
             for r in &self.rest {
                 if r.parked.swap(false, Ordering::SeqCst) {
@@ -193,6 +204,7 @@ impl Shared {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
         for r in &self.rest {
+            r.awake.store(false, Ordering::SeqCst);
             r.parked.store(false, Ordering::SeqCst);
             r.cv.notify_one();
         }
@@ -273,6 +285,8 @@ pub(crate) struct Worker {
     /// When it may next wake a worker for its queue ([`Worker::offer`]),
     /// ns on the pool's clock.
     next_offer: AtomicU64,
+    /// When its last run ended, or it started, on the pool's clock, ns.
+    worked: AtomicU64,
     pub(crate) shared: Arc<Shared>,
     pub(crate) runs: AtomicU64,
     pub(crate) nodes_run: AtomicU64,
@@ -358,7 +372,7 @@ impl Worker {
     }
 
     /// Wakes another worker if its queue has stood non-empty for
-    /// [`offer_ns`] (or its block can be stolen from): looked at as it
+    /// [`move_ns`] (or its block can be stolen from): looked at as it
     /// queues a node, takes one, and at a run's checks (`Ctx::tick`), so
     /// nothing waits much past that behind a long run.
     ///
@@ -386,7 +400,7 @@ impl Worker {
                 .lock()
                 .as_ref()
                 .is_some_and(|w| matches!(w.cause, Cause::Edited | Cause::Created { .. }));
-        if self.ready().len() > 0 && (unknown || node.run_ns.load(Ordering::Relaxed) >= offer_ns()) {
+        if self.ready().len() > 0 && (unknown || node.run_ns.load(Ordering::Relaxed) >= sh.move_ns) {
             self.ready().since.store(0, Ordering::Relaxed);
             sh.wake_one();
             return;
@@ -406,7 +420,7 @@ impl Worker {
         }
         let now = ns(sh.t0);
         if (stands || r.waited(now)) && now >= self.next_offer.load(Ordering::Relaxed) {
-            self.next_offer.store(now + offer_ns(), Ordering::Relaxed);
+            self.next_offer.store(now + sh.move_ns, Ordering::Relaxed);
             sh.wake_one();
         }
     }
@@ -566,25 +580,28 @@ pub(crate) struct Ready {
     len: AtomicUsize,
     /// When it last went from empty to not, ns on the pool's clock.
     since: AtomicU64,
+    /// [`Shared::move_ns`].
+    move_ns: u64,
     t0: Instant,
 }
 
 impl Ready {
-    fn new(t0: Instant) -> Ready {
+    fn new(t0: Instant, move_ns: u64) -> Ready {
         Ready {
             heap: Mx::new(Queues::default()),
             seq: AtomicU64::new(0),
             len: AtomicUsize::new(0),
             since: AtomicU64::new(0),
+            move_ns,
             t0,
         }
     }
 
-    /// Whether it has stood non-empty for [`offer_ns`]: a thief's to take
+    /// Whether it has stood non-empty for [`move_ns`]: a thief's to take
     /// from. Before that its owner, about to take the node, runs it on the
     /// caches that hold what it reads.
     fn waited(&self, now: u64) -> bool {
-        now >= self.since.load(Ordering::Relaxed).saturating_add(offer_ns())
+        now >= self.since.load(Ordering::Relaxed).saturating_add(self.move_ns)
     }
 
     pub(crate) fn push(&self, eng: &Engine, n: &Node) {
@@ -772,10 +789,33 @@ fn held_trace() -> bool {
 }
 
 /// How long a queue stands non-empty before another worker is woken for
-/// it and may take from it ([`Worker::offer`]): about what moving a run
-/// costs, a thread's wake and a run's worth of cold caches.
-const fn offer_ns() -> u64 {
-    200_000
+/// it and may take from it ([`Worker::offer`]), and the shortest run worth
+/// one: about what moving a run costs. In a clean build (`edit` not) that
+/// is a thread's wake and a run's worth of cold caches, every worker at
+/// work all along. In an edit's evaluation most workers rest most of the
+/// time, and a core that rested runs slowly at first: a fixed loop took 28
+/// µs where the chain had run and 62 to 66 µs on the core it went to, for
+/// 10 to 20 ms (schedutil, EPYC 7763 and 9355), so that a run of 3 ms given
+/// away while its commit's worker had 1 ms left cost more than all it
+/// could save (sample-sigconf's edits at -j8: sentence 114 ms for 77 at
+/// -j1, 71 with 2 ms here and [`awake_ns`]; cite 350 for 224, now 209), and
+/// each hand-over ran readers on what the chain had yet to change.
+const fn move_ns(edit: bool) -> u64 {
+    if edit { 2_000_000 } else { 200_000 }
+}
+
+/// How long after its last run a worker of an edit's evaluation looks for
+/// work without resting ([`Pool::stay_awake`]): about what a core takes to
+/// come back to its speed after a rest ([`move_ns`]), so that staying awake
+/// costs at most what the rest would have. None in a clean build, where
+/// the others at work want the cores, nor in a browser. (5 ms: some
+/// hand-overs after a rest again; 20 ms: no faster than 10.)
+const fn awake_ns(edit: bool) -> u64 {
+    if edit && !cfg!(target_family = "wasm") {
+        10_000_000
+    } else {
+        0
+    }
 }
 
 /// A run this long or longer (its last) is kept on the worker whose
@@ -813,6 +853,8 @@ impl Pool {
         let blocks: Vec<Deque<(NodeId, u32)>> = (0..n).map(|_| Deque::new_lifo()).collect();
         let block_stealers = blocks.iter().map(Deque::stealer).collect();
         let t0 = Instant::now();
+        // (an evaluation after the first: an edit's, as `Engine::holds_on`)
+        let edit = epoch > 1;
         let shared = Arc::new(Shared {
             injector: Injector::new(),
             deal: Mx::new(std::collections::VecDeque::new()),
@@ -820,7 +862,7 @@ impl Pool {
             deal_k: AtomicUsize::new(DEAL_RUN),
             passes: AtomicU64::new(0),
             runs_now: AtomicU64::new(0),
-            ready: (0..n).map(|_| Ready::new(t0)).collect(),
+            ready: (0..n).map(|_| Ready::new(t0, move_ns(edit))).collect(),
             block_stealers,
             block_busy: (0..n).map(|_| AtomicBool::new(false)).collect(),
             outstanding: AtomicUsize::new(0),
@@ -832,6 +874,8 @@ impl Pool {
             spawned: AtomicUsize::new(1),
             spawner: Mx::new(None),
             n,
+            move_ns: move_ns(edit),
+            awake_ns: awake_ns(edit),
             final_limit: limits.final_reruns,
             t0,
             collect_wanted: AtomicBool::new(false),
@@ -861,6 +905,7 @@ impl Pool {
                 block,
                 block_runs: AtomicU32::new(0),
                 next_offer: AtomicU64::new(0),
+                worked: AtomicU64::new(0),
                 shared: shared.clone(),
                 runs: AtomicU64::new(0),
                 nodes_run: AtomicU64::new(0),
@@ -1081,7 +1126,7 @@ impl Pool {
             || !known(ny)
             || ny.run_epoch.load(Ordering::Relaxed) == self.epoch
             || ty < LONG_NS
-            || ty < LONGER.saturating_mul(tx.max(offer_ns()))
+            || ty < LONGER.saturating_mul(tx.max(sh.move_ns))
         {
             return n;
         }
@@ -1454,6 +1499,40 @@ impl Pool {
         release_frontier(eng, Some(w)) > 0
     }
 
+    /// Whether `w`, with nothing to run, stayed awake for a wake instead of
+    /// resting: until one was its ([`Shared::wake_one`]), its last run was
+    /// [`awake_ns`] ago or, the caller's worker (`absorbs`: since when it
+    /// is idle), edits are to be asked for. `seen`: the wakes counted
+    /// before it looked for work. It gives its core to any other thread
+    /// that wants it.
+    fn stay_awake(&self, w: &Worker, seen: u64, absorbs: Option<Instant>) -> bool {
+        let sh = &self.shared;
+        let until = w.worked.load(Ordering::Relaxed).saturating_add(sh.awake_ns);
+        if sh.awake_ns == 0 || ns(sh.t0) >= until {
+            return false;
+        }
+        let me = &sh.rest[w.ix].awake;
+        me.store(true, Ordering::SeqCst);
+        // (a wake between the search and the store found it neither awake
+        // nor at rest: looked for again at once)
+        if sh.wakes.load(Ordering::SeqCst) == seen {
+            while me.load(Ordering::SeqCst)
+                && !sh.stop.load(Ordering::SeqCst)
+                && !sh.collect_wanted.load(Ordering::SeqCst)
+                && !(w.ix == 0 && sh.outstanding.load(Ordering::SeqCst) == 0)
+                && ns(sh.t0) < until
+                && absorbs.is_none_or(|t| t.elapsed() < ABSORB_EVERY)
+            {
+                for _ in 0..SPINS {
+                    std::hint::spin_loop();
+                }
+                std::thread::yield_now();
+            }
+        }
+        me.store(false, Ordering::SeqCst);
+        true
+    }
+
     fn idle_wait(&self, eng: &Engine, w: &Worker, edits: bool) -> Option<NodeId> {
         let m = &self.shared.park;
         let me = &self.shared.rest[w.ix];
@@ -1512,6 +1591,9 @@ impl Pool {
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
             }
+            if self.stay_awake(w, seen, edits.then_some(t_idle)) {
+                continue;
+            }
             let g = m.lock().unwrap_or_else(PoisonError::into_inner);
             if self.shared.stop.load(Ordering::SeqCst)
                 || (quiet_ends && self.shared.outstanding.load(Ordering::SeqCst) == 0)
@@ -1560,6 +1642,8 @@ fn run_worker(eng: &Engine, pool: &Pool, w: &Worker, src: Option<&mut dyn EditSo
         }
     }
     let _unmark = Unmark(ASKS_EDITS.with(|a| a.replace(src.is_some())));
+    // (started for work that waits)
+    w.worked.store(ns(pool.shared.t0), Ordering::Relaxed);
     work_loop(eng, pool, w, src);
 }
 
@@ -2633,7 +2717,9 @@ fn work_caught(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), E
         s.store(n.raw() + 1, Ordering::Relaxed);
     }
     let _done = AtWork(slot);
-    catch_unwind(AssertUnwindSafe(|| work(eng, pool, w, n))).unwrap_or_else(|p| {
+    let r = catch_unwind(AssertUnwindSafe(|| work(eng, pool, w, n)));
+    w.worked.store(ns(pool.shared.t0), Ordering::Relaxed);
+    r.unwrap_or_else(|p| {
         let message = p
             .downcast_ref::<&str>()
             .map(|s| (*s).to_owned())
@@ -2918,7 +3004,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     let stands = cx.last_run_stands();
     // (a long run, or one not known: a thief may take the node its
     // queue holds first, `Ready::steal`)
-    let long = pool.shared.n > 1 && (first || last_ns >= offer_ns());
+    let long = pool.shared.n > 1 && (first || last_ns >= pool.shared.move_ns);
     if long {
         pool.shared.long_run[w.ix].store(true, Ordering::Relaxed);
     }
@@ -4226,7 +4312,7 @@ mod frontier_tests {
         let l = e.push(u, layer, vec![]);
         e.evaluate(1).unwrap();
         let (ln, bn) = (e.placed_node(l).unwrap(), e.placed_node(b).unwrap());
-        let ready = super::Ready::new(std::time::Instant::now());
+        let ready = super::Ready::new(std::time::Instant::now(), super::move_ns(false));
         let queue = || {
             ready.push(&e, bn);
             ready.push(&e, ln);
@@ -4318,5 +4404,69 @@ mod frontier_tests {
         let order = ORDER.lock().unwrap().clone();
         assert_eq!(order, ["layer", "b", "layer"]);
         assert_eq!(e.output(l).and_then(|x| v.as_int(x)), Some(6));
+    }
+}
+
+#[cfg(test)]
+mod awake_tests {
+    //! Who a wake goes to, and how long a worker stays awake for one
+    //! ([`Pool::stay_awake`]).
+    use super::*;
+
+    fn pool(epoch: u64) -> (Pool, Vec<Worker>) {
+        Pool::new(3, epoch, Limits::default(), 0)
+    }
+
+    /// A wake goes to the worker still awake, not to one at rest before
+    /// it, and to one at rest once no one is awake.
+    #[test]
+    fn a_wake_takes_a_worker_awake_before_one_at_rest() {
+        let (p, _w) = pool(2);
+        let sh = &p.shared;
+        sh.idle.store(2, Ordering::SeqCst);
+        sh.rest[1].parked.store(true, Ordering::SeqCst);
+        sh.rest[2].awake.store(true, Ordering::SeqCst);
+        let at = |r: &Rest| (r.awake.load(Ordering::SeqCst), r.parked.load(Ordering::SeqCst));
+        sh.wake_one();
+        assert_eq!((at(&sh.rest[1]), at(&sh.rest[2])), ((false, true), (false, false)));
+        sh.wake_one();
+        assert_eq!(at(&sh.rest[1]), (false, false));
+    }
+
+    /// Awake until a wake is its, without one until [`awake_ns`] after its
+    /// last run, not at all past that, in a clean build, or after a wake
+    /// that came as it looked for work.
+    #[test]
+    fn a_worker_stays_awake_for_a_wake_and_not_for_ever() {
+        let (p, mut w) = pool(2);
+        let sh = &p.shared;
+        sh.outstanding.store(1, Ordering::SeqCst);
+        let worked = |w: &Worker| w.worked.store(ns(sh.t0), Ordering::Relaxed);
+        worked(&w[1]);
+        let t = Instant::now();
+        assert!(p.stay_awake(&w[1], sh.wakes.load(Ordering::SeqCst), None));
+        assert!(t.elapsed() >= Duration::from_nanos(awake_ns(true) / 2));
+        assert!(!p.stay_awake(&w[1], sh.wakes.load(Ordering::SeqCst), None));
+        // (a wake as it stays awake: it goes, long before its time is up
+        // where the clock stands still)
+        sh.idle.store(1, Ordering::SeqCst);
+        w[1].worked.store(u64::MAX / 2, Ordering::Relaxed);
+        let (me, p1) = (&mut w[1], &p);
+        std::thread::scope(|s| {
+            let a = s.spawn(move || p1.stay_awake(me, p1.shared.wakes.load(Ordering::SeqCst), None));
+            while !sh.rest[1].awake.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            sh.wake_one();
+            assert!(a.join().unwrap());
+        });
+        assert!(!sh.rest[1].awake.load(Ordering::SeqCst));
+        // (one between its search and here: it looks again at once)
+        let seen = sh.wakes.load(Ordering::SeqCst);
+        sh.wakes.fetch_add(1, Ordering::SeqCst);
+        assert!(p.stay_awake(&w[1], seen, None));
+        let (p, w) = pool(1);
+        w[1].worked.store(u64::MAX / 2, Ordering::Relaxed);
+        assert!(!p.stay_awake(&w[1], 0, None));
     }
 }
