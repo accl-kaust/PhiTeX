@@ -9516,7 +9516,9 @@ mod tests {
             let Some(e) = e2.upgrade() else { return };
             if at == "keep" && by == p && n == x && !went2.swap(true, Ordering::SeqCst) {
                 let was = e.node(a).pos_hint();
-                assert!(e.order.rebalance(&e, e.node(x).seg_hint(), 1));
+                // (another worker's: what this thread looks at is noted)
+                let (e, s) = (&e, e.node(x).seg_hint());
+                std::thread::scope(|t| assert!(t.spawn(|| e.order.rebalance(e, s, 1)).join().unwrap()));
                 assert!(was < e.node(x).pos_hint(), "K's new label past A's old one");
             }
         }));
