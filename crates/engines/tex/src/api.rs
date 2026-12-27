@@ -7595,8 +7595,11 @@ impl Build {
                 .collect(),
         );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
-        // (`PHITEX_GUIDE=0`, a measure: none)
-        if doc && g.threads > 1 && crate::exec::env_str!("PHITEX_GUIDE").as_deref() != Some("0") {
+        // (`PHITEX_GUIDE=1`: off otherwise. Two-column floats' lists are the
+        // output routine's to change, which it cannot say, and the nodes on
+        // what it said of them ran the pages' routines 4 to 8 times each,
+        // `floats2col_routines_run_once_per_fire`)
+        if doc && g.threads > 1 && crate::exec::env_flag!("PHITEX_GUIDE") {
             g.guide(&nodes);
         }
         // (the lines before each node's text: a run reads a line of a

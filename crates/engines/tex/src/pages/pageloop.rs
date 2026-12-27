@@ -1194,17 +1194,6 @@ impl Run<'_, '_> {
                         self.ops.give_back_streak.store(0, ordering);
                     }
                     if o.0 != r.guess {
-                        if crate::exec::obs_flag!("PHITEX_SCAN_TRACE") {
-                            let show =
-                                |x: ValueId| v.render(x).chars().take(1500).collect::<String>();
-                            eprintln!(
-                                "pages {}: guess missed for page {}: gave {} GUESS {}",
-                                me.raw(),
-                                r.key.nth,
-                                show(o.0),
-                                show(r.guess)
-                            );
-                        }
                         self.cx.guess_missed();
                     }
                 }
