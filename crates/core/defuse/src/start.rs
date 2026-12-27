@@ -1361,8 +1361,21 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
     let moved = r.scope_moved(eng);
     let mut settled: FxHashMap<NodeId, bool> = FxHashMap::default();
     let mut to: FxHashMap<Field, Defined> = FxHashMap::default();
+    let mut open = None;
     for rd in r.reads.iter() {
-        let Some((f, place)) = asked_at(n, &rd) else { continue };
+        let Some((f, place)) = asked_at(n, &rd) else {
+            // (one of the line's to answer, of a field the start has too: who
+            // changed it left it to this check, `defers`)
+            if let Some(f) = rd.kind().field()
+                && open.is_none()
+                && s.touches(eng, f)
+                && !s.answers(eng, n, &rd)
+                && !r.read_holds(eng, n, &rd, moved, &mut memo)
+            {
+                open = Some(f);
+            }
+            continue;
+        };
         let names = crate::read::names_list(eng, rd.path()).is_some();
         if !(s.has(eng, f) && (names || !to.contains_key(&f))) || r.read_holds(eng, n, &rd, moved, &mut memo) {
             continue;
@@ -1398,7 +1411,7 @@ fn correct(eng: &Engine, w: &Worker, n: &Arc<Node>, whole: bool) -> bool {
             }
         }
     }
-    let Some(&f) = to.keys().next() else {
+    let Some(f) = to.keys().next().copied().or(open) else {
         return false;
     };
     note_right(eng, n, &s, &to);
