@@ -383,9 +383,9 @@ impl Base {
         xs.find(|x| x.at <= same && x.at < n)
     }
 
-    /// The file, where it is that of the pages `ids`.
-    fn whole(&self, ids: &[u64]) -> Option<phitex_pdf::Layout> {
-        (self.ids == ids).then(|| self.layout.clone())
+    /// The file and its pages, where they are the pages `ids`.
+    fn whole(&self, ids: &[u64]) -> Option<(phitex_pdf::Layout, Vec<Arc<Walk>>)> {
+        (self.ids == ids).then(|| (self.layout.clone(), self.walks.clone()))
     }
 
     /// The page a fold of the pages `ids` begins at from here.
@@ -1806,11 +1806,9 @@ pub(crate) fn file(
     };
     let t_start = t_start.elapsed();
     // (every page made ahead: that file)
-    if let Some(b) = &base
-        && let Some(l) = b.locked().whole(&ids)
-    {
+    let whole = base.as_ref().and_then(|b| b.locked().whole(&ids));
+    if let Some((l, walks)) = whole {
         let x = crate::assemble::layout_value(v, l.clone());
-        let walks = b.locked().walks.clone();
         *memo().locked() = Some(Memo {
             head,
             start,
