@@ -325,18 +325,27 @@ A start answers such a read, and is checked in each field the read found.
 - The values of the starts, and those a kept class load reads, are made once, on up
   to seven threads, while the format loads (`Kept::warm`).
 
-**The lost float.** A page's loop places the page's finisher after the piece the page
-ends at. That piece could be one that stands nowhere at that moment: made and not
-placed yet, named by a start, or lifted by a move under way. Its label is then 0, and
-every label is past 0, so the finisher was taken to stand after it already and was
-kept where it was, before the float it was to take. No read says where a loop put its
-finisher, so nothing asked again: every read held, and the float was lost. In the
-line of a failed build of `b99da264b`, finisher 471 stood seven places before piece
-467, whose float no later one took. Now a node with no place is none to stand after,
-and one placed after a node on the move is placed again once the move is done
-(`OnMove`). `relocate::a_node_placed_after_one_lifted_goes_after_it_where_it_lands`
-fails without the second. The code is dev's, and the lifted case needs no start; it
-was not seen to fail there.
+**The lost float.** A commit keeps a placement that still stands where the run places
+it, after a node and its children, and moves it otherwise. It judged that by labels
+read one after the other, in segments that are not its own. With a segment relabelled
+between two of them, a page's finisher that stood just before the piece its page now
+ends at had a new label past that piece's old one, and was kept there with that piece
+for its anchor. No read says where a node was put, so nothing asked again: every read
+held, and the float that piece adds went to no page. In the lines of both failed
+builds looked at (`PHITEX_END_LINE`, `b99da264b` and that with the fixes below) one
+node stands before its anchor, the finisher of page 12, seven and eight places before
+piece 467; in no right build does one. The judgement is of one layout now
+(`read::on_one_layout`, `read::label`), as reads are since issue #5, and
+`PHITEX_END_CHECK` says which nodes stand before their anchor.
+`commit::tests::a_placement_is_kept_by_labels_of_one_layout` relabels between the two
+looks and fails without it. The code is dev's, and nothing in it is of starts: they
+only make a commit's pieces move more often.
+
+**A node on the move**, a second defect of the same judgement, found by looking for the
+first; it was not seen in a build. A node made and not placed yet, or lifted by a move
+under way, has label 0, and every label is past 0. One with no place is none to stand
+after now, and a node placed after one on the move is placed again once the move is
+done (`OnMove`): `relocate::a_node_placed_after_one_lifted_goes_after_it_where_it_lands`.
 
 **The `gdefs` fold.** A run asked again for a range it had kept, of the field it
 parked on, was taken for one woken by the answer it parked on, and what it kept went

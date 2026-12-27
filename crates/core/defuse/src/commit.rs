@@ -6754,6 +6754,9 @@ pub(crate) fn relocate(
     moving: &FxHashSet<NodeId>,
     st: &mut CommitStats,
 ) -> bool {
+    if let Some(h) = eng.move_hook.get() {
+        h("move", placer, k.id);
+    }
     loop {
         let after = match to {
             Target::AfterChildren(at) => Some((at, eng.node(at).lifts.load(Ordering::SeqCst))),
