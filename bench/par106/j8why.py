@@ -1,8 +1,8 @@
 """j8why.py REL PROF SRC MAIN OUT CORES KINDS REPS CFGS: watch sessions of one
 document side by side, an edit made and taken back in each in turn, REPS
 times (the first WARM left out). CFGS: NAME:J:CPUS[:A=1+B=2] by spaces, CPUS `all`
-(CORES) or `l3` (the most of them that share one last-level cache, at most
-8). The medians of the release binary's; and of the profile's, by its run
+(CORES), `l3` (the most of them that share one last-level cache, at most 8)
+or `one` (a single core: many threads, one core's caches and clock). The medians of the release binary's; and of the profile's, by its run
 log (PHITEX_INTERMED_LOG), where an edit's time goes: its runs, their time,
 CPU time, waits for locks, the time no run was at work, and h0-h3, the
 thread's user ms, system ms, page faults and context switches where the
@@ -44,7 +44,7 @@ for c in cfgs.split():
         e = dict(env, PHITEX_CACHE_DIR=f"{base}/jw-c-{f[0]}-{b}")
         if b == "po":
             e.update(PHITEX_RUN_LOG="1", PHITEX_INTERMED_LOG="1")
-        w = E.Watch(bin_, src, main_, f"{base}/jw-{f[0]}-{b}-{name}", int(f[1]), near if f[2] == "l3" else cores, ["--exact-pdf"], e, f"{out}/{name}-{f[0]}-{b}.err")
+        w = E.Watch(bin_, src, main_, f"{base}/jw-{f[0]}-{b}-{name}", int(f[1]), {"l3": near, "one": near.split(",")[0]}.get(f[2], cores), ["--exact-pdf"], e, f"{out}/{name}-{f[0]}-{b}.err")
         ss.append((f[0], b, w))
 time.sleep(2)
 
@@ -56,7 +56,7 @@ def runs(text):
             continue
         x = l.split("\t")
         hw = next((list(map(int, y[3:].split())) for y in x if y.startswith("hw ")), [0] * 6)
-        rs.append(dict(node=x[1], op=x[2], t0=int(x[4]), t1=int(x[5]), cpu=int(x[6]), w=int(x[7]), how=x[8], cause=x[9], cyc=hw[0], ins=hw[1], ref=hw[2], miss=hw[3], lock=hw[4], on=hw[5]))
+        rs.append(dict(node=x[1], op=x[2], t0=int(x[4]), t1=int(x[5]), cpu=int(x[6]), w=int(x[7]), how=x[8], cause=x[9], cyc=hw[0], ins=hw[1], ref=hw[2], miss=hw[3], lock=hw[4], on=hw[5], ck=next((list(map(int, y[3:].split())) for y in x if y.startswith("ck ")), [0, 0])))
     return rs
 
 
@@ -72,7 +72,7 @@ def sums(rs):
         last = r["on"]
         end = max(end, r["t1"])
     f = lambda k: sum(r[k] for r in rs) / 1e6
-    return dict(wall=(end - rs[0]["t0"]) / 1e6, runs=len(rs), busy=sum(r["t1"] - r["t0"] for r in rs) / 1e6, cpu=f("cpu"), gap=gap / 1e6, lock=f("lock"), h0=f("cyc") * 1e3, h1=f("ins") * 1e3, h2=f("ref") * 1e6, h3=f("miss") * 1e6, workers=len({r["w"] for r in rs}), cpus=len({r["on"] for r in rs}), moved=moved)
+    return dict(wall=(end - rs[0]["t0"]) / 1e6, runs=len(rs), busy=sum(r["t1"] - r["t0"] for r in rs) / 1e6, cpu=f("cpu"), gap=gap / 1e6, lock=f("lock"), h0=f("cyc") * 1e3, h1=f("ins") * 1e3, h2=f("ref") * 1e6, h3=f("miss") * 1e6, clock_us=st.median(c for r in rs for c in r["ck"]) / 1e3, workers=len({r["w"] for r in rs}), cpus=len({r["on"] for r in rs}), moved=moved)
 
 
 res = collections.defaultdict(list)

@@ -722,6 +722,21 @@ pub(crate) fn hw() -> [u64; 4] {
     [0; 4]
 }
 
+/// (`PHITEX_INTERMED_LOG`) What a fixed loop of dependent steps takes on this
+/// core now, ns: no memory, so its clock alone (a core just woken, or shared).
+pub(crate) fn clock_probe() -> u64 {
+    if !im_on() {
+        return 0;
+    }
+    let t = std::time::Instant::now();
+    let mut x = std::hint::black_box(1u64);
+    for _ in 0..20_000 {
+        x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(7) ^ 1;
+    }
+    std::hint::black_box(x);
+    crate::lock::ns(t)
+}
+
 /// (`PHITEX_INTERMED_LOG`, profile, Linux) The CPU this thread is on now
 /// (`sched_getcpu`), -1 elsewhere.
 #[allow(unsafe_code)]

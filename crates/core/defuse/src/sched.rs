@@ -2949,6 +2949,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // (`PHITEX_INTERMED_LOG`: what the run publishes as it goes, a parked
     // state's definitions, is its node's to wake with)
     let im_was = crate::obs::im_committing(n.raw() + 1);
+    let clock0 = crate::obs::clock_probe();
     let r = match stands {
         Some(out) => Ok(Ok(out)),
         None => catch_unwind(AssertUnwindSafe(|| op.run(&mut cx))),
@@ -3024,7 +3025,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             };
         }
         elog!(
-            "imr\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{how}\t{cause}\t{by}\t{}\t{}\t{}\t{}\t{}\t{}\thw {} {} {}\ttk {} {}",
+            "imr\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{how}\t{cause}\t{by}\t{}\t{}\t{}\t{}\t{}\t{}\thw {} {} {}\ttk {} {}\tck {clock0} {}",
             n.raw(),
             op.name(),
             node.pos_hint().0,
@@ -3051,7 +3052,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             crate::lock::wait_so_far().saturating_sub(wait0),
             crate::obs::cpu_now(),
             took.0,
-            took.1
+            took.1,
+            crate::obs::clock_probe()
         );
     }
     if long {
