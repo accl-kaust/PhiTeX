@@ -107,7 +107,7 @@ impl Trail {
     /// guess, a scope the line had not open left readers after it that no
     /// change asked again (amsldoc at -j8, 8 builds of 12 wrong).
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
-        f != eng.depth_field && (self.may)(eng, f)
+        f != eng.depth_field && (self.may)(eng, f) && !(unmarked() && eng.settle_marked(f))
     }
 
     /// `f` where piece `k` begins: as the guide said, else as it stands
@@ -426,6 +426,11 @@ fn start_of(eng: &Engine, n: NodeId, who: NodeId) -> Option<Arc<Start>> {
 pub(crate) fn waits() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("PHITEX_GUIDE_WAIT").is_none_or(|v| v != "0"))
+}
+
+fn unmarked() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("PHITEX_X5").is_none())
 }
 
 /// The piece `n` is of: itself, or the one its placers lead to.
