@@ -852,8 +852,6 @@ pub(crate) struct Run<'c, 'a> {
     /// A run of the skeleton's ([`crate::skeleton`]), and the calls it
     /// watches ([`crate::skelrun`]).
     pub sk: bool,
-    /// The fires with a word to the output routine a guide came past.
-    pub sk_fires: u32,
     pub sk_watch: Vec<crate::skelrun::Watch>,
     /// Where the skeleton's run is to end with a continuation
     /// ([`crate::skelrun::Place`]).
@@ -1501,7 +1499,6 @@ impl<'c, 'a> Run<'c, 'a> {
             mode_zero: false,
             cmds: 0,
             sk: crate::skeleton::on(),
-            sk_fires: 0,
             sk_watch: Vec::new(),
             sk_cut: crate::skelrun::target(),
             sk_since: 0,
