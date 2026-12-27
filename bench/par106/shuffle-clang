@@ -8,5 +8,5 @@ all=" $* "
 for a in "$@"; do case $a in @*) all="$all $(tr '\n' ' ' < "${a#@}") " ;; esac; done
 [[ $all =~ \ -o\ ([^ ]*)\  ]] && o=${BASH_REMATCH[1]} || o=
 echo "$# -> $o" >> "$SHUFFLED.log"
-[[ $(basename "$o") =~ ^phitex-[0-9a-f]+$ ]] || exit 0
+[[ $(basename "$o") =~ ^phitex(-[0-9a-f]+)?$ ]] || exit 0
 for s in $SEEDS; do clang "$@" -o "$SHUFFLED.$s" "-Wl,--shuffle-sections=$s" || exit 1; done
