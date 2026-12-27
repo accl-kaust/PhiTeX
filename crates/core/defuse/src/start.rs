@@ -1301,17 +1301,28 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
 /// a run due that reads the line.
 pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     note(n, "verify");
-    // (queued for that, and taken off its start since: the entry of that check
-    // is another, one of the two asks its reads)
-    if n.start_doubt.swap(false, Ordering::SeqCst) {
-        if n.on_start.load(Ordering::SeqCst) {
+    let doubt = n.start_doubt.swap(false, Ordering::SeqCst);
+    if n.on_start.load(Ordering::SeqCst) {
+        if doubt {
             correct(eng, w, n, true);
         }
         return;
     }
-    if !n.start_checked.load(Ordering::SeqCst) {
-        return;
+    // (off it: whichever of its entries comes first asks its reads, the others
+    // find it done, or leave it to the one at it, which looks again after. Told
+    // apart by the doubt's flag, a check was taken for a doubt whose entry a run
+    // had used up, and never made: the node stayed unsettled, and one that waited
+    // for it was queued for ever, 1 build of Grail in 400 at -j8)
+    while n.start_checked.load(Ordering::SeqCst) && !n.start_asking.swap(true, Ordering::SeqCst) {
+        if n.start_checked.load(Ordering::SeqCst) {
+            verify_checked(eng, w, n);
+        }
+        n.start_asking.store(false, Ordering::SeqCst);
     }
+}
+
+/// [`verify`], of a node taken off its start and not asked yet.
+fn verify_checked(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     let stands = verify_reads(eng, w, n);
     if stands.is_none() && correct(eng, w, n, false) {
         ask_again(eng, w, false);
@@ -1894,6 +1905,7 @@ pub(crate) fn end(eng: &Engine) {
             n.start_went.store(false, Ordering::Release);
             n.start_fixes.store(0, Ordering::Release);
             n.start_doubt.store(false, Ordering::Release);
+            n.start_asking.store(false, Ordering::Release);
             n.guess_missed.store(false, Ordering::Release);
         }
     }

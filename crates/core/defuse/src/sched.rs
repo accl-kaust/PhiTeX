@@ -3050,6 +3050,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // unsettled for good, and a long run waiting for it was let go and parked
     // again at every quiet point, for ever; Grail at -j16, 4 builds in 50)
     node.start_checked.store(false, Ordering::SeqCst);
+    // (nor its doubt: its commit looks again, `start::committed`)
+    node.start_doubt.store(false, Ordering::SeqCst);
     release_yielders(eng, w, node);
     // (one expected to be claimed does not run: `start::begin`. Left
     // `Running` until it is listed; taken meanwhile, it ends inert)

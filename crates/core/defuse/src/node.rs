@@ -329,6 +329,8 @@ pub(crate) struct Node {
     pub(crate) start_went: AtomicBool,
     /// Queued for its start to be put right (`start::ask_doubts`).
     pub(crate) start_doubt: AtomicBool,
+    /// A worker asks its reads off its start (`start::verify`).
+    pub(crate) start_asking: AtomicBool,
     /// How often its start was put right (`start::correct`).
     pub(crate) start_fixes: AtomicU32,
     /// A run of it at work on its start is asked for the line
@@ -479,6 +481,7 @@ impl Node {
             start_kept: AtomicBool::new(false),
             start_went: AtomicBool::new(false),
             start_doubt: AtomicBool::new(false),
+            start_asking: AtomicBool::new(false),
             start_fixes: AtomicU32::new(0),
             start_told: std::sync::atomic::AtomicU8::new(0),
             kept_moved: AtomicBool::new(false),
