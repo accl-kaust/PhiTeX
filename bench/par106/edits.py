@@ -256,6 +256,12 @@ def main():
                   {"PHITEX_CACHE_DIR": f"{base}/pc-{name}{own(j)}", "PHITEX_ROUND_ACCT": "1", "PHITEX_TEX_TIME": "1", "PHITEX_CHAIN_ALL": "1"}, f"{out}/{name}-prof-j{j}.err")
         time.sleep(1.5)
         for kind, fn in kinds:
+            # (EDITS_PROF_WARM=N: the edit made and taken back N times first)
+            for _ in range(int(os.environ.get("EDITS_PROF_WARM", 0))):
+                w.save(edited(w.text, fn))
+                time.sleep(0.4)
+                w.save(w.text)
+                time.sleep(0.4)
             n0 = os.path.getsize(w.err)
             w.save(edited(w.text, fn))
             time.sleep(1.0)
