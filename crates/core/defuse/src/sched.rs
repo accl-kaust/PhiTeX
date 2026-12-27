@@ -598,7 +598,7 @@ impl Ready {
             // after the paragraph that ends there, before the text after it)
             let text = !op.settles_at_quiet();
             // (a node its placer reads, before the placer)
-            let p = if op.runs_before_placer() {
+            let p = if op.runs_before_placer(&n.args(), eng.values()) {
                 n.parent
                     .and_then(|x| eng.placed_node(x))
                     .map_or(p, |x| x.pos_hint().0.saturating_sub(1).min(p))

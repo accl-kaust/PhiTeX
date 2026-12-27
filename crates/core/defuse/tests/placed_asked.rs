@@ -38,7 +38,7 @@ impl Operation for Kid {
     fn name(&self) -> &'static str {
         "kid"
     }
-    fn runs_before_placer(&self) -> bool {
+    fn runs_before_placer(&self, _: &[ValueId], _: &phitex_defuse::Values) -> bool {
         true
     }
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {

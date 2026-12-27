@@ -1783,6 +1783,13 @@ impl Run<'_, '_> {
 /// field, the list it is appended to as it stands, the text's hash.
 pub(crate) struct Pic(pub Shared);
 
+/// Whether a child's arguments are a costly call's ([`Run::pic_params`]).
+fn of_call(v: &phitex_defuse::Values, args: &[ValueId]) -> bool {
+    args.get(2)
+        .and_then(|&p| list_of(v, p).get(14).copied())
+        .is_some_and(|c| int_of(v, c) != 0)
+}
+
 impl Operation for Pic {
     fn name(&self) -> &'static str {
         "pic"
@@ -1811,10 +1818,11 @@ impl Operation for Pic {
     fn may_define(&self, _: &[ValueId], _: &phitex_defuse::Values) -> phitex_defuse::MayDefine {
         phitex_defuse::MayDefine::Nothing
     }
-    /// Its parent, asked again too, takes its output: made first, the
-    /// parent runs once.
-    fn runs_before_placer(&self) -> bool {
-        true
+    /// A costly call's: its parent, asked again too, takes its output;
+    /// made first, the parent runs once. (A picture's parent goes on as if
+    /// it were empty, or on its last output.)
+    fn runs_before_placer(&self, args: &[ValueId], v: &phitex_defuse::Values) -> bool {
+        of_call(v, args)
     }
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let _nt = crate::exec::NodeTimer::new("pic", cx.node().raw());
@@ -1823,11 +1831,7 @@ impl Operation for Pic {
         // (a costly call's, its placer reading the call itself: nothing to
         // do until it asks, `crate::call`)
         let v = cx.values();
-        let call = args
-            .get(2)
-            .and_then(|&p| list_of(v, p).get(14).copied())
-            .is_some_and(|c| int_of(v, c) != 0);
-        if call && !cx.output_wanted() {
+        if of_call(v, &args) && !cx.output_wanted() {
             return Ok(v.list(vec![v.int(crate::call::NOT_MADE)]));
         }
         if let Some(h) = ops(&self.0).pic_hook.get() {

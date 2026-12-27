@@ -390,7 +390,7 @@ pub trait Operation: Send + Sync {
     /// before it (default no): one whose output its placer reads and
     /// whose reads are made before its placer (`Ctx::read_before_placer`).
     /// The order of the queue only.
-    fn runs_before_placer(&self) -> bool {
+    fn runs_before_placer(&self, _args: &[ValueId], _values: &Values) -> bool {
         false
     }
 
