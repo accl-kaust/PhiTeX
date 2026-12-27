@@ -3528,6 +3528,10 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             let at_once = eng.committing.fetch_add(1, Ordering::Relaxed) + 1;
             eng.commit_peak.fetch_max(at_once, Ordering::Relaxed);
             let im_was = crate::obs::im_committing(n.raw() + 1);
+            match &product.stood {
+                Some(r) => crate::start::committing(eng, w, node, r.defs.iter()),
+                None => crate::start::committing(eng, w, node, product.defs.iter()),
+            }
             let st = match product.stood.clone() {
                 Some(r) => crate::commit::commit_stood(eng, w, node, &r, product.scope_gen, product.struct_gen),
                 None => None,

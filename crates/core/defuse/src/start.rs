@@ -949,6 +949,28 @@ fn wake(eng: &Engine, field: Field) -> Wake {
     }
 }
 
+/// `n` is to commit `defs`: those the starts have otherwise are listed
+/// ([`Moved`]). Before its commit asks the readers on file: one that commits on
+/// its start meanwhile files its reads and then looks at the list
+/// ([`read_moved`]), so one of the two sees the other. (Listed after, a reader
+/// whose commit crossed its definer's was told by neither, and stood on a wrong
+/// start until the front came to it.)
+pub(crate) fn committing<'a>(eng: &Engine, w: &Worker, n: &Node, defs: impl Iterator<Item = &'a crate::node::DefRec>) {
+    if !eng.front.on.load(Ordering::Acquire) || w.shared.n == 1 {
+        return;
+    }
+    let mut defs: Vec<(Field, ValueId)> = defs.filter(|d| d.rel.is_none()).map(|d| (d.f, d.value)).collect();
+    if n.id.raw() < eng.front.had.load(Ordering::Acquire) {
+        let given = eng.front.given.read().clone();
+        defs = given.map_or_else(Vec::new, |g| g.moved(eng, n.id, defs));
+    } else if !eng.op(n.op()).text() {
+        defs.clear();
+    }
+    for (f, _) in defs {
+        eng.front.moved.add(f, n.id);
+    }
+}
+
 /// [`Node::start_told`]: the run asks the line for what it has read, and
 /// goes on, on its start still.
 pub(crate) const ASK: u8 = 1;
@@ -958,22 +980,6 @@ pub(crate) const HAND_OVER: u8 = 2;
 /// `n`, on its start, has committed: checked now where it was told at work
 /// and ended before it looked.
 pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
-    if eng.front.on.load(Ordering::Acquire)
-        && w.shared.n > 1
-        && let Some(r) = n.run_record()
-    {
-        let mut defs: Vec<(Field, ValueId)> = Vec::new();
-        defs.extend(r.defs.iter().filter(|d| d.rel.is_none()).map(|d| (d.f, d.value)));
-        if n.id.raw() < eng.front.had.load(Ordering::Acquire) {
-            let given = eng.front.given.read().clone();
-            defs = given.map_or_else(Vec::new, |g| g.moved(eng, n.id, defs));
-        } else if !eng.op(n.op()).text() {
-            defs.clear();
-        }
-        for (f, _) in defs {
-            eng.front.moved.add(f, n.id);
-        }
-    }
     let told = n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER;
     if n.on_start.load(Ordering::SeqCst) {
         note(
