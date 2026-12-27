@@ -152,9 +152,11 @@ def main():
     for rep in range(reps):
         for j in js:
             for kind in [None] + list(texts):
-                for how, b, cache, env in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {"PHITEX_STARTS": "1"}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})):
-                    if how not in hows:
-                        continue
+                # (in turn: what a build finds, a warm core, freed pages, is
+                # left by the one before it)
+                ways = [x for x in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {"PHITEX_STARTS": "1"}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})) if x[0] in hows]
+                k = rep % len(ways)
+                for how, b, cache, env in ways[k:] + ways[:k]:
                     d, e, m, log = one(b, j, cache, kind, env)
                     t[kind, how, j].append(d); md[kind][m] += 1
                     if e:
