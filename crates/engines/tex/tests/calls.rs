@@ -138,6 +138,7 @@ fn a_costly_call_past_a_read_back_point_keeps_the_values_there() {
              \\begingroup\\start\\endgroup\n\n\
              \\immediate\\write1{{\\string\\ifx\\string\\mark\\string\\old\\string\\gdef\\string\\got{{as at the point \\y}}\
              \\string\\else\\string\\gdef\\string\\got{{as after it \\y}}\\string\\fi}}\n\
+             \\immediate\\write1{{\\string\\message{{a line that does more than define}}}}\n\
              \\got, \\mark, \\last, \\x.\n\n\\immediate\\closeout1 {}\\bye\n",
             sentences(3)
         )

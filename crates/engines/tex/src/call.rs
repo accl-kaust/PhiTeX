@@ -358,10 +358,7 @@ impl Run<'_, '_> {
                 "a routine inside a scope closed",
             ),
             (self.lt.sink.is_some(), "a lines sink"),
-            (
-                self.rd.aopen != 0 || self.rd.astate.is_some(),
-                "an alignment",
-            ),
+            (self.rd.aopen != 0, "an alignment"),
             (
                 self.nest.iter().any(|l| !matches!(l.mode.abs(), 1 | 102)),
                 "math",
