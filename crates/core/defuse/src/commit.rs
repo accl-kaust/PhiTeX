@@ -9500,8 +9500,8 @@ mod tests {
         let ts: Vec<NodeId> = (0..400).map(|k| e.push(u, text, vec![v.int(k)])).collect();
         let seg = |n: NodeId| e.node(n).seg_hint();
         let k = (100..300)
-            .find(|&k| seg(ts[k]) != seg(ts[k + 1]) && seg(ts[k + 1]) == seg(ts[k + 40]))
-            .expect("a segment of forty");
+            .find(|&k| seg(ts[k]) != seg(ts[k + 1]) && seg(ts[k + 1]) == seg(ts[k + 20]))
+            .expect("a segment of twenty");
         let b = ts[k + 1];
         assert!(e.order.rebalance(&e, seg(b), 1));
         let a = e.insert_after(b, text, vec![v.int(-1)]);
