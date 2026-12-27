@@ -122,10 +122,11 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
 }
 
 /// A file the job wrote, read back a paragraph at a time: all of it is
-/// read, as if its text stood where it is read (one named as a document's
-/// is, `.tex`, and one that isn't), and, an entry near its end changed, the
-/// paragraphs before it stand. (The rest of one named as a document's was
-/// cut into its paragraphs from no text: all after the first cut was lost.)
+/// read, as if its text stood where it is read, and, an entry near its end
+/// changed, the paragraphs before it stand. At the text's own level its
+/// paragraphs are pieces; in a group the run that reads it reads all of it
+/// and is cut at its paragraphs' ends, the rest a field of its lines
+/// (`Run::cut_files`).
 #[test]
 fn a_read_back_files_paragraphs_before_a_change_stand() {
     let entry = |i: usize, x: &str| {
@@ -135,10 +136,16 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             "with words after it to fill a line or two of the page it stands on. ".repeat(3)
         )
     };
-    for name in ["part.tex", "d.lst"] {
+    let begin = ("\\begingroup ", "\\endgroup ");
+    for (name, (open, close)) in [
+        ("part.tex", ("", "")),
+        ("d.lst", ("", "")),
+        ("part.tex", begin),
+        ("d.lst", begin),
+    ] {
         let doc = |x: &str, inline: bool| {
             let mut s = format!(
-                "\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\else\\closein\\r "
+                "\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\else\\closein\\r {open}"
             );
             if inline {
                 s.push('\n');
@@ -148,7 +155,7 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             } else {
                 let _ = write!(s, "\\input {name} ");
             }
-            let _ = writeln!(s, "\\fi\n\\immediate\\openout\\w={name}");
+            let _ = writeln!(s, "{close}\\fi\n\\immediate\\openout\\w={name}");
             for i in 0..60 {
                 let _ = writeln!(
                     s,
@@ -159,7 +166,7 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             s.push_str("\\immediate\\closeout\\w\n\nThe text.\\bye\n");
             s
         };
-        let dir = common::scratch(&format!("calls-rest-{name}"));
+        let dir = common::scratch(&format!("calls-rest-{name}-{}", open.len()));
         let clean = |x: &str, inline: bool| {
             common::build(opts(&dir, 1), Some(&common::plain()), &doc(x, inline))
         };
@@ -172,13 +179,15 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             for inline in [false, true] {
                 let c = clean(x, inline);
                 if let Some(d) = common::first_difference(&b.output().0, &c.output().0) {
-                    panic!("{name}, edit {k} differs from a clean build (inline: {inline}): {d}");
+                    panic!(
+                        "{open}{name}, edit {k} differs from a clean build (inline: {inline}): {d}"
+                    );
                 }
             }
             let n = common::runs_of(&b, "resume") + common::runs_of(&b, "exec");
             assert!(
                 n < 30,
-                "{name}, edit {k}: {n} runs of the text for one entry of sixty: {:?}",
+                "{open}{name}, edit {k}: {n} runs of the text for one entry of sixty: {:?}",
                 b.stats.runs_by_op
             );
         }
