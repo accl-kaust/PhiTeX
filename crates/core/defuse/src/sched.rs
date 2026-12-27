@@ -3599,7 +3599,9 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             w.last_done.store(done, Ordering::Relaxed);
             // (the front moves once the run has ended, and no quiet point
             // comes before it has: a count of its own, `start::advance`)
-            let front = eng.front.on.load(Ordering::Acquire);
+            // (one thread gives no node a start: of an earlier build it has the
+            // loop-back's values alone)
+            let front = pool.n > 1 && eng.front.on.load(Ordering::Acquire);
             if front {
                 pool.shared.outstanding.fetch_add(1, Ordering::SeqCst);
                 if stands.is_none() {

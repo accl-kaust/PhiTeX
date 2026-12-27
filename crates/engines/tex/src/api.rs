@@ -7558,11 +7558,7 @@ impl Build {
                     crate::timeline::note("the starts' values made in", t0.elapsed());
                 });
             }
-            // (one thread runs every node on the line: it begins from what the
-            // loop-back reads alone)
-            if g.threads > 1 {
-                g.eng.set_starts(k);
-            }
+            g.eng.set_starts(k);
             crate::timeline::lap("engine: the starts' finals, ids and symbols");
         }
         g.eng.set_unseeded(
