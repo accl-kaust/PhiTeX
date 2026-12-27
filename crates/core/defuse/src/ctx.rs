@@ -176,11 +176,43 @@ impl<'a> Ctx<'a> {
             || self.me.moved.load(SeqCst)
             || self.me.parked_on.lock().is_some()
         {
+            if crate::sched::run_log() {
+                elog!(
+                    "try: node {} not taken: text {text}, from {from}, wakes {} then {}, moved {}",
+                    self.me.id.raw(),
+                    m.wakes,
+                    self.me.wakes.load(SeqCst),
+                    self.me.moved.load(SeqCst)
+                );
+            }
             return None;
         }
         let out = p.output;
         let fresh = std::mem::replace(&mut self.product, p);
-        if self.moved_read().is_some() {
+        if let Some(i) = self.moved_read() {
+            if crate::sched::run_log() {
+                let rd = &self.product.reads[i];
+                let v = self.values();
+                let now = read::answer_in(
+                    self.eng,
+                    self.me,
+                    rd.kind(),
+                    rd.path(),
+                    &mut crate::read::FoldMemo::new(),
+                );
+                let show = |x: Option<ValueId>| {
+                    x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(160).collect::<String>())
+                };
+                elog!(
+                    "try: node {} not taken: read {i} of {}: {} {:?} seen {} now {}",
+                    self.me.id.raw(),
+                    self.product.reads.len(),
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    rd.kind(),
+                    show(rd.seen()),
+                    show(now)
+                );
+            }
             self.product = fresh;
             return None;
         }

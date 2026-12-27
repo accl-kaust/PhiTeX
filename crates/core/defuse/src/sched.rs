@@ -1557,7 +1557,9 @@ impl Pool {
         let mut cx = Ctx::trial_run(eng, node, sh);
         let wakes = node.wakes.load(Ordering::SeqCst);
         let op = eng.op(node.op()).clone();
-        let made = match catch_unwind(AssertUnwindSafe(|| op.run(&mut cx))) {
+        let r = catch_unwind(AssertUnwindSafe(|| op.run(&mut cx)));
+        let why = cx.wait_why;
+        let made = match r {
             Ok(Ok(out)) => Some(cx.into_product(out)).filter(Product::may_wait),
             Ok(Err(_)) | Err(_) => None,
         };
@@ -1578,10 +1580,10 @@ impl Pool {
         sh.tried.lock().push(node.id);
         if run_log() {
             elog!(
-                "try: node {} ({}) {}, its turn {}\tt {} {} w {}",
+                "try: node {} ({}) {}{why}, its turn {}\tt {} {} w {}",
                 node.id.raw(),
                 op.name(),
-                if ok { "made" } else { "stopped" },
+                if ok { "made" } else { "stopped " },
                 if turn { "come" } else { "to come" },
                 log_clock(t),
                 log_clock(Instant::now()),
@@ -1645,9 +1647,18 @@ impl Pool {
         for n in nodes {
             let _task = eng.values().task();
             let t = Instant::now();
+            let mut cx = Ctx::trial(eng, &n);
             let r = catch_unwind(AssertUnwindSafe(|| {
-                eng.op(n.op()).ahead(&mut Ctx::trial(eng, &n)).unwrap_or(false)
+                eng.op(n.op()).ahead(&mut cx).unwrap_or_else(|_| {
+                    if run_log() {
+                        elog!("ahead: node {} stopped", n.id.raw());
+                    }
+                    false
+                })
             }));
+            if run_log() && r.is_err() {
+                elog!("ahead: node {} panicked", n.id.raw());
+            }
             crate::obs::task("ahead", t);
             match r {
                 Ok(false) => {}
