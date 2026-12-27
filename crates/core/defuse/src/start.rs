@@ -363,16 +363,24 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
             .then(|| crate::guide::start_for(eng, node.id))
             .flatten();
         let given = eng.front.given.read().clone();
-        let Some(s) = guided.or_else(|| given.and_then(|g| g(eng, node.id, node.op(), &node.args()))) else {
+        let mut start = guided.or_else(|| given.and_then(|g| g(eng, node.id, node.op(), &node.args())));
+        if start.is_none() && node.record().is_none() {
             // (the guide has yet to come to it: asked again at its next
             // turn, and queued for one when the guide does, `guide::offer`)
-            if node.record().is_none() && crate::guide::may_come(eng, node.id) {
+            if crate::guide::may_come(eng, node.id) {
                 node.start_asked.store(false, Ordering::Release);
                 node.start_missed.store(true, Ordering::Release);
                 if crate::guide::waits() {
                     return true;
                 }
             }
+            // (or it came since it was asked, and said it before it went on:
+            // unasked, the node neither waited nor had its start, and ran on
+            // what the text before it had not made yet; `the_text_waits_for_
+            // its_guide`, 5 loops in 2000)
+            start = crate::guide::start_for(eng, node.id);
+        }
+        let Some(s) = start else {
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 let v = eng.values();
                 let args: Vec<String> = node
