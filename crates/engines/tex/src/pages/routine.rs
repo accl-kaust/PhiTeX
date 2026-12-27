@@ -60,6 +60,13 @@ pub(crate) const RTN: &str = "rtn";
 /// it re-asks only its readers.
 pub(crate) const RTN_AFTER: &str = "outafter";
 
+/// The field that says an `\\insert` of class `n` is on the line: defined by
+/// every run that puts one on the main list, read at the unit's end by a
+/// routine that set the registers of that number ([`Run::rtn_page_markers`]).
+fn ins_name(v: &Values, n: u16) -> Field {
+    v.field(&format!("insclass:{n}"))
+}
+
 /// A finisher's page: its index and what the routine leaves for the
 /// next page (§1026: the held-over insertions, then its list; the page
 /// after it begins with them, with the material carried over and the
@@ -128,6 +135,17 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// An insertion of class `n` goes on the main list: the class's name
+    /// is on the line ([`ins_name`]), once a run.
+    pub(crate) fn name_insert(&mut self, n: u16) {
+        if !self.ins_named.contains(&n) {
+            self.ins_named.push(n);
+            let v = self.v;
+            self.cx
+                .define_with(ins_name(v, n), v.bool(true), Locality::Global);
+        }
+    }
+
     /// What the build after the output (§1026) reads of the routine's end
     /// besides its list and the page parameters, as markers before the
     /// held-over insertions: `\insertpenalties` where the default output
@@ -141,7 +159,7 @@ impl Run<'_, '_> {
     /// §2.1).
     pub(crate) fn rtn_page_markers(&mut self) -> R<Vec<ValueId>> {
         let v = self.v;
-        let Some(c) = self.fin.as_ref() else {
+        let Some(c) = self.fin.clone() else {
             return Ok(Vec::new());
         };
         let held = c.pending.get(..c.held_n).unwrap_or_default();
@@ -179,15 +197,51 @@ impl Run<'_, '_> {
                 }
             }
         }
-        // (and each class whose registers the routine set (§1008 reads
-        // them where the class's next insertion meets the page, not
-        // where the routine ran): a box, `\count`, `\dimen` or `\skip`
-        // under 255 this run defined)
+        // (a class the routine's own list puts an insertion of on the page
+        // after: named here, as a piece names its own)
+        for i in held.len()..c.pending.len() {
+            let x = c.pending[i];
+            if nodes::tag(v, x) == nodes::T_INS {
+                let n = u16::try_from(crate::val::int_at(v, x, 1)).unwrap_or(0);
+                self.name_insert(n);
+                if !ns.contains(&n) {
+                    ns.push(n);
+                }
+            }
+        }
+        // (and each number under 255 a register of which the routine set,
+        // where it may be a class: §1008 reads its registers where its next
+        // insertion meets the page, not where the routine ran. Where the
+        // routine left its box alone, only if an `\insert` on the line names
+        // it ([`Run::name_insert`]): `\count0` given back, LaTeX's routine
+        // gave back another value on every page, no guess of it ever held,
+        // the pages after each waited for it, one after another, and each
+        // page's own value, the classes the builder has where it begins,
+        // moved with every page before it. Where it set the box it is not
+        // asked: `\box\footins`, which every routine empties, was named by
+        // the first footnote after the first pages' routines had run, and
+        // they ran again, 3% of acm at -j1)
+        let end = phitex_defuse::At::End(self.cx.unit());
         for n in 0..255 {
-            if !ns.contains(&n) && self.ins_registers_defined(n) {
+            if ns.contains(&n) {
+                continue;
+            }
+            let may = match self.ins_registers_defined(n) {
+                None => false,
+                Some(true) => true,
+                Some(false) => matches!(
+                    self.cx.read_at(ins_name(v, n), end)?,
+                    phitex_defuse::FieldAt::Def(..)
+                ),
+            };
+            if may {
                 ns.push(n);
             }
         }
+        // (by number: in the order the page met them, two pages alike but
+        // for which class came first gave back two values, and a guess of
+        // one from the other missed)
+        ns.sort_unstable();
         for n in ns {
             out.push(self.ins_params_marker(n)?);
         }

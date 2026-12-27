@@ -2010,6 +2010,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
     let status = Arc::new(Status::default());
     let what = modern::what(t, &job);
     let spin = ui.spin(what.clone(), status.clone());
+    let starts = modern::starts_asked(job.threads);
     let mut s = Session::new(job, t.files, status.clone(), &mut |n: &str| ui.note(n))
         .unwrap_or_else(|e| {
             ui.error(&e);
@@ -2021,7 +2022,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
         });
     spin.done();
     s.keep_graphs(t.graph);
-    s.keep_starts(t.graph && modern::starts_asked());
+    s.keep_starts(t.graph && starts);
     if std::mem::take(&mut kept.clean) {
         s.build_clean();
     }

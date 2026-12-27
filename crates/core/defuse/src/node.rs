@@ -84,6 +84,12 @@ pub(crate) struct Node {
     /// and moved back (a citation's first pass and its last, the font the
     /// pass between loaded first).
     pub(crate) prior: Mx<Option<Arc<RunRecord>>>,
+    /// What an idle worker made of its next run while it was held
+    /// ([`Trial`]).
+    pub(crate) trial: Mx<Trial>,
+    /// Counts its wakes (`sched::merge_woke`): a trial that went on from a
+    /// state of its last run chose where by the wake it had.
+    pub(crate) wakes: AtomicU32,
     /// The fields its predictions were filed for at its placement, and
     /// their relations (`commit::file_predicted`), not walked yet: the
     /// walk its placer owes the readers after it (`settle_predictions`),
@@ -163,6 +169,9 @@ pub(crate) struct Node {
     /// it by the commit that releases them; a commit that finds it unset
     /// takes no lock (`sched::release_waiting`).
     pub(crate) awaited: AtomicBool,
+    /// Its placer stopped for its output (`Ctx::ask_placed`) and it has not
+    /// committed since.
+    pub(crate) wanted: AtomicBool,
     /// A run gave its worker to this node (`Ctx::yield_to_prefix`) and
     /// waits in `Shared::yielders` under its id: queued again once this
     /// node is taken to run (`sched::release_yielders`), not only at its
@@ -209,6 +218,13 @@ pub(crate) struct Node {
     /// fields are not held at the frontier, which stays where the layer
     /// set it.
     pub(crate) frontier_pass: AtomicBool,
+    /// The evaluation (`run_epoch`) and pass of the loop-back it was last let
+    /// run past the frontier in, on what the pass before left there, and how
+    /// often (`sched::on_last_pass`).
+    pub(crate) ahead_pass: AtomicU64,
+    /// The evaluation (`run_epoch`) a guess it went on was wrong in
+    /// (`Ctx::guess_missed`).
+    pub(crate) guess_missed: AtomicU64,
     /// Its last run stopped until the frontier passes it, whatever else
     /// there is to run (`Ctx::wait_settled`): no pass lets it go.
     pub(crate) held_settled: AtomicBool,
@@ -337,12 +353,10 @@ pub(crate) struct Node {
     /// (`start::ASK`, `start::HAND_OVER`; 0: not).
     pub(crate) start_told: std::sync::atomic::AtomicU8,
     /// A read of a range the last run had an answer to moved since, or one it
-    /// kept of the run before it had by its commit: the run that comes is not woken by the
-    /// answer it parked on (`RunProduct::on_park`), though it be of that field.
+    /// kept of the run before it had by its commit: the run that comes is not
+    /// woken by the answer it parked on (`RunProduct::on_park`), though it be
+    /// of that field.
     pub(crate) kept_moved: AtomicBool,
-    /// A guess it went on where starts are given was wrong in this
-    /// evaluation (`Ctx::guess_missed`).
-    pub(crate) guess_missed: AtomicBool,
     /// Its text was replaced, or it was asked to run again, by the client
     /// (`Engine::replace`, `Engine::refresh_where`) and it has not
     /// committed since: what it defines now is not known, so a reader its
@@ -439,6 +453,7 @@ impl Node {
             final_reruns: AtomicU32::new(0),
             final_epoch: AtomicU64::new(0),
             awaited: AtomicBool::new(false),
+            wanted: AtomicBool::new(false),
             yielded_to: AtomicBool::new(false),
             claimer: AtomicU64::new(0),
             claim_end: AtomicU64::new(0),
@@ -448,6 +463,8 @@ impl Node {
             held_window: AtomicBool::new(false),
             window_pass: AtomicBool::new(false),
             frontier_pass: AtomicBool::new(false),
+            ahead_pass: AtomicU64::new(0),
+            guess_missed: AtomicU64::new(0),
             held_settled: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
             widened: Mx::new(Vec::new()),
@@ -485,7 +502,6 @@ impl Node {
             start_fixes: AtomicU32::new(0),
             start_told: std::sync::atomic::AtomicU8::new(0),
             kept_moved: AtomicBool::new(false),
-            guess_missed: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),
@@ -516,6 +532,8 @@ impl Node {
             serial: AtomicU32::new(0),
             last: Mx::new(None),
             prior: Mx::new(None),
+            trial: Mx::new(Trial::None),
+            wakes: AtomicU32::new(0),
             owed: Mx::new(Vec::new()),
             woke: Mx::new(None),
             stale_wake: Mx::new(None),
@@ -816,15 +834,20 @@ impl RunRecord {
     }
 
     /// Whether this record, replaced by a later commit, may be taken as a
-    /// run's again (`Node::prior`): it placed, claimed, parked, waited for
+    /// run's again (`Node::prior`): it placed (but nodes that do
+    /// nothing unread, `Operation::idle_unread`, whose outputs it did not
+    /// read), claimed, parked, waited for
     /// and told the client nothing, and every read of it is of a field,
     /// an environment value or a fold (no placement's output, sibling,
     /// hole or next contribution, which name the structure it stood in).
-    pub(crate) fn may_stand_again(&self) -> bool {
+    pub(crate) fn may_stand_again(&self, eng: &crate::Engine) -> bool {
         !self.provisional
             && !self.told
             && self.state.is_none()
-            && self.placed.is_empty()
+            && self.placed.iter().all(|&c| {
+                eng.placed_node(c)
+                    .is_some_and(|n| eng.op(n.op()).idle_unread(&n.args(), eng.values()))
+            })
             && self.claim == 0
             && !self.claim_all
             && self.waits.is_empty()
@@ -1117,6 +1140,77 @@ impl Placement {
             | Placement::Follow(op, a)
             | Placement::FollowAfter(_, op, a)
             | Placement::FollowAfterPlaced(_, op, a) => (*op, a),
+        }
+    }
+}
+
+/// A held node's run made ahead of its turn (`sched::Pool::try_held`): on
+/// what stood then, by a worker with nothing to run, committed by nobody.
+/// The node's own run takes it for its own where every read of it still
+/// gives what it gave (`Ctx::trial_stands`), as a run is a function of its
+/// reads.
+#[derive(Default)]
+pub(crate) enum Trial {
+    #[default]
+    None,
+    /// Under way; whether the node's turn came meanwhile: its queue entry
+    /// is the trial's to queue when it ends.
+    Running(bool),
+    Made(Box<Made>),
+    /// Not made ahead again: its run waits for the nodes before it to
+    /// settle, or claims or tells what only its turn may.
+    Never,
+}
+
+pub(crate) struct Made {
+    pub(crate) product: Product,
+    /// [`Node::wakes`] as it began.
+    pub(crate) wakes: u32,
+    /// How long it ran, ns.
+    pub(crate) ns: u64,
+}
+
+impl Product {
+    /// Whether it can be committed later than its run ended, at its node's
+    /// turn ([`Trial`]): it claimed, waited for, parked on and told
+    /// nothing, moved no frontier, and is its own, not its last run's kept.
+    pub(crate) fn may_wait(&self) -> bool {
+        self.claim == 0
+            && !self.claim_all
+            && self.waits.is_empty()
+            && self.parked_on.is_none()
+            && self.frontier.is_none()
+            && !self.told
+            && !self.settle_now
+            && !self.unchanged
+            && !self.at_hole
+    }
+}
+
+impl Made {
+    /// Every value it holds: roots of a collection, as a record's.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        let p = &self.product;
+        keep(p.output);
+        p.state.into_iter().for_each(&mut *keep);
+        p.text.1.iter().for_each(|&x| keep(x));
+        for d in &p.defs {
+            keep(d.f.0);
+            keep(d.value);
+            if let Some(crate::Rel::Append(x)) = d.rel {
+                keep(x);
+            }
+        }
+        for &(f, x) in &p.contribs {
+            keep(f.0);
+            keep(x);
+        }
+        for r in &p.reads {
+            r.kind().field().into_iter().for_each(|f| keep(f.0));
+            r.seen().into_iter().for_each(&mut *keep);
+        }
+        for x in &p.placements {
+            x.key().1.iter().for_each(|&x| keep(x));
         }
     }
 }

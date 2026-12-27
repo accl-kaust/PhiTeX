@@ -1864,6 +1864,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
     let status = Arc::new(Status::default());
     let spin = ui.spin(what(t, &job), status.clone());
     phitex_tex::timeline::lap("cli: the job, the spinner");
+    let starts = t.graph && starts_asked(job.threads);
     let mut s = match Session::new(job, t.files, status.clone(), &mut |n: &str| ui.note(n)) {
         Ok(s) => s,
         Err(e) => {
@@ -1873,7 +1874,7 @@ fn build(t: &Target, o: &Options, ui: &Ui) -> i32 {
         }
     };
     s.keep_graphs(t.graph);
-    s.keep_starts(t.graph && starts_asked());
+    s.keep_starts(starts);
     s.one_build = true;
     // (a package that could not be had, `--shelf`: said)
     {
@@ -2519,16 +2520,33 @@ pub fn main(args: &[String]) -> ! {
 }
 
 /// Whether builds keep their starts and take an earlier build's
-/// (`Session::keep_starts`): `PHITEX_STARTS=1`. Not by default: a build whose
-/// pictures were moved about is a little slower on them than without, and so is
-/// one on one thread (docs/spec-settled-checks.md §6).
-pub(crate) fn starts_asked() -> bool {
-    std::env::var_os("PHITEX_STARTS").is_some_and(|x| x == "1")
+/// (`Session::keep_starts`), on `threads` (`-j`): with more than one. On one
+/// thread every node runs on the line, and a document of long pictures lost 2%
+/// by them (docs/spec-settled-checks.md §6). `PHITEX_STARTS`: 0 never, 1 always.
+pub(crate) fn starts_asked(threads: Option<usize>) -> bool {
+    starts_wanted(
+        std::env::var("PHITEX_STARTS").ok().as_deref(),
+        session::threads(threads),
+    )
+}
+
+fn starts_wanted(said: Option<&str>, threads: usize) -> bool {
+    match said {
+        Some("0") => false,
+        Some("1") => true,
+        _ => threads > 1 && !cfg!(target_family = "wasm"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_are_for_more_than_one_thread_unless_said() {
+        assert!(starts_wanted(None, 8) && !starts_wanted(None, 1));
+        assert!(!starts_wanted(Some("0"), 8) && starts_wanted(Some("1"), 1));
+    }
 
     /// A watch opens its viewer where a person started it on a terminal
     /// with a display; never over SSH, for an editor or a program.

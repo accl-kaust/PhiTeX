@@ -89,3 +89,126 @@ fn a_blocks_definers_run_before_the_readers_they_re_ask() {
         );
     }
 }
+
+/// `[g, x, f]`: defines `g` := x and places `Rest [f, g]` as its continuation.
+struct Cut(phitex_defuse::OpId);
+
+impl Operation for Cut {
+    fn name(&self) -> &'static str {
+        "cut"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        cx.define(Field(a[0]), a[1]);
+        cx.follow(self.0, vec![a[2], a[0]]);
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[f, g]`: `f` := `g`, after a while.
+struct Rest;
+
+impl Operation for Rest {
+    fn name(&self) -> &'static str {
+        "rest"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let x = cx.read(Field(a[1]))?.unwrap_or(ValueId::UNIT);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.define(Field(a[0]), x);
+        Ok(x)
+    }
+}
+
+/// An edited node that was cut: what it defines goes on in its rest, which runs
+/// after it has committed. Nodes the same edit made after them wait for the
+/// rest as for the edited node, and run once.
+#[test]
+fn a_new_node_waits_for_the_rest_of_the_edited_node_before_it() {
+    for threads in [1, 8] {
+        let e = Engine::new();
+        let sum = Arc::new(Sum(AtomicU64::new(0)));
+        let sum_op = e.register(sum.clone());
+        let rest = e.register(Arc::new(Rest));
+        let cut = e.register(Arc::new(Cut(rest)));
+        let v = e.values();
+        let u = e.new_unit();
+        let (f, g) = (v.field("f").0, v.field("g").0);
+        let c = e.push(u, cut, vec![g, v.int(1), f]);
+        // (a second evaluation: the holds are an edit's)
+        for x in [1, 2] {
+            e.replace(c, cut, vec![g, v.int(x), f]);
+            e.evaluate(threads).unwrap();
+        }
+        e.replace(c, cut, vec![g, v.int(3), f]);
+        let new: Vec<NodeId> = (0..4).map(|_| e.push(u, sum_op, vec![f])).collect();
+        let rep = e.evaluate(threads).unwrap();
+        for n in &new {
+            assert_eq!(e.output(*n).and_then(|x| v.as_int(x)), Some(3), "-j{threads}");
+        }
+        assert_eq!(sum.0.load(Ordering::SeqCst), 4, "-j{threads}: each once: {rep:?}");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}
+
+/// `[g, f]`: places `Rest [f, g]` as its continuation, and nothing else.
+struct Mid(phitex_defuse::OpId);
+
+impl Operation for Mid {
+    fn name(&self) -> &'static str {
+        "mid"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let x = cx.read(Field(a[0]))?.unwrap_or(ValueId::UNIT);
+        cx.follow(self.0, vec![a[1], a[0]]);
+        Ok(x)
+    }
+}
+
+/// The rest cut again, at once: from one's commit to the next's mark no new
+/// node finds none to wait for (each edited node was clean before its rest was
+/// marked: 1 edit in 150 ran the new node twice).
+#[test]
+fn a_new_node_waits_for_the_rest_of_a_rest_already_run() {
+    let e = Engine::new();
+    let sum = Arc::new(Sum(AtomicU64::new(0)));
+    let sum_op = e.register(sum.clone());
+    let rest = e.register(Arc::new(Rest));
+    let mid = e.register(Arc::new(Mid(rest)));
+    let cut = e.register(Arc::new(CutMid(mid)));
+    let v = e.values();
+    let u = e.new_unit();
+    let (f, g) = (v.field("f").0, v.field("g").0);
+    let c = e.push(u, cut, vec![g, v.int(0), f]);
+    e.evaluate(8).unwrap();
+    for x in 1..60 {
+        e.replace(c, cut, vec![g, v.int(x), f]);
+        let new = e.push(u, sum_op, vec![f]);
+        let before = sum.0.load(Ordering::SeqCst);
+        e.evaluate(8).unwrap();
+        assert_eq!(e.output(new).and_then(|y| v.as_int(y)), Some(x));
+        assert_eq!(sum.0.load(Ordering::SeqCst) - before, 1, "edit {x}: once");
+        e.remove(new);
+    }
+}
+
+/// As `Cut`, its rest a `Mid [g, f]`.
+struct CutMid(phitex_defuse::OpId);
+
+impl Operation for CutMid {
+    fn name(&self) -> &'static str {
+        "cutmid"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        cx.define(Field(a[0]), a[1]);
+        cx.follow(self.0, vec![a[0], a[2]]);
+        Ok(ValueId::UNIT)
+    }
+}

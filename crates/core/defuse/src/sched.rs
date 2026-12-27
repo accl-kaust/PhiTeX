@@ -33,7 +33,7 @@ use crate::commit::{CommitStats, commit};
 use crate::ctx::Ctx;
 use crate::engine::Engine;
 use crate::lock::{Mx, ns, take_wait};
-use crate::node::{Node, State, Wake};
+use crate::node::{Made, Node, Product, State, Trial, Wake};
 use crate::values::{Field, FxHashMap};
 
 /// What every worker and the pool share.
@@ -82,6 +82,21 @@ pub(crate) struct Shared {
     /// ([`Pool::run`]).
     spawner: Mx<Option<Spawner>>,
     pub(crate) n: usize,
+    /// An evaluation after the first: an edit's.
+    edit: bool,
+    /// What moving a run to another worker costs ([`move_ns`]).
+    move_ns: u64,
+    /// How long a worker with nothing to run stays awake ([`awake_ns`]).
+    awake_ns: u64,
+    /// Nodes held for one before them whose runs are long, in the order
+    /// they were held: for a worker with nothing to run
+    /// ([`Pool::try_held`]); and those tried.
+    tries: Mx<Vec<NodeId>>,
+    tried: Mx<Vec<NodeId>>,
+    /// The runs made ([`Shared::runs_now`]) plus one when no deferred node
+    /// had work to do ahead ([`Pool::work_ahead`]), `u64::MAX` where none
+    /// is ever asked; [`AHEAD_NOW`] while one is.
+    ahead: AtomicU64,
     /// `Limits::final_reruns`.
     final_limit: u32,
     /// When the evaluation began (`Ctx::elapsed`, a run's own check of
@@ -113,8 +128,11 @@ pub(crate) struct Shared {
     /// Each worker's node at work on (its raw id plus one, 0: none), for
     /// [`Pool::release_past_only`].
     pub(crate) at_work: Box<[AtomicU64]>,
+    /// The runs going on now, their commits and those made ahead of their turn
+    /// with them ([`Making`]): not the checks of a start, which are no progress.
+    making: AtomicUsize,
     /// Whether each worker is in a run expected to be long (its node's
-    /// last run [`offer_ns`] or longer, or none known), by `ix`: a thief
+    /// last run [`move_ns`] or longer, or none known), by `ix`: a thief
     /// takes such a worker's earliest queued node, else the one after it
     /// ([`Ready::steal`]).
     long_run: Box<[AtomicBool]>,
@@ -139,6 +157,9 @@ pub(crate) struct Shared {
 struct Rest {
     cv: Condvar,
     parked: AtomicBool,
+    /// It looks for work without resting ([`Pool::stay_awake`]), and no
+    /// wake is its yet.
+    awake: AtomicBool,
 }
 
 /// [`Shared::spawner`]: the closure of [`Pool::run`], which clears this
@@ -160,13 +181,36 @@ impl Drop for ClearSpawner<'_> {
 }
 
 impl Shared {
+    /// Whether a run nobody waits for should end now: the evaluation does,
+    /// or a collection waits for every worker.
+    pub(crate) fn ends(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.collect_wanted.load(Ordering::SeqCst)
+    }
+
+    /// The loop-back's passes beyond the first so far.
+    pub(crate) fn passes(&self) -> u64 {
+        self.passes.load(Ordering::Relaxed)
+    }
+
+    /// Those of a clean build, whose first pass left a whole state to run
+    /// ahead on; none in an edit's evaluation, where what stands past the
+    /// frontier is the last build's and what the edit is about to change is
+    /// most of what still runs: run ahead there, it ran again.
+    pub(crate) fn later_passes(&self) -> u64 {
+        if self.edit { 0 } else { self.passes() }
+    }
+
     /// One more worker at work: the lowest-numbered at rest, the one whose
     /// thread ran most lately and whose caches are the warmest (a condition
     /// shared by all woke the one that had waited longest, so an edit's 200
     /// runs went through 27 of 32 threads, each cold), else one not started.
+    /// One still awake ([`Pool::stay_awake`]) before any at rest.
     fn wake_one(&self) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         if self.idle.load(Ordering::SeqCst) > 0 {
+            if self.rest.iter().any(|r| r.awake.swap(false, Ordering::SeqCst)) {
+                return;
+            }
             let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
             for r in &self.rest {
                 if r.parked.swap(false, Ordering::SeqCst) {
@@ -193,6 +237,7 @@ impl Shared {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         let _g = self.park.lock().unwrap_or_else(PoisonError::into_inner);
         for r in &self.rest {
+            r.awake.store(false, Ordering::SeqCst);
             r.parked.store(false, Ordering::SeqCst);
             r.cv.notify_one();
         }
@@ -273,6 +318,8 @@ pub(crate) struct Worker {
     /// When it may next wake a worker for its queue ([`Worker::offer`]),
     /// ns on the pool's clock.
     next_offer: AtomicU64,
+    /// When its last run ended, or it started, on the pool's clock, ns.
+    worked: AtomicU64,
     pub(crate) shared: Arc<Shared>,
     pub(crate) runs: AtomicU64,
     pub(crate) nodes_run: AtomicU64,
@@ -358,7 +405,7 @@ impl Worker {
     }
 
     /// Wakes another worker if its queue has stood non-empty for
-    /// [`offer_ns`] (or its block can be stolen from): looked at as it
+    /// [`move_ns`] (or its block can be stolen from): looked at as it
     /// queues a node, takes one, and at a run's checks (`Ctx::tick`), so
     /// nothing waits much past that behind a long run.
     ///
@@ -386,7 +433,7 @@ impl Worker {
                 .lock()
                 .as_ref()
                 .is_some_and(|w| matches!(w.cause, Cause::Edited | Cause::Created { .. }));
-        if self.ready().len() > 0 && (unknown || node.run_ns.load(Ordering::Relaxed) >= offer_ns()) {
+        if self.ready().len() > 0 && (unknown || node.run_ns.load(Ordering::Relaxed) >= sh.move_ns) {
             self.ready().since.store(0, Ordering::Relaxed);
             sh.wake_one();
             return;
@@ -406,7 +453,7 @@ impl Worker {
         }
         let now = ns(sh.t0);
         if (stands || r.waited(now)) && now >= self.next_offer.load(Ordering::Relaxed) {
-            self.next_offer.store(now + offer_ns(), Ordering::Relaxed);
+            self.next_offer.store(now + sh.move_ns, Ordering::Relaxed);
             sh.wake_one();
         }
     }
@@ -566,25 +613,28 @@ pub(crate) struct Ready {
     len: AtomicUsize,
     /// When it last went from empty to not, ns on the pool's clock.
     since: AtomicU64,
+    /// [`Shared::move_ns`].
+    move_ns: u64,
     t0: Instant,
 }
 
 impl Ready {
-    fn new(t0: Instant) -> Ready {
+    fn new(t0: Instant, move_ns: u64) -> Ready {
         Ready {
             heap: Mx::new(Queues::default()),
             seq: AtomicU64::new(0),
             len: AtomicUsize::new(0),
             since: AtomicU64::new(0),
+            move_ns,
             t0,
         }
     }
 
-    /// Whether it has stood non-empty for [`offer_ns`]: a thief's to take
+    /// Whether it has stood non-empty for [`move_ns`]: a thief's to take
     /// from. Before that its owner, about to take the node, runs it on the
     /// caches that hold what it reads.
     fn waited(&self, now: u64) -> bool {
-        now >= self.since.load(Ordering::Relaxed).saturating_add(offer_ns())
+        now >= self.since.load(Ordering::Relaxed).saturating_add(self.move_ns)
     }
 
     pub(crate) fn push(&self, eng: &Engine, n: &Node) {
@@ -597,6 +647,14 @@ impl Ready {
             // (at one place the settling layer first: TeX builds the page
             // after the paragraph that ends there, before the text after it)
             let text = !op.settles_at_quiet();
+            // (a node its placer reads, before the placer)
+            let p = if op.runs_before_placer(&n.args(), eng.values()) {
+                n.parent
+                    .and_then(|x| eng.placed_node(x))
+                    .map_or(p, |x| x.pos_hint().0.saturating_sub(1).min(p))
+            } else {
+                p
+            };
             self.heap
                 .lock()
                 .placed
@@ -764,10 +822,36 @@ fn held_trace() -> bool {
 }
 
 /// How long a queue stands non-empty before another worker is woken for
-/// it and may take from it ([`Worker::offer`]): about what moving a run
-/// costs, a thread's wake and a run's worth of cold caches.
-const fn offer_ns() -> u64 {
-    200_000
+/// it and may take from it ([`Worker::offer`]), and the shortest run worth
+/// one: about what moving a run costs. In a clean build (`edit` not) that
+/// is a thread's wake and a run's worth of cold caches, every worker at
+/// work all along. In an edit's evaluation most workers rest most of the
+/// time, and a core that rested runs slowly at first: a fixed loop took 28
+/// µs where the chain had run and 62 to 66 µs on the core it went to, for
+/// 10 to 20 ms (schedutil, EPYC 7763 and 9355), so that a run of 3 ms given
+/// away while its commit's worker had 1 ms left cost more than all it
+/// could save (sample-sigconf's edits at -j8: sentence 114 ms for 77 at
+/// -j1, 71 with 2 ms here and [`awake_ns`]; cite 350 for 224, now 209), and
+/// each hand-over ran readers on what the chain had yet to change.
+const fn move_ns(edit: bool) -> u64 {
+    if edit { 2_000_000 } else { 200_000 }
+}
+
+/// [`Shared::ahead`] while a worker works ahead.
+const AHEAD_NOW: u64 = u64::MAX - 1;
+
+/// How long after its last run a worker of an edit's evaluation looks for
+/// work without resting ([`Pool::stay_awake`]): about what a core takes to
+/// come back to its speed after a rest ([`move_ns`]), so that staying awake
+/// costs at most what the rest would have. None in a clean build, where
+/// the others at work want the cores, nor in a browser. (5 ms: some
+/// hand-overs after a rest again; 20 ms: no faster than 10.)
+const fn awake_ns(edit: bool) -> u64 {
+    if edit && !cfg!(target_family = "wasm") {
+        10_000_000
+    } else {
+        0
+    }
 }
 
 /// A run this long or longer (its last) is kept on the worker whose
@@ -805,6 +889,8 @@ impl Pool {
         let blocks: Vec<Deque<(NodeId, u32)>> = (0..n).map(|_| Deque::new_lifo()).collect();
         let block_stealers = blocks.iter().map(Deque::stealer).collect();
         let t0 = Instant::now();
+        // (an evaluation after the first: an edit's, as `Engine::holds_on`)
+        let edit = epoch > 1;
         let shared = Arc::new(Shared {
             injector: Injector::new(),
             deal: Mx::new(std::collections::VecDeque::new()),
@@ -812,7 +898,7 @@ impl Pool {
             deal_k: AtomicUsize::new(DEAL_RUN),
             passes: AtomicU64::new(0),
             runs_now: AtomicU64::new(0),
-            ready: (0..n).map(|_| Ready::new(t0)).collect(),
+            ready: (0..n).map(|_| Ready::new(t0, move_ns(edit))).collect(),
             block_stealers,
             block_busy: (0..n).map(|_| AtomicBool::new(false)).collect(),
             outstanding: AtomicUsize::new(0),
@@ -824,6 +910,16 @@ impl Pool {
             spawned: AtomicUsize::new(1),
             spawner: Mx::new(None),
             n,
+            edit,
+            move_ns: move_ns(edit),
+            awake_ns: awake_ns(edit),
+            tries: Mx::new(Vec::new()),
+            tried: Mx::new(Vec::new()),
+            ahead: AtomicU64::new(if edit && n > 1 && !cfg!(target_family = "wasm") {
+                0
+            } else {
+                u64::MAX
+            }),
             final_limit: limits.final_reruns,
             t0,
             collect_wanted: AtomicBool::new(false),
@@ -832,6 +928,7 @@ impl Pool {
             yielders: Mx::new(crate::values::FxHashMap::default()),
             frontier_waiting: Mx::new(Vec::new()),
             at_work: (0..n.max(1)).map(|_| AtomicU64::new(0)).collect(),
+            making: AtomicUsize::new(0),
             long_run: (0..n.max(1)).map(|_| AtomicBool::new(false)).collect(),
             extra_roots: Mx::new(Vec::new()),
             panicked_roots: Mx::new(Vec::new()),
@@ -853,6 +950,7 @@ impl Pool {
                 block,
                 block_runs: AtomicU32::new(0),
                 next_offer: AtomicU64::new(0),
+                worked: AtomicU64::new(0),
                 shared: shared.clone(),
                 runs: AtomicU64::new(0),
                 nodes_run: AtomicU64::new(0),
@@ -1005,6 +1103,47 @@ impl Pool {
         self.shared.wake_all();
     }
 
+    /// Whether the evaluation is over its limits though no run is made that
+    /// would say so: past its time, or none made for a sixth of
+    /// `Limits::stall`, none being made and work left. Asked by each worker as
+    /// it goes for work, the clock looked at every so often while no run ends.
+    /// (Each run looks at the clock as it begins, and idle workers see to it
+    /// that all of them idle is no end: a node checked for ever, no run made of
+    /// it, by a worker that was never idle, ended by neither. Grail at -j16 on
+    /// starts, two hours, its limit ten minutes.)
+    fn over(&self, p: &mut Progress) -> Option<EvalError> {
+        const LOOK: u32 = 64;
+        let sh = &self.shared;
+        let runs = sh.runs_now.load(Ordering::Relaxed);
+        if runs != p.runs {
+            *p = Progress {
+                runs,
+                ..Progress::default()
+            };
+            return None;
+        }
+        p.looks += 1;
+        if !p.looks.is_multiple_of(LOOK) {
+            return None;
+        }
+        if self.limits.time.is_some_and(|t| self.t0.elapsed() > t) {
+            return Some(EvalError::Deadline);
+        }
+        let s = self.limits.stall? / 6;
+        let since = *p.since.get_or_insert_with(Instant::now);
+        let n = sh.outstanding.load(Ordering::SeqCst);
+        // (one ended since is counted before it is one less, `Making`)
+        let still = since.elapsed() >= s
+            && n > 0
+            && sh.making.load(Ordering::SeqCst) == 0
+            && sh.runs_now.load(Ordering::SeqCst) == runs;
+        still.then(|| EvalError::Stuck {
+            node: None,
+            op: "",
+            why: format!("no node run for {} s with {n} outstanding", s.as_secs()),
+        })
+    }
+
     pub(crate) fn outstanding(&self) -> usize {
         self.shared.outstanding.load(Ordering::SeqCst)
     }
@@ -1073,7 +1212,7 @@ impl Pool {
             || !known(ny)
             || ny.run_epoch.load(Ordering::Relaxed) == self.epoch
             || ty < LONG_NS
-            || ty < LONGER.saturating_mul(tx.max(offer_ns()))
+            || ty < LONGER.saturating_mul(tx.max(sh.move_ns))
         {
             return n;
         }
@@ -1261,13 +1400,23 @@ impl Pool {
     /// (`Engine::collect`) and lets them go. A worker leaving the
     /// evaluation meanwhile is one fewer to wait for. Nothing runs while
     /// it collects: no run's stack holds a value.
+    ///
+    /// Who arrived, whether one collects and that it is over are told and
+    /// looked at under the park's lock. (Without it, one that waited saw all
+    /// arrived, then nobody collecting, for the collection had just ended:
+    /// it made another beside the runs of those let go, and wiped the
+    /// arrivals at the next.) One that comes when the collection it saw
+    /// wanted is over waits for none.
     fn barrier(&self, eng: &Engine, w: &Worker) {
         let sh = &self.shared;
-        let seen = sh.collect_gen.load(Ordering::SeqCst);
-        sh.arrived.fetch_add(1, Ordering::SeqCst);
         let m = &sh.park;
         let cv = &sh.rest[w.ix].cv;
         let mut g = m.lock().unwrap_or_else(PoisonError::into_inner);
+        if !sh.collect_wanted.load(Ordering::SeqCst) {
+            return;
+        }
+        let seen = sh.collect_gen.load(Ordering::SeqCst);
+        sh.arrived.fetch_add(1, Ordering::SeqCst);
         loop {
             if sh.collect_gen.load(Ordering::SeqCst) != seen || sh.stop.load(Ordering::SeqCst) {
                 break;
@@ -1298,10 +1447,12 @@ impl Pool {
                 if let Some(c) = collected {
                     w.log.lock().collections.push((c, ns(t)));
                 }
+                let g = m.lock().unwrap_or_else(PoisonError::into_inner);
                 sh.arrived.store(0, Ordering::SeqCst);
                 sh.collect_wanted.store(false, Ordering::SeqCst);
                 sh.collecting.store(false, Ordering::SeqCst);
                 sh.collect_gen.fetch_add(1, Ordering::SeqCst);
+                drop(g);
                 sh.wake_all();
                 return;
             }
@@ -1310,11 +1461,11 @@ impl Pool {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        drop(g);
         // (stopped before the collection: no longer waited for)
         if sh.collect_gen.load(Ordering::SeqCst) == seen {
             sh.arrived.fetch_sub(1, Ordering::SeqCst);
         }
+        drop(g);
     }
 
     /// Waits for work while some is outstanding: a node to run, or none
@@ -1446,6 +1597,210 @@ impl Pool {
         release_frontier(eng, Some(w)) > 0
     }
 
+    /// The next run of a node held for one before it ([`Shared::tries`])
+    /// made now by `w`, idle, on what stands: the nodes a read-back's commit
+    /// woke run one after another, each held for the one before it, and
+    /// mostly none moves what a later one reads. Not committed: the node's
+    /// turn takes it or not ([`crate::node::Trial`]). None to try: false.
+    /// Never the caller's worker, whom a quiet point waits for.
+    fn try_held(&self, eng: &Engine, w: &Worker) -> bool {
+        let sh = &self.shared;
+        if w.ix == 0 {
+            return false;
+        }
+        let node = loop {
+            let Some(n) = ({
+                let mut t = sh.tries.lock();
+                (!t.is_empty()).then(|| t.remove(0))
+            }) else {
+                return false;
+            };
+            let Some(x) = eng.placed_node(n) else { continue };
+            let mut t = x.trial.lock();
+            if x.state() == State::Dirty
+                && x.held.load(Ordering::Acquire)
+                && !matches!(*t, Trial::Running(_) | Trial::Never)
+            {
+                *t = Trial::Running(false);
+                drop(t);
+                break x;
+            }
+        };
+        // (at work, not idle: a wake goes to another)
+        sh.idle.fetch_sub(1, Ordering::SeqCst);
+        let t = Instant::now();
+        let task = eng.values().task();
+        let _making = Making::of(sh);
+        let mut cx = Ctx::trial_run(eng, node, sh);
+        let wakes = node.wakes.load(Ordering::SeqCst);
+        let op = eng.op(node.op()).clone();
+        let r = catch_unwind(AssertUnwindSafe(|| op.run(&mut cx)));
+        let why = cx.wait_why;
+        // (stopped by what moved, or on a guess it could not go on from:
+        // tried again another time; by what it is: never)
+        let moved = cx.trial_moved || !why.is_empty() || r.is_err();
+        let made = match r {
+            // (nor one that met a node not on the line, `Ctx::there`)
+            Ok(Ok(out)) if cx.lost.get().is_none() => Some(cx.into_product(out)).filter(Product::may_wait),
+            Ok(_) | Err(_) => None,
+        };
+        let ok = made.is_some();
+        let turn = {
+            let mut x = node.trial.lock();
+            let turn = matches!(*x, Trial::Running(true));
+            let not = if moved { Trial::None } else { Trial::Never };
+            *x = made.map_or(not, |product| {
+                Trial::Made(Box::new(Made {
+                    product,
+                    wakes,
+                    ns: ns(t),
+                }))
+            });
+            turn
+        };
+        drop(task);
+        sh.tried.lock().push(node.id);
+        if run_log() {
+            elog!(
+                "try: node {} ({}) {}{why}, its turn {}\tt {} {} w {}",
+                node.id.raw(),
+                op.name(),
+                if ok { "made" } else { "stopped " },
+                if turn { "come" } else { "to come" },
+                log_clock(t),
+                log_clock(Instant::now()),
+                w.ix
+            );
+        }
+        crate::obs::task("try", t);
+        w.worked.store(ns(sh.t0), Ordering::Relaxed);
+        sh.idle.fetch_add(1, Ordering::SeqCst);
+        if turn {
+            // (counted still, `await_trial`)
+            w.ready().push(eng, node);
+        }
+        true
+    }
+
+    /// The trials no turn took dropped, the evaluation over.
+    pub(crate) fn drop_trials(&self, eng: &Engine) {
+        for n in std::mem::take(&mut *self.shared.tried.lock()) {
+            if let Some(x) = eng.placed_node(n) {
+                let mut t = x.trial.lock();
+                if !matches!(*t, Trial::Never) {
+                    *t = Trial::None;
+                }
+            }
+        }
+    }
+
+    /// Whether `w` may look for work to do ahead: a commit since there was
+    /// none. Never the caller's worker, whom a quiet point waits for.
+    fn may_work_ahead(&self, w: &Worker) -> bool {
+        let last = self.shared.ahead.load(Ordering::Relaxed);
+        w.ix != 0 && last < AHEAD_NOW && last != self.shared.runs_now.load(Ordering::Relaxed) + 1
+    }
+
+    /// A part of a deferred node's next run made ahead by `w`, idle, one
+    /// worker at a time (`Operation::ahead`); none to make: false.
+    fn work_ahead(&self, eng: &Engine, w: &Worker) -> bool {
+        let sh = &self.shared;
+        if !self.may_work_ahead(w) {
+            return false;
+        }
+        let last = sh.ahead.load(Ordering::Relaxed);
+        let runs = sh.runs_now.load(Ordering::SeqCst);
+        if last == AHEAD_NOW
+            || sh
+                .ahead
+                .compare_exchange(last, AHEAD_NOW, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
+        {
+            return false;
+        }
+        let nodes: Vec<Arc<Node>> = sh
+            .deferred
+            .lock()
+            .iter()
+            .filter_map(|&n| eng.placed_node(n))
+            .filter(|n| n.state() == State::Dirty && eng.op(n.op()).works_ahead())
+            .cloned()
+            .collect();
+        // (at work, not idle: a wake goes to another)
+        sh.idle.fetch_sub(1, Ordering::SeqCst);
+        let mut next = runs + 1;
+        let _making = Making::of(sh);
+        for n in nodes {
+            let _task = eng.values().task();
+            let t = Instant::now();
+            let mut cx = Ctx::trial(eng, &n);
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                eng.op(n.op()).ahead(&mut cx).unwrap_or_else(|_| {
+                    if run_log() {
+                        elog!("ahead: node {} stopped", n.id.raw());
+                    }
+                    false
+                })
+            }));
+            if run_log()
+                && let Err(p) = &r
+            {
+                let said = p.downcast_ref::<String>().cloned();
+                let said = said.or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()));
+                elog!("ahead: node {} panicked: {}", n.id.raw(), said.unwrap_or_default());
+            }
+            crate::obs::task("ahead", t);
+            match r {
+                Ok(false) => {}
+                Ok(true) => next = 0,
+                // (its run will say what is wrong, if it is still so)
+                Err(_) => next = u64::MAX,
+            }
+            if next != runs + 1 {
+                break;
+            }
+        }
+        w.worked.store(ns(sh.t0), Ordering::Relaxed);
+        sh.idle.fetch_add(1, Ordering::SeqCst);
+        sh.ahead.store(next, Ordering::Release);
+        next == 0
+    }
+
+    /// Whether `w`, with nothing to run, stayed awake for a wake instead of
+    /// resting: until one was its ([`Shared::wake_one`]), its last run was
+    /// [`awake_ns`] ago or, the caller's worker (`absorbs`: since when it
+    /// is idle), edits are to be asked for. `seen`: the wakes counted
+    /// before it looked for work. It gives its core to any other thread
+    /// that wants it.
+    fn stay_awake(&self, w: &Worker, seen: u64, absorbs: Option<Instant>) -> bool {
+        let sh = &self.shared;
+        let until = w.worked.load(Ordering::Relaxed).saturating_add(sh.awake_ns);
+        if sh.awake_ns == 0 || ns(sh.t0) >= until {
+            return false;
+        }
+        let me = &sh.rest[w.ix].awake;
+        me.store(true, Ordering::SeqCst);
+        // (a wake between the search and the store found it neither awake
+        // nor at rest: looked for again at once)
+        if sh.wakes.load(Ordering::SeqCst) == seen {
+            while me.load(Ordering::SeqCst)
+                && !sh.stop.load(Ordering::SeqCst)
+                && !sh.collect_wanted.load(Ordering::SeqCst)
+                && !(w.ix == 0 && sh.outstanding.load(Ordering::SeqCst) == 0)
+                && ns(sh.t0) < until
+                && !self.may_work_ahead(w)
+                && absorbs.is_none_or(|t| t.elapsed() < ABSORB_EVERY)
+            {
+                for _ in 0..SPINS {
+                    std::hint::spin_loop();
+                }
+                std::thread::yield_now();
+            }
+        }
+        me.store(false, Ordering::SeqCst);
+        true
+    }
+
     fn idle_wait(&self, eng: &Engine, w: &Worker, edits: bool) -> Option<NodeId> {
         let m = &self.shared.park;
         let me = &self.shared.rest[w.ix];
@@ -1481,6 +1836,11 @@ impl Pool {
             if self.shared.stop.load(Ordering::SeqCst) || self.shared.collect_wanted.load(Ordering::SeqCst) {
                 break None;
             }
+            // (a run alone at work begins no other that would look)
+            if self.limits.time.is_some_and(|t| self.t0.elapsed() > t) {
+                self.fail(EvalError::Deadline);
+                break None;
+            }
             // (looked for outside the park's lock: a steal is no reason to
             // keep another idle worker or a waker out)
             let seen = self.shared.wakes.load(Ordering::SeqCst);
@@ -1506,8 +1866,14 @@ impl Pool {
                 self.shared.at_work.iter().map(|s| s.load(Ordering::SeqCst)),
                 t_idle.elapsed(),
             );
+            if self.try_held(eng, w) || self.work_ahead(eng, w) {
+                continue;
+            }
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
                 break None;
+            }
+            if self.stay_awake(w, seen, edits.then_some(t_idle)) {
+                continue;
             }
             let g = m.lock().unwrap_or_else(PoisonError::into_inner);
             if self.shared.stop.load(Ordering::SeqCst)
@@ -1557,13 +1923,20 @@ fn run_worker(eng: &Engine, pool: &Pool, w: &Worker, src: Option<&mut dyn EditSo
         }
     }
     let _unmark = Unmark(ASKS_EDITS.with(|a| a.replace(src.is_some())));
+    // (started for work that waits)
+    w.worked.store(ns(pool.shared.t0), Ordering::Relaxed);
     work_loop(eng, pool, w, src);
 }
 
 fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn EditSource>) {
     let mut last_absorb = Instant::now();
+    let mut progress = Progress::default();
     loop {
         if pool.shared.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(e) = pool.over(&mut progress) {
+            pool.fail(e);
             break;
         }
         if pool.shared.collect_wanted.load(Ordering::SeqCst) {
@@ -1947,10 +2320,18 @@ fn absorb(eng: &Engine, pool: &Pool, w: &Worker, s: &mut dyn EditSource) -> bool
 /// (`Operation::final_only`): then it is kept, uncounted, for it.
 fn defer(eng: &Engine, sh: &Shared, n: NodeId) -> bool {
     let Some(node) = eng.placed_node(n) else { return false };
-    if !eng.op(node.op()).final_only() {
+    let op = eng.op(node.op());
+    if !op.final_only() {
         return false;
     }
     sh.deferred.lock().push(n);
+    // (a worker for what can be made of it ahead, one started if need be)
+    if op.works_ahead() && sh.ahead.load(Ordering::Relaxed) < AHEAD_NOW {
+        if run_log() {
+            elog!("deferred: {} node {}", log_clock(Instant::now()), n.raw());
+        }
+        sh.wake_one();
+    }
     true
 }
 
@@ -2347,6 +2728,7 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
 /// that change made stale.
 fn merge_woke(eng: &Engine, n: &Node, wake: Wake) {
     let mut w = n.woke.lock();
+    n.wakes.fetch_add(1, Ordering::SeqCst);
     // (two causes, one told: the run checks the reads it keeps, which the
     // one dropped may have moved (`Node::woke_merged`). A loop rest woken
     // by the hole it parked at filling, its start page's give-back changed
@@ -2843,6 +3225,32 @@ fn log_wake(eng: &Engine, w: Option<&Worker>, n: &Node, wake: &Wake) {
 /// a re-ask) ending the evaluation with the error: the worker would die
 /// with `n` counted outstanding, and the others would wait for it for ever;
 /// `n` is pending again, for the next evaluation.
+/// A run counted in [`Shared::making`] until it ends.
+struct Making<'a>(&'a AtomicUsize);
+
+impl<'a> Making<'a> {
+    fn of(sh: &'a Shared) -> Making<'a> {
+        sh.making.fetch_add(1, Ordering::SeqCst);
+        Making(&sh.making)
+    }
+}
+
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What one worker has seen of the evaluation's progress ([`Pool::over`]).
+#[derive(Default)]
+struct Progress {
+    /// The runs ended as it looked last, how often it has looked since, and
+    /// when first with no more ended.
+    runs: u64,
+    looks: u32,
+    since: Option<Instant>,
+}
+
 /// A worker's [`Shared::at_work`] slot, emptied when its task ends.
 struct AtWork<'a>(Option<&'a AtomicU64>);
 
@@ -2862,7 +3270,9 @@ fn work_caught(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), E
         s.store(n.raw() + 1, Ordering::Relaxed);
     }
     let _done = AtWork(slot);
-    catch_unwind(AssertUnwindSafe(|| work(eng, pool, w, n))).unwrap_or_else(|p| {
+    let r = catch_unwind(AssertUnwindSafe(|| work(eng, pool, w, n)));
+    w.worked.store(ns(pool.shared.t0), Ordering::Relaxed);
+    r.unwrap_or_else(|p| {
         let message = p
             .downcast_ref::<&str>()
             .map(|s| (*s).to_owned())
@@ -2983,6 +3393,46 @@ pub(crate) fn mark_edited(eng: &Engine, n: &Node) {
     }
 }
 
+/// Edited node `node` has committed: what it defines goes on in what it
+/// placed, and is not known until those of them that are to run have, too.
+/// They stand for it then (`mark_edited`). (An edited `\begin{document}` cut
+/// at a page candidate: the new paragraphs after it ran beside its rest, on the
+/// state it had before, claimed the first use of a font and its ratios, and
+/// every paragraph after them ran again twice, 4 edits in 600 at -j8.)
+///
+/// One of them that ran and committed before its placer was here had no word
+/// of it: what it placed in its turn is looked at in its stead.
+fn edited_goes_on(eng: &Engine, node: &Node) {
+    // (its state first, then its mark: its placer marks it, then looks at its
+    // state, so one of the two finds the other's)
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if !node.edited.load(Ordering::Acquire) {
+        return;
+    }
+    let now = node.run_epoch.load(Ordering::Acquire);
+    let mut from = vec![node.id];
+    while let Some(n) = from.pop() {
+        let Some(r) = eng.placed_node(n).and_then(|n| n.record()) else {
+            continue;
+        };
+        for c in r.placed.iter().filter_map(|&c| eng.placed_node(c)) {
+            let to_run = || matches!(c.state(), State::Dirty | State::Running | State::RunningDirty);
+            if to_run() {
+                mark_edited(eng, c);
+                std::sync::atomic::fence(Ordering::SeqCst);
+                if to_run() {
+                    continue;
+                }
+                // (it committed between the two looks)
+                clear_edited(eng, c);
+            }
+            if c.state() == State::Clean && c.run_epoch.load(Ordering::Acquire) == now {
+                from.push(c.id);
+            }
+        }
+    }
+}
+
 /// An edited node's commit, or its removal (`mark_edited`).
 pub(crate) fn clear_edited(eng: &Engine, node: &Node) {
     if node.edited.load(Ordering::Relaxed)
@@ -3036,15 +3486,115 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
     crate::read::open_definer_before(eng, node, &r).or_else(|| crate::read::derived_target_open(eng, node, &r))
 }
 
+/// Whether `node`, about to run, is let run past the frontier on what the last
+/// pass left there: [`AHEAD_A_PASS`] times a pass, a node with a committed run.
+fn on_last_pass(pool: &Pool, node: &Node) -> bool {
+    let pass = pool.shared.later_passes();
+    if pass == 0 || !node.committed() || node.held_settled.load(Ordering::Acquire) {
+        return false;
+    }
+    let now = pool.epoch << 24 | (pass & 0xffff) << 8;
+    let was = node.ahead_pass.load(Ordering::Acquire);
+    let k = if was & !0xff == now { was & 0xff } else { 0 };
+    if k >= AHEAD_A_PASS {
+        return false;
+    }
+    node.ahead_pass.store(now | (k + 1), Ordering::Release);
+    true
+}
+
+/// (Once and then held, a node corrected twice in a pass waited for the text
+/// before it: Grail -j8 5.53 s against 5.31. Without end, the runs on what
+/// that text was still changing cost amsldoc 10%.)
+const AHEAD_A_PASS: u64 = 3;
+
+/// Whether `x` placed `node` and a run waits for `node`'s commit: its
+/// placer's own (`Ctx::wait_for_placed`), most likely, which `node` then
+/// waits for no more.
+fn awaited_by(node: &Node, x: NodeId) -> bool {
+    node.parent == Some(x) && node.awaited.load(Ordering::SeqCst)
+}
+
+/// The shortest longest run (`Node::full_ns`) of a held node worth a trial
+/// ([`Pool::try_held`]): more than waking a rested core for it costs. (At
+/// 2 ms, a bibliography's pieces of 4 to 5 ms tried too, no edit of
+/// sample-sigconf's or Grail's was faster.)
+const TRY_NS: u64 = 5_000_000;
+
+/// A node just held for one before it, for an idle worker to try
+/// ([`Pool::try_held`]), where its runs are long and are the text's (a
+/// settling node's is a step of the page layer's chain, on what the step
+/// before it makes). Not where the one before it, `on`, is one the edit
+/// changed: what it defines now is what this one waits to read.
+fn to_try(eng: &Engine, sh: &Shared, node: &Node, on: NodeId) {
+    let op = eng.op(node.op());
+    if eng.placed_node(on).is_some_and(|x| x.edited.load(Ordering::Acquire)) {
+        return;
+    }
+    if sh.ahead.load(Ordering::Relaxed) == u64::MAX
+        || node.full_ns.load(Ordering::Relaxed) < TRY_NS
+        || node.run_record().is_none()
+        || matches!(*node.trial.lock(), Trial::Never)
+        || op.settles_at_quiet()
+        || op.works_at_frontier()
+        || op.final_only()
+    {
+        return;
+    }
+    sh.tries.lock().push(node.id);
+    sh.wake_one();
+}
+
+/// Whether `node`, taken to run, waits for its trial under way instead,
+/// which queues it when it ends, in this entry's place. One queued twice
+/// (each entry counted, `Shared::outstanding`) may be taken twice meanwhile:
+/// the trial queues it once, and the second entry is over here. (Its count
+/// kept, the line never went quiet: sample-sigconf's edits at -j8, the store
+/// collected at every chance, every worker at rest for good.)
+fn await_trial(sh: &Shared, node: &Node, quiet: bool) -> bool {
+    let mut t = node.trial.lock();
+    let Trial::Running(turn) = &mut *t else {
+        return false;
+    };
+    // (dirty again before the trial can queue it)
+    if !node.cas_state(State::Running, State::Dirty) && !node.cas_state(State::RunningDirty, State::Dirty) {
+        return false;
+    }
+    node.held.store(quiet, Ordering::Release);
+    let twice = std::mem::replace(turn, true);
+    drop(t);
+    if twice {
+        sh.done_one();
+    }
+    if run_log() {
+        elog!("try: node {} waits for its trial", node.id.raw());
+    }
+    true
+}
+
+/// (A test's.) `node` queued once more each time it is taken
+/// (`Engine::again`): work for ever, and no run.
+#[cfg(test)]
+fn again(eng: &Engine, w: &Worker, node: &Arc<Node>) {
+    if eng.again.load(Ordering::SeqCst) == node.id.raw() + 1 {
+        w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
+        w.ready().push(eng, node);
+    }
+}
+
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
         // (a clean node queued is one taken off its start: its reads of it
         // are asked, no run made)
         crate::start::verify(eng, w, node);
+        #[cfg(test)]
+        again(eng, w, node);
         pool.shared.done_one();
         return Ok(());
     }
+    #[cfg(test)]
+    again(eng, w, node);
     // (this run asks the line for all it reads: no check of its start is due.
     // Its check's entry may be the one taken here, and the other, its wake's,
     // go with the park it was let go from: left set, a page's finisher stayed
@@ -3070,12 +3620,14 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         && node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
         && node.run_record().is_some_and(|r| r.state.is_none())
         && let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_definer_before(eng, node))
+        && !awaited_by(node, x)
     {
         if run_log() {
             elog!("long: node {} waits for {}", n.raw(), x.raw());
         }
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
+        to_try(eng, &pool.shared, node, x);
         return Ok(());
     }
     // (one of a chain waits for the node before it that moved a read of
@@ -3088,13 +3640,25 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             || eng.rerun_holds.load(Ordering::Acquire)
             || (eng.window_on.load(Ordering::Acquire) && eng.window_chains.load(Ordering::Acquire)))
         && let Some(x) = hold_for(eng, node)
+        && !awaited_by(node, x)
     {
         if run_log() {
             elog!("chain: node {} waits for {}", n.raw(), x.raw());
         }
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
+        to_try(eng, &pool.shared, node, x);
         return Ok(());
+    }
+    if await_trial(&pool.shared, node, quiet) {
+        return Ok(());
+    }
+    // (after the first pass what stands past the frontier is a whole state,
+    // the last pass's, and most of it is this one's: a node that ran then
+    // runs on it, and waits for the frontier only where that was wrong)
+    // (nor one on its start, which is its whole state)
+    if pool.shared.n > 1 && !on_start && on_last_pass(pool, node) {
+        node.frontier_pass.store(true, Ordering::Release);
     }
     // (one that stopped at the frontier before: not begun past it, where
     // it would stop again and its run be thrown away; the end of a Grail
@@ -3153,14 +3717,15 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     };
     let version = eng.version.load(Ordering::Acquire);
     node.held_panic.store(false, Ordering::Release);
+    let _making = Making::of(&pool.shared);
     let mut cx = Ctx::new(eng, Some(w), node);
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     node.held_settled.store(false, Ordering::Release);
     let retries0 = crate::read::retries();
-    let stands = cx.last_run_stands();
+    let stands = cx.last_run_stands().or_else(|| cx.trial_stands());
     // (a long run, or one not known: a thief may take the node its
     // queue holds first, `Ready::steal`)
-    let long = pool.shared.n > 1 && (first || last_ns >= offer_ns());
+    let long = pool.shared.n > 1 && (first || last_ns >= pool.shared.move_ns);
     if long {
         pool.shared.long_run[w.ix].store(true, Ordering::Relaxed);
     }
@@ -3191,6 +3756,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // (`PHITEX_INTERMED_LOG`: what the run publishes as it goes, a parked
     // state's definitions, is its node's to wake with)
     let im_was = crate::obs::im_committing(n.raw() + 1);
+    let clock0 = crate::obs::clock_probe();
     let r = match stands {
         Some(out) => Ok(Ok(out)),
         None => catch_unwind(AssertUnwindSafe(|| op.run(&mut cx))),
@@ -3266,7 +3832,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             };
         }
         elog!(
-            "imr\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{how}\t{cause}\t{by}\t{}\t{}\t{}\t{}\t{}\t{}\thw {} {} {}\ttk {} {}",
+            "imr\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{how}\t{cause}\t{by}\t{}\t{}\t{}\t{}\t{}\t{}\thw {} {} {}\ttk {} {}\tck {clock0} {}",
             n.raw(),
             op.name(),
             node.pos_hint().0,
@@ -3293,7 +3859,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             crate::lock::wait_so_far().saturating_sub(wait0),
             crate::obs::cpu_now(),
             took.0,
-            took.1
+            took.1,
+            crate::obs::clock_probe()
         );
     }
     if long {
@@ -3355,6 +3922,29 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             crate::lock::thread_cpu_ns().saturating_sub(cpu0),
             crate::lock::wait_so_far().saturating_sub(wait0)
         );
+        // (which of its reads differ from its last run's, by their order:
+        // how far into the run what moved is first read)
+        if let Some(old) = node.run_record() {
+            let was: FxHashMap<_, _> = old.reads.iter().map(|r| ((*r.kind(), r.path()), r.seen())).collect();
+            let diff: Vec<String> = cx
+                .product
+                .reads
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| was.get(&(*r.kind(), r.path())).is_some_and(|x| *x != r.seen()))
+                .map(|(i, r)| {
+                    let f = r.kind().field().and_then(|f| eng.values().as_str(f.0));
+                    format!("{i} {}", f.unwrap_or_default())
+                })
+                .take(12)
+                .collect();
+            elog!(
+                "rund: node {} of {} reads moved: {}",
+                n.raw(),
+                cx.product.reads.len(),
+                diff.join(", ")
+            );
+        }
     }
     // (a resumption: the run woken by the answer its node's last run
     // parked on, going on from there; else the last run's work, if any,
@@ -3390,7 +3980,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     if node.stale.swap(false, Ordering::AcqRel) {
         node.stale_wake.lock().take();
     }
-    let run_ns = ns(t);
+    let run_ns = ns(t).max(cx.trial_ns());
     node.run_ns.store(run_ns, Ordering::Relaxed);
     Worker::add(&w.op_ns, run_ns);
     if !waited {
@@ -3500,7 +4090,17 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         Ok(Err(_stop)) if cx.wait_on.is_some() => {
             let on = cx.wait_on.take();
             let yielded = cx.yielded;
+            let ask = cx.ask;
             drop(cx);
+            if ask && let Some(x) = on.and_then(|x| eng.placed_node(x)) {
+                x.wanted.store(true, Ordering::SeqCst);
+                let wake = Wake {
+                    cause: Cause::Structure,
+                    by: Some(node.id),
+                    at_ns: eng.now_ns(),
+                };
+                mark_dirty_now(eng, Some(w), x, wake);
+            }
             park_waiting(eng, pool, w, node, on);
             if yielded && let Some(x) = on {
                 park_yielder(eng, pool, w, node, x);
@@ -3696,7 +4296,9 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
         // commit's definitions were filed and again after, block_heads at
         // -j8 201 runs for 200 readers)
         if to != State::Dirty {
+            edited_goes_on(eng, node);
             clear_edited(eng, node);
+            node.wanted.store(false, Ordering::SeqCst);
         }
         // (not open any more: the readers filed at it after its commit
         // took its stops, re-asked)
@@ -4497,7 +5099,7 @@ mod frontier_tests {
         let l = e.push(u, layer, vec![]);
         e.evaluate(1).unwrap();
         let (ln, bn) = (e.placed_node(l).unwrap(), e.placed_node(b).unwrap());
-        let ready = super::Ready::new(std::time::Instant::now());
+        let ready = super::Ready::new(std::time::Instant::now(), super::move_ns(false));
         let queue = || {
             ready.push(&e, bn);
             ready.push(&e, ln);
@@ -4589,5 +5191,317 @@ mod frontier_tests {
         let order = ORDER.lock().unwrap().clone();
         assert_eq!(order, ["layer", "b", "layer"]);
         assert_eq!(e.output(l).and_then(|x| v.as_int(x)), Some(6));
+    }
+}
+
+#[cfg(test)]
+mod awake_tests {
+    //! Who a wake goes to, and how long a worker stays awake for one
+    //! ([`Pool::stay_awake`]).
+    use super::*;
+
+    fn pool(epoch: u64) -> (Pool, Vec<Worker>) {
+        Pool::new(3, epoch, Limits::default(), 0)
+    }
+
+    /// A wake goes to the worker still awake, not to one at rest before
+    /// it, and to one at rest once no one is awake.
+    #[test]
+    fn a_wake_takes_a_worker_awake_before_one_at_rest() {
+        let (p, _w) = pool(2);
+        let sh = &p.shared;
+        sh.idle.store(2, Ordering::SeqCst);
+        sh.rest[1].parked.store(true, Ordering::SeqCst);
+        sh.rest[2].awake.store(true, Ordering::SeqCst);
+        let at = |r: &Rest| (r.awake.load(Ordering::SeqCst), r.parked.load(Ordering::SeqCst));
+        sh.wake_one();
+        assert_eq!((at(&sh.rest[1]), at(&sh.rest[2])), ((false, true), (false, false)));
+        sh.wake_one();
+        assert_eq!(at(&sh.rest[1]), (false, false));
+    }
+
+    /// Awake until a wake is its, without one until [`awake_ns`] after its
+    /// last run, not at all past that, in a clean build, or after a wake
+    /// that came as it looked for work.
+    #[test]
+    fn a_worker_stays_awake_for_a_wake_and_not_for_ever() {
+        let (p, mut w) = pool(2);
+        let sh = &p.shared;
+        sh.outstanding.store(1, Ordering::SeqCst);
+        // (no work to do ahead, for which it would go)
+        sh.ahead.store(u64::MAX, Ordering::SeqCst);
+        let worked = |w: &Worker| w.worked.store(ns(sh.t0), Ordering::Relaxed);
+        worked(&w[1]);
+        let t = Instant::now();
+        assert!(p.stay_awake(&w[1], sh.wakes.load(Ordering::SeqCst), None));
+        assert!(t.elapsed() >= Duration::from_nanos(awake_ns(true) / 2));
+        assert!(!p.stay_awake(&w[1], sh.wakes.load(Ordering::SeqCst), None));
+        // (a wake as it stays awake: it goes, long before its time is up
+        // where the clock stands still)
+        sh.idle.store(1, Ordering::SeqCst);
+        w[1].worked.store(u64::MAX / 2, Ordering::Relaxed);
+        let (me, p1) = (&mut w[1], &p);
+        std::thread::scope(|s| {
+            let a = s.spawn(move || p1.stay_awake(me, p1.shared.wakes.load(Ordering::SeqCst), None));
+            while !sh.rest[1].awake.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            sh.wake_one();
+            assert!(a.join().unwrap());
+        });
+        assert!(!sh.rest[1].awake.load(Ordering::SeqCst));
+        // (one between its search and here: it looks again at once)
+        let seen = sh.wakes.load(Ordering::SeqCst);
+        sh.wakes.fetch_add(1, Ordering::SeqCst);
+        assert!(p.stay_awake(&w[1], seen, None));
+        let (p, w) = pool(1);
+        w[1].worked.store(u64::MAX / 2, Ordering::Relaxed);
+        assert!(!p.stay_awake(&w[1], 0, None));
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    //! An evaluation that makes no run and does not end is ended by its limits.
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use crate::values::ValueId;
+    use crate::{Ctx, Engine, EvalError, Limits, Operation, Stop};
+
+    struct Unit;
+
+    impl Operation for Unit {
+        fn name(&self) -> &'static str {
+            "unit"
+        }
+
+        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// One node queued again as it is taken, for ever: the time limit ends it,
+    /// and with none the look for progress.
+    #[test]
+    fn work_that_makes_no_run_is_ended() {
+        for (n, time) in [(1, true), (4, true), (1, false), (4, false)] {
+            let e = Arc::new(Engine::new());
+            let op = e.register(Arc::new(Unit));
+            let u = e.new_unit();
+            let xs: Vec<_> = (0..8).map(|i| e.push(u, op, vec![e.values().int(i)])).collect();
+            e.set_limits(Limits {
+                time: time.then_some(Duration::from_millis(300)),
+                stall: (!time).then_some(Duration::from_millis(1800)),
+                ..Limits::default()
+            });
+            e.again.store(xs[3].raw() + 1, Ordering::SeqCst);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let e2 = e.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(e2.evaluate(n).map(|_| ()));
+            });
+            let r = rx
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("-j{n}, a time limit {time}: it goes on"));
+            match r {
+                Err(EvalError::Deadline) if time => {}
+                Err(EvalError::Stuck { node: None, .. }) if !time => {}
+                r => panic!("-j{n}, a time limit {time}: {r:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod trial_tests {
+    //! What a run made ahead of its turn holds until then
+    //! ([`crate::node::Trial`]).
+    use super::*;
+    use crate::{Operation, Stop, ValueId};
+
+    /// Runs to nothing: what it holds is put there by the test.
+    struct Idle;
+
+    impl Operation for Idle {
+        fn name(&self) -> &'static str {
+            "idle"
+        }
+        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// What it defines and contributes stands through a collection, and is
+    /// named to a client that keeps things by those names
+    /// (`Engine::named_off_line`), until the trial is dropped.
+    #[test]
+    fn a_run_made_ahead_keeps_what_it_names_through_a_collection() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let (keys, line) = (v.field("keys"), v.field("line"));
+        let node = e.placed_node(n).unwrap();
+        let list = |i: i64| v.list(vec![v.int(i), v.int(i + 1)]);
+        let mut cx = Ctx::trial(&e, node);
+        cx.define(keys, list(10));
+        cx.contribute(line, list(20));
+        let product = cx.into_product(list(30));
+        assert!(product.may_wait());
+        *node.trial.lock() = Trial::Made(Box::new(Made {
+            product,
+            wakes: 0,
+            ns: 1,
+        }));
+        e.collect();
+        for (f, i) in [(keys, 10), (line, 20)] {
+            let named = e.named_off_line(f);
+            assert_eq!(named.len(), 1);
+            let held = v.with_list(named[0], |xs| xs.iter().map(|&x| v.as_int(x)).collect::<Vec<_>>());
+            assert_eq!(held, Some(vec![Some(i), Some(i + 1)]));
+        }
+        *node.trial.lock() = Trial::None;
+        assert!(e.named_off_line(keys).is_empty());
+    }
+
+    /// A node queued twice is taken twice while its trial goes on: the
+    /// trial queues it once as it ends, for one of the two; the other is
+    /// over, or the line never went quiet.
+    #[test]
+    fn a_node_taken_twice_during_its_trial_is_counted_once() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let _task = v.task();
+        let (p, w) = Pool::new(2, 2, Limits::default(), 0);
+        let (sh, node) = (&p.shared, e.placed_node(n).unwrap());
+        assert!(node.cas_state(State::Clean, State::Dirty));
+        *node.trial.lock() = Trial::Running(false);
+        sh.outstanding.store(2, Ordering::SeqCst);
+        for _ in 0..2 {
+            work(&e, &p, &w[1], n).unwrap();
+        }
+        assert!(matches!(*node.trial.lock(), Trial::Running(true)));
+        assert_eq!(sh.outstanding.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod barrier_tests {
+    //! A collection is made with every worker at its barrier, once for each
+    //! time one is wanted ([`Pool::barrier`]).
+    use super::*;
+    use crate::values::ValueId;
+    use crate::{Operation, Stop};
+    use std::sync::atomic::AtomicI64;
+
+    /// Asked for its roots, by a collection: whether a worker runs then.
+    #[derive(Default)]
+    struct Watch {
+        running: AtomicI64,
+        beside: AtomicU64,
+        made: AtomicU64,
+    }
+
+    struct Held(Arc<Watch>);
+
+    impl Operation for Held {
+        fn name(&self) -> &'static str {
+            "held"
+        }
+        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            Ok(ValueId::UNIT)
+        }
+        fn roots(&self, _: &Engine, _: &mut dyn FnMut(ValueId)) {
+            self.0.made.fetch_add(1, Ordering::SeqCst);
+            // (looked at for about as long as one at the barrier waits
+            // before it looks again)
+            let t = Instant::now();
+            let mut beside = false;
+            while t.elapsed() < Duration::from_millis(2) {
+                beside |= self.0.running.load(Ordering::SeqCst) != 0;
+                std::hint::spin_loop();
+            }
+            self.0.beside.fetch_add(u64::from(beside), Ordering::SeqCst);
+        }
+    }
+
+    /// A worker that saw a collection wanted and comes once it was made
+    /// waits for none: nobody else would come.
+    #[test]
+    fn a_worker_that_comes_after_the_collection_goes_on() {
+        let e = Engine::new();
+        let (p, mut w) = Pool::new(3, 2, Limits::default(), 0);
+        let (sh, w1) = (&p.shared, w.remove(1));
+        sh.active.store(3, Ordering::SeqCst);
+        let gone = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let (p, e, gone) = (&p, &e, &gone);
+            s.spawn(move || {
+                p.barrier(e, &w1);
+                gone.store(true, Ordering::SeqCst);
+            });
+            let t = Instant::now();
+            while !gone.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let went = gone.load(Ordering::SeqCst);
+            sh.stop.store(true, Ordering::SeqCst);
+            sh.wake_all();
+            assert!(went, "it waits for a collection nobody wants");
+        });
+        assert_eq!(sh.arrived.load(Ordering::SeqCst), 0);
+    }
+
+    /// Workers that want collections as fast as they can: none is made
+    /// while one of them runs, none that nobody wanted, and all end.
+    #[test]
+    fn no_collection_beside_a_run() {
+        const N: usize = 6;
+        let e = Engine::new();
+        let seen = Arc::new(Watch::default());
+        e.register(Arc::new(Held(seen.clone())));
+        // (as an evaluation under way: `Engine::collect_at_barrier`)
+        e.busy.store(1, Ordering::SeqCst);
+        let (p, ws) = Pool::new(N, 2, Limits::default(), 0);
+        let sh = &p.shared;
+        sh.active.store(N, Ordering::SeqCst);
+        let wanted = AtomicU64::new(0);
+        let end = Instant::now() + Duration::from_secs(2);
+        std::thread::scope(|s| {
+            for w in ws {
+                let (e, p, seen, wanted) = (&e, &p, &seen, &wanted);
+                s.spawn(move || {
+                    let sh = &p.shared;
+                    while Instant::now() < end {
+                        if sh.collect_wanted.load(Ordering::SeqCst) {
+                            p.barrier(e, &w);
+                            continue;
+                        }
+                        seen.running.fetch_add(1, Ordering::SeqCst);
+                        // (one it ends its run for, as a node's commit)
+                        if !sh.collect_wanted.swap(true, Ordering::SeqCst) {
+                            wanted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                        seen.running.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    sh.active.fetch_sub(1, Ordering::SeqCst);
+                    sh.wake_all();
+                });
+            }
+        });
+        e.busy.store(0, Ordering::SeqCst);
+        let made = seen.made.load(Ordering::SeqCst);
+        assert_eq!(seen.beside.load(Ordering::SeqCst), 0, "of {made}, made beside a run");
+        let wanted = wanted.load(Ordering::SeqCst);
+        assert!(made > 100 && made <= wanted, "{made} made, {wanted} wanted");
     }
 }

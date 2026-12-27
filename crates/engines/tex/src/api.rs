@@ -2162,6 +2162,9 @@ pub struct Stats {
     /// (`crate::pic`): a child's refusal, a picture after a refused one.
     /// With [`Stats::runs_by_op`]'s `pic` runs, the pictures' runs.
     pub pics_inline: u64,
+    /// Costly calls whose child's output a run took in their place
+    /// (`crate::call`).
+    pub calls_taken: u64,
     /// Runs of the text's pieces begun after a run claimed the rest of
     /// the input at a fatal error (none: the job ends there, §93).
     pub starts_after_fatal: u64,
@@ -3767,6 +3770,7 @@ impl Graph {
             audit: Arc::default(),
             fin_predict: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             edit_stall_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            calls: Arc::default(),
             origins: origins_on,
             stream: stream_on,
             stream_objs,
@@ -3778,6 +3782,7 @@ impl Graph {
             cut_min: Arc::new(std::sync::atomic::AtomicU64::new(crate::cut::CUT_MIN)),
             spec_window: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             give_back_guesses: Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 2]),
+            give_back_streak: Arc::default(),
             fatal_starts: Arc::default(),
             siblings_pulled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             counters: Arc::default(),
@@ -4869,6 +4874,7 @@ impl Graph {
                 .ops
                 .group_cuts
                 .swap(0, std::sync::atomic::Ordering::Relaxed);
+            stats.calls_taken += self.ops.calls.taken();
             stats.pics_inline += self
                 .ops
                 .pic_inline
@@ -7551,15 +7557,16 @@ impl Build {
             if g.ops.syms.counts() == (0, 0) {
                 g.ops.syms.restore(k.syms(v));
             }
+            // (given before values are made of them: `Engine::beside`)
+            g.eng.set_starts(k.clone());
             if g.threads > 1 {
-                let (k, eng, n) = (k.clone(), g.eng.clone(), g.threads.min(7));
+                let (k, eng, n) = (k, g.eng.clone(), g.threads.min(7));
                 crate::exec::thread(move || {
                     let t0 = std::time::Instant::now();
-                    k.warm(eng.values(), n);
+                    k.warm(&eng, n);
                     crate::timeline::note("the starts' values made in", t0.elapsed());
                 });
             }
-            g.eng.set_starts(k);
             crate::timeline::lap("engine: the starts' finals, ids and symbols");
         }
         g.eng.set_unseeded(
@@ -10620,6 +10627,15 @@ impl Build {
                 // [`crate::run::FileRest::line_at`]; the column a count of
                 // the line's units, [`column_in`])
                 let start = usize::try_from(int(3) + shift).unwrap_or(0);
+                // (a line of a file's rest a cut left: its number)
+                let by_line = xs
+                    .get(7)
+                    .is_some_and(|&u| v.with_str(u, |t| t == crate::run::BY_LINE) == Some(true));
+                let start = if by_line {
+                    crate::run::byte_of_line(&file_text, start)
+                } else {
+                    start
+                };
                 let at = column_in(&file_text, start, &units, xe);
                 (name, &*file_text, at)
             } else {

@@ -27,9 +27,10 @@ impl Operation for Def {
     }
 }
 
-/// `[]`: a run that checks in for 2 ms: what waits behind it on the
-/// worker asking the edits goes to another worker (an evaluation's next node runs
-/// where the one before it ran, unless it waits).
+/// `[]`: a run that checks in for 20 ms, ten times what a node waits in an
+/// edit's evaluation before it moves (`sched::move_ns`): what waits behind
+/// it on the worker asking the edits goes to another worker (an evaluation's
+/// next node runs where the one before it ran, unless it waits).
 struct Pause;
 
 impl Operation for Pause {
@@ -39,7 +40,7 @@ impl Operation for Pause {
 
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(2) {
+        while t.elapsed() < Duration::from_millis(20) {
             cx.tick(1)?;
             std::thread::sleep(Duration::from_micros(50));
         }

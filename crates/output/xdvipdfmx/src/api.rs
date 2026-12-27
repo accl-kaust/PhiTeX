@@ -1127,6 +1127,31 @@ impl Session {
         }
     }
 
+    /// (observe) The objects whose values keep this state from being
+    /// `base`'s ([`Session::converged`]): this one's, `base`'s here and
+    /// `base`'s after its last page.
+    pub fn moved_objects(&self, base: &Session, post: &Session) -> Vec<String> {
+        let none = alloc::collections::BTreeMap::new();
+        let short = |x: Option<&crate::obj::Slot>| {
+            let s = alloc::format!("{x:?}");
+            s.chars().take(700).collect::<String>()
+        };
+        self.dpx
+            .o
+            .objects_differing(&base.dpx.o, &none)
+            .into_iter()
+            .filter(|&k| base.dpx.o.kept(k, &none) != post.dpx.o.kept(k, &none))
+            .map(|k| {
+                alloc::format!(
+                    "{k}: {}\n   base {}\n   post {}",
+                    short(self.dpx.o.kept(k, &none)),
+                    short(base.dpx.o.kept(k, &none)),
+                    short(post.dpx.o.kept(k, &none))
+                )
+            })
+            .collect()
+    }
+
     /// The time `clock` gives each part of the state's comparison with
     /// `o`'s ([`Session::converged`]'s), by part.
     #[must_use]

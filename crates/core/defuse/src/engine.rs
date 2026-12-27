@@ -301,6 +301,12 @@ pub struct Engine {
     /// (`sched::allow_final_rerun`): each evaluation, and each edit taken
     /// during one (`sched::absorb`), a document of its own.
     pub(crate) final_gen: AtomicU64,
+    /// Held (shared) by what makes values beside the workers
+    /// ([`Engine::beside`]), and alone by a collection.
+    beside: std::sync::RwLock<()>,
+    /// (A test's) the node queued again whenever it is taken, plus one.
+    #[cfg(test)]
+    pub(crate) again: AtomicU64,
     /// The nodes a move is taking along now (`commit::relocate`).
     pub(crate) on_move: crate::commit::OnMove,
     /// A test's hook into `relocate` ([`Engine::set_move_hook`]).
@@ -597,6 +603,9 @@ impl Engine {
             committing: AtomicU64::new(0),
             commit_peak: AtomicU64::new(0),
             last_report: Mx::new(None),
+            beside: std::sync::RwLock::new(()),
+            #[cfg(test)]
+            again: AtomicU64::new(0),
             on_move: crate::commit::OnMove::new(),
             move_hook: std::sync::OnceLock::new(),
         }
@@ -1555,6 +1564,21 @@ impl Engine {
         self.front.on.store(true, Ordering::Release);
     }
 
+    /// Makes values of the starts given ([`Engine::set_starts`]) on a thread
+    /// that is no worker's, `f` a part of them; false, and none made, once the
+    /// evaluation they are for is over. No collection is made meanwhile: its
+    /// barrier waits for the workers alone, and a value made during one had two
+    /// ids, or was gone before the starts, whose values are kept
+    /// ([`crate::Starts::roots`]), had it.
+    pub fn beside(&self, f: impl FnOnce()) -> bool {
+        let _none_collects = self.beside.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let on = self.front.on.load(Ordering::Acquire);
+        if on {
+            f();
+        }
+        on
+    }
+
     /// The value each field read back (`At::Final`) begins the next
     /// evaluation with, in place of none: what an earlier build's last pass
     /// left ([`Engine::finals_out`]). With [`Engine::set_starts`] alone.
@@ -2290,6 +2314,7 @@ impl Engine {
                     panicked.iter().map(|p| p.0.raw()).collect::<Vec<_>>()
                 );
             }
+            pool.drop_trials(self);
             all.extend(workers);
             if panicked.is_empty() {
                 break;
@@ -2650,6 +2675,10 @@ impl Engine {
             if let Some(r) = n.prior.lock().as_ref() {
                 r.roots(keep);
             }
+            // (and a run made ahead of its turn, which that turn may take)
+            if let crate::node::Trial::Made(m) = &*n.trial.lock() {
+                m.roots(keep);
+            }
             // (the predictions' relations its placer's walk still owes,
             // `commit::settle_predictions`: an append's items there may be
             // a record's its own commit has replaced since)
@@ -2757,6 +2786,7 @@ impl Engine {
     /// [`Engine::collect`], with `extra` roots the caller holds (an edit
     /// source's, `EditSource::roots`).
     pub(crate) fn collect_with(&self, extra: Vec<ValueId>) -> Collected {
+        let _alone = self.beside.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.values.collect(&mut |keep: &mut dyn FnMut(ValueId)| {
             extra.iter().for_each(|&x| keep(x));
             self.roots(keep);
@@ -2946,9 +2976,11 @@ impl Engine {
     /// contribute to it, that are not the line's now: the ones the
     /// nodes' last commits replaced (`Node::prior`,
     /// `Ctx::prior_run_stands`), and the last ones of nodes out of the
-    /// line (claimed, or to run). Taken again, their values are on the
-    /// line once more: a client that keeps things outside the store by
-    /// what the line names keeps these too.
+    /// line (claimed, or to run); and what a run made ahead of its turn
+    /// does (`Node::trial`), which that turn may take. Taken, their values
+    /// are on the line (once more): a client that keeps things outside the
+    /// store by what the line names keeps these too, at a collection
+    /// between the trial and its turn as well.
     pub fn named_off_line(&self, f: Field) -> Vec<ValueId> {
         let mut out = Vec::new();
         for n in (0..self.nodes.len()).filter_map(|i| self.nodes.get(i)) {
@@ -2961,6 +2993,11 @@ impl Engine {
             for r in last.iter().chain(&prior) {
                 out.extend(r.defs.iter().filter(|d| d.f == f).map(|d| d.value));
                 out.extend(r.contribs.iter().filter(|c| c.0 == f).map(|c| c.1));
+            }
+            if let crate::node::Trial::Made(m) = &*n.trial.lock() {
+                let p = &m.product;
+                out.extend(p.defs.iter().filter(|d| d.f == f).map(|d| d.value));
+                out.extend(p.contribs.iter().filter(|c| c.0 == f).map(|c| c.1));
             }
         }
         out

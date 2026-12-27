@@ -379,6 +379,25 @@ pub trait Operation: Send + Sync {
         false
     }
 
+    /// Whether [`Operation::ahead`] is worth asking (default no).
+    fn works_ahead(&self) -> bool {
+        false
+    }
+
+    /// A part of the work a `final_only` node's next run will find made,
+    /// where it can keep some between runs (a memo): asked in an edit's
+    /// evaluation, while the node waits for the quiet point, of a worker
+    /// with nothing to run, and again until it says there is no more
+    /// (false) and then after each later commit. `cx` is no run's: it
+    /// answers what stands now, which the evaluation may yet change, and
+    /// nothing of it is recorded; a run may use what was made here only as
+    /// far as what the run itself reads says the same. A part is short (a
+    /// few ms): the node's run and the worker's next wait for it.
+    fn ahead(&self, cx: &mut Ctx<'_>) -> Result<bool, Stop> {
+        let _ = cx;
+        Ok(false)
+    }
+
     /// Whether its nodes' definitions settle at quiet points (default no;
     /// docs/spec-settle.md). A change of a definition by such a node
     /// re-asks a reader of another such operation at once, and any other
@@ -409,6 +428,24 @@ pub trait Operation: Send + Sync {
     /// one past the frontier is a page the loop has not come to again,
     /// whose run waits for the text and the pages before it.
     fn works_at_frontier(&self) -> bool {
+        false
+    }
+
+    /// Whether a node of it does nothing while its placer does not read
+    /// its output (default no): it contributes and defines nothing, and
+    /// its run says so ([`crate::Ctx::output_wanted`]). A run that read
+    /// none of its placements' outputs, all of them such, is the run it
+    /// would be without them: a later run it stands for again
+    /// (`Node::prior`) places none.
+    fn idle_unread(&self, _args: &[ValueId], _values: &Values) -> bool {
+        false
+    }
+
+    /// Whether a node of it, dirty with the node that placed it, runs
+    /// before it (default no): one whose output its placer reads and
+    /// whose reads are made before its placer (`Ctx::read_before_placer`).
+    /// The order of the queue only.
+    fn runs_before_placer(&self, _args: &[ValueId], _values: &Values) -> bool {
         false
     }
 

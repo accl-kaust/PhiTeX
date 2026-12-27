@@ -330,25 +330,39 @@ impl Kept {
     /// nodes ask, the state the preamble leaves, which every start of the text
     /// after it is made of, was made by each worker at once (acm, six of them for
     /// 90 ms, none running a node).
-    pub(crate) fn warm(&self, v: &Values, threads: usize) {
+    /// Each part beside no collection ([`Engine::beside`]), and none once the
+    /// evaluation is over.
+    pub(crate) fn warm(&self, eng: &Engine, threads: usize) {
         const PART: usize = 512;
+        let v = eng.values();
         let mut fan = crate::exec::Inner(threads);
         let (vals, names) = (self.vals.len(), self.names.len());
         let part = |i: usize, n: usize| (i * PART..((i + 1) * PART).min(n)).map(len32);
         crate::exec::Fan::for_each(&mut fan, names.div_ceil(PART), &|i| {
-            part(i, names).for_each(|k| {
-                let _ = self.field(v, k);
+            eng.beside(|| {
+                part(i, names).for_each(|k| {
+                    let _ = self.field(v, k);
+                });
             });
         });
         crate::exec::Fan::for_each(&mut fan, vals.div_ceil(PART), &|i| {
-            part(i, vals).for_each(|k| {
-                let _ = self.value(v, k);
+            eng.beside(|| {
+                part(i, vals).for_each(|k| {
+                    let _ = self.value(v, k);
+                });
             });
         });
         let mut left: FxHashMap<Field, Vec<Defined>> = FxHashMap::default();
-        for i in 0..self.n_triples {
-            if let Some((f, x)) = self.triple(v, len32(i)).filter(|x| x.1.1.is_some()) {
-                left.entry(f).or_default().push(x);
+        for i in 0..self.n_triples.div_ceil(PART) {
+            let on = eng.beside(|| {
+                for i in part(i, self.n_triples) {
+                    if let Some((f, x)) = self.triple(v, i).filter(|x| x.1.1.is_some()) {
+                        left.entry(f).or_default().push(x);
+                    }
+                }
+            });
+            if !on {
+                return;
             }
         }
         let _ = self.left.set(left);

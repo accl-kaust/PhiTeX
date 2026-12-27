@@ -911,6 +911,13 @@ impl Operation for Dvi {
     fn final_only(&self) -> bool {
         true
     }
+    fn works_ahead(&self) -> bool {
+        let x = ops(&self.0).xe.get();
+        x.and_then(|x| x.pdf.as_ref()).is_some_and(|p| !p.live)
+    }
+    fn ahead(&self, cx: &mut Ctx<'_>) -> Result<bool, Stop> {
+        crate::assemble::output_ahead(cx, ops(&self.0))
+    }
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let _nt = crate::exec::NodeTimer::new(self.name(), cx.node().raw());
         let o = ops(&self.0);

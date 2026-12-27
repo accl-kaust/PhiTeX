@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 const MAGIC: &[u8; 8] = b"PXBUILD\x01";
 /// The client's encoding's version: any change of its layout bumps it.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const HASH_SEED: u64 = 0x7078_6275_696c_6431;
 
 type R<T> = Result<T, String>;
@@ -998,6 +998,15 @@ impl Build {
                 let (refused, many) = crate::pic::learned();
                 e.u64s(&refused);
                 e.u64s(&many);
+                // (the costly calls, `crate::call`)
+                let calls = o.calls.learned();
+                e.u(calls.len() as u64);
+                for (name, work, inner, credit) in &calls {
+                    e.s(name);
+                    e.u(*work);
+                    e.u(*inner);
+                    e.i(*credit);
+                }
                 e.tag(13);
             }
             13 => {
@@ -1452,6 +1461,12 @@ impl Build {
         let refused = d.u64s()?;
         let many = d.u64s()?;
         crate::pic::learn(&refused, &many);
+        let n = d.u()?;
+        g.ops.calls.learn(
+            (0..n)
+                .map(|_| Ok((d.s()?, d.u()?, d.u()?, d.i()?)))
+                .collect::<R<_>>()?,
+        );
         d.tag(13)?;
         let tl = std::time::Instant::now();
         let link = crate::pdfout::load_link(&mut d)?;

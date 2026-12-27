@@ -2146,7 +2146,6 @@ pub(crate) fn end(eng: &Engine) {
             n.start_fixes.store(0, Ordering::Release);
             n.start_doubt.store(false, Ordering::Release);
             n.start_asking.store(false, Ordering::Release);
-            n.guess_missed.store(false, Ordering::Release);
         }
     }
 }

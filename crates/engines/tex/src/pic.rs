@@ -175,6 +175,10 @@ pub(crate) struct PicChild {
     /// By field: a location past the fixed ones is the state's spill's,
     /// which a rollback renumbers.
     base_steps: Vec<(Field, i32)>,
+    /// A costly call's child (`crate::call`), not a picture's; `looked`:
+    /// it looked at the main list ([`Run::call_looks`]).
+    pub call: Option<crate::call::CallChild>,
+    pub looked: bool,
 }
 
 /// How the parent's input skips the body once the child's output is taken.
@@ -192,13 +196,27 @@ enum Skip {
 }
 
 /// A picture's body found at `\begin` ([`Run::pic_find`]).
-struct Body {
+pub(crate) struct Body {
     name: &'static str,
     /// The child's text: the `\begin` token, then the body to the end
     /// of `\end{name}`.
     segs: Vec<Seg>,
     skip: Skip,
-    hash: u64,
+    pub(crate) hash: u64,
+}
+
+impl Body {
+    /// A costly call's (`crate::call`): the macro's name, read already.
+    pub(crate) fn call(tok: Tok) -> Body {
+        let segs = crate::call::call_text(tok);
+        let hash = hash_segs(&segs);
+        Body {
+            name: "call",
+            segs,
+            skip: Skip::Toks(0),
+            hash,
+        }
+    }
 }
 
 /// `{name}` at the start of `toks`, `name` one of [`PICS`]: the name and
@@ -484,7 +502,7 @@ impl Run<'_, '_> {
         // the child read is as it was, `Ctx::placed_reads_hold`)
         let view_held = self.cx.last_def(field) == Some(locals);
         let frames = self.pic_frames(&body);
-        let params = self.pic_params();
+        let params = self.pic_params(0);
         let args = vec![
             frames,
             field.0,
@@ -805,7 +823,7 @@ impl Run<'_, '_> {
     }
 
     /// The ordinal of a picture of text `hash` among this run's.
-    fn pic_mark_k(&mut self, hash: u64) -> u32 {
+    pub(crate) fn pic_mark_k(&mut self, hash: u64) -> u32 {
         // (kept in the run's touched-field set: a run has a few pictures)
         let k = self.pic_seen.iter().filter(|&&h| h == hash).count();
         self.pic_seen.push(hash);
@@ -934,12 +952,17 @@ impl Run<'_, '_> {
     /// The body's segments as a node's text (an exec node's first
     /// argument): a token frame with this place's file line, the lines
     /// as they are ([`Run::leftover`]).
-    fn pic_frames(&self, body: &Body) -> ValueId {
+    pub(crate) fn pic_frames(&self, body: &Body) -> ValueId {
         let v = self.v;
         let here: Vec<ValueId> = match self.file_line_here() {
             Some(FileLine::Known(n)) => vec![ValueId::UNIT, v.int(n)],
             Some(FileLine::Piece(name, own)) => crate::run::piece_here(v, name, own),
-            None => Vec::new(),
+            // (a routine's: the line its page fired at)
+            None => match self.fire_line {
+                Some((None, _, Some(name), own)) => crate::run::piece_here(v, name, own),
+                Some((Some(n), ..)) => vec![ValueId::UNIT, v.int(n)],
+                _ => Vec::new(),
+            },
         };
         let mut frames = Vec::with_capacity(body.segs.len());
         for s in &body.segs {
@@ -962,7 +985,7 @@ impl Run<'_, '_> {
     /// the child reads first (`Ctx::read_before_placer_over`). What the run only
     /// read the child reads from the engine before the run, where the run
     /// read it; what the run defines after the picture it never sees.
-    fn pic_locals(&mut self) -> ValueId {
+    pub(crate) fn pic_locals(&mut self) -> ValueId {
         let v = self.v;
         self.flush_bulk_codes();
         let now = self.st.defined_now(v);
@@ -1013,17 +1036,17 @@ impl Run<'_, '_> {
 
     /// The list the picture is appended to, as it stands: its mode and
     /// parameters; the run's alignment state, conditionals, XeTeX's
-    /// inter-character class, the groups open, the level's extra.
-    fn pic_params(&self) -> ValueId {
+    /// inter-character class, the groups open, the level's extra, and
+    /// `call`, a costly call's ([`crate::call::CallChild::code`]). On the
+    /// main list (a call's alone) a list as it begins stands for it, which
+    /// the child may not look at.
+    pub(crate) fn pic_params(&self, call: i64) -> ValueId {
         let v = self.v;
         // (the level whose list it is: a group's level shares the list
         // of the level below it)
-        let t = self
-            .nest
-            .iter()
-            .rev()
-            .find(|l| l.owns)
-            .expect("a list of the run's");
+        let t = self.nest.iter().rev().find(|l| l.owns);
+        let main = Level::new(1, 0, 0, true, Vec::new());
+        let t = t.unwrap_or(&main);
         let (lang, packed) = t.par.map_or((ValueId::UNIT, ValueId::UNIT), |(a, b)| {
             (v.int(a), v.int(b))
         });
@@ -1042,6 +1065,7 @@ impl Run<'_, '_> {
             v.int(i64::from(self.rd.ic_prev)),
             v.int(self.local_groups()),
             v.list(t.extra.clone()),
+            v.int(call),
         ])
     }
 
@@ -1049,7 +1073,7 @@ impl Run<'_, '_> {
     /// items appended, the list's parameters set, the paragraph it began
     /// pushed, its base-level locals defined here, the run's transient
     /// state as the child left it.
-    fn pic_apply(&mut self, body: &Body, x: ValueId) {
+    pub(crate) fn pic_apply(&mut self, body: &Body, x: ValueId) {
         let v = self.v;
         self.muts += 1;
         self.pic_skip(&body.skip);
@@ -1114,6 +1138,7 @@ impl Run<'_, '_> {
                 continue;
             };
             let loc = self.loc_of(Field(name));
+            self.pic_note_pre(loc);
             let grp = self.innermost_group();
             self.st.set(loc, Entry::raw_seen(v, some(val)), false, grp);
         }
@@ -1149,6 +1174,7 @@ impl Run<'_, '_> {
                 continue;
             };
             let loc = self.loc_of(Field(name));
+            self.pic_note_pre(loc);
             let grp = self.innermost_group();
             self.st.set(loc, Entry::raw_seen(v, some(val)), true, grp);
             // (a list the child made whole: what the parent had pending
@@ -1158,6 +1184,14 @@ impl Run<'_, '_> {
         }
         self.pic_take_appends(a(21), a(22));
         self.pic_take_steps(a(24));
+    }
+
+    /// A definition of the child's about to be made here: past a read-back
+    /// point its value before is kept, as at one of the run's own.
+    fn pic_note_pre(&mut self, loc: crate::state::Loc) {
+        if self.read_back_done && self.interp.is_none() {
+            self.note_pre(loc);
+        }
     }
 
     /// The appends pending after the picture ([`Run::pic_apply`]): the
@@ -1424,6 +1458,8 @@ impl Run<'_, '_> {
             took: 0,
             streams: Vec::new(),
             base_steps: Vec::new(),
+            call: crate::call::CallChild::of_code(n(14)),
+            looked: false,
         });
         let (appending, steps, appending_vals) = self.pic_pending()?;
         let conds0 = (self.conds.clone(), self.if_codes.clone());
@@ -1545,6 +1581,12 @@ impl Run<'_, '_> {
         }
         if self.rt_made > 0 {
             return Some("read-time objects".to_owned());
+        }
+        if let Some(p) = self.pic_child.as_ref()
+            && let Some(c) = p.call
+            && let Some(why) = self.call_shape(c, p.looked)
+        {
+            return Some(why);
         }
         // (an item for the main list other than a marker: the picture
         // was not inside a box)
@@ -1751,6 +1793,13 @@ impl Run<'_, '_> {
 /// field, the list it is appended to as it stands, the text's hash.
 pub(crate) struct Pic(pub Shared);
 
+/// Whether a child's arguments are a costly call's ([`Run::pic_params`]).
+fn of_call(v: &phitex_defuse::Values, args: &[ValueId]) -> bool {
+    args.get(2)
+        .and_then(|&p| list_of(v, p).get(14).copied())
+        .is_some_and(|c| int_of(v, c) != 0)
+}
+
 impl Operation for Pic {
     fn name(&self) -> &'static str {
         "pic"
@@ -1779,10 +1828,26 @@ impl Operation for Pic {
     fn may_define(&self, _: &[ValueId], _: &phitex_defuse::Values) -> phitex_defuse::MayDefine {
         phitex_defuse::MayDefine::Nothing
     }
+    /// A costly call's, its parent reading the call itself (`crate::call`).
+    fn idle_unread(&self, args: &[ValueId], v: &phitex_defuse::Values) -> bool {
+        of_call(v, args)
+    }
+    /// A costly call's: its parent, asked again too, takes its output;
+    /// made first, the parent runs once. (A picture's parent goes on as if
+    /// it were empty, or on its last output.)
+    fn runs_before_placer(&self, args: &[ValueId], v: &phitex_defuse::Values) -> bool {
+        of_call(v, args)
+    }
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let _nt = crate::exec::NodeTimer::new("pic", cx.node().raw());
         let _busy = crate::exec::Busy::new(&ops(&self.0).watch, 1, cx.node().raw());
         let args = cx.args().to_vec();
+        // (a costly call's, its placer reading the call itself: nothing to
+        // do until it asks, `crate::call`)
+        let v = cx.values();
+        if of_call(v, &args) && !cx.output_wanted() {
+            return Ok(v.list(vec![v.int(crate::call::NOT_MADE)]));
+        }
         if let Some(h) = ops(&self.0).pic_hook.get() {
             let hash = args
                 .get(3)

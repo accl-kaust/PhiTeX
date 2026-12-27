@@ -968,7 +968,7 @@ fn covers(eng: &Engine, r: &RangeReader, by: NodeId, at: Pos, left: Option<&Left
 }
 
 /// Whether two records are the same one (or both none).
-fn same_record(a: Option<&Arc<RunRecord>>, b: Option<&Arc<RunRecord>>) -> bool {
+pub(crate) fn same_record(a: Option<&Arc<RunRecord>>, b: Option<&Arc<RunRecord>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -2027,7 +2027,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let old = node.last.lock().replace(rec.clone());
         eng.front.replaced(node.id, old.as_ref());
         // (the record replaced, kept where it may stand again, `Node::prior`)
-        *node.prior.lock() = old.clone().filter(|o| !Arc::ptr_eq(o, &rec) && o.may_stand_again());
+        *node.prior.lock() = old.clone().filter(|o| !Arc::ptr_eq(o, &rec) && o.may_stand_again(eng));
         // (its record published: a placer that looked at it before this
         // sees the sequence moved, or this commit's read of the placer's
         // record below comes after the placer's, `waited_holds`)

@@ -85,6 +85,8 @@ impl Run<'_, '_> {
     pub(crate) fn at_outer(&mut self) -> R<bool> {
         // (a picture child builds a list of its own, never the main one)
         if self.pic_child.is_some() {
+            // (a call's on the main list: a candidate is its parent's)
+            self.call_looks(None);
             return Ok(false);
         }
         let base = self.base_mode()?;
@@ -392,7 +394,7 @@ impl Run<'_, '_> {
             // defined one; else as they reach the fold, read there:
             // `Run::resolve_page_params`)
             let own = self.ins_registers_defined(n);
-            let m = if own {
+            let m = if own.is_some() {
                 self.ins_params_marker(n)?
             } else {
                 v.list(vec![v.int(nodes::T_INS_PARAMS), v.int(i64::from(n))])
@@ -944,16 +946,17 @@ impl Run<'_, '_> {
     }
 
     /// Whether this run defined one of class `n`'s registers (its box,
-    /// `\count`, `\dimen` or `\skip`).
-    pub(crate) fn ins_registers_defined(&mut self, n: u16) -> bool {
+    /// `\count`, `\dimen` or `\skip`), and if so whether its box is one.
+    pub(crate) fn ins_registers_defined(&mut self, n: u16) -> Option<bool> {
         let bl = self.box_loc(i64::from(n));
         if self.st.defined_after(bl, 0) {
-            return true;
+            return Some(true);
         }
-        (0..3).any(|r| {
+        let any = (0..3).any(|r| {
             let l = self.reg_loc(r, i32::from(n));
             self.st.defined_after(l, 0)
-        })
+        });
+        any.then_some(false)
     }
 
     pub(crate) fn insert_class(&mut self, n: u16) -> R<InsertClass> {
@@ -1507,6 +1510,7 @@ impl Run<'_, '_> {
         };
         let (reads, defs) = self.check_data(last);
         self.pin_reaching_page_params(&mut raw)?;
+        self.cut_files();
         let (mut cont, locals) = self.cont_encode()?;
         if let Some(x) = peeked {
             let mut xs = list_of(v, cont);
@@ -1748,6 +1752,14 @@ pub(crate) fn file_frames(v: &Values, f: &crate::run::FileRest) -> Vec<ValueId> 
     // file again where the frames are decoded, `crate::run::units_frame`)
     if let Some(u) = crate::run::units_frame(v, f) {
         return vec![u];
+    }
+    // (a cut's rest: its lines a field, [`Run::cut_files`]; none left, none)
+    if f.win.is_some() {
+        return f
+            .rest_frame(v)
+            .filter(|_| f.has_lines())
+            .into_iter()
+            .collect();
     }
     vec![v.list(vec![
         v.str("f"),
