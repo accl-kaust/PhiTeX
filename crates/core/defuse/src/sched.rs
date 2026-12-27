@@ -2765,19 +2765,35 @@ pub(crate) fn mark_edited(eng: &Engine, n: &Node) {
 /// at a page candidate: the new paragraphs after it ran beside its rest, on the
 /// state it had before, claimed the first use of a font and its ratios, and
 /// every paragraph after them ran again twice, 4 edits in 600 at -j8.)
+///
+/// One of them that ran and committed before its placer was here had no word
+/// of it: what it placed in its turn is looked at in its stead.
 fn edited_goes_on(eng: &Engine, node: &Node) {
+    // (its state first, then its mark: its placer marks it, then looks at its
+    // state, so one of the two finds the other's)
+    std::sync::atomic::fence(Ordering::SeqCst);
     if !node.edited.load(Ordering::Acquire) {
         return;
     }
-    let Some(r) = node.record() else { return };
-    for c in r.placed.iter().filter_map(|&c| eng.placed_node(c)) {
-        let to_run = || matches!(c.state(), State::Dirty | State::Running | State::RunningDirty);
-        if to_run() {
-            mark_edited(eng, c);
-            std::sync::atomic::fence(Ordering::SeqCst);
-            // (it committed between the two looks)
-            if !to_run() {
+    let now = node.run_epoch.load(Ordering::Acquire);
+    let mut from = vec![node.id];
+    while let Some(n) = from.pop() {
+        let Some(r) = eng.placed_node(n).and_then(|n| n.record()) else {
+            continue;
+        };
+        for c in r.placed.iter().filter_map(|&c| eng.placed_node(c)) {
+            let to_run = || matches!(c.state(), State::Dirty | State::Running | State::RunningDirty);
+            if to_run() {
+                mark_edited(eng, c);
+                std::sync::atomic::fence(Ordering::SeqCst);
+                if to_run() {
+                    continue;
+                }
+                // (it committed between the two looks)
                 clear_edited(eng, c);
+            }
+            if c.state() == State::Clean && c.run_epoch.load(Ordering::Acquire) == now {
+                from.push(c.id);
             }
         }
     }
