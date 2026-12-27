@@ -39,7 +39,7 @@ use crate::values::{Field, FxHashMap, HashBytes, Value, ValueId, Values, hash_by
 
 const MAGIC: &[u8; 8] = b"PXGRAPH\x01";
 /// The encoding's version: any change of the bytes' layout bumps it.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const HASH_SEED: u64 = 0x7078_6772_6170_6831;
 
 const C_VALUES: u32 = 1;
@@ -693,6 +693,7 @@ struct DNode {
     flags: u32,
     parked_on: Option<Field>,
     full_ns: u64,
+    long: u64,
     run_start: u64,
     text: Arc<[ValueId]>,
     last: Option<DRec>,
@@ -1289,6 +1290,7 @@ impl Engine {
             put(nodes, t.put(f.0));
         }
         put(nodes, n.full_ns.load(Ordering::Acquire));
+        put(nodes, n.long.load(Ordering::Acquire));
         put(nodes, n.run_start.load(Ordering::Acquire));
         let text = n.args();
         if state == State::Gone {
@@ -1587,6 +1589,7 @@ impl Engine {
                 None
             };
             let full_ns = c.u()?;
+            let long = c.u()?;
             let run_start = c.u()?;
             let k = c.count(1)?;
             let mut text = Vec::with_capacity(k);
@@ -1626,6 +1629,7 @@ impl Engine {
                 flags,
                 parked_on,
                 full_ns,
+                long,
                 run_start,
                 text,
                 last,
@@ -1806,6 +1810,7 @@ impl Engine {
             node.effect.store(dn.effect, Ordering::Release);
             *node.parked_on.lock() = dn.parked_on;
             node.full_ns.store(dn.full_ns, Ordering::Release);
+            node.long.store(dn.long, Ordering::Release);
             node.run_start.store(dn.run_start, Ordering::Release);
             node.run_began.store(dn.run_start, Ordering::Release);
             node.set_state(dn.state);

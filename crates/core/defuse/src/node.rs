@@ -352,6 +352,12 @@ pub(crate) struct Node {
     pub(crate) held: AtomicBool,
     /// How long its longest run that committed took, ns (`sched::work`).
     pub(crate) full_ns: AtomicU64,
+    /// How long its runs take, for whether one waits for the nodes before
+    /// it (`sched::LONG_RUN_NS`, [`Node::long_ns`]): the longest that
+    /// committed in evaluation `long_epoch`, or half of what this was
+    /// before it.
+    pub(crate) long: AtomicU64,
+    pub(crate) long_epoch: AtomicU64,
     /// Its order among the nodes placed after the same anchor in slot 1
     /// by different placers (`Ctx::rank_placement`): one of a lower rank
     /// stands before one of a higher; 0 none (placed right after the
@@ -416,6 +422,29 @@ pub(crate) fn unpack_effect(x: u32) -> (Brackets, bool) {
 }
 
 impl Node {
+    /// A run of `ns` that committed in evaluation `epoch`.
+    pub(crate) fn took(&self, ns: u64, epoch: u64) {
+        self.full_ns.fetch_max(ns, Ordering::Relaxed);
+        self.long.store(ns.max(self.long_ns(epoch)), Ordering::Relaxed);
+        self.long_epoch.store(epoch, Ordering::Relaxed);
+    }
+
+    /// How long its runs take, as evaluation `epoch` counts it: the longest
+    /// in it; one of an evaluation before (or of the session that saved the
+    /// graph) counts half, and half again in each it runs in after that. (The longest ever,
+    /// one clean build's 101 ms decided for good: sample-sigconf's last
+    /// page, 89 to 118 ms there and 10 to 18 in an edit, waited for every
+    /// node before it in all the sessions on 17 of 24 graphs, a sentence's
+    /// edit 75 to 115 ms where the other seven gave 62 to 66.)
+    pub(crate) fn long_ns(&self, epoch: u64) -> u64 {
+        let x = self.long.load(Ordering::Relaxed);
+        if self.long_epoch.load(Ordering::Relaxed) == epoch {
+            x
+        } else {
+            x / 2
+        }
+    }
+
     pub(crate) fn new(
         id: NodeId,
         unit: UnitId,
@@ -466,6 +495,8 @@ impl Node {
             slot: AtomicU8::new(0),
             rank: AtomicU64::new(0),
             full_ns: AtomicU64::new(0),
+            long: AtomicU64::new(0),
+            long_epoch: AtomicU64::new(u64::MAX),
             refuted: AtomicBool::new(false),
             moves: AtomicBool::new(false),
             kept_moved: AtomicBool::new(false),

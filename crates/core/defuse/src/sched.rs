@@ -2968,7 +2968,8 @@ fn work_caught(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), E
     })
 }
 
-/// A run this long, as its node's longest one that committed took (its
+/// A run this long, as its node's longest one that committed took
+/// ([`Node::long_ns`]: of this evaluation, those before it counting less; its
 /// last may be a short one on a value on the way, where the routine's
 /// long part did not run: then it committed that, and the text after it
 /// ran the same 4 s at once, Grail's lastpage hook, accl 23633), starts
@@ -3261,7 +3262,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // (a quiet point let it go: nothing it waited for will come first)
     let quiet = node.held.swap(false, Ordering::AcqRel);
     // (a long run waits for the nodes before it: `LONG_RUN_NS`)
-    if node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
+    if node.long_ns(eng.epoch.load(Ordering::Acquire)) >= LONG_RUN_NS
         && node.run_record().is_some_and(|r| r.state.is_none())
         && let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_definer_before(eng, node))
         && !awaited_by(node, x)
@@ -3735,7 +3736,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
         Ok(Ok(out)) => {
             if stands.is_none() {
-                node.full_ns.fetch_max(run_ns, Ordering::Relaxed);
+                node.took(run_ns, eng.epoch.load(Ordering::Acquire));
             }
             debug_assert!(
                 !cx.wait_frontier,
@@ -4833,6 +4834,50 @@ mod awake_tests {
         let (p, w) = pool(1);
         w[1].worked.store(u64::MAX / 2, Ordering::Relaxed);
         assert!(!p.stay_awake(&w[1], 0, None));
+    }
+}
+
+#[cfg(test)]
+mod long_tests {
+    //! How long a node's runs are taken to be ([`crate::node::Node::long_ns`]).
+    use super::*;
+    use crate::{Operation, Stop, ValueId};
+
+    struct Idle;
+
+    impl Operation for Idle {
+        fn name(&self) -> &'static str {
+            "idle"
+        }
+        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// A long run counts whole in its evaluation, whatever short ones
+    /// follow it there, and half as much in each after it: one clean
+    /// build's time does not hold the node back for good, one of seconds
+    /// does for some.
+    #[test]
+    fn a_time_of_an_evaluation_before_counts_half() {
+        let e = Engine::new();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        let node = e.placed_node(n).unwrap();
+        let ms = 1_000_000;
+        node.took(118 * ms, 1);
+        node.took(10 * ms, 1);
+        assert!(node.long_ns(1) >= LONG_RUN_NS);
+        assert_eq!(node.long_ns(2), 59 * ms);
+        node.took(10 * ms, 2);
+        assert_eq!((node.long_ns(2), node.long_ns(3)), (59 * ms, 59 * ms / 2));
+        node.took(4000 * ms, 3);
+        for k in 4..8 {
+            assert!(node.long_ns(k) >= LONG_RUN_NS, "{k}");
+            node.took(ms, k);
+        }
+        assert_eq!(node.full_ns.load(Ordering::Relaxed), 4000 * ms);
     }
 }
 
