@@ -40,14 +40,18 @@ And two defects, both on dev before:
 
 And one found as dev's lines of a cut file (`Run::cut_files`) met these rules:
 
-- **A document's rest at a cut is left as its text**
+- **On a clean build a document's rest at a cut is left as its text**
   (`Run::document_by_text`): the run after the cut stops at it and its
   paragraphs are nodes side by side. As a field of lines, one node after another
   read it, and acm's bibliography was a chain in each later pass: rules 1 to 4
   gave nothing at -j8, 1.26 s against 1.17 without the field (accl 59269).
-  Not on one thread, where the pieces cost acm 3% and Grail 2% (accl 59274).
-  A rest that is not a document's, or stands in a group of the run's own, is a
-  field as before.
+  An edit's rest is the field: as pieces, acm's new `\cite` took 227 ms and not
+  153 (accl 59294); now 264 and dev 257 on a busier node (accl 59304). Nor on
+  one thread, where the pieces cost acm 3% and Grail 2% (accl 59274).
+
+Open: Grail's edited package option at -j8 is slower than dev's in each of three
+jobs, 72 ms against 62, 65 against 60, 129 against 117 (accl 59288, 59294,
+59304), the ranges of the last two overlapping. Its cause was not looked for.
 
 ## Walls, s (accl 59280, medians of 9, dev 053056072 and new in turn)
 
