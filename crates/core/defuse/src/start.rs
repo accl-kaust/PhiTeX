@@ -1320,6 +1320,27 @@ fn settled_before(eng: &Engine, n: &Node) -> bool {
     !asking.iter().any(|&id| id != n.id && eng.node(id).pos_hint() < at)
 }
 
+/// `n` is woken: where the front has been past it, nothing after it is settled
+/// until it has run (`Front::asking`). The commit that wakes it is unsettled
+/// itself until all it wakes are, so no reader finds the line settled between
+/// the two. Not known, a reader further on whose start was right was refuted by
+/// what the line held before this one had run again, ran on that, and those that
+/// rest on it after it: 1 text in 90 000 of `a_wrong_start_runs_no_reader_
+/// with_a_right_one_again`, once each of 300 nodes four times.
+pub(crate) fn to_run(eng: &Engine, w: &Worker, n: &Node) {
+    if w.shared.n == 1 || !eng.front.on.load(Ordering::Acquire) || !behind(eng, n) {
+        return;
+    }
+    let op = eng.op(n.op());
+    if op.works_at_frontier() || op.final_only() {
+        return;
+    }
+    let mut asking = eng.front.asking.lock();
+    if !asking.contains(&n.id) {
+        asking.push(n.id);
+    }
+}
+
 /// [`settled_before`], for a node the front stands at: where it is not, the
 /// next node settled has the front look again.
 fn final_before(eng: &Engine, n: &Node) -> bool {

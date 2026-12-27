@@ -1976,6 +1976,7 @@ pub(crate) fn enqueue(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wak
     match w {
         Some(w) if defer(eng, &w.shared, n.id) => {}
         Some(w) => {
+            crate::start::to_run(eng, w, n);
             w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
             w.ready().push(eng, n);
             w.offer();
