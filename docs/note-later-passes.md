@@ -36,7 +36,13 @@ And two defects, both on dev before:
   paragraphs an edit made after `\begin{document}` ran beside its rest, on the
   state before it, and claimed the first use of a font and its ratios;
   `a_fonts_expansion_list_reader_does_not_run_again_when_a_first_ask_moves`
-  failed for it 6 times in 1000 on dev, 0 in 1000 here (accl 59197).
+  failed for it 6 times in 1000 on dev. With the rests standing for the edited
+  node, 0 in 1000 and then 1 in 1000 (accl 59197, mc 105362): the node was clean
+  before its rests were marked, and counted for nothing between the two
+  (`read::edited_before`; test
+  `block_heads::a_new_node_waits_for_the_rest_of_a_rest_already_run`, 15 of 40
+  runs red before, 0 of 60 after, mc 105375, 105396). A rest that ran before
+  its placer was over is walked past to its own rests; no test tells that apart.
 
 And one found as dev's lines of a cut file (`Run::cut_files`) met these rules:
 
