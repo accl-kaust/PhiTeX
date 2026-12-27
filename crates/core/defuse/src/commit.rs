@@ -1386,9 +1386,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // grow there: nothing is allocated under it)
     let np = p.placements.len();
     let mut deferred: Vec<Deferred> = Vec::with_capacity(np);
-    // (the placements kept after another node, and how often that had been
-    // lifted: looked at again after the lock, `OnMove::passed`)
-    let mut kept_after: Vec<(NodeId, u64, NodeId)> = Vec::new();
+    // (the placements kept after another node, and how often that and they had
+    // been lifted: looked at again after the lock, `OnMove::passed`)
+    let mut kept_after: Vec<((NodeId, u64), (NodeId, u64))> = Vec::new();
     let mut replaced: Vec<(NodeId, Field, ValueId, u16)> = Vec::with_capacity(filed.len());
     let mut widened: Vec<(Field, u16)> = Vec::new();
     let mut removed_kept: Vec<NodeId> = Vec::with_capacity(np);
@@ -1682,6 +1682,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 // was taken to stand after it. No read says where a node was
                 // put: nothing asked again, and the piece's float was lost,
                 // acm at -j16 on starts, 1 build in 6000)
+                let k_lifted = kn.lifts.load(Ordering::SeqCst);
                 let (floor, ceiling, kpos, (anchor, slot, rank), lifted, keep) = read::on_one_layout(eng, || {
                     let place = |n: NodeId| Some(read::label(eng, eng.node(n))).filter(|&p| p != Pos(0));
                     let mut lifted = 0;
@@ -1755,7 +1756,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                     prev = Some(k);
                     elsewhere = matches!(what, Placement::FollowAfter(..));
                     if let Placement::FollowAfter(at, ..) = what {
-                        kept_after.push((*at, lifted, k));
+                        kept_after.push(((*at, lifted), (k, k_lifted)));
                     }
                     for d in waiting.drain(..) {
                         if deferred[d].2.is_none() {
@@ -2179,12 +2180,20 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // (those still to move: the place of one is not after another that
     // stands where it stood, about to come after it)
     let mut to_move: FxHashSet<NodeId> = deferred.iter().filter(|d| d.4.is_none()).map(|d| d.3.id).collect();
-    for (at, lifts, k) in kept_after {
+    // (their anchors stand before it is asked whether anything moves: a move
+    // that begins from here on finds them)
+    std::sync::atomic::fence(Ordering::SeqCst);
+    for ((at, lifts), (k, k_lifts)) in kept_after {
         if node.state() == State::Gone || !node.record().is_some_and(|r| Arc::ptr_eq(&r, &rec)) {
             break;
         }
-        if eng.on_move.passed(eng, at, lifts, node.id, k) {
-            let kn = eng.node(k).clone();
+        let kn = eng.node(k).clone();
+        // (one another node's move took along as it was kept, still after the
+        // node it was placed after before, goes where it was kept for)
+        if eng.on_move.any() {
+            drop(own_write(eng, &kn));
+        }
+        if kn.lifts.load(Ordering::SeqCst) != k_lifts || eng.on_move.passed(eng, at, lifts, node.id, k) {
             relocate(eng, ww, node.id, &kn, Target::AfterChildren(at), &to_move, &mut st);
         }
     }
@@ -6754,20 +6763,39 @@ pub(crate) fn relocate(
     moving: &FxHashSet<NodeId>,
     st: &mut CommitStats,
 ) -> bool {
+    relocate_for(eng, w, placer, k, to, moving, None, st)
+}
+
+/// `relocate`; `only_at`: for another than `k`'s placer, while `k` is still placed
+/// after that node, looked at as `k` is lifted. (The placer may have put it
+/// elsewhere since: its new anchor stands before it moves `k`, `lift` waits for
+/// that move or goes before it, and in each case the placer's is the last.)
+#[allow(clippy::too_many_arguments)]
+fn relocate_for(
+    eng: &Engine,
+    w: Option<&Worker>,
+    placer: NodeId,
+    k: &Arc<Node>,
+    to: Target,
+    moving: &FxHashSet<NodeId>,
+    only_at: Option<NodeId>,
+    st: &mut CommitStats,
+) -> bool {
     loop {
         let after = match to {
             Target::AfterChildren(at) => Some((at, eng.node(at).lifts.load(Ordering::SeqCst))),
             _ => None,
         };
         let mut taken = Vec::new();
-        let moved = relocate_once(eng, w, placer, k, to, moving, &mut taken, st);
+        let moved = relocate_once(eng, w, placer, k, to, moving, only_at, &mut taken, st);
         for (at, by, n) in eng.on_move.ends(&taken) {
             let n = eng.node(n).clone();
             if n.state() != State::Gone && n.anchor() == Some(at) && n.slot() == 1 && n.parent == Some(by) {
                 if let Some(h) = eng.move_hook.get() {
                     h("late", by, n.id);
                 }
-                relocate(eng, w, by, &n, Target::AfterChildren(at), &FxHashSet::default(), st);
+                let to = Target::AfterChildren(at);
+                relocate_for(eng, w, by, &n, to, &FxHashSet::default(), Some(at), st);
             }
         }
         match after {
@@ -6797,6 +6825,11 @@ impl OnMove {
 
     fn shard(&self, n: NodeId) -> &crate::lock::Mx<UnderWay> {
         &self.shards[usize::try_from(n.raw() % 64).unwrap_or(0)]
+    }
+
+    /// Whether any node is being moved.
+    fn any(&self) -> bool {
+        self.n.load(Ordering::SeqCst) != 0
     }
 
     /// A move is to take `n` along: said before what stands under it is listed.
@@ -6846,6 +6879,7 @@ fn relocate_once(
     k: &Arc<Node>,
     to: Target,
     moving: &FxHashSet<NodeId>,
+    only_at: Option<NodeId>,
     taken: &mut Vec<NodeId>,
     st: &mut CommitStats,
 ) -> bool {
@@ -6946,7 +6980,18 @@ fn relocate_once(
         {
             h("lift", placer, m.id);
         }
-        let Some(left) = lift(eng, &m, under_k.contains(&m.id).then_some(k.id)) else {
+        // (looked at under the lock that lifts it)
+        let still = || {
+            if m.id == k.id {
+                only_at.is_none_or(|at| m.anchor() == Some(at))
+            } else {
+                !under_k.contains(&m.id) || sib_under(eng, m.id, k.id).is_some()
+            }
+        };
+        let Some(left) = lift(eng, &m, still) else {
+            if only_at.is_some() && first {
+                return false;
+            }
             continue;
         };
         if let Some(h) = eng.move_hook.get() {
@@ -7183,11 +7228,11 @@ fn old_place(eng: &Engine, left: &Left) -> (Pos, SegId) {
 /// lands (`land`): no other placement goes after it meanwhile. Its record
 /// stays. With `under`, none when its anchor chain no longer reaches that
 /// node, read under the lock: it is not lifted.
-fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
+fn lift(eng: &Engine, m: &Arc<Node>, still: impl FnOnce() -> bool) -> Option<Left> {
     let (seg, mut inner) = own_write(eng, m)?;
     // (one that goes with a node another placed it under: not when its
     // placer placed it under another since, `relocate`)
-    if under.is_some_and(|k| sib_under(eng, m.id, k).is_none()) {
+    if !still() {
         return None;
     }
     let pos = m.pos_hint();
@@ -9401,7 +9446,7 @@ mod tests {
         let hn = e.node(h);
         let f = crate::values::Field(f);
         let mut st = super::CommitStats::default();
-        let left = super::lift(&e, hn, None).expect("on the line");
+        let left = super::lift(&e, hn, || true).expect("on the line");
         assert!(super::land(&e, hn, d, None, (None, None), &Default::default(), left.hole).is_some());
         let at = hn.pos_hint();
         assert!(at < e.node(r).pos_hint());
@@ -9726,7 +9771,7 @@ mod tests {
         let f = crate::values::Field(f);
         let (bn, dn, nn) = (e.node(b), e.node(d), e.node(n));
         let mut st = super::CommitStats::default();
-        let left = super::lift(&e, dn, None).expect("on the line");
+        let left = super::lift(&e, dn, || true).expect("on the line");
         assert!(super::land(&e, dn, z, None, (None, None), &Default::default(), left.hole).is_some());
         let to_end = super::Target::After(z);
         assert!(super::relocate(&e, None, b, bn, to_end, &Default::default(), &mut st));
@@ -10048,7 +10093,7 @@ mod tests {
         e.evaluate(1).unwrap();
         assert_eq!(e.output(r).and_then(|y| v.as_int(y)), Some(7));
         let xn = Arc::clone(e.node(x));
-        let left = super::lift(&e, &xn, None).expect("x lifted");
+        let left = super::lift(&e, &xn, || true).expect("x lifted");
         // (its segment's labels moved: relabelled as a landing's relabel
         // does, packed near the segment's start, as a narrow segment's are)
         {
