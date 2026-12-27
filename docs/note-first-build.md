@@ -125,7 +125,7 @@ Grail 400 at -j8 (accl 59078, with the guide asked for and refused) and -j16
 fails now and then at -j8, at the base too (300 runs each, mc 105167: base 1,
 the merge of the guide 4, this branch 4): not found out.
 
-## The guide by default: not yet (2026-12-28, 3f194cb74)
+## The guide by default: first not (2026-12-28, 3f194cb74; the next section: now it is)
 
 Three rules on what the guide may say (`guide::wrong`, `guide::defined`):
 
@@ -162,3 +162,33 @@ What keeps it off:
 - para4000 -j16 is 3% slower.
 
 No run over more documents of the corpus was made, nor the 400 builds each.
+
+## The guide by default (2026-12-28, 143c9d23a)
+
+On more than one thread, not in WebAssembly, and not where the pieces are given
+an earlier build's states: one function decides, `api::guided`.
+`PHITEX_GUIDE=0`: never; `=1`: in WebAssembly too.
+
+**Both misses were one rule's**: with starts given, the page loop went on past a
+routine that had not run, on a guess of what it gives back, as if the text on
+starts rested on no routine. floats2col's float macros read the lists the
+routines hand on (`\@freelist`, `\@currlist`, `\@currbox`): each wave of the text
+through them reached the pages the loop had made ahead, and a few pages'
+routines ran 5 to 9 times each. acm's first six pages' routines ran side by
+side, each doing the 75 ms that is the first one's to do, and then corrected one
+another. The loop now waits for its routines as without the guide.
+
+- floats2col: more than 213 runs in 0 of 80 builds at -j8 and 0 of 80 at -j16,
+  at most 211 (mc 105494); with the rule in 6 of 60 (mc 105486).
+- acm -j8, 30 builds each: 1.200 s and 1.191 without the guide, 1.01; -j16 1.251
+  and 1.285 (accl 59530). The first pass takes as long either way, some 650 ms:
+  the title and the first routine are its critical path, which no start
+  shortens. The other workers do half the work, 2.7 s for 5.1.
+- amsldoc -j8 0.75 to 0.77, -j16 0.77 (accl 59523, 59526).
+- Few threads (accl 59533): amsldoc -j2 0.94, -j3 0.79, -j4 0.76; acm 1.02, 1.00,
+  1.00; Grail 0.98 at each.
+
+And a race: a node asked for its start just before the guide came to it, and
+whether the guide would come just after, had neither the start nor the wait and
+ran twice (`start::the_text_waits_for_its_guide`, 5 in 2000, now 0 in 6000, mc
+105505, 105506).
