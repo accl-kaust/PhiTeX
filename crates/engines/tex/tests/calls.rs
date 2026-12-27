@@ -125,13 +125,13 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
 /// read, as if its text stood where it is read, and, an entry near its end
 /// changed, the paragraphs before it stand. At the text's own level its
 /// paragraphs are pieces; in a group the run that reads it reads all of it
-/// and is cut at its paragraphs' ends, the rest a field of its lines
-/// (`Run::cut_files`).
+/// and is cut where an entry's macro closes a group, the rest a field of
+/// its lines (`Run::cut_files`).
 #[test]
 fn a_read_back_files_paragraphs_before_a_change_stand() {
     let entry = |i: usize, x: &str| {
         format!(
-            "Entry {i}, {}, {}",
+            "\\e{{Entry {i}, {}, {}}}",
             if i == 55 { x } else { "the same" },
             "with words after it to fill a line or two of the page it stands on. ".repeat(3)
         )
@@ -145,7 +145,7 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
     ] {
         let doc = |x: &str, inline: bool| {
             let mut s = format!(
-                "\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\else\\closein\\r {open}"
+                "\\def\\e#1{{{{\\count5=1 }}#1\\par}}\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\else\\closein\\r {open}"
             );
             if inline {
                 s.push('\n');
@@ -159,7 +159,7 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             for i in 0..60 {
                 let _ = writeln!(
                     s,
-                    "\\immediate\\write\\w{{{}}}\\immediate\\write\\w{{}}",
+                    "\\immediate\\write\\w{{\\string{}}}\\immediate\\write\\w{{}}",
                     entry(i, x)
                 );
             }
@@ -171,6 +171,11 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             common::build(opts(&dir, 1), Some(&common::plain()), &doc(x, inline))
         };
         let mut b = clean("one", false);
+        assert!(
+            open.is_empty() || b.stats.group_cuts > 50,
+            "{open}{name}: cut {} times",
+            b.stats.group_cuts
+        );
         for (k, x) in ["one", "two", "a longer one", "one"]
             .into_iter()
             .enumerate()
