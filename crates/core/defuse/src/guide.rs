@@ -447,7 +447,7 @@ pub(crate) fn wrong(eng: &Engine, f: Field) {
         t.wrong_n.fetch_add(1, Ordering::Release);
         // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
         if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
-            crate::obs::elog!("guide-wrong: {}", eng.values.render(f.0));
+            elog!("guide-wrong: {}", eng.values.render(f.0));
         }
     }
 }
