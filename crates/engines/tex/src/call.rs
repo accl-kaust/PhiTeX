@@ -476,6 +476,13 @@ impl Run<'_, '_> {
     /// not is refused, with no run of a child to find it out, and the
     /// costly calls inside it are placed in its stead; else its child is.
     pub(crate) fn calls_end(&mut self, end: bool) {
+        if self.calls_reading.is_empty() {
+            return;
+        }
+        // (a list read to its end is still there until the next token is
+        // read, §325: left, that token's command, a group's end after the
+        // call, was the call's)
+        self.input.pop_spent();
         while let Some(c) = self.calls_reading.last() {
             let over = self.input.levels.len() <= c.depth;
             if !over && !end {
