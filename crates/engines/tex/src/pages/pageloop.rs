@@ -1152,20 +1152,14 @@ impl Run<'_, '_> {
         // last while the text's float macros read and extend the lists
         // it handed back: floats2col's guesses held, and the fold on
         // them ran the finishers again with each wave of the text)
-        // (nor does the fold wait where the text is on predicted states: its
-        // runs rest on no routine, and the guess is checked as they are,
-        // docs/spec-settled-checks.md. Until this rest's guess was wrong
-        // once, `Ctx::may_guess`: taken again after each miss, the rests and
-        // their finishers woke each other up to 338 times each in a Grail
-        // build.
-        // `PHITEX_STARTS_WAIT=1`, a measure: as with no starts)
-        // (nor where most guesses miss: lineno's routine gives back other
-        // lines at each line's fire, and each page step on a guess placed
-        // the finisher after on a wrong page)
-        let given = self.cx.may_guess()
-            && misses.load(ordering) * 2 <= hits.load(ordering) + 8
-            && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
-        // (nor in a later pass, the text run whole in the one before: pages
+        // (and where the text is on the guide's starts it waits as ever: the
+        // text rests on the routines still, floats2col's float macros on the
+        // lists they hand on, and folded on a guess each wave of the text
+        // through those ran a few pages' routines 5 to 9 times, up to 353
+        // for 194; and acm's first six side by side, each doing what the
+        // first has to, 2% of its build. With the wait amsldoc loses nothing
+        // at -j8, accl 59523)
+        // (it doesn't in a later pass, the text run whole in the one before: pages
         // moved by what was read back are made anew, one by one, each after
         // the one before's routine had run. The last few guesses held: those
         // the first pass missed, with little to go on, say nothing of these)
@@ -1173,8 +1167,7 @@ impl Run<'_, '_> {
             && self.cx.after_first_pass()
             && !self.cx.guess_was_wrong();
         let trusted = beside
-            && (given
-                || later
+            && (later
                 || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {

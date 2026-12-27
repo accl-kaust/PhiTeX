@@ -633,15 +633,6 @@ impl<'a> Ctx<'a> {
             && !self.eng.guide.silent.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Whether I may go on on a guess of my own of what a node has not made
-    /// yet: where this evaluation is given starts, until one was wrong
-    /// ([`Ctx::guess_missed`]). As a start, wrong once at most: a guess made
-    /// again after each miss has no end.
-    #[must_use]
-    pub fn may_guess(&self) -> bool {
-        self.starts_given() && !self.guess_was_wrong()
-    }
-
     /// Whether my start answers a read of `f`.
     fn starts_with(&self, f: Field) -> bool {
         self.start.as_ref().is_some_and(|s| s.has(self.eng, f))

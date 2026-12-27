@@ -3451,6 +3451,21 @@ pub(crate) fn doc_file_texts(docs: &DocFiles) -> Vec<(String, Arc<str>)> {
 /// file cut once.
 type DocCuts = std::sync::Mutex<FxHashMap<String, Arc<OnceLock<Option<ValueId>>>>>;
 
+/// Whether a clean build's text is run ahead of its pieces ([`Graph::guide`]),
+/// on `threads`: with others to work on what it says, and not where the
+/// pieces are given an earlier build's states (`started`), which say it at once.
+/// `PHITEX_GUIDE=0`: never; `=1`: in WebAssembly too, where a guide's state
+/// beside the text's is memory a build may not have.
+fn guided(threads: usize, started: bool) -> bool {
+    let asked = crate::exec::env_str!("PHITEX_GUIDE");
+    let on = match asked {
+        Some("0") => false,
+        Some(_) => true,
+        None => !cfg!(target_family = "wasm"),
+    };
+    on && threads > 1 && !started
+}
+
 /// Document file `name` (at `path`, its `bytes`) cut ([`DocFile`]):
 /// `dfile:<name>`'s value, `[path, 1]`; a file that is not a document's
 /// text (`inputs::document_file`) is not cut, `[path, 0]`, its readers
@@ -7564,6 +7579,8 @@ impl Build {
             g.eng
                 .set_seeds(Some(Box::new(move |v: &Values, k: u64| ix.seed(v, k))));
         }
+        // (whether the text's nodes are given an earlier build's states)
+        let mut started = false;
         // (`PHITEX_STARTS_IN=<file>`, a measure: the states an earlier
         // build's nodes started from, each checked once)
         if doc
@@ -7587,6 +7604,7 @@ impl Build {
                     g.ops.syms.restore(given.syms);
                 }
             }
+            started = !all.is_empty();
             let held = all.values().cloned().collect();
             g.eng.set_starts(
                 Box::new(move |e, _, op, args| all.get(&e.seed_key(op, args)).cloned()),
@@ -7600,11 +7618,7 @@ impl Build {
                 .collect(),
         );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
-        // (`PHITEX_GUIDE=1`: off otherwise. Two-column floats' lists are the
-        // output routine's to change, which it cannot say, and the nodes on
-        // what it said of them ran the pages' routines 4 to 8 times each,
-        // `floats2col_routines_run_once_per_fire`)
-        if doc && g.threads > 1 && crate::exec::env_flag!("PHITEX_GUIDE") {
+        if doc && guided(g.threads, started) {
             g.guide(&nodes);
         }
         // (the lines before each node's text: a run reads a line of a
