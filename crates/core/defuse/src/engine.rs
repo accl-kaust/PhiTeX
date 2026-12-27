@@ -1851,6 +1851,7 @@ impl Engine {
                     panicked.iter().map(|p| p.0.raw()).collect::<Vec<_>>()
                 );
             }
+            pool.drop_trials(self);
             all.extend(workers);
             if panicked.is_empty() {
                 break;
@@ -2191,6 +2192,10 @@ impl Engine {
             // one)
             if let Some(r) = n.prior.lock().as_ref() {
                 r.roots(keep);
+            }
+            // (and a run made ahead of its turn, which that turn may take)
+            if let crate::node::Trial::Made(m) = &*n.trial.lock() {
+                m.roots(keep);
             }
             // (the predictions' relations its placer's walk still owes,
             // `commit::settle_predictions`: an append's items there may be

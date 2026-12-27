@@ -84,6 +84,12 @@ pub(crate) struct Node {
     /// and moved back (a citation's first pass and its last, the font the
     /// pass between loaded first).
     pub(crate) prior: Mx<Option<Arc<RunRecord>>>,
+    /// What an idle worker made of its next run while it was held
+    /// ([`Trial`]).
+    pub(crate) trial: Mx<Trial>,
+    /// Counts its wakes (`sched::merge_woke`): a trial that went on from a
+    /// state of its last run chose where by the wake it had.
+    pub(crate) wakes: AtomicU32,
     /// The fields its predictions were filed for at its placement, and
     /// their relations (`commit::file_predicted`), not walked yet: the
     /// walk its placer owes the readers after it (`settle_predictions`),
@@ -478,6 +484,8 @@ impl Node {
             serial: AtomicU32::new(0),
             last: Mx::new(None),
             prior: Mx::new(None),
+            trial: Mx::new(Trial::None),
+            wakes: AtomicU32::new(0),
             owed: Mx::new(Vec::new()),
             woke: Mx::new(None),
             stale_wake: Mx::new(None),
@@ -1084,6 +1092,74 @@ impl Placement {
             | Placement::Follow(op, a)
             | Placement::FollowAfter(_, op, a)
             | Placement::FollowAfterPlaced(_, op, a) => (*op, a),
+        }
+    }
+}
+
+/// A held node's run made ahead of its turn (`sched::Pool::try_held`): on
+/// what stood then, by a worker with nothing to run, committed by nobody.
+/// The node's own run takes it for its own where every read of it still
+/// gives what it gave (`Ctx::trial_stands`), as a run is a function of its
+/// reads.
+#[derive(Default)]
+pub(crate) enum Trial {
+    #[default]
+    None,
+    /// Under way; whether the node's turn came meanwhile: its queue entry
+    /// is the trial's to queue when it ends.
+    Running(bool),
+    Made(Box<Made>),
+}
+
+pub(crate) struct Made {
+    pub(crate) product: Product,
+    /// [`Node::wakes`] as it began.
+    pub(crate) wakes: u32,
+    /// How long it ran, ns.
+    pub(crate) ns: u64,
+}
+
+impl Product {
+    /// Whether it can be committed later than its run ended, at its node's
+    /// turn ([`Trial`]): it claimed, waited for, parked on and told
+    /// nothing, moved no frontier, and is its own, not its last run's kept.
+    pub(crate) fn may_wait(&self) -> bool {
+        self.claim == 0
+            && !self.claim_all
+            && self.waits.is_empty()
+            && self.parked_on.is_none()
+            && self.frontier.is_none()
+            && !self.told
+            && !self.settle_now
+            && !self.unchanged
+            && !self.at_hole
+    }
+}
+
+impl Made {
+    /// Every value it holds: roots of a collection, as a record's.
+    pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
+        let p = &self.product;
+        keep(p.output);
+        p.state.into_iter().for_each(&mut *keep);
+        p.text.1.iter().for_each(|&x| keep(x));
+        for d in &p.defs {
+            keep(d.f.0);
+            keep(d.value);
+            if let Some(crate::Rel::Append(x)) = d.rel {
+                keep(x);
+            }
+        }
+        for &(f, x) in &p.contribs {
+            keep(f.0);
+            keep(x);
+        }
+        for r in &p.reads {
+            r.kind().field().into_iter().for_each(|f| keep(f.0));
+            r.seen().into_iter().for_each(&mut *keep);
+        }
+        for x in &p.placements {
+            x.key().1.iter().for_each(|&x| keep(x));
         }
     }
 }

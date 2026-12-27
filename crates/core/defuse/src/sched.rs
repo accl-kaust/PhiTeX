@@ -33,7 +33,7 @@ use crate::commit::{CommitStats, commit};
 use crate::ctx::Ctx;
 use crate::engine::Engine;
 use crate::lock::{Mx, ns, take_wait};
-use crate::node::{Node, State, Wake};
+use crate::node::{Made, Node, Product, State, Trial, Wake};
 use crate::values::{Field, FxHashMap};
 
 /// What every worker and the pool share.
@@ -86,6 +86,11 @@ pub(crate) struct Shared {
     move_ns: u64,
     /// How long a worker with nothing to run stays awake ([`awake_ns`]).
     awake_ns: u64,
+    /// Nodes held for one before them whose runs are long, in the order
+    /// they were held: for a worker with nothing to run
+    /// ([`Pool::try_held`]); and those tried.
+    tries: Mx<Vec<NodeId>>,
+    tried: Mx<Vec<NodeId>>,
     /// The runs made ([`Shared::runs_now`]) plus one when no deferred node
     /// had work to do ahead ([`Pool::work_ahead`]), `u64::MAX` where none
     /// is ever asked; [`AHEAD_NOW`] while one is.
@@ -171,6 +176,12 @@ impl Drop for ClearSpawner<'_> {
 }
 
 impl Shared {
+    /// Whether a run nobody waits for should end now: the evaluation does,
+    /// or a collection waits for every worker.
+    pub(crate) fn ends(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.collect_wanted.load(Ordering::SeqCst)
+    }
+
     /// One more worker at work: the lowest-numbered at rest, the one whose
     /// thread ran most lately and whose caches are the warmest (a condition
     /// shared by all woke the one that had waited longest, so an edit's 200
@@ -883,6 +894,8 @@ impl Pool {
             n,
             move_ns: move_ns(edit),
             awake_ns: awake_ns(edit),
+            tries: Mx::new(Vec::new()),
+            tried: Mx::new(Vec::new()),
             ahead: AtomicU64::new(if edit && n > 1 && !cfg!(target_family = "wasm") {
                 0
             } else {
@@ -1511,6 +1524,89 @@ impl Pool {
         release_frontier(eng, Some(w)) > 0
     }
 
+    /// The next run of a node held for one before it ([`Shared::tries`])
+    /// made now by `w`, idle, on what stands: the nodes a read-back's commit
+    /// woke run one after another, each held for the one before it, and
+    /// mostly none moves what a later one reads. Not committed: the node's
+    /// turn takes it or not ([`crate::node::Trial`]). None to try: false.
+    /// Never the caller's worker, whom a quiet point waits for.
+    fn try_held(&self, eng: &Engine, w: &Worker) -> bool {
+        let sh = &self.shared;
+        if w.ix == 0 {
+            return false;
+        }
+        let node = loop {
+            let Some(n) = ({
+                let mut t = sh.tries.lock();
+                (!t.is_empty()).then(|| t.remove(0))
+            }) else {
+                return false;
+            };
+            let Some(x) = eng.placed_node(n) else { continue };
+            let mut t = x.trial.lock();
+            if x.state() == State::Dirty && x.held.load(Ordering::Acquire) && !matches!(*t, Trial::Running(_)) {
+                *t = Trial::Running(false);
+                drop(t);
+                break x;
+            }
+        };
+        // (at work, not idle: a wake goes to another)
+        sh.idle.fetch_sub(1, Ordering::SeqCst);
+        let t = Instant::now();
+        let task = eng.values().task();
+        let mut cx = Ctx::trial_run(eng, node, sh);
+        let wakes = node.wakes.load(Ordering::SeqCst);
+        let op = eng.op(node.op()).clone();
+        let made = match catch_unwind(AssertUnwindSafe(|| op.run(&mut cx))) {
+            Ok(Ok(out)) => Some(cx.into_product(out)).filter(Product::may_wait),
+            Ok(Err(_)) | Err(_) => None,
+        };
+        let ok = made.is_some();
+        let turn = {
+            let mut x = node.trial.lock();
+            let turn = matches!(*x, Trial::Running(true));
+            *x = made.map_or(Trial::None, |product| {
+                Trial::Made(Box::new(Made {
+                    product,
+                    wakes,
+                    ns: ns(t),
+                }))
+            });
+            turn
+        };
+        drop(task);
+        sh.tried.lock().push(node.id);
+        if run_log() {
+            elog!(
+                "try: node {} ({}) {}, its turn {}\tt {} {} w {}",
+                node.id.raw(),
+                op.name(),
+                if ok { "made" } else { "stopped" },
+                if turn { "come" } else { "to come" },
+                log_clock(t),
+                log_clock(Instant::now()),
+                w.ix
+            );
+        }
+        crate::obs::task("try", t);
+        w.worked.store(ns(sh.t0), Ordering::Relaxed);
+        sh.idle.fetch_add(1, Ordering::SeqCst);
+        if turn {
+            // (counted still, `await_trial`)
+            w.ready().push(eng, node);
+        }
+        true
+    }
+
+    /// The trials no turn took dropped, the evaluation over.
+    pub(crate) fn drop_trials(&self, eng: &Engine) {
+        for n in std::mem::take(&mut *self.shared.tried.lock()) {
+            if let Some(x) = eng.placed_node(n) {
+                *x.trial.lock() = Trial::None;
+            }
+        }
+    }
+
     /// Whether `w` may look for work to do ahead: a commit since there was
     /// none. Never the caller's worker, whom a quiet point waits for.
     fn may_work_ahead(&self, w: &Worker) -> bool {
@@ -1659,7 +1755,7 @@ impl Pool {
             if eng.sweep_some() {
                 continue;
             }
-            if self.work_ahead(eng, w) {
+            if self.try_held(eng, w) || self.work_ahead(eng, w) {
                 continue;
             }
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
@@ -2466,6 +2562,7 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
 /// that change made stale.
 fn merge_woke(eng: &Engine, n: &Node, wake: Wake) {
     let mut w = n.woke.lock();
+    n.wakes.fetch_add(1, Ordering::SeqCst);
     // (two causes, one told: the run checks the reads it keeps, which the
     // one dropped may have moved (`Node::woke_merged`). A loop rest woken
     // by the hole it parked at filling, its start page's give-back changed
@@ -2982,6 +3079,48 @@ fn awaited_by(node: &Node, x: NodeId) -> bool {
     node.parent == Some(x) && node.awaited.load(Ordering::SeqCst)
 }
 
+/// The shortest longest run (`Node::full_ns`) of a held node worth a trial
+/// ([`Pool::try_held`]): more than waking a rested core for it costs.
+const TRY_NS: u64 = 5_000_000;
+
+/// A node just held for one before it, for an idle worker to try
+/// ([`Pool::try_held`]), where its runs are long and are the text's (a
+/// settling node's is a step of the page layer's chain, on what the step
+/// before it makes).
+fn to_try(eng: &Engine, sh: &Shared, node: &Node) {
+    let op = eng.op(node.op());
+    if sh.ahead.load(Ordering::Relaxed) == u64::MAX
+        || node.full_ns.load(Ordering::Relaxed) < TRY_NS
+        || node.run_record().is_none()
+        || op.settles_at_quiet()
+        || op.works_at_frontier()
+        || op.final_only()
+    {
+        return;
+    }
+    sh.tries.lock().push(node.id);
+    sh.wake_one();
+}
+
+/// Whether `node`, taken to run, waits for its trial under way instead,
+/// which queues it when it ends, in this entry's place.
+fn await_trial(node: &Node, quiet: bool) -> bool {
+    let mut t = node.trial.lock();
+    let Trial::Running(turn) = &mut *t else {
+        return false;
+    };
+    // (dirty again before the trial can queue it)
+    if !node.cas_state(State::Running, State::Dirty) && !node.cas_state(State::RunningDirty, State::Dirty) {
+        return false;
+    }
+    node.held.store(quiet, Ordering::Release);
+    *turn = true;
+    if run_log() {
+        elog!("try: node {} waits for its trial", node.id.raw());
+    }
+    true
+}
+
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
@@ -3002,6 +3141,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
+        to_try(eng, &pool.shared, node);
         return Ok(());
     }
     // (one of a chain waits for the node before it that moved a read of
@@ -3020,6 +3160,10 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         }
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
+        to_try(eng, &pool.shared, node);
+        return Ok(());
+    }
+    if await_trial(node, quiet) {
         return Ok(());
     }
     // (one that stopped at the frontier before: not begun past it, where
@@ -3083,7 +3227,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     node.held_settled.store(false, Ordering::Release);
     let retries0 = crate::read::retries();
-    let stands = cx.last_run_stands();
+    let stands = cx.last_run_stands().or_else(|| cx.trial_stands());
     // (a long run, or one not known: a thief may take the node its
     // queue holds first, `Ready::steal`)
     let long = pool.shared.n > 1 && (first || last_ns >= pool.shared.move_ns);
@@ -3341,7 +3485,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     if node.stale.swap(false, Ordering::AcqRel) {
         node.stale_wake.lock().take();
     }
-    let run_ns = ns(t);
+    let run_ns = ns(t).max(cx.trial_ns());
     node.run_ns.store(run_ns, Ordering::Relaxed);
     Worker::add(&w.op_ns, run_ns);
     if !waited {
