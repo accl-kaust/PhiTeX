@@ -262,7 +262,7 @@ impl<'a> Ctx<'a> {
         self.trial_ns
     }
 
-    fn of(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>, woke_merged: bool) -> Ctx<'a> {
+    pub(crate) fn of(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>, woke_merged: bool) -> Ctx<'a> {
         let args = me.args();
         let base = me.record();
         // (a build anew: a node's first run of it knows nothing of the last

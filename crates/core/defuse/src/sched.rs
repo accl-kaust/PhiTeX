@@ -5368,6 +5368,33 @@ mod trial_tests {
         assert!(e.named_off_line(keys).is_empty());
     }
 
+    /// A node's start is its turn's alone: a run made ahead has none and reads
+    /// the line, and a turn on a start takes no run made ahead.
+    #[test]
+    fn a_start_and_a_run_made_ahead_never_meet() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let (_task, f, node) = (v.task(), v.field("f"), e.placed_node(n).unwrap());
+        let start = crate::Start::defined([(f, (Some(v.int(1)), Some(n)))]);
+        for on in [true, false] {
+            *node.start.lock() = on.then(|| Arc::new(start.clone()));
+            node.on_start.store(on, Ordering::SeqCst);
+            let mut cx = Ctx::trial(&e, node);
+            assert!(cx.start.is_none());
+            assert_eq!(cx.read(f).ok(), Some(None), "on a start {on}: the line has none");
+            *node.trial.lock() = Trial::Made(Box::new(Made {
+                product: cx.into_product(ValueId::UNIT),
+                wakes: 0,
+                ns: 1,
+            }));
+            assert_eq!(Ctx::of(&e, None, node, false).trial_stands().is_none(), on);
+        }
+    }
+
     /// A node queued twice is taken twice while its trial goes on: the
     /// trial queues it once as it ends, for one of the two; the other is
     /// over, or the line never went quiet.
