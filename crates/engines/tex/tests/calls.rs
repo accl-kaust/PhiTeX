@@ -122,6 +122,46 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
     }
 }
 
+/// A costly call past the point where a file the job writes is read back:
+/// a line written later is read by the next round at that point, on the
+/// meanings there, not those the call left. (The call's child taken, its
+/// definitions' values before it are kept as the run's own would be.)
+#[test]
+fn a_costly_call_past_a_read_back_point_keeps_the_values_there() {
+    let doc = |x: &str, y: &str| {
+        format!(
+            "{WORK}\\def\\old{{old}}\\def\\mark{{old}}\\def\\got{{nothing}}\\def\\last{{none}}\n\
+             \\def\\sets{{\\work\\gdef\\mark{{new}}\\xdef\\last{{\\last +\\y}}}}\n\
+             \\def\\y{{{y}}}\\def\\x{{{x}}}\n\
+             \\def\\start{{\\openin1=d.aux \\ifeof1 \\closein1 \\else\\closein1 \\input d.aux \\fi\n\
+             \\immediate\\openout1=d.aux \\sets\\x}}\n\
+             \\begingroup\\start\\endgroup\n\n\
+             \\immediate\\write1{{\\string\\ifx\\string\\mark\\string\\old\\string\\gdef\\string\\got{{as at the point \\y}}\
+             \\string\\else\\string\\gdef\\string\\got{{as after it \\y}}\\string\\fi}}\n\
+             \\got, \\mark, \\last, \\x.\n\n\\immediate\\closeout1 {}\\bye\n",
+            sentences(3)
+        )
+    };
+    let texts: Vec<String> = [
+        ("two", "a"),
+        ("three", "a"),
+        ("four", "b"),
+        ("five", "b"),
+        ("six", "b"),
+    ]
+    .iter()
+    .map(|&(x, y)| doc(x, y))
+    .collect();
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("calls-point-{threads}"));
+        let taken = edits(&dir, threads, &doc("one", "a"), &texts);
+        assert!(
+            taken.iter().sum::<u64>() >= 2,
+            "-j{threads}: the call taken past the point in each edit: {taken:?}"
+        );
+    }
+}
+
 /// A file the job wrote, read back a paragraph at a time: all of it is
 /// read, as if its text stood where it is read, and, an entry near its end
 /// changed, the paragraphs before it stand. One that is text alone is cut

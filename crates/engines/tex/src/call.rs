@@ -220,20 +220,28 @@ pub(crate) struct CallChild {
     /// The call stands on the main vertical list, no list of the run's
     /// open: the child may not look at it nor add to it.
     pub main: bool,
-    /// Its parent is a page's finisher: no register is a symbol there.
+    /// Its parent is a page's finisher, or stands past a read-back point
+    /// (`point`): no register is a symbol there.
     pub routine: bool,
+    /// Its parent is a written file's read-back point: what it defines
+    /// keeps its value there for the lines written later
+    /// ([`Run::note_pre`]), kept as the child's definitions are taken.
+    pub point: bool,
 }
 
 impl CallChild {
     /// As an integer (0: a picture, no call).
     pub(crate) fn code(self) -> i64 {
-        1 | (i64::from(self.main) << 1) | (i64::from(self.routine) << 2)
+        1 | (i64::from(self.main) << 1)
+            | (i64::from(self.routine) << 2)
+            | (i64::from(self.point) << 3)
     }
 
     pub(crate) fn of_code(c: i64) -> Option<CallChild> {
         (c & 1 != 0).then_some(CallChild {
             main: c & 2 != 0,
             routine: c & 4 != 0,
+            point: c & 8 != 0,
         })
     }
 }
@@ -317,9 +325,7 @@ impl Run<'_, '_> {
             (!self.closed.is_empty(), "streams closed"),
             (
                 self.rb.is_some()
-                    || self.read_back_done
-                    || self.read_point_here
-                    || self.read_back_at.is_some()
+                    || (self.read_back_done && !self.read_point_here)
                     || self.read_point_pending.is_some()
                     || !self.pending_pre.is_empty()
                     || !self.seeded.is_empty(),
@@ -397,7 +403,8 @@ impl Run<'_, '_> {
         }
         let how = CallChild {
             main,
-            routine: self.fin.is_some(),
+            routine: self.fin.is_some() || self.read_point_here,
+            point: self.read_point_here,
         };
         let body = crate::pic::Body::call(self.cur.tok);
         let v = self.v;
@@ -646,8 +653,15 @@ impl Run<'_, '_> {
     /// does not carry.
     pub(crate) fn call_shape(&self, call: CallChild, looked: bool) -> Option<String> {
         let base = self.nest.first();
-        let checks: [(bool, &'static str); 9] = [
+        let lines = self
+            .pic_child
+            .as_ref()
+            .is_some_and(|p| !p.streams.is_empty());
+        let checks: [(bool, &'static str); 10] = [
             (looked, "it looked at the page's list"),
+            // (a line it writes is read as its reader will read it, on the
+            // values at the point, which its parent holds)
+            (call.point && lines, "a line written past a read-back point"),
             (
                 call.main && (self.nest.len() != 1 || base.is_some_and(|l| !l.list.is_empty())),
                 "items for the page",
@@ -663,6 +677,7 @@ impl Run<'_, '_> {
                     || self.read_back_done
                     || self.read_point_here
                     || self.read_back_at.is_some()
+                    || self.read_point_pending.is_some()
                     || !self.pending_pre.is_empty()
                     || !self.seeded.is_empty()
                     || !self.vain_after_point.is_empty(),

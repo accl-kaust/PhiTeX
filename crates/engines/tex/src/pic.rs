@@ -1138,6 +1138,7 @@ impl Run<'_, '_> {
                 continue;
             };
             let loc = self.loc_of(Field(name));
+            self.pic_note_pre(loc);
             let grp = self.innermost_group();
             self.st.set(loc, Entry::raw_seen(v, some(val)), false, grp);
         }
@@ -1173,6 +1174,7 @@ impl Run<'_, '_> {
                 continue;
             };
             let loc = self.loc_of(Field(name));
+            self.pic_note_pre(loc);
             let grp = self.innermost_group();
             self.st.set(loc, Entry::raw_seen(v, some(val)), true, grp);
             // (a list the child made whole: what the parent had pending
@@ -1182,6 +1184,14 @@ impl Run<'_, '_> {
         }
         self.pic_take_appends(a(21), a(22));
         self.pic_take_steps(a(24));
+    }
+
+    /// A definition of the child's about to be made here: past a read-back
+    /// point its value before is kept, as at one of the run's own.
+    fn pic_note_pre(&mut self, loc: crate::state::Loc) {
+        if self.read_back_done && self.interp.is_none() {
+            self.note_pre(loc);
+        }
     }
 
     /// The appends pending after the picture ([`Run::pic_apply`]): the
