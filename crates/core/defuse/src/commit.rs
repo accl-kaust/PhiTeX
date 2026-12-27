@@ -6764,6 +6764,9 @@ pub(crate) fn relocate(
         for (at, by, n) in eng.on_move.ends(&taken) {
             let n = eng.node(n).clone();
             if n.state() != State::Gone && n.anchor() == Some(at) && n.slot() == 1 && n.parent == Some(by) {
+                if let Some(h) = eng.move_hook.get() {
+                    h("late", by, n.id);
+                }
                 relocate(eng, w, by, &n, Target::AfterChildren(at), &FxHashSet::default(), st);
             }
         }

@@ -762,6 +762,126 @@ fn a_node_placed_after_one_lifted_goes_after_it_where_it_lands() {
     assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
 }
 
+/// `[f, a, b, c, key]`: places `Mark [key]` after node a, b or c, as f is 0, 1
+/// or 2.
+struct Chooser(phitex_defuse::OpId);
+
+impl Operation for Chooser {
+    fn name(&self) -> &'static str {
+        "chooser"
+    }
+
+    // (as the page loop's: not held for the nodes before it)
+    fn works_at_frontier(&self) -> bool {
+        true
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let args = cx.args().to_vec();
+        let v = cx.values();
+        let k = cx.read(Field(args[0]))?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        let at = args[1 + usize::try_from(k).unwrap()];
+        let at = NodeId::from_raw(v.as_int(at).unwrap_or(0).unsigned_abs());
+        cx.follow_after(at, self.0, vec![args[4]]);
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[f, x]`: defines f := x once the gate opens.
+struct GatedDef(std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>);
+
+impl Operation for GatedDef {
+    fn name(&self) -> &'static str {
+        "gateddef"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        if let Some(g) = self.0.lock().unwrap().take() {
+            g.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the gate opens");
+        }
+        cx.define(Field(cx.args()[0]), cx.args()[1]);
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// Line: D, G, H, A, B, C, P placing X = Mark after A, Q placing Y = Mark after B
+/// while f is 2, after X while it is 0, after A while it is 1. In an edit P moves
+/// X after C. While X is lifted G makes f 0: Q puts Y after X, and P's move is to
+/// see to it that Y stands after X once it is done. As it is about to, H makes f
+/// 1, and Q puts Y after A: P's move leaves Y there. It took Y after X again, with
+/// A for its anchor, and nothing asked Q any more.
+#[test]
+fn a_node_its_placer_moved_since_is_not_put_after_the_one_on_the_move() {
+    let e = Engine::new();
+    let def = e.register(Arc::new(Def));
+    let mark = e.register(Arc::new(Mark {
+        runs: AtomicU64::new(0),
+        def: std::sync::Mutex::new(Some(def)),
+    }));
+    let placer = e.register(Arc::new(Placer {
+        runs: AtomicU64::new(0),
+        mark: std::sync::Mutex::new(Some(mark)),
+    }));
+    let chooser = e.register(Arc::new(Chooser(mark)));
+    let gate = || {
+        let (open, gate) = std::sync::mpsc::channel();
+        (std::sync::Mutex::new(open), GatedDef(std::sync::Mutex::new(Some(gate))))
+    };
+    let ((open_g, g_op), (open_h, h_op)) = (gate(), gate());
+    let (g_op, h_op) = (e.register(Arc::new(g_op)), e.register(Arc::new(h_op)));
+    let (v, u) = (e.values(), e.new_unit());
+    let raw = |n: NodeId| v.int(i64::try_from(n.raw()).unwrap());
+    let f = v.field("f").0;
+    e.push(u, def, vec![f, v.int(2)]);
+    let [g, h, a, b, c] = ["g", "h", "a", "b", "c"].map(|x| e.push(u, def, vec![v.field(x).0, v.int(1)]));
+    let p = e.push(u, placer, vec![raw(a), v.int(7)]);
+    let q = e.push(u, chooser, vec![f, raw(a), raw(a), raw(b), v.int(8)]);
+    e.evaluate(2).unwrap();
+    let (x, y) = (e.placed_by(p)[0], e.placed_by(q)[0]);
+    assert!(e.before(x, b) && e.before(b, y) && e.before(y, c), "{:?}", e.order(u));
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = (std::sync::Mutex::new(seen_tx), std::sync::Mutex::new(seen_rx));
+    let step = Arc::new(AtomicU64::new(0));
+    let step2 = step.clone();
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    e.set_move_hook(Box::new(move |at, by, n| {
+        let step = &*step2;
+        if at == "land" && by == p && n == x && step.load(Ordering::SeqCst) == 0 {
+            step.store(1, Ordering::SeqCst);
+            open_g.lock().unwrap().send(()).unwrap();
+            // (Q's commit cannot end before X lands: time enough to come to it)
+            pause();
+        } else if at == "done" && by == p && n == x && step.load(Ordering::SeqCst) == 1 {
+            step.store(2, Ordering::SeqCst);
+            // (Q's commit ends, and leaves Y to P's move)
+            pause();
+        } else if at == "late" && n == y && step.load(Ordering::SeqCst) == 2 {
+            step.store(3, Ordering::SeqCst);
+            open_h.lock().unwrap().send(()).unwrap();
+            seen_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("Q runs again");
+            // (and its commit ends)
+            pause();
+        } else if at == "keep" && by == q && step.load(Ordering::SeqCst) == 3 {
+            let _ = seen_tx.lock().unwrap().send(());
+        }
+    }));
+    e.replace(g, g_op, vec![f, v.int(0)]);
+    e.replace(h, h_op, vec![f, v.int(1)]);
+    e.replace(p, placer, vec![raw(c), v.int(7)]);
+    e.replace(q, chooser, vec![f, raw(x), raw(a), raw(b), v.int(8)]);
+    let rep = e.evaluate(6).unwrap();
+    assert_eq!(step.load(Ordering::SeqCst), 3, "Y was left to P's move: {rep:?}");
+    assert_eq!((e.placed_by(p), e.placed_by(q)), (vec![x], vec![y]), "{rep:?}");
+    assert!(e.before(c, x), "X after C: {:?}", e.order(u));
+    assert!(e.before(a, y) && e.before(y, b), "Y after A: {:?} {rep:?}", e.order(u));
+    assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+}
+
 /// `[key]`: contributes key to `k`.
 struct Adds;
 
