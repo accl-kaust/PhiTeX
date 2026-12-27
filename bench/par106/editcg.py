@@ -52,7 +52,7 @@ for k in kinds.split():
         with open(f"{out}/{k}{n}.txt", "w") as f:
             subprocess.run(["callgrind_annotate", o, "--tree=none", "--threshold=97", new[-1]], stdout=f)
     with open(f"{out}/{k}.tree.txt", "w") as f:
-        subprocess.run(["sh", "-c", 'gzip -c "$1" > "$2"', "-", new[-1], f"{out}/{kind}.cg.gz"])
+        subprocess.run(["sh", "-c", 'gzip -c "$1" > "$2"', "-", new[-1], f"{out}/{k}.cg.gz"])
         subprocess.run(["callgrind_annotate", "--inclusive=yes", "--tree=caller", "--threshold=60", new[-1]], stdout=f)
     print(k, new[-1], flush=True)
     save(text)
