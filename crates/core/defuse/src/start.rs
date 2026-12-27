@@ -270,7 +270,7 @@ fn current(eng: &Engine, me: &Node, f: Field, (x, by): Defined) -> Option<ValueI
     let moved = &eng.front.moved;
     if astray(eng, me, by) {
         return crate::read::reaching_at(eng, f, me.id, false)
-            .filter(|r| !r.provisional && r.by.is_some())
+            .filter(|r| !r.provisional)
             .map_or(x, |r| r.value);
     }
     if !moved.any(eng, f, me, &mut |_| true) {
