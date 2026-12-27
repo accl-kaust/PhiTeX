@@ -3,7 +3,7 @@
 # what does it taken out: green here, one red for each of the others.
 set -u
 export CARGO_TARGET_DIR=$w/t-fix; R=$PWD; mkdir -p "$r"
-t() { { cargo test -q --release -p phitex-defuse --test tests -- start::a_start_is_put start::a_names_read start::a_run_lost_on_a_node start::a_read_its start::a_start_in park::a_kept_read relocate::a_node_placed_after_one_lifted; cargo test -q --release -p phitex-defuse --lib -- a_placement_is_kept_by_labels; } 2>&1 | grep -aE "^test .*FAILED|^[a-z:]*::.*FAILED|test result|^error" | cut -c1-160; }
+t() { { cargo test -q --release -p phitex-defuse --test tests -- start::a_start_is_put start::a_names_read start::a_run_lost_on_a_node start::a_read_its start::a_start_in park::a_kept_read relocate::a_node_placed_after_one_lifted; cargo test -q --release -p phitex-defuse --lib -- a_placement_is_kept_by_labels a_move_leaves_a_node_where; } 2>&1 | grep -aE "^test .*FAILED|^[a-z:]*::.*FAILED|test result|^error" | cut -c1-160; }
 { echo "== here"; t
 f=crates/core/defuse/src
 for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let holds = now == rd.seen() || true;/" \
@@ -12,6 +12,7 @@ for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let ho
          "nothing foreseen|start.rs|s/if !s.by || f == eng.depth_field {/if !s.by || f != eng.depth_field {/" \
          "none taken over|start.rs|s/    } else if !fr.moved_about.load(Ordering::Acquire) {/    } else if true {/" \
          "a label nobody notes|read.rs|/fn label/,/^}/s/if WATCHING.get() == 0 {/if true {/" \
+         "a late move|commit.rs|s/only_at.is_none_or(|at| m.anchor() == Some(at))/true/" \
          "nobody told after a move|commit.rs|s/x.1.push((by, n));/let _ = (by, n);/" \
          "the kept read not looked at|ctx.rs|s/\&\& !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)/\&\& true/"; do
   IFS='|' read -r name file sub <<< "$m"

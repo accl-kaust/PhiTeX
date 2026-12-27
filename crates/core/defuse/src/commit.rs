@@ -9532,6 +9532,54 @@ mod tests {
     }
 
     #[test]
+    fn a_move_leaves_a_node_where_its_placer_has_put_it_since() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // P moves X from A to C. Meanwhile Q's commit puts Y after X, and as X
+        // is on the move leaves it to P to see that Y stands after it (`OnMove`).
+        // P's move is about to, and Q's next commit puts Y after A.
+        let e = Arc::new(Engine::new());
+        let text = e.register(Arc::new(Text));
+        let after = e.register(Arc::new(After(text)));
+        let v = e.values();
+        let raw = |n: NodeId| v.int(i64::try_from(n.raw()).unwrap());
+        let u = e.new_unit();
+        let [a, b, c] = [1, 2, 3].map(|k| e.push(u, text, vec![v.int(k)]));
+        let p = e.push(u, after, vec![raw(a)]);
+        let q = e.push(u, after, vec![raw(b)]);
+        e.evaluate(1).unwrap();
+        let (x, y) = (e.placed_by(p)[0], e.placed_by(q)[0]);
+        assert!(e.before(a, x) && e.before(x, b) && e.before(b, y) && e.before(y, c));
+        fn place(e: &Engine, by: NodeId, n: NodeId, at: NodeId) {
+            let k = e.node(n).clone();
+            k.anchor.store(at.raw() + 1, Ordering::SeqCst);
+            let to = super::Target::AfterChildren(at);
+            let mut st = super::CommitStats::default();
+            super::relocate(e, None, by, &k, to, &Default::default(), &mut st);
+        }
+        let step = Arc::new(AtomicU64::new(0));
+        let (e2, step2) = (Arc::downgrade(&e), step.clone());
+        e.set_move_hook(Box::new(move |at, _, n| {
+            let Some(e) = e2.upgrade() else { return };
+            let next = |k| {
+                step2
+                    .compare_exchange(k, k + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            };
+            if at == "done" && n == x && next(0) {
+                place(&e, q, y, x);
+            } else if at == "late" && n == y && next(1) {
+                place(&e, q, y, a);
+            }
+        }));
+        place(&e, p, x, c);
+        assert_eq!(step.load(Ordering::SeqCst), 2, "Y was left to P's move");
+        assert!(e.before(c, x), "X after C: {:?}", e.order(u));
+        assert_eq!(e.node(y).anchor(), Some(a));
+        assert!(e.before(a, y) && e.before(y, b), "Y after A: {:?}", e.order(u));
+        assert_eq!(e.misplaced(), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_placement_is_kept_by_labels_of_one_layout() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // B and A stand near the start of a segment, P in another before it. P
