@@ -117,13 +117,15 @@ impl Trail {
                 && self.wrong.read().get(&f).is_some_and(|&n| n >= most_wrong()))
     }
 
+    /// `f` where piece `k` begins, if it answers for `f`.
+    pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
+        self.has(eng, f).then(|| self.said(eng, f, k)).flatten()
+    }
+
     /// `f` where piece `k` begins: as the guide said, else as it stands
     /// before the guide's own beginning, which nothing the guide ran
     /// changed.
-    pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
-        if !self.has(eng, f) {
-            return None;
-        }
+    fn said(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
         if let Some(l) = self.shard(f).read().get(&f) {
             let i = l.partition_point(|e| e.0 <= k);
             if let Some(e) = i.checked_sub(1).and_then(|i| l.get(i)) {
@@ -443,6 +445,39 @@ pub(crate) fn wrong(eng: &Engine, f: Field) {
     }
 }
 
+/// The definitions of a node of the settling layer, which the guide does not
+/// run: a field it leaves otherwise than the guide has it there is not the
+/// guide's to say.
+pub(crate) fn defined(eng: &Engine, n: &crate::node::Node, defs: &[crate::node::DefRec]) {
+    let Some(t) = eng.guide.trail.read().clone() else {
+        return;
+    };
+    if by_value() == 0 {
+        return;
+    }
+    let at = n.pos_hint();
+    let k = t
+        .nodes
+        .partition_point(|&x| eng.placed_node(x).is_none_or(|x| x.pos_hint() < at));
+    let k = t.begun.get(k).map_or(0, |b| b.load(Ordering::Acquire));
+    let k = k.checked_sub(1).unwrap_or_else(|| t.seq.load(Ordering::Acquire));
+    for d in defs {
+        if t.has(eng, d.f) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value))) {
+            wrong(eng, d.f);
+        }
+    }
+}
+
+fn by_value() -> u32 {
+    static F: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("PHITEX_X7")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(1)
+    })
+}
+
 fn most_wrong() -> u32 {
     static F: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *F.get_or_init(|| {
@@ -455,7 +490,7 @@ fn most_wrong() -> u32 {
 
 fn unmarked() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var_os("PHITEX_X5").is_none())
+    *F.get_or_init(|| std::env::var_os("PHITEX_X5").is_some())
 }
 
 /// The piece `n` is of: itself, or the one its placers lead to.
