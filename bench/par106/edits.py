@@ -217,9 +217,11 @@ def main():
     kinds = sites(open(os.path.join(src, main_), encoding="latin-1").read())
     # (EDITS_SHARED=1: one cache for every -j, each session loading the
     # graph the one before saved)
+    # (EDITS_WATCH_ENV="A=1 B=2": the watches' alone, not the clean builds')
+    more = dict(x.split("=", 1) for x in os.environ.get("EDITS_WATCH_ENV", "").split())
     own = (lambda j: "") if os.environ.get("EDITS_SHARED") else (lambda j: f"-{j}")
     for j in js:
-        w = Watch(rel, src, main_, f"{base}/we-{name}", j, cores, flags, {"PHITEX_CACHE_DIR": f"{base}/ec-{name}{own(j)}"}, f"{out}/{name}-j{j}-{len(res)}.err")
+        w = Watch(rel, src, main_, f"{base}/we-{name}", j, cores, flags, {"PHITEX_CACHE_DIR": f"{base}/ec-{name}{own(j)}", **more}, f"{out}/{name}-j{j}-{len(res)}.err")
         time.sleep(1.5)
         first = md5(w.pdf)
         print(f"{name} -j{j}: first build {w.cold * 1e3:.0f} ms md5 {first}", flush=True)
