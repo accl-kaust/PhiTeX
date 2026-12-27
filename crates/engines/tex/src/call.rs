@@ -565,7 +565,7 @@ impl Run<'_, '_> {
             };
             if trace() {
                 eprintln!(
-                    "call: node {} {:?}: ended after {} of work, {}",
+                    "call: node {} {:?}: ended after {} of work, {} (input levels {} of {}, end {end}, before {:?})",
                     self.cx.node().raw(),
                     c.name,
                     self.cmds + self.exps - c.work,
@@ -573,7 +573,10 @@ impl Run<'_, '_> {
                         (Some(w), _) => format!("no child can do it: {w}"),
                         (None, true) => "cheap here".to_owned(),
                         (None, false) => "its child may stand".to_owned(),
-                    }
+                    },
+                    self.input.levels.len(),
+                    c.depth,
+                    self.trace_context().chars().take(160).collect::<String>()
                 );
             }
             if let Some(o) = self.calls_reading.last_mut() {
