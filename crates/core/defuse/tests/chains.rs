@@ -57,9 +57,12 @@ impl Operation for Link {
 }
 
 /// `[root, out]`: a page's routine that reads only what nothing of its
-/// chain defines. Given 2, it waits for another run of its kind to begin
-/// beside it, and counts when one did.
-struct Side(AtomicU64, AtomicU64);
+/// chain defines. Given 2, it stays in its run, checking in as a long run
+/// does (what waits behind it is offered to the others then), until
+/// another of its kind is in its own beside it: how many are now, the
+/// most there were at once, and how many gave up.
+#[derive(Default)]
+struct Side(AtomicU64, AtomicU64, AtomicU64);
 
 impl Operation for Side {
     fn name(&self) -> &'static str {
@@ -73,13 +76,18 @@ impl Operation for Side {
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let r = cx.read(Field(cx.args()[0]))?;
         if r.and_then(|r| cx.values().as_int(r)) == Some(2) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            let now = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            self.1.fetch_max(now, Ordering::SeqCst);
             let t = Instant::now();
-            while self.0.load(Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(20) {
-                std::hint::spin_loop();
+            let mut went = Ok(());
+            while went.is_ok() && self.1.load(Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+                went = cx.tick(1);
             }
-            if self.0.load(Ordering::SeqCst) >= 2 {
-                self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.fetch_sub(1, Ordering::SeqCst);
+            went?;
+            if self.1.load(Ordering::SeqCst) < 2 {
+                self.2.fetch_add(1, Ordering::SeqCst);
             }
         }
         let out = r.unwrap_or(ValueId::UNIT);
@@ -185,7 +193,7 @@ fn nodes_of_a_chain_nothing_moves_run_side_by_side() {
     let e = Engine::new();
     let v = e.values();
     let root = e.register(Arc::new(Root));
-    let side = Arc::new(Side(AtomicU64::new(0), AtomicU64::new(0)));
+    let side = Arc::new(Side::default());
     let sop = e.register(side.clone());
     let u = e.new_unit();
     let r = v.field("root");
@@ -196,6 +204,7 @@ fn nodes_of_a_chain_nothing_moves_run_side_by_side() {
     e.evaluate(4).unwrap();
     e.replace(rn, root, vec![r.0, v.int(2)]);
     e.evaluate(4).unwrap();
+    assert_eq!(side.2.load(Ordering::SeqCst), 0, "a run none came beside");
     assert!(side.1.load(Ordering::SeqCst) >= 2, "ran one after another");
     assert!(e.check_invariants().is_empty());
 }
