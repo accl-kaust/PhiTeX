@@ -1024,6 +1024,11 @@ fn fold_on(
                     i + 1,
                     s.differs(&x.s)
                 );
+                if crate::exec::obs_flag!("PHITEX_XDV_STATE") {
+                    let d = s.moved_objects(&x.s, &b.post.s);
+                    eprintln!("xdv pdf: {} objects moved", d.len());
+                    d.iter().take(6).for_each(|x| eprintln!("  {x}"));
+                }
             }
         }
         if stop {
