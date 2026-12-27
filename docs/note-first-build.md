@@ -114,3 +114,13 @@ PDFs are equal over the three and -j1, -j8, -j16.
   most of it. Then the link, 56 ms.
 - `skelrun.rs`'s `EFFECTS`, a list of LaTeX's names, is used by the measuring
   modes `PHITEX_SKEL_MODE=least` and `boxes` alone, never by a build.
+
+## Correct
+
+Clean builds with `PHITEX_END_CHECK=1`, each PDF against a -j1 build's, 0 bad:
+acm, amsldoc and para4000 400 each at -j8 (mc 105101) and -j16 (mc 105110),
+Grail 400 at -j8 (accl 59078, with the guide asked for and refused) and -j16
+(59148); with the guide acm and amsldoc 400 each at -j8 and 200 at -j16 (mc
+105143). `a_fonts_expansion_list_reader_does_not_run_again_when_a_first_ask_moves`
+fails now and then at -j8, at the base too (300 runs each, mc 105167: base 1,
+the merge of the guide 4, this branch 4): not found out.
