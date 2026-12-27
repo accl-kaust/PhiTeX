@@ -53,9 +53,10 @@ pub struct Start {
     trail: Option<OnTrail>,
 }
 
-/// Place `.1` of a guide's trail, with what is otherwise for the node.
+/// Place `.1` of a guide's trail, with what is otherwise for the node, made
+/// when `.3` fields were struck off (`Trail::has`).
 #[derive(Clone)]
-struct OnTrail(Arc<crate::guide::Trail>, u32, Option<Arc<crate::guide::Over>>);
+struct OnTrail(Arc<crate::guide::Trail>, u32, Option<Arc<crate::guide::Over>>, u32);
 
 impl PartialEq for OnTrail {
     fn eq(&self, o: &OnTrail) -> bool {
@@ -102,8 +103,9 @@ impl Start {
 
     /// The state a guide says piece `k` begins with.
     pub(crate) fn on_trail(t: Arc<crate::guide::Trail>, k: u32, over: Option<Arc<crate::guide::Over>>) -> Start {
+        let struck = t.struck();
         Start {
-            trail: Some(OnTrail(t, k, over)),
+            trail: Some(OnTrail(t, k, over, struck)),
             ..Start::default()
         }
     }
@@ -171,9 +173,9 @@ impl Start {
             return None;
         }
         match &self.trail {
-            Some(OnTrail(t, k, over)) => match over.as_ref().and_then(|o| o.get(&f)) {
+            Some(OnTrail(t, k, over, struck)) => match over.as_ref().and_then(|o| o.get(&f)) {
                 Some(&x) => Some(x),
-                None => t.get(eng, f, *k),
+                None => t.get(eng, f, *k, *struck),
             },
             None => self.get(f),
         }
@@ -188,7 +190,7 @@ impl Start {
     pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
         f != eng.depth_field
             && match &self.trail {
-                Some(OnTrail(t, ..)) => t.has(eng, f),
+                Some(OnTrail(t, .., struck)) => t.has(eng, f, *struck),
                 None => self.fields.contains_key(&f),
             }
     }

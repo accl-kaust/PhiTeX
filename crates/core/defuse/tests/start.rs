@@ -727,6 +727,47 @@ fn the_text_waits_for_its_guide() {
     }
 }
 
+/// A guide wrong of one field at every piece: the first of them found so
+/// strike it off, and what the starts made before then answered of it is asked
+/// of the line all the same (left unasked, the pieces after the third kept the
+/// guide's value; amsldoc at -j16, 13 nodes in 1 build of 12).
+#[test]
+fn a_field_struck_off_is_asked_where_it_was_answered() {
+    const PIECES: usize = 60;
+    for n in [2, 4, 8, 16] {
+        let t = text(7, 0, 1, 0);
+        let v = t.eng.values();
+        let u = t.eng.new_unit();
+        let f = v.field("f").0;
+        let first = t.eng.push(u, t.id, vec![v.int(-1), v.int(3_000_000), f]);
+        let index = |i: usize| i64::try_from(i).expect("small");
+        let pieces: Vec<NodeId> = (0..PIECES)
+            .map(|i| {
+                let out = v.field(&format!("o{i}")).0;
+                t.eng.push(u, t.id, vec![v.int(index(i)), v.int(0), out, f])
+            })
+            .collect();
+        t.eng.set_guide(
+            &pieces,
+            Box::new(|_, _| true),
+            Box::new(|_, _| None),
+            Box::new(move |g| {
+                for k in 0..60 {
+                    g.piece(k, &[(Field(f), Some(g.eng.values().int(5)))]);
+                }
+            }),
+        );
+        t.eng.evaluate(n).expect("evaluates");
+        let int = |x: NodeId| t.eng.output(x).and_then(|x| t.eng.values().as_int(x));
+        let x = int(first).expect("made").cast_unsigned();
+        for (i, &p) in pieces.iter().enumerate() {
+            let want = (mix(i as u64, x) >> 1).cast_signed();
+            assert_eq!(int(p), Some(want), "piece {i} -j{n}");
+        }
+        assert!(t.eng.check_invariants().is_empty(), "-j{n}");
+    }
+}
+
 /// A guide that ends with nothing said: the text held for it runs, each node
 /// as with none, and no guess is taken for starts being given.
 #[test]

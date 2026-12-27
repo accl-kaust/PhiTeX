@@ -72,8 +72,10 @@ pub(crate) struct Trail {
     claimed: Lock<crate::values::FxHashSet<u32>>,
     /// Whether a field may be answered.
     may: MayTell,
-    /// The fields it was wrong of, no more answered ([`wrong`]); how many.
-    wrong: Lock<crate::values::FxHashSet<Field>>,
+    /// The fields it was wrong of ([`wrong`]), each with how many were before
+    /// it; how many. No start made since answers for one; those made before do
+    /// still, or what they answered would be asked of the line no more.
+    wrong: Lock<FxHashMap<Field, u32>>,
     wrong_n: AtomicU32,
     /// How many starts it was wrong of a field in that no routine defines.
     wrong_of: crate::lock::Mx<FxHashMap<Field, u64>>,
@@ -105,21 +107,27 @@ impl Trail {
         }
     }
 
-    /// Whether piece starts of this trail answer reads of `f`. Never the
+    /// Whether a start of this trail made when `struck` fields were struck off
+    /// answers reads of `f`. Never the
     /// scope depth: what a run closes is filed at its commit, before its
     /// start is checked, and the walks of a change of brackets take the
     /// brackets on the line to fit one another. A piece that closed, on a
     /// guess, a scope the line had not open left readers after it that no
     /// change asked again (amsldoc at -j8, 8 builds of 12 wrong).
-    pub(crate) fn has(&self, eng: &Engine, f: Field) -> bool {
+    pub(crate) fn has(&self, eng: &Engine, f: Field, struck: u32) -> bool {
         f != eng.depth_field
             && (self.may)(eng, f)
-            && !(self.wrong_n.load(Ordering::Acquire) != 0 && self.wrong.read().contains(&f))
+            && !(struck != 0 && self.wrong.read().get(&f).is_some_and(|&n| n < struck))
     }
 
-    /// `f` where piece `k` begins, if it answers for `f`.
-    pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32) -> Option<Option<ValueId>> {
-        self.has(eng, f).then(|| self.said(eng, f, k)).flatten()
+    /// How many fields it was wrong of so far ([`Trail::has`]'s `struck`).
+    pub(crate) fn struck(&self) -> u32 {
+        self.wrong_n.load(Ordering::Acquire)
+    }
+
+    /// `f` where piece `k` begins, if it answers for `f` ([`Trail::has`]).
+    pub(crate) fn get(&self, eng: &Engine, f: Field, k: u32, struck: u32) -> Option<Option<ValueId>> {
+        self.has(eng, f, struck).then(|| self.said(eng, f, k)).flatten()
     }
 
     /// `f` where piece `k` begins: as the guide said, else as it stands
@@ -462,14 +470,19 @@ pub(crate) fn wrong(eng: &Engine, f: Field, by: Option<&str>) {
             return;
         }
     }
-    if let Some(t) = trail.as_ref()
-        && t.wrong.write().insert(f)
+    let Some(t) = trail.as_ref() else { return };
     {
-        t.wrong_n.fetch_add(1, Ordering::Release);
-        // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
-        if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
-            elog!("guide-wrong: {} by {}", eng.values.render(f.0), by.unwrap_or("a start"));
+        let mut m = t.wrong.write();
+        let n = t.wrong_n.load(Ordering::Relaxed);
+        if m.contains_key(&f) {
+            return;
         }
+        m.insert(f, n);
+        t.wrong_n.store(n + 1, Ordering::Release);
+    }
+    // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
+    if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+        elog!("guide-wrong: {} by {}", eng.values.render(f.0), by.unwrap_or("a start"));
     }
 }
 
@@ -502,7 +515,7 @@ pub(crate) fn defined(
                 .iter()
                 .any(|r| r.kind().field() == Some(d.f) && r.seen() == Some(d.value))
         };
-        if t.has(eng, d.f) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value)) && !kept()) {
+        if t.has(eng, d.f, t.struck()) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value)) && !kept()) {
             wrong(eng, d.f, Some(eng.op(n.op()).name()));
         }
     }
@@ -655,7 +668,7 @@ impl Engine {
             key,
             claimed: Lock::new(crate::values::FxHashSet::default()),
             may,
-            wrong: Lock::new(crate::values::FxHashSet::default()),
+            wrong: Lock::new(FxHashMap::default()),
             wrong_n: AtomicU32::new(0),
             wrong_of: crate::lock::Mx::new(FxHashMap::default()),
         }));
