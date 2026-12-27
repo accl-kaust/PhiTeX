@@ -5,7 +5,7 @@
 # (COLLECT_REV, a check not to merge, on this tree), and in the first build
 # from each of CMB megabytes on. JS, SESSIONS, REPS.
 set -u
-S=$r/summary.txt; c=${COLLECT_REV:-origin/par106-next-collect} base=${COLLECT_BASE:-origin/par106-next}
+S=$r/summary.txt; c=${COLLECT_REV:-18876f57f6818f60fe7d8098e37b4bca33fb2c0f} base=${COLLECT_BASE:-402b819086503dfd442c8d2841939af24aa06277}
 s=$w/src-es; rm -rf "$s"; mkdir -p "$s"; git archive HEAD | tar -xm -C "$s"; ln -s "$PWD/upstream" "$s/upstream"
 git diff "$base" "$c" > "$r/collect.patch"; (cd "$s" && git init -q . 2>/dev/null; patch -p1 < "$r/collect.patch") > "$r/patch.txt" 2>&1 || { cat "$r/patch.txt"; exit 1; }
 (cd "$s" && CARGO_TARGET_DIR=$w/t-es cargo build -q --release -p phitex-cli) > "$r/build.txt" 2>&1 || { tail -30 "$r/build.txt"; exit 1; }
