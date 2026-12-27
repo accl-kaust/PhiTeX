@@ -862,7 +862,11 @@ impl Operation for Later {
                 }
                 i + 1
             }
-            _ => 0,
+            _ => {
+                // (long, so that others take what waits behind its next run)
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                0
+            }
         };
         cx.define(Field(a[1]), v.int(x));
         Ok(ValueId::UNIT)

@@ -2751,6 +2751,30 @@ pub(crate) fn mark_edited(eng: &Engine, n: &Node) {
     }
 }
 
+/// Edited node `node` has committed: what it defines goes on in what it
+/// placed, and is not known until those of them that are to run have, too.
+/// They stand for it then (`mark_edited`). (An edited `\begin{document}` cut
+/// at a page candidate: the new paragraphs after it ran beside its rest, on the
+/// state it had before, claimed the first use of a font and its ratios, and
+/// every paragraph after them ran again twice, 4 edits in 600 at -j8.)
+fn edited_goes_on(eng: &Engine, node: &Node) {
+    if !node.edited.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(r) = node.record() else { return };
+    for c in r.placed.iter().filter_map(|&c| eng.placed_node(c)) {
+        let to_run = || matches!(c.state(), State::Dirty | State::Running | State::RunningDirty);
+        if to_run() {
+            mark_edited(eng, c);
+            std::sync::atomic::fence(Ordering::SeqCst);
+            // (it committed between the two looks)
+            if !to_run() {
+                clear_edited(eng, c);
+            }
+        }
+    }
+}
+
 /// An edited node's commit, or its removal (`mark_edited`).
 pub(crate) fn clear_edited(eng: &Engine, node: &Node) {
     if node.edited.load(Ordering::Relaxed)
@@ -3410,6 +3434,7 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
         // commit's definitions were filed and again after, block_heads at
         // -j8 201 runs for 200 readers)
         if to != State::Dirty {
+            edited_goes_on(eng, node);
             clear_edited(eng, node);
         }
         // (not open any more: the readers filed at it after its commit
