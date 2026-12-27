@@ -1,7 +1,8 @@
 #!/bin/bash
 # callgrind.sh REV...: instructions of a clean -j1 build of DOCS (no graph
 # loaded or saved) at each revision, and between each and the one before it
-# the functions whose own counts differ most.
+# the functions whose own counts differ most. CG_OPTS="--cache-sim=yes
+# --branch-sim=yes": the misses too, in all.
 set -u
 R=$PWD; DOCS=${DOCS:-"amsldoc para4000"} TOP=${TOP:-14}
 export CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none
@@ -14,10 +15,11 @@ cp bench/para4000.tex bench/macros.tex "$D/para4000/"
 for d in $DOCS; do for n in "$@"; do (
   x=$w/cg-$d-$n; rm -rf "$x"; cp -a "$D/$d" "$x"; cd "$x"; export PHITEX_CACHE_DIR=$x/cc; b=$w/cgb/$n/phitex
   $b build --exact-pdf --no-synctex -j 1 $d.tex > /dev/null 2>&1
-  valgrind --tool=callgrind --trace-children=yes --callgrind-out-file="$x/cg.%p" $b build --exact-pdf --no-synctex -j 1 $d.tex > "$r/$d-$n.log" 2>&1; echo "$d $n exit $?"
+  valgrind --tool=callgrind --trace-children=yes ${CG_OPTS:-} --callgrind-out-file="$x/cg.%p" $b build --exact-pdf --no-synctex -j 1 $d.tex > "$r/$d-$n.log" 2>&1; echo "$d $n exit $?"
   # (the engine is a child of the command: the largest count)
   f=$(grep -H "^totals:" "$x"/cg.* | sort -t' ' -k2 -n | tail -1 | cut -d: -f1)
-  callgrind_annotate --threshold=99.9 --tree=none "$f" > "$r/$d-$n.txt" 2>/dev/null ) & done; done; wait
+  echo "$d $n $(grep -h "^events:\|^totals:" "$f" | tr "\n" " ")"
+  callgrind_annotate --threshold=99.9 --tree=none --show=Ir --sort=Ir "$f" > "$r/$d-$n.txt" 2>/dev/null ) & done; done; wait
 python3 - "$r" "$TOP" "$DOCS" "$@" <<'P'
 import re,sys
 r,top,docs,revs=sys.argv[1],int(sys.argv[2]),sys.argv[3].split(),sys.argv[4:]
