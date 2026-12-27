@@ -1,0 +1,17 @@
+#!/bin/bash
+# mutant-starts.sh: the tests of starts put right at once, here and with each of
+# what does it taken out: green here, one red for each of the others.
+set -u
+export CARGO_TARGET_DIR=$w/t-fix; R=$PWD; mkdir -p "$r"
+t() { cargo test -q --release -p phitex-defuse --test tests -- start::a_start_is_put start::a_names_read start::a_run_lost_on_a_node park::a_kept_read 2>&1 | grep -aE "^test .*FAILED|^start::.*FAILED|test result|^error" | cut -c1-160; }
+{ echo "== here"; t
+f=crates/core/defuse/src
+for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let holds = now == rd.seen() || true;/" \
+         "not at work|start.rs|s/if n.start_fixes.load(Ordering::Relaxed) >= CORRECTIONS || !read_moved/if true || !read_moved/" \
+         "lost for the front|start.rs|s/if to.raw() >= eng.front.had.load(Ordering::Acquire)/if to.raw() < u64::MAX/" \
+         "not told as it commits|start.rs|s/        \&\& read_moved(eng, n, \&s, r.reads.iter())/        \&\& false/" \
+         "the kept read not looked at|ctx.rs|s/\&\& !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)/\&\& true/"; do
+  IFS='|' read -r name file sub <<< "$m"
+  s=$w/src-mut; rm -rf "$s"; mkdir -p "$s"; (cd "$R" && git archive HEAD) | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"; cd "$s"; export CARGO_TARGET_DIR=$w/t-mut
+  sed -i "$sub" $f/$file; echo "== $name ($(diff "$R/$f/$file" $f/$file | grep -c '^>') lines changed)"; t
+done; } | tee "$r/summary.txt"
