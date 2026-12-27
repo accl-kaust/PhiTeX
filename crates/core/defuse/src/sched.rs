@@ -82,6 +82,8 @@ pub(crate) struct Shared {
     /// ([`Pool::run`]).
     spawner: Mx<Option<Spawner>>,
     pub(crate) n: usize,
+    /// An evaluation after the first: an edit's.
+    edit: bool,
     /// What moving a run to another worker costs ([`move_ns`]).
     move_ns: u64,
     /// How long a worker with nothing to run stays awake ([`awake_ns`]).
@@ -180,6 +182,19 @@ impl Shared {
     /// or a collection waits for every worker.
     pub(crate) fn ends(&self) -> bool {
         self.stop.load(Ordering::SeqCst) || self.collect_wanted.load(Ordering::SeqCst)
+    }
+
+    /// The loop-back's passes beyond the first so far.
+    pub(crate) fn passes(&self) -> u64 {
+        self.passes.load(Ordering::Relaxed)
+    }
+
+    /// Those of a clean build, whose first pass left a whole state to run
+    /// ahead on; none in an edit's evaluation, where what stands past the
+    /// frontier is the last build's and what the edit is about to change is
+    /// most of what still runs: run ahead there, it ran again.
+    pub(crate) fn later_passes(&self) -> u64 {
+        if self.edit { 0 } else { self.passes() }
     }
 
     /// One more worker at work: the lowest-numbered at rest, the one whose
@@ -892,6 +907,7 @@ impl Pool {
             spawned: AtomicUsize::new(1),
             spawner: Mx::new(None),
             n,
+            edit,
             move_ns: move_ns(edit),
             awake_ns: awake_ns(edit),
             tries: Mx::new(Vec::new()),
@@ -3056,6 +3072,46 @@ pub(crate) fn mark_edited(eng: &Engine, n: &Node) {
     }
 }
 
+/// Edited node `node` has committed: what it defines goes on in what it
+/// placed, and is not known until those of them that are to run have, too.
+/// They stand for it then (`mark_edited`). (An edited `\begin{document}` cut
+/// at a page candidate: the new paragraphs after it ran beside its rest, on the
+/// state it had before, claimed the first use of a font and its ratios, and
+/// every paragraph after them ran again twice, 4 edits in 600 at -j8.)
+///
+/// One of them that ran and committed before its placer was here had no word
+/// of it: what it placed in its turn is looked at in its stead.
+fn edited_goes_on(eng: &Engine, node: &Node) {
+    // (its state first, then its mark: its placer marks it, then looks at its
+    // state, so one of the two finds the other's)
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if !node.edited.load(Ordering::Acquire) {
+        return;
+    }
+    let now = node.run_epoch.load(Ordering::Acquire);
+    let mut from = vec![node.id];
+    while let Some(n) = from.pop() {
+        let Some(r) = eng.placed_node(n).and_then(|n| n.record()) else {
+            continue;
+        };
+        for c in r.placed.iter().filter_map(|&c| eng.placed_node(c)) {
+            let to_run = || matches!(c.state(), State::Dirty | State::Running | State::RunningDirty);
+            if to_run() {
+                mark_edited(eng, c);
+                std::sync::atomic::fence(Ordering::SeqCst);
+                if to_run() {
+                    continue;
+                }
+                // (it committed between the two looks)
+                clear_edited(eng, c);
+            }
+            if c.state() == State::Clean && c.run_epoch.load(Ordering::Acquire) == now {
+                from.push(c.id);
+            }
+        }
+    }
+}
+
 /// An edited node's commit, or its removal (`mark_edited`).
 pub(crate) fn clear_edited(eng: &Engine, node: &Node) {
     if node.edited.load(Ordering::Relaxed)
@@ -3108,6 +3164,28 @@ fn hold_for(eng: &Engine, node: &Node) -> Option<NodeId> {
     };
     crate::read::open_definer_before(eng, node, &r).or_else(|| crate::read::derived_target_open(eng, node, &r))
 }
+
+/// Whether `node`, about to run, is let run past the frontier on what the last
+/// pass left there: [`AHEAD_A_PASS`] times a pass, a node with a committed run.
+fn on_last_pass(pool: &Pool, node: &Node) -> bool {
+    let pass = pool.shared.later_passes();
+    if pass == 0 || !node.committed() || node.held_settled.load(Ordering::Acquire) {
+        return false;
+    }
+    let now = pool.epoch << 24 | (pass & 0xffff) << 8;
+    let was = node.ahead_pass.load(Ordering::Acquire);
+    let k = if was & !0xff == now { was & 0xff } else { 0 };
+    if k >= AHEAD_A_PASS {
+        return false;
+    }
+    node.ahead_pass.store(now | (k + 1), Ordering::Release);
+    true
+}
+
+/// (Once and then held, a node corrected twice in a pass waited for the text
+/// before it: Grail -j8 5.53 s against 5.31. Without end, the runs on what
+/// that text was still changing cost amsldoc 10%.)
+const AHEAD_A_PASS: u64 = 3;
 
 /// Whether `x` placed `node` and a run waits for `node`'s commit: its
 /// placer's own (`Ctx::wait_for_placed`), most likely, which `node` then
@@ -3217,6 +3295,12 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     }
     if await_trial(&pool.shared, node, quiet) {
         return Ok(());
+    }
+    // (after the first pass what stands past the frontier is a whole state,
+    // the last pass's, and most of it is this one's: a node that ran then
+    // runs on it, and waits for the frontier only where that was wrong)
+    if pool.shared.n > 1 && on_last_pass(pool, node) {
+        node.frontier_pass.store(true, Ordering::Release);
     }
     // (one that stopped at the frontier before: not begun past it, where
     // it would stop again and its run be thrown away; the end of a Grail
@@ -3793,6 +3877,7 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
         // commit's definitions were filed and again after, block_heads at
         // -j8 201 runs for 200 readers)
         if to != State::Dirty {
+            edited_goes_on(eng, node);
             clear_edited(eng, node);
             node.wanted.store(false, Ordering::SeqCst);
         }

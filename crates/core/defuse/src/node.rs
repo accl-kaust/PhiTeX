@@ -218,6 +218,13 @@ pub(crate) struct Node {
     /// fields are not held at the frontier, which stays where the layer
     /// set it.
     pub(crate) frontier_pass: AtomicBool,
+    /// The evaluation (`run_epoch`) and pass of the loop-back it was last let
+    /// run past the frontier in, on what the pass before left there, and how
+    /// often (`sched::on_last_pass`).
+    pub(crate) ahead_pass: AtomicU64,
+    /// The evaluation (`run_epoch`) a guess it went on was wrong in
+    /// (`Ctx::guess_missed`).
+    pub(crate) guess_missed: AtomicU64,
     /// Its last run stopped until the frontier passes it, whatever else
     /// there is to run (`Ctx::wait_settled`): no pass lets it go.
     pub(crate) held_settled: AtomicBool,
@@ -322,6 +329,11 @@ pub(crate) struct Node {
     /// settle (`sched::hold_for`). A node of a chain, or one that never ran,
     /// is listed in `Engine::movers`.
     pub(crate) moves: AtomicBool,
+    /// A read of a range the last run had an answer to moved since, or one it
+    /// kept of the run before it had by its commit: the run that comes is not
+    /// woken by the answer it parked on (`RunProduct::on_park`), though it be
+    /// of that field.
+    pub(crate) kept_moved: AtomicBool,
     /// Its text was replaced, or it was asked to run again, by the client
     /// (`Engine::replace`, `Engine::refresh_where`) and it has not
     /// committed since: what it defines now is not known, so a reader its
@@ -428,6 +440,8 @@ impl Node {
             held_window: AtomicBool::new(false),
             window_pass: AtomicBool::new(false),
             frontier_pass: AtomicBool::new(false),
+            ahead_pass: AtomicU64::new(0),
+            guess_missed: AtomicU64::new(0),
             held_settled: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
             widened: Mx::new(Vec::new()),
@@ -454,6 +468,7 @@ impl Node {
             full_ns: AtomicU64::new(0),
             refuted: AtomicBool::new(false),
             moves: AtomicBool::new(false),
+            kept_moved: AtomicBool::new(false),
             edited: AtomicBool::new(false),
             front: AtomicBool::new(false),
             held: AtomicBool::new(false),

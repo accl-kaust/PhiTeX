@@ -2384,6 +2384,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // the run, `Node::asked`, and they are checked with the rest; so too
     // for a run not woken by the answer it parked on, which a change
     // before it ran may have merged into its wake)
+    // (the run has looked at it, `RunProduct::on_park`: cleared before `asked`,
+    // `wake_reader`)
+    node.kept_moved.store(false, Ordering::SeqCst);
     let asked = node.asked.swap(false, Ordering::SeqCst);
     // (its reads of its siblings filed with the nodes they passed, then
     // the line's structure count read, `Engine::struct_gen`: moved since
@@ -2521,6 +2524,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // unseen. One that took none clears that.)
     let mut causes: Vec<Cause> = Vec::new();
     let mut stale = false;
+    let mut kept_moved = false;
     if let Some(i) = refuted
         && refute_log()
         && let Some(f) = reads[i].kind().field()
@@ -2568,6 +2572,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         let rests = |j: usize| kept(j) || parks;
         if kept(i) {
             stale = !range(reads[i].kind(), &c);
+            kept_moved = true;
         }
         causes.push(c);
         if rests(i) {
@@ -2594,6 +2599,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                     continue;
                 }
                 let c = cause_of_read(r);
+                kept_moved |= kept(j);
                 if !kept(j) || range(r.kind(), &c) {
                     causes.push(c);
                 } else {
@@ -2636,6 +2642,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         }
     }
     node.state_stale.store(stale, Ordering::Release);
+    if kept_moved {
+        node.kept_moved.store(true, Ordering::SeqCst);
+    }
     // (a read at a node gone: for a run that parks a state, the change
     // lies where that node stood, so the next run, resuming from it, goes
     // back before it; the read, which nothing asks again, is not kept by
@@ -5046,35 +5055,36 @@ fn reask_range(
             // (the answer this search gave, not another search's: one made
             // after a node placed meanwhile may find the old answer again
             // with a stop the record does not hold)
-            if mark_stale(
-                eng,
-                w,
-                eng.node(r.node),
-                Wake {
-                    by: Some(by),
-                    cause: Cause::Range { field: f, by },
-                    at_ns: eng.now_ns(),
-                },
-            ) {
-                st.woken += 1;
-            }
+            wake_reader(eng, w, f, r, by, st);
             return;
         }
     }
-    if !read::range_stands(eng, f, r, memo)
-        && mark_stale(
-            eng,
-            w,
-            eng.node(r.node),
-            Wake {
-                by: Some(by),
-                cause: Cause::Range { field: f, by },
-                at_ns: eng.now_ns(),
-            },
-        )
-    {
+    if !read::range_stands(eng, f, r, memo) {
+        wake_reader(eng, w, f, r, by, st);
+    }
+}
+
+/// Range reader `r`, whose answer `by` moved, asked again. One that had an
+/// answer, not a search stopped at a hole, is no wake by what its node's last
+/// run parked on (`Node::kept_moved`): said before the node is asked, whose run
+/// may end at once, and after, for a commit of it that clears the word between.
+fn wake_reader(eng: &Engine, w: Option<&Worker>, f: Field, r: &RangeReader, by: NodeId, st: &mut CommitStats) {
+    let n = eng.node(r.node);
+    let said = || {
+        if !r.hole {
+            n.kept_moved.store(true, Ordering::SeqCst);
+        }
+    };
+    said();
+    let wake = Wake {
+        by: Some(by),
+        cause: Cause::Range { field: f, by },
+        at_ns: eng.now_ns(),
+    };
+    if mark_stale(eng, w, n, wake) {
         st.woken += 1;
     }
+    said();
 }
 
 /// The `next` readers whose search stopped at `node` (`file_stop`), taken

@@ -287,9 +287,10 @@ fn a_list_read_outside_the_evaluation_is_whole_or_gone_across_its_collections() 
     for i in 0..400 {
         e.push(u, mk, vec![v.field(&format!("g{i}")).0, v.int(LEN), v.int(i)]);
     }
+    let reading = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
     let reader = {
-        let (e, done) = (e.clone(), done.clone());
+        let (e, done, reading) = (e.clone(), done.clone(), reading.clone());
         std::thread::spawn(move || {
             let (mut whole, mut gone) = (0u64, 0u64);
             while !done.load(Ordering::SeqCst) {
@@ -301,10 +302,16 @@ fn a_list_read_outside_the_evaluation_is_whole_or_gone_across_its_collections() 
                     }
                     None => gone += 1,
                 }
+                reading.store(true, Ordering::SeqCst);
             }
             (whole, gone)
         })
     };
+    // (the reader at work: on a loaded machine the evaluation was over before
+    // its thread had run at all)
+    while !reading.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
     let rep = e.evaluate(4).unwrap();
     done.store(true, Ordering::SeqCst);
     let (whole, gone) = reader.join().unwrap();
