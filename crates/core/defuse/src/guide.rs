@@ -177,6 +177,8 @@ pub(crate) struct Guide {
     pub(crate) placed: AtomicU64,
     /// Those asked for where it had said nothing.
     pub(crate) astray: AtomicU64,
+    /// The front stands in the piece it is in ([`level`]): none waits for it.
+    pub(crate) tied: AtomicBool,
     /// It ended with nothing said: the evaluation goes on as with none.
     pub(crate) silent: AtomicBool,
     /// When it began and ended, the evaluation's clock.
@@ -196,6 +198,7 @@ impl Guide {
             again: AtomicU64::new(0),
             placed: AtomicU64::new(0),
             astray: AtomicU64::new(0),
+            tied: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             began: AtomicU64::new(0),
             ended: AtomicU64::new(0),
@@ -224,6 +227,7 @@ impl Guide {
     pub(crate) fn clear(&self) {
         self.state.store(NONE, Ordering::Release);
         self.silent.store(false, Ordering::Release);
+        self.tied.store(false, Ordering::Release);
         *self.run.write() = None;
         *self.trail.write() = None;
     }
@@ -328,6 +332,7 @@ impl GuideCx<'_> {
             }
             offer(self.eng, self.w, n);
             // (what waits in a piece it has left, at a place it did not name)
+            self.eng.guide.tied.store(false, Ordering::SeqCst);
             self.trail.came.fetch_max(k + 1, Ordering::SeqCst);
             pass(self.eng, self.w, &self.trail, k);
             // (and those of its placements that read where it does)
@@ -506,7 +511,7 @@ fn piece_of(eng: &Engine, t: &Trail, n: NodeId) -> Option<u32> {
 
 /// The piece `n` is of, where the guide has yet to come to its beginning.
 fn to_come(eng: &Engine, t: &Trail, n: NodeId) -> Option<u32> {
-    if eng.guide.state.load(Ordering::SeqCst) == DONE {
+    if eng.guide.state.load(Ordering::SeqCst) == DONE || eng.guide.tied.load(Ordering::SeqCst) {
         return None;
     }
     let k = piece_of(eng, t, n)?;
@@ -557,6 +562,37 @@ pub(crate) fn listed(eng: &Engine, w: &Worker, n: &Arc<crate::node::Node>) {
     if said || to_come(eng, &t, n.id).is_none() {
         crate::start::let_go(eng, Some(w), n);
     }
+}
+
+/// The front has come to `n`. Where that is in the piece the guide is in, or
+/// one it has yet to come to, it is not ahead of the text: what waits for it is
+/// let go, and none waits till it has left that piece. (acm's title, 146 ms of
+/// the guide's 340 and the front's own at the same time: every other worker
+/// stood idle for it.) Not at its beginning, where the front lets it go.
+pub(crate) fn level(eng: &Engine, w: Option<&Worker>, n: NodeId) {
+    let (Some(w), Some(t)) = (w, eng.guide.trail.read().clone()) else {
+        return;
+    };
+    if eng.guide.state.load(Ordering::SeqCst) != RUNS || eng.guide.tied.load(Ordering::SeqCst) || !levels() {
+        return;
+    }
+    let came = t.came.load(Ordering::SeqCst);
+    if came > 1 && piece_of(eng, &t, n).is_some_and(|k| k + 1 >= came) {
+        eng.guide.tied.store(true, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let go = std::mem::take(&mut t.waiting.lock().nodes);
+        for (_, n) in go {
+            if let Some(n) = eng.placed_node(n) {
+                crate::start::let_go(eng, Some(w), n);
+            }
+            w.shared.done_one();
+        }
+    }
+}
+
+fn levels() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("PHITEX_X8").is_none())
 }
 
 /// Lets go the nodes that wait in the pieces before `k` (`u32::MAX`: all, the
@@ -648,6 +684,7 @@ impl Engine {
             c.store(0, Ordering::Relaxed);
         }
         g.silent.store(false, Ordering::Release);
+        g.tied.store(false, Ordering::Release);
         g.base.store(base.raw() + 1, Ordering::Relaxed);
         g.state.store(WAITS, Ordering::Release);
         self.front.on.store(true, Ordering::Release);
