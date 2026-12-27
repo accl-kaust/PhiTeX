@@ -79,6 +79,26 @@ looked at from its 2nd, 8th or 20th tick, not its 64th (no change, accl 59019);
 a guide that ends at the first picture and not before it (Grail 6.2 against
 5.5, accl 59020).
 
+## Walls, s (accl 59140, medians of 9, base and new in turn)
+
+`base` e5da37a27, `new` this branch, `guide` with `PHITEX_GUIDE=1`. All 324
+PDFs are equal over the three and -j1, -j8, -j16.
+
+| | base | new | guide | new / base | guide / base |
+|---|---|---|---|---|---|
+| acm -j1 | 1.829 | 1.841 | 1.841 | 1.007 | 1.007 |
+| acm -j8 | 1.289 | 1.166 | 1.213 | 0.90 | 0.94 |
+| acm -j16 | 1.393 | 1.294 | 1.250 | 0.93 | 0.90 |
+| amsldoc -j1 | 1.368 | 1.381 | 1.379 | 1.010 | 1.008 |
+| amsldoc -j8 | 1.382 | 1.375 | 1.010 | 0.99 | 0.73 |
+| amsldoc -j16 | 1.426 | 1.400 | 0.967 | 0.98 | 0.68 |
+| Grail -j1 | 8.750 | 8.797 | 8.818 | 1.005 | 1.008 |
+| Grail -j8 | 5.719 | 5.377 | 5.358 | 0.94 | 0.94 |
+| Grail -j16 | 5.821 | 5.483 | 5.524 | 0.94 | 0.95 |
+| para4000 -j1 | 1.498 | 1.500 | 1.510 | 1.001 | 1.008 |
+| para4000 -j8 | 0.472 | 0.474 | 0.482 | 1.00 | 1.02 |
+| para4000 -j16 | 0.460 | 0.462 | 0.466 | 1.00 | 1.01 |
+
 ## What is left
 
 - **amsldoc's index**: about 65 `resume` nodes in one chain, 1.4 ms of run and
