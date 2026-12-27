@@ -1054,6 +1054,8 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
         }
         n.start_told.store(0, Ordering::SeqCst);
     }
+    // (listed before: whoever holds the list may ask for the lock, `unsettled`)
+    eng.front.asking.lock().push(n.id);
     {
         // (one takes it off, under the lock: a second that came between
         // the two stores took back the first's `start_checked`, and the
@@ -1065,7 +1067,6 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
         // (before `on_start` is cleared: at no moment does it look settled)
         n.start_checked.store(true, Ordering::SeqCst);
         n.on_start.store(false, Ordering::SeqCst);
-        eng.front.asking.lock().push(n.id);
     }
     note(n, "taken off");
     // (looked at after `on_start` is cleared: a run of it begun since reads
@@ -1210,10 +1211,10 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
     if bad.is_none() && told != HAND_OVER {
         return false;
     }
+    eng.front.asking.lock().push(n.id);
     {
         let _one = n.start.lock();
         n.on_start.store(false, Ordering::SeqCst);
-        eng.front.asking.lock().push(n.id);
     }
     if let Some(f) = bad {
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
@@ -1396,21 +1397,22 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
             eng.placed_node(id)
                 .is_some_and(|x| x.on_start.load(Ordering::SeqCst) && !matches!(x.state(), State::Gone | State::Inert))
         });
-        let first = early
-            .iter()
-            .copied()
-            .min_by_key(|&id| eng.node(id).pos_hint())
-            // (one the front has yet to come to, put right on the way, is the
-            // front's: taken off its start at once, Grail's pictures ran again
-            // on a line without the arrows and the fonts of those before them)
-            .filter(|&id| {
-                let n = eng.node(id);
-                quiet || (behind(eng, n) && !past(eng, n) && settled_before(eng, n))
-            });
+        fr.early_n.store(early.len(), Ordering::SeqCst);
+        early.iter().copied().min_by_key(|&id| eng.node(id).pos_hint())
+    };
+    // (one the front has yet to come to, put right on the way, is the front's:
+    // taken off its start at once, Grail's pictures ran again on a line without
+    // the arrows and the fonts of those before them. Asked with the list let
+    // go: who puts a node back holds its lock and then takes the list)
+    let first = first.filter(|&id| {
+        let n = eng.node(id);
+        quiet || (behind(eng, n) && !past(eng, n) && settled_before(eng, n))
+    });
+    if first.is_some() {
+        let mut early = fr.early.lock();
         early.retain(|&id| Some(id) != first);
         fr.early_n.store(early.len(), Ordering::SeqCst);
-        first
-    };
+    }
     if let Some(id) = first {
         if quiet {
             fr.decide.store(id.raw() + 1, Ordering::SeqCst);
@@ -1678,7 +1680,18 @@ fn certain(
 /// Whether `n` rests on answers of its start the line has not confirmed: to
 /// one that waits for it, it has yet to settle.
 pub(crate) fn unsettled(n: &Node) -> bool {
-    n.on_start.load(Ordering::SeqCst) || n.start_checked.load(Ordering::SeqCst)
+    let open = || n.on_start.load(Ordering::SeqCst) || n.start_checked.load(Ordering::SeqCst);
+    // (a node put back, or taken off again, changes both, under its start's
+    // lock: read one after the other they said of one put back between the two
+    // that it was settled. It left the list of those asked for good, and what
+    // stood after it was refuted by what it had yet to correct: 1 text in
+    // 20 000 of `a_wrong_start_runs_no_reader_with_a_right_one_again`, up to
+    // four runs of each node)
+    open()
+        || (n.start_asked.load(Ordering::SeqCst) && {
+            let _one = n.start.lock();
+            open()
+        })
 }
 
 fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
