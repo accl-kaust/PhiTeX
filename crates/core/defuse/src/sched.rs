@@ -605,6 +605,14 @@ impl Ready {
             // (at one place the settling layer first: TeX builds the page
             // after the paragraph that ends there, before the text after it)
             let text = !op.settles_at_quiet();
+            // (a node its placer reads, before the placer)
+            let p = if op.runs_before_placer(&n.args(), eng.values()) {
+                n.parent
+                    .and_then(|x| eng.placed_node(x))
+                    .map_or(p, |x| x.pos_hint().0.saturating_sub(1).min(p))
+            } else {
+                p
+            };
             self.heap
                 .lock()
                 .placed
@@ -2975,6 +2983,13 @@ fn on_last_pass(pool: &Pool, node: &Node) -> bool {
 /// that text was still changing cost amsldoc 10%.)
 const AHEAD_A_PASS: u64 = 3;
 
+/// Whether `x` placed `node` and a run waits for `node`'s commit: its
+/// placer's own (`Ctx::wait_for_placed`), most likely, which `node` then
+/// waits for no more.
+fn awaited_by(node: &Node, x: NodeId) -> bool {
+    node.parent == Some(x) && node.awaited.load(Ordering::SeqCst)
+}
+
 fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalError> {
     let node = eng.node(n);
     if !node.cas_state(State::Dirty, State::Running) {
@@ -3007,6 +3022,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         && node.full_ns.load(Ordering::Relaxed) >= LONG_RUN_NS
         && node.run_record().is_some_and(|r| r.state.is_none())
         && let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_definer_before(eng, node))
+        && !awaited_by(node, x)
     {
         if run_log() {
             elog!("long: node {} waits for {}", n.raw(), x.raw());
@@ -3025,6 +3041,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             || eng.rerun_holds.load(Ordering::Acquire)
             || (eng.window_on.load(Ordering::Acquire) && eng.window_chains.load(Ordering::Acquire)))
         && let Some(x) = hold_for(eng, node)
+        && !awaited_by(node, x)
     {
         if run_log() {
             elog!("chain: node {} waits for {}", n.raw(), x.raw());
@@ -3312,6 +3329,29 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             crate::obs::cpu_now(),
             u8::from(began_on)
         );
+        // (which of its reads differ from its last run's, by their order:
+        // how far into the run what moved is first read)
+        if let Some(old) = node.run_record() {
+            let was: FxHashMap<_, _> = old.reads.iter().map(|r| ((*r.kind(), r.path()), r.seen())).collect();
+            let diff: Vec<String> = cx
+                .product
+                .reads
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| was.get(&(*r.kind(), r.path())).is_some_and(|x| *x != r.seen()))
+                .map(|(i, r)| {
+                    let f = r.kind().field().and_then(|f| eng.values().as_str(f.0));
+                    format!("{i} {}", f.unwrap_or_default())
+                })
+                .take(12)
+                .collect();
+            elog!(
+                "rund: node {} of {} reads moved: {}",
+                n.raw(),
+                cx.product.reads.len(),
+                diff.join(", ")
+            );
+        }
     }
     // (a resumption: the run woken by the answer its node's last run
     // parked on, going on from there; else the last run's work, if any,
@@ -3450,7 +3490,17 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         Ok(Err(_stop)) if cx.wait_on.is_some() => {
             let on = cx.wait_on.take();
             let yielded = cx.yielded;
+            let ask = cx.ask;
             drop(cx);
+            if ask && let Some(x) = on.and_then(|x| eng.placed_node(x)) {
+                x.wanted.store(true, Ordering::SeqCst);
+                let wake = Wake {
+                    cause: Cause::Structure,
+                    by: Some(node.id),
+                    at_ns: eng.now_ns(),
+                };
+                mark_dirty_now(eng, Some(w), x, wake);
+            }
             park_waiting(eng, pool, w, node, on);
             if yielded && let Some(x) = on {
                 park_yielder(eng, pool, w, node, x);
@@ -3645,6 +3695,7 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
         if to != State::Dirty {
             edited_goes_on(eng, node);
             clear_edited(eng, node);
+            node.wanted.store(false, Ordering::SeqCst);
         }
         // (not open any more: the readers filed at it after its commit
         // took its stops, re-asked)

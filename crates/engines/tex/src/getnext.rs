@@ -1826,6 +1826,11 @@ impl Run<'_, '_> {
     /// Whether a file `\input` opened is a document's (its rest becomes
     /// paragraph regions), not a format's (run line by line).
     pub(crate) fn doc_file(&self, f: &crate::run::FileRest) -> bool {
+        // (a rest a cut left, its lines in a field, [`Run::cut_files`]: one
+        // node reads them on; there is no text here to slice)
+        if f.win.is_some() {
+            return false;
+        }
         // (a file the client cut: a document's, `api::DocFile`)
         if f.cut.is_some() {
             return true;
@@ -1834,6 +1839,12 @@ impl Run<'_, '_> {
         if f.units.is_some() {
             return f.sliceable;
         }
+        self.document_by_text(f)
+    }
+
+    /// [`Run::doc_file`] by a file's name and text alone: what is asked of
+    /// the rest a cut left as its text, which keeps no word of its writer.
+    pub(crate) fn document_by_text(&self, f: &crate::run::FileRest) -> bool {
         // (the same test as for a file the text names, `inputs.rs`: a
         // file of the distribution is read as one load, and a file that
         // ends itself early or reads its own line numbers is read inline)

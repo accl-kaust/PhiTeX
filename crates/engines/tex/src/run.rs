@@ -188,6 +188,8 @@ pub(crate) struct Ops {
     /// [`crate::Build::set_stuck_after`] from the cold build's time, never
     /// for the cold build (`Run::watchdog`).
     pub edit_stall_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The costly calls of this build's runs (`crate::call`).
+    pub calls: std::sync::Arc<crate::call::Calls>,
     /// [`crate::Options::origins`]: the pages' writers keep their glyphs
     /// (`crate::origins`).
     pub origins: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -375,6 +377,40 @@ pub(crate) struct FileRest {
     /// Its text read from its units or its cut ([`Run::load_written`]):
     /// an empty text read is a file at its end, not one still to read.
     loaded: bool,
+    /// The rest of a file a cut left, read a line at a time from the
+    /// field the run cut made of it ([`Run::cut_files`]).
+    pub(crate) win: Option<Window>,
+}
+
+/// The lines of a file's rest read so far ([`FileRest::win`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Window {
+    /// Their text, in place of the file's ([`FileRest::str`]).
+    buf: String,
+    /// The field (a list, `[line, whether one follows]` each) and the next
+    /// line to read of it.
+    field: ValueId,
+    next: u32,
+    more: bool,
+    /// [`BY_LINE`].
+    unit: ValueId,
+}
+
+/// The unit of a line whose place in its file is its number, not its byte
+/// ([`FileRest::line_at`] of a [`Window`]): the lines before it may change
+/// length and leave the run standing. [`byte_of_line`] says the byte.
+pub(crate) const BY_LINE: &str = "\u{10FFFE}by line";
+
+/// The byte at which line `k` (from 0) of `text` starts.
+pub(crate) fn byte_of_line(text: &str, k: usize) -> usize {
+    if k == 0 {
+        return 0;
+    }
+    text.bytes()
+        .enumerate()
+        .filter(|b| b.1 == b'\n')
+        .nth(k - 1)
+        .map_or(text.len(), |b| b.0 + 1)
 }
 
 impl FileRest {
@@ -406,7 +442,73 @@ impl FileRest {
             sliceable: false,
             cut: None,
             loaded: false,
+            win: None,
         }
+    }
+
+    /// The rest of file `name` a cut left ([`Run::cut_files`]), from line
+    /// `next` of field `field`, `line` lines of the file before it.
+    pub(crate) fn rest_of_cut(
+        v: &Values,
+        field: ValueId,
+        next: u32,
+        line: u32,
+        name: ValueId,
+    ) -> FileRest {
+        let mut f = FileRest::inline(v, v.str(""), name);
+        f.line = line;
+        f.win = Some(Window {
+            buf: String::new(),
+            field,
+            next,
+            more: true,
+            unit: v.str(BY_LINE),
+        });
+        f
+    }
+
+    /// The rest of a cut's file as a frame again ([`FileRest::rest_of_cut`]):
+    /// from the first of its lines not taken.
+    pub(crate) fn rest_frame(&self, v: &Values) -> Option<ValueId> {
+        let w = self.win.as_ref()?;
+        let left = w.buf[self.off.min(w.buf.len())..].matches('\n').count();
+        let next = w.next - u32::try_from(left).unwrap_or(0);
+        Some(v.list(vec![
+            v.str("l"),
+            w.field,
+            v.int(i64::from(next)),
+            v.int(i64::from(self.line)),
+            self.name,
+        ]))
+    }
+
+    /// The lines left, each with whether one follows ([`Run::cut_files`]).
+    fn lines_left(&self, v: &Values) -> ValueId {
+        let rest = &self.str()[self.off.min(self.str().len())..];
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < rest.len() {
+            let n = rest[at..].find('\n').map_or(rest.len(), |k| at + k + 1);
+            let line = rest[at..n].strip_suffix('\n').unwrap_or(&rest[at..n]);
+            out.push(v.list(vec![v.str(line), v.int(i64::from(n < rest.len()))]));
+            at = n;
+        }
+        v.list(out)
+    }
+
+    /// The lines left in a file read here whole, whose rest a cut makes a
+    /// field ([`Run::cut_files`]): a file the job or a tool made, more
+    /// than a few lines of it left. (A document's own file keeps the bytes
+    /// its lines are at, which the client's edits move.)
+    fn cut_apart(&self) -> bool {
+        self.win.is_none()
+            && !self.lazy()
+            && self.units.is_some()
+            && self.str()[self.off.min(self.str().len())..]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .nth(CUT_LINES)
+                .is_some()
     }
 
     /// A document file the client cut (`api::DocFile`), `\input` as
@@ -454,6 +556,9 @@ impl FileRest {
     /// is absent) gave an empty line for ever, a compat build with an
     /// `.aux` on disk past 10 GB in 45 s.
     pub(crate) fn lazy(&self) -> bool {
+        if let Some(w) = &self.win {
+            return w.more && self.off >= w.buf.len();
+        }
         !self.loaded
             && (self.cut.is_some() || self.units.as_ref().is_some_and(|u| !u.is_empty()))
             && self.str().is_empty()
@@ -474,6 +579,9 @@ impl FileRest {
     }
 
     fn str(&self) -> &str {
+        if let Some(w) = &self.win {
+            return &w.buf;
+        }
         match &*self.text {
             phitex_defuse::Value::Str(s) => s,
             _ => "",
@@ -549,6 +657,12 @@ impl FileRest {
         buf.extend(line[..end].chars().map(u32::from));
         let chars = line.chars().count();
         let line = line_count.saturating_add(1);
+        // (a cut's rest: by its line, [`BY_LINE`])
+        let origin = if let Some(w) = &self.win {
+            (self.name, line_count as usize, w.unit)
+        } else {
+            (self.name, at, ValueId::UNIT)
+        };
         let l = Line {
             buf,
             loc: 0,
@@ -556,7 +670,7 @@ impl FileRest {
             endch: -2,
             starts: true,
             ends: true,
-            origin: Some((self.name, at, ValueId::UNIT)),
+            origin: Some(origin),
             lineno: line,
             owner: None,
             src: None,
@@ -956,6 +1070,12 @@ pub(crate) struct Run<'c, 'a> {
     /// (`crate::pic`): the pictures after it with no output are too.
     pub pic_many: bool,
     pub pic_child: Option<crate::pic::PicChild>,
+    /// The costly calls this run places as children (`crate::call`), the
+    /// macros its last tick saw being read (their list, name and the work
+    /// when first seen), and those it is reading inline.
+    pub calls: Option<std::sync::Arc<phitex_defuse::FxHashSet<u32>>>,
+    pub calls_open: Vec<(u32, u32, u64)>,
+    pub calls_reading: Vec<crate::call::Reading>,
     /// The child's output, in place of the run's ([`Run::finish`]).
     pub pic_out: Option<ValueId>,
     /// A refused child: nothing of it published or contributed.
@@ -1535,6 +1655,9 @@ impl<'c, 'a> Run<'c, 'a> {
             pic_pending: None,
             pic_many: false,
             pic_child: None,
+            calls: None,
+            calls_open: Vec::new(),
+            calls_reading: Vec::new(),
             pic_out: None,
             pic_void: false,
             depth_add: 0,
@@ -2240,7 +2363,11 @@ impl<'c, 'a> Run<'c, 'a> {
         let routine = op == self.ops.finish && global;
         // (a picture's or a loop's child: its steps handed back to its
         // parent as steps, `crate::pic`'s `pic_steps`)
-        let child = op == self.ops.pic;
+        let child = op == self.ops.pic
+            && !self
+                .pic_child
+                .as_ref()
+                .is_some_and(|p| p.call.is_some_and(|c| c.routine));
         self.count_reg(loc).is_some()
             && (op == self.ops.exec || op == self.ops.resume || routine || child)
             && (self.doc || routine || child)
@@ -2324,6 +2451,9 @@ impl<'c, 'a> Run<'c, 'a> {
             && self.interp.is_none()
             && !self.read_back_done
             && !self.read_point_here
+            // (a routine's call: its registers are those at the page's
+            // candidate, which no symbol names)
+            && !self.pic_child.as_ref().is_some_and(|p| p.call.is_some_and(|c| c.routine))
             && !crate::exec::obs_flag!("PHITEX_NO_DEFER")
     }
 
@@ -3349,10 +3479,70 @@ impl<'c, 'a> Run<'c, 'a> {
         Ok(v.str(&text))
     }
 
+    /// Before a cut: the rest of each file the job or a tool made that the
+    /// run is reading, as a field of its lines
+    /// (`crest:<node>:<k>`), which the run after the cut reads a line at a
+    /// time ([`Run::load_written`]). In the continuation as its text, the
+    /// rest ran again for a change anywhere in the file after it, and so
+    /// did every rest after that up to the change: a printed index of 45
+    /// paragraphs for one page number near its end.
+    pub(crate) fn cut_files(&mut self) {
+        let v = self.v;
+        let node = self.cx.node().raw();
+        let mut defs = Vec::new();
+        let slots: Vec<usize> = self
+            .input
+            .levels
+            .iter()
+            .filter(|l| l.kind == crate::input::kind::FILE)
+            .map(|l| l.a as usize)
+            .collect();
+        for i in slots {
+            let f = self.input.file_at(i);
+            if !f.cut_apart() {
+                continue;
+            }
+            // (one that is a document's by its text: the run after the cut
+            // stops at it and its lines are pieces of their own. As a
+            // field, one node read it on, and each cut's rest waited for
+            // the one before: acm's bibliography. On one thread nothing
+            // runs beside, and the pieces cost more than the chain: 3% of
+            // acm -j1, 2% of Grail)
+            if self.cx.has_other_threads() && self.stops_at_doc_file() && self.document_by_text(f) {
+                continue;
+            }
+            let f = self.input.file_at_mut(i);
+            let field = v.field(&format!("crest:{node}:{}", defs.len()));
+            defs.push((field, f.lines_left(v)));
+            *f = FileRest::rest_of_cut(v, field.0, 0, f.line, f.name);
+        }
+        for (f, x) in defs {
+            self.muts += 1;
+            self.cx.define_with(f, x, phitex_defuse::Locality::Global);
+        }
+    }
+
     /// A written file on the input stack read by this run's own lines:
     /// its text from its units ([`FileRest::written`]).
     pub(crate) fn load_written(&mut self, l: crate::input::Level) -> R<()> {
         let v = self.v;
+        // (a cut's rest: its next line alone)
+        if let Some((field, next)) = self.input.file(l).win.as_ref().map(|w| (w.field, w.next)) {
+            let p = self.cx.path(&[phitex_defuse::Step::Index(next)]);
+            let e = self.cx.read_path(Field(field), p)?;
+            if let Some(w) = self.input.file_mut(l).win.as_mut() {
+                match e.map(|e| list_of(v, e)).as_deref() {
+                    Some(&[line, more]) => {
+                        v.with_str(line, |t| w.buf.push_str(t));
+                        w.buf.push('\n');
+                        w.next += 1;
+                        w.more = int_of(v, more) != 0;
+                    }
+                    _ => w.more = false,
+                }
+            }
+            return Ok(());
+        }
         // (a cut file read here: its text, as a file not cut is read)
         if let Some(key) = self.input.file(l).cut {
             let text = match self.read_file(&str_of(v, key))? {
@@ -4341,15 +4531,11 @@ impl<'c, 'a> Run<'c, 'a> {
         if self.sk {
             return Ok(false);
         }
-        // (a document piece's run, or a picture's in one (whose appends
-        // its parent makes, `crate::pic`): a page routine's publication
-        // is the page loop's, `crate::pages`)
-        let op = self.cx.op();
         if self.interp.is_some()
             || self.rec_load
             || self.rb.is_some()
             || self.lt.sink.is_some()
-            || !(op == self.ops.exec || op == self.ops.resume || op == self.ops.pic)
+            || !self.may_append()
         {
             self.append_trace(p, "1");
             return Ok(false);
@@ -4405,7 +4591,7 @@ impl<'c, 'a> Run<'c, 'a> {
             if still {
                 self.append_force(l)?;
             }
-            self.load_slow(l)?;
+            self.load_base(l)?;
             let mut body: Vec<Tok> = match self.st.mean_of(l, self.v) {
                 crate::val::Mean::Macro(m) => m.body.to_vec(),
                 _ => Vec::new(),
@@ -4590,6 +4776,34 @@ impl<'c, 'a> Run<'c, 'a> {
         Ok(self.cur.tok)
     }
 
+    /// The value an append pending to `loc` goes on from: what reaches the
+    /// run, or, for a child's append taken into a run that has set `loc`
+    /// (`crate::pic`), the run's own. (Loaded again there, a finisher's
+    /// field given where it is first read went back to its value at the
+    /// candidate, what the routine had made of it lost.)
+    fn load_base(&mut self, loc: Loc) -> R<()> {
+        match self.st.load_state(loc) {
+            0 => self.load_slow(loc),
+            2 => self.unalias(loc),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the run's appends may stay pending, its publication's or
+    /// its parent's to make: a piece's, a picture's or a costly call's in
+    /// one; not a page routine's nor a call's in it (its publication is the
+    /// page loop's, `crate::pages`, which has none).
+    fn may_append(&self) -> bool {
+        let op = self.cx.op();
+        op == self.ops.exec
+            || op == self.ops.resume
+            || op == self.ops.pic
+                && !self
+                    .pic_child
+                    .as_ref()
+                    .is_some_and(|p| p.call.is_some_and(|c| c.routine))
+    }
+
     /// Location `loc` touched by the run while an append to it is pending
     /// ([`Run::append_def`]): the value reaching the run read, and the
     /// definition the appends make of it made now, as `\\xdef` made it
@@ -4610,7 +4824,7 @@ impl<'c, 'a> Run<'c, 'a> {
                 self.trace_context().chars().take(600).collect::<String>()
             );
         }
-        self.load_slow(loc)?;
+        self.load_base(loc)?;
         let mut body: Vec<Tok> = match self.st.mean_of(loc, self.v) {
             crate::val::Mean::Macro(m) => m.body.to_vec(),
             _ => Vec::new(),
@@ -4635,7 +4849,7 @@ impl<'c, 'a> Run<'c, 'a> {
         };
         let (_, vals) = self.appending_vals.swap_remove(i);
         self.muts += 1;
-        self.load_slow(loc)?;
+        self.load_base(loc)?;
         let v = self.v;
         let mut out = self
             .get_loc(loc)?
@@ -4781,13 +4995,12 @@ impl<'c, 'a> Run<'c, 'a> {
         let v = self.v;
         let loc = self.loc_of(f);
         self.muts += 1;
-        let op = self.cx.op();
         if self.st.load_state(loc) != 0
             || self.lazy_pre(loc)
             || self.interp.is_some()
             || self.rec_load
             || self.sk
-            || !(op == self.ops.exec || op == self.ops.resume || op == self.ops.pic)
+            || !self.may_append()
         {
             let mut out = self
                 .get_loc(loc)?
@@ -6896,6 +7109,8 @@ impl<'c, 'a> Run<'c, 'a> {
                 // reads a line, `Run::load_written`; a document's, as the
                 // run reading it was)
                 out.push(vec![v.list(vec![u]), v.int(kind)]);
+            } else if let Some(r) = f.rest_frame(v).filter(|_| f.has_lines()) {
+                out.push(vec![v.list(vec![r]), v.int(kind)]);
             } else if f.has_lines() {
                 let fr = v.list(vec![
                     tag_f,
@@ -7177,6 +7392,15 @@ impl<'c, 'a> Run<'c, 'a> {
     /// correct, and serial for exactly that span.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn run_all(&mut self) -> R<()> {
+        self.run_input()?;
+        // (the costly calls read here to the input's end, `crate::call`)
+        self.calls_end(true);
+        Ok(())
+    }
+
+    /// [`Run::run_all`], the input alone.
+    #[allow(clippy::too_many_lines)]
+    fn run_input(&mut self) -> R<()> {
         let args = self.cx.args();
         // the node's text kind (`args[1]`: 1 the job's text, 2 a
         // document's; a resume's flags, its first)
@@ -7195,6 +7419,7 @@ impl<'c, 'a> Run<'c, 'a> {
             self.take_rtn_after()?;
         }
         self.pic_on = self.pic_armed(op);
+        self.calls = self.calls_armed();
         loop {
             while self.has_input() {
                 if self.give_back_peeked()? {
@@ -8190,6 +8415,10 @@ impl<'c, 'a> Run<'c, 'a> {
 /// the lines it acts on.
 pub(crate) const REREAD: &str = "wreread:";
 
+/// The lines from which a file's rest is a field of its own at a cut
+/// ([`Run::cut_files`]).
+const CUT_LINES: usize = 4;
+
 /// Spent token lists by length, for the next macro body of that length
 /// The segments of an `Exec` node's arguments.
 /// A file read as units whose text is not read yet (`f.lazy()`), as one
@@ -8198,7 +8427,10 @@ pub(crate) const REREAD: &str = "wreread:";
 /// it as a file (a document's run stops there, its units the region
 /// children, [`Run::leftover`]), never as its units' lines inline.
 pub(crate) fn units_frame(v: &Values, f: &FileRest) -> Option<ValueId> {
-    if !f.lazy() {
+    // (a cut's rest, lazy too, is its lines' field, not units,
+    // [`FileRest::rest_frame`]: given as units, of which it has none, all
+    // of the file after its first cut was lost)
+    if f.win.is_some() || !f.lazy() {
         return None;
     }
     // (a cut file: `["d", name, key]`, [`FileRest::cut`])
@@ -8292,6 +8524,19 @@ fn decode_seg(v: &Values, f: ValueId) -> Option<Seg> {
                     let off = usize::try_from(int_of(v, o)).unwrap_or(0);
                     let name = xs.get(3).copied().unwrap_or(ValueId::UNIT);
                     out = Some(Seg::File(FileRest::new(v, id, off, name)));
+                }
+            }
+            Some("l") => {
+                // (a file's rest a cut left, [`FileRest::rest_frame`])
+                if let [_, field, next, line, name] = xs[..] {
+                    let n = |x| u32::try_from(int_of(v, x)).unwrap_or(0);
+                    out = Some(Seg::File(FileRest::rest_of_cut(
+                        v,
+                        field,
+                        n(next),
+                        n(line),
+                        name,
+                    )));
                 }
             }
             Some("s") => {

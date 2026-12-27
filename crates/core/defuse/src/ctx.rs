@@ -70,6 +70,8 @@ pub struct Ctx<'a> {
     /// The node whose commit the run stopped to wait for (`Ctx::read`
     /// on its prediction at depth 0).
     pub(crate) wait_on: Option<NodeId>,
+    /// The node waited on is asked to run (`Ctx::ask_placed`).
+    pub(crate) ask: bool,
     /// Which rule set `wait_on`, for the run log (`PHITEX_RUN_LOG`).
     pub(crate) wait_why: &'static str,
     /// The stop for `wait_on` gives my worker to that node
@@ -198,6 +200,7 @@ impl<'a> Ctx<'a> {
             lost: std::cell::Cell::new(false),
             stuck: None,
             wait_on: None,
+            ask: false,
             wait_why: "",
             yielded: false,
             waits_only: false,
@@ -261,6 +264,7 @@ impl<'a> Ctx<'a> {
         self.placed_keys = None;
         self.stuck = None;
         self.wait_on = None;
+        self.ask = false;
         self.yielded = false;
         self.waits_only = false;
         self.wait_frontier = false;
@@ -1887,6 +1891,46 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// I stop for the node my `i`-th placement stands for, which is to run
+    /// again on inputs none of which is mine to change
+    /// ([`Ctx::placed_pending`], [`Ctx::placed_reads_hold`]), and run when
+    /// it commits: nothing filed, my last run's products standing.
+    pub fn wait_for_placed(&mut self, i: usize) -> Stop {
+        self.wait_on = self.placed_node_id(i);
+        self.wait_why = "wait_for_placed";
+        stop()
+    }
+
+    /// [`Ctx::wait_for_placed`], that node made to run whether or not a
+    /// read of its own moved: one that did nothing while no one read its
+    /// output ([`Ctx::output_wanted`]).
+    pub fn ask_placed(&mut self, i: usize) -> Stop {
+        self.ask = true;
+        self.wait_for_placed(i)
+    }
+
+    /// Whether my placer wants my output: it stopped for it
+    /// ([`Ctx::ask_placed`]), or its last run read it. A node whose work
+    /// its placer may do itself has nothing to do while it does. Not
+    /// recorded: a placer that comes to want the output asks for it.
+    #[must_use]
+    pub fn output_wanted(&self) -> bool {
+        if self.me.wanted.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        let Some(r) = self
+            .me
+            .parent
+            .and_then(|p| self.eng.placed_node(p))
+            .and_then(|p| p.run_record())
+        else {
+            return true;
+        };
+        r.reads
+            .iter()
+            .any(|rd| matches!(*rd.kind(), ReadKind::Placed { i, .. } if r.placed.get(i) == Some(&self.me.id)))
+    }
+
     /// Whether every read the last run of the node my `i`-th placement
     /// stands for made of field `f` gives what it gave with `f` defined
     /// as `x`: the walk my commit of that definition makes would re-ask
@@ -2743,7 +2787,7 @@ impl<'a> Ctx<'a> {
     /// end of the build).
     fn prior_run_stands(&mut self) -> Option<ValueId> {
         let p = self.me.prior.lock().clone()?;
-        if !p.may_stand_again() || !p.made_from(&self.product.text) {
+        if !p.may_stand_again(self.eng) || !p.made_from(&self.product.text) {
             return None;
         }
         let eng = self.eng;

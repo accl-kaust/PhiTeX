@@ -1599,6 +1599,18 @@ impl State {
         self.slot(loc).lazy = x;
     }
 
+    /// Every location given such a value and not loaded.
+    pub(crate) fn lazies(&self) -> Vec<Loc> {
+        self.touched
+            .iter()
+            .copied()
+            .filter(|&l| {
+                self.slot_ref(l)
+                    .is_some_and(|s| s.lazy.is_some() && s.e.flags & LOADED == 0)
+            })
+            .collect()
+    }
+
     /// The value given for `loc` where the run first uses it, if any.
     #[inline]
     pub(crate) fn lazy(&self, loc: Loc) -> Option<ValueId> {
