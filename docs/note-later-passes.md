@@ -38,13 +38,12 @@ And two defects, both on dev before:
   `a_fonts_expansion_list_reader_does_not_run_again_when_a_first_ask_moves`
   failed for it 6 times in 1000 on dev, 0 in 1000 here (accl 59197).
 
-## Walls, s (accl 59207, medians of 9, dev b8d4a5f28 and new in turn)
+And one found as dev's lines of a cut file (`Run::cut_files`) met these rules:
 
-| | dev | new | new / dev |
-|---|---|---|---|
-| acm -j1, -j8, -j16 | 1.829, 1.298, 1.384 | 1.835, 1.207, 1.295 | 1.00, 0.93, 0.94 |
-| amsldoc | 1.369, 1.380, 1.415 | 1.374, 1.378, 1.349 | 1.00, 1.00, 0.95 |
-| Grail | 8.753, 5.696, 5.871 | 8.755, 5.359, 5.523 | 1.00, 0.94, 0.94 |
-| para4000 | 1.492, 0.473, 0.453 | 1.492, 0.474, 0.457 | 1.00, 1.00, 1.01 |
-
-acm -j8 again, 41 builds of each: 1.281 and 1.161, 0.91 (accl 59210).
+- **A document's rest at a cut is left as its text**
+  (`Run::document_by_text`): the run after the cut stops at it and its
+  paragraphs are nodes side by side. As a field of lines, one node after another
+  read it, and acm's bibliography was a chain in each later pass: rules 1 to 4
+  gave nothing at -j8, 1.26 s against 1.17 without the field (accl 59269).
+  A rest that is not a document's, or stands in a group of the run's own, is a
+  field as before.
