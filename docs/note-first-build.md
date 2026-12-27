@@ -35,25 +35,42 @@ after it the rest, and those ran nearly one node after another.
    most three times a pass (`sched::on_last_pass`), and only then waits for the
    frontier.
 3. **A routine gives back the registers of the numbers an `\insert` names**
-   (`Run::name_insert`, field `insclass:<n>`), not of every number it set, and
-   in the numbers' order. With `\count0` among them no two pages' give-backs
-   were equal, so no guess of one ever held and each page waited for the
-   routine before it.
+   (`Run::name_insert`, field `insclass:<n>`) and of those whose box it set,
+   not of every number it set, and in the numbers' order. With `\count0` among
+   them no two pages' give-backs were equal, so no guess of one ever held and
+   each page waited for the routine before it. (The name asked of a number
+   whose box was set too, the first routines ran again as the first footnote
+   named `\footins`: acm -j1 +3.5%, accl 59063.)
 4. **A register changed only in groups closed since is stepped as one never
    written** (`State::only_read`): hyperref's `{\advance\c@page\m@ne ...}` had
    made each routine's `\c@page` a value, where it is one more than whatever
    reaches it.
 5. **In a later pass the page loop goes on on its guess** while the last four
    guesses held (`Ops::give_back_streak`).
-6. **The guide is on** with more than one thread (`PHITEX_GUIDE=0`: none), but
-   not for a text that may have pictures, one of `pic::PICS` being defined at
-   `\begin{document}`: a guide cannot say what a picture leaves without making
-   it. It ends with nothing said, and the build goes on as with none.
+
+With the guide (`PHITEX_GUIDE=1`, still off otherwise):
+
+6. It is not used for a text that may have pictures, one of `pic::PICS` being
+   defined at `\begin{document}`: it cannot say what a picture leaves without
+   making it. It ends with nothing said, and the build goes on as with none.
+   Grail is then no slower (it was 25%).
+7. The page loop does not go on on a guess where most miss (lineno's routine
+   gives other lines back at each line: 1400 runs of 193 routines, now 250).
 
 Why this does better than docs/note-guide.md: there the guide sped the first
-pass alone, and its own rules (starts kept, guesses taken) held on into the
-later ones, where they cost acm and Grail what the first pass had gained. Rules
-2 to 5 speed the later passes, guide or not.
+pass alone, and its own rules held on into the later ones, where they cost acm
+and Grail what the first pass had gained. Rules 2 to 5 speed the later passes,
+guide or not.
+
+**Why the guide is off.** With it `floats2col_routines_run_once_per_fire` runs
+194 pages' routines 800 to 1500 times at -j8 (213 allowed; 194 without). The
+float macros read and extend lists the output routine changes; the guide does
+not run the routine, a quarter of its starts are refuted (one in twenty in
+amsldoc), and all are given before the first is checked. Tried: done with once
+one start in eight is refuted (too late, nothing gained); ended at the text's
+n-th word to the routine, a penalty under -10000 (right for that text at n <=
+4, but amsldoc has six on its title pages and lost its gain). What would do: the
+guide told, field by field, what a routine defines, before the text reads it.
 
 Tried and dropped: a page guessed shipped after a dead cycle where the last one
 was, the two-column case (Grail 5.35 -> 5.9 s, accl 59046; acm the same); the
