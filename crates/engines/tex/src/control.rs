@@ -59,7 +59,11 @@ impl Run<'_, '_> {
             // (spec-final §2.4: a run-local count and one branch; the
             // heartbeat's own work every `HB_BATCH` commands)
             self.cmds += 1;
+            if !self.calls_reading.is_empty() {
+                self.calls_end(false);
+            }
             if self.cmds >= self.hb_at {
+                self.note_calls();
                 if Self::heartbeat_on() {
                     let done = self.hb_done;
                     self.heartbeat_tick();
@@ -107,9 +111,16 @@ impl Run<'_, '_> {
             if crate::exec::obs_flag!("PHITEX_CMD_TRACE") {
                 self.cmd_trace();
             }
+            if crate::exec::obs_flag!("PHITEX_CMD_SAMPLE") {
+                self.cmd_sample();
+            }
             // (`\begin{tikzpicture}`: the picture as a child node of this
             // run, its output taken here, `crate::pic`)
             if self.pic_here() && self.pic_begin()? {
+                return self.ck();
+            }
+            // (a costly call: its child's output taken here, `crate::call`)
+            if self.call_here() && self.call_begin()? {
                 return self.ck();
             }
             if self.cur.cmd > cmd::MAX_COMMAND {
@@ -193,6 +204,62 @@ impl Run<'_, '_> {
         eprintln!(
             "cmd-trace {node} #{} {:?} cmd {} chr {} levels {levels:?}",
             self.cmds, self.cur.tok, self.cur.cmd, self.cur.chr
+        );
+    }
+
+    /// (observe) `PHITEX_CMD_SAMPLE`: where each run is, about once a
+    /// millisecond: its commands and time so far, what is open, why it
+    /// could not be cut there, and the token lists being read.
+    #[cold]
+    #[inline(never)]
+    fn cmd_sample(&self) {
+        use std::time::Instant;
+        thread_local! {
+            static AT: std::cell::Cell<Option<(u64, Instant, Instant)>> = const { std::cell::Cell::new(None) };
+        }
+        let node = self.cx.node().raw();
+        let now = Instant::now();
+        let (t0, last) = match AT.get() {
+            Some((n, t0, last)) if n == node && self.cmds > 1 => (t0, last),
+            _ => (now, now),
+        };
+        if (now - last).as_micros() < 1000 {
+            AT.set(Some((node, t0, last)));
+            return;
+        }
+        AT.set(Some((node, t0, now)));
+        let v = self.v;
+        let ctx: Vec<String> = self
+            .input
+            .levels
+            .iter()
+            .rev()
+            .map(|l| {
+                if l.kind != crate::input::kind::TOKS {
+                    return format!("<{}>", l.kind);
+                }
+                let name = if l.ty == crate::input::ty::MACRO && l.name != 0 {
+                    v.render(Tok::from_raw(l.name).encode(v))
+                } else {
+                    format!("t{}", l.ty)
+                };
+                format!("{name}+{}", l.b.saturating_sub(l.a))
+            })
+            .collect();
+        let nest: Vec<(i32, i64, bool)> = self
+            .nest
+            .iter()
+            .map(|l| (l.mode, l.group, l.owns))
+            .collect();
+        eprintln!(
+            "sample {node} {} #{} at {:.1} ms: {:?} nest {nest:?} conds {} refuse {:?} | {}",
+            self.op_name(),
+            self.cmds,
+            (now - t0).as_secs_f64() * 1e3,
+            self.cur.tok,
+            self.conds.len(),
+            self.open_state_refusal(),
+            ctx.join(" ")
         );
     }
 

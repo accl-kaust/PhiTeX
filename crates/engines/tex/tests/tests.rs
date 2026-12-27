@@ -4,6 +4,7 @@
 
 mod absorb;
 mod auxloop;
+mod calls;
 mod chain;
 mod common;
 mod core;

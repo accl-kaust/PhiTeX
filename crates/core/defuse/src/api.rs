@@ -386,6 +386,24 @@ pub trait Operation: Send + Sync {
         false
     }
 
+    /// Whether a node of it does nothing while its placer does not read
+    /// its output (default no): it contributes and defines nothing, and
+    /// its run says so ([`crate::Ctx::output_wanted`]). A run that read
+    /// none of its placements' outputs, all of them such, is the run it
+    /// would be without them: a later run it stands for again
+    /// (`Node::prior`) places none.
+    fn idle_unread(&self, _args: &[ValueId], _values: &Values) -> bool {
+        false
+    }
+
+    /// Whether a node of it, dirty with the node that placed it, runs
+    /// before it (default no): one whose output its placer reads and
+    /// whose reads are made before its placer (`Ctx::read_before_placer`).
+    /// The order of the queue only.
+    fn runs_before_placer(&self, _args: &[ValueId], _values: &Values) -> bool {
+        false
+    }
+
     /// Whether its nodes stand in a chain (default no): each reads what
     /// the ones before it defined, one after another along the document
     /// (a page's routine reads the counters and marks the page before's

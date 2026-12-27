@@ -23,6 +23,7 @@ mod merged_wake;
 mod park;
 mod park_review;
 mod persist;
+mod placed_asked;
 mod placed_edit;
 mod placed_guess;
 mod placed_wait;

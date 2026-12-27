@@ -85,6 +85,8 @@ impl Run<'_, '_> {
     pub(crate) fn at_outer(&mut self) -> R<bool> {
         // (a picture child builds a list of its own, never the main one)
         if self.pic_child.is_some() {
+            // (a call's on the main list: a candidate is its parent's)
+            self.call_looks(None);
             return Ok(false);
         }
         let base = self.base_mode()?;
@@ -1523,6 +1525,7 @@ impl Run<'_, '_> {
         };
         let (reads, defs) = self.check_data(last);
         self.pin_reaching_page_params(&mut raw)?;
+        self.cut_files();
         let (mut cont, locals) = self.cont_encode()?;
         if let Some(x) = peeked {
             let mut xs = list_of(v, cont);
@@ -1764,6 +1767,14 @@ pub(crate) fn file_frames(v: &Values, f: &crate::run::FileRest) -> Vec<ValueId> 
     // file again where the frames are decoded, `crate::run::units_frame`)
     if let Some(u) = crate::run::units_frame(v, f) {
         return vec![u];
+    }
+    // (a cut's rest: its lines a field, [`Run::cut_files`]; none left, none)
+    if f.win.is_some() {
+        return f
+            .rest_frame(v)
+            .filter(|_| f.has_lines())
+            .into_iter()
+            .collect();
     }
     vec![v.list(vec![
         v.str("f"),

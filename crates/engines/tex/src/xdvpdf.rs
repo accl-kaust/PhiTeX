@@ -362,6 +362,17 @@ struct Base {
     end: Arc<EndRec>,
 }
 
+impl Base {
+    /// The state kept before page `i`, or after the last.
+    fn snap_at(&self, i: usize) -> Option<&Snap> {
+        if i == self.ids.len() {
+            return Some(&self.post);
+        }
+        let k = self.snaps.binary_search_by_key(&i, |x| x.at).ok()?;
+        Some(&self.snaps[k])
+    }
+}
+
 /// The link's state before page `at`: xdvipdfmx's session and the walk's
 /// writer, as a fold went; and the [`Graft`]s that make it the state of
 /// the folds since that went another way to a page before it and came
@@ -537,10 +548,11 @@ fn packed_put(level: i32, data: &[u8], out: &[u8]) {
     }
     let h = phitex_defuse::hash_bytes(0, data);
     let link = p.link;
-    p.map
-        .entry(h)
-        .or_default()
-        .push((level, Arc::from(data), Arc::from(out), link));
+    let v = p.map.entry(h).or_default();
+    // (compressed on two threads at once, [`Ahead`])
+    if !v.iter().any(|e| e.0 == level && *e.1 == *data) {
+        v.push((level, Arc::from(data), Arc::from(out), link));
+    }
 }
 
 /// zlib's `compress2`, as xdvipdfmx links it.
@@ -589,6 +601,123 @@ struct Fold<'a> {
     comment: &'a str,
     defs: &'a Defs,
     origins: Option<u64>,
+    /// The threads the changed pages are made ready on ([`Ahead`]).
+    threads: usize,
+}
+
+/// What other threads make ready of the pages that changed while the fold
+/// writes the pages before them: their operations, walked from the base's
+/// writer before them, their specials on the document, and their streams
+/// compressed, in the memo ([`packed_put`]), by writing the page on the
+/// base's session before it. The fold takes the operations where its own
+/// writer is what they were walked from, and a stream where its bytes are
+/// the same; what is not ready, or made from another state, it makes
+/// itself.
+struct Ahead {
+    /// The fold's page now: one it has come to is made ready no more.
+    now: std::sync::atomic::AtomicUsize,
+    pages: Vec<AheadPage>,
+}
+
+#[derive(Default)]
+struct AheadPage {
+    walked: std::sync::OnceLock<Walked>,
+    docs: std::sync::OnceLock<Arc<Docs>>,
+}
+
+/// A page's operations, the writer they were walked from and the writer
+/// after them.
+struct Walked {
+    from: DviWriter,
+    ops: Option<Arc<[Op]>>,
+    after: DviWriter,
+}
+
+impl Ahead {
+    /// Page `i` walked from the base's writer before it, if the base kept
+    /// it.
+    fn walk(&self, f: &Fold<'_>, b: &Base, walks: &[Arc<Walk>], i: usize) {
+        let Some(x) = b.snap_at(i) else { return };
+        let mut w = x.w.clone();
+        let ops = walk(&mut w, &walks[i], f.defs, f.origins).map(Arc::<[Op]>::from);
+        let _ = self.pages[i].walked.set(Walked {
+            from: x.w.clone(),
+            ops,
+            after: w,
+        });
+    }
+
+    /// Page `i`'s streams compressed and its specials told, once walked.
+    fn write(&self, b: &Base, files: &Arc<dyn Files>, i: usize) {
+        let Some(ops) = self.pages[i].walked.get().and_then(|x| x.ops.as_ref()) else {
+            return;
+        };
+        let Some(x) = b.snap_at(i) else { return };
+        let mut s = x.session();
+        s.set_files(files.clone());
+        let _ = self.pages[i]
+            .docs
+            .set(Arc::new(Docs::of(Some(ops), i, &mut s)));
+        // (its bytes and any error are the fold's own to make)
+        if s.state_before(ops).is_ok() {
+            let _ = s.page_ops(ops);
+        }
+    }
+}
+
+/// [`fold_on`], the changed pages made ready ahead of it on `f.threads`
+/// threads ([`Ahead`]).
+fn fold(
+    f: &Fold<'_>,
+    ids: &[u64],
+    walks: &[Arc<Walk>],
+    converge: bool,
+) -> Result<(Base, Times), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let changed: Vec<usize> = f.base.map_or_else(Vec::new, |b| {
+        (0..walks.len())
+            .filter(|&i| b.ids.get(i) != Some(&ids[i]) && b.snap_at(i).is_some())
+            .collect()
+    });
+    // (the first is the fold's own, at once)
+    let rest = changed.get(1..).unwrap_or_default();
+    let n = f.threads.saturating_sub(1).min(rest.len());
+    let (Some(b), true) = (f.base, n > 0 && !cfg!(target_arch = "wasm32")) else {
+        return fold_on(f, ids, walks, converge, None);
+    };
+    let ahead = Ahead {
+        now: AtomicUsize::new(0),
+        pages: walks.iter().map(|_| AheadPage::default()).collect(),
+    };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        loop {
+            let k = next.fetch_add(1, Relaxed);
+            let Some(&i) = rest.get(k % rest.len()).filter(|_| k < 2 * rest.len()) else {
+                return;
+            };
+            if i <= ahead.now.load(Relaxed) {
+                continue;
+            }
+            if k < rest.len() {
+                ahead.walk(f, b, walks, i);
+            } else {
+                ahead.write(b, &f.files, i);
+            }
+        }
+    };
+    std::thread::scope(|sc| {
+        for _ in 0..n {
+            // (none started: the fold makes every page itself)
+            let _ = std::thread::Builder::new()
+                .name("phitex-worker".to_owned())
+                .stack_size(phitex_defuse::WORKER_STACK)
+                .spawn_scoped(sc, work);
+        }
+        let r = fold_on(f, ids, walks, converge, Some(&ahead));
+        next.store(2 * rest.len(), Relaxed);
+        r
+    })
 }
 
 /// The fold's times: the walk, xdvipdfmx's pages, the snapshots, the
@@ -624,11 +753,12 @@ struct Times {
 /// with that graft ([`Session::graft`]). A letter typed on one page
 /// writes that page and the end, not every page after it.
 #[allow(clippy::too_many_lines)]
-fn fold(
+fn fold_on(
     f: &Fold<'_>,
     ids: &[u64],
     walks: &[Arc<Walk>],
     converge: bool,
+    ahead: Option<&Ahead>,
 ) -> Result<(Base, Times), String> {
     let t_fold = std::time::Instant::now();
     let n = walks.len();
@@ -688,6 +818,9 @@ fn fold(
     let mut kept_snap: Option<Arc<Snap>> = resume.cloned();
     while i < n {
         let p = &walks[i];
+        if let Some(a) = ahead {
+            a.now.store(i, std::sync::atomic::Ordering::Relaxed);
+        }
         // (the base's pages from here, and its state here but for where it
         // stands: they and its end, the graft applied; or, where pages
         // after differ again, its pages up to a state kept before the next
@@ -782,7 +915,29 @@ fn fold(
         }
         labels.push(s.next_label());
         let t0 = std::time::Instant::now();
-        let o = walk(&mut w, p, f.defs, f.origins).map(Arc::<[Op]>::from);
+        // (the base's page walked from the same writer: its operations and
+        // its specials on the document; a changed one walked ahead from it)
+        let was = f.base.and_then(|b| {
+            let x = b.snap_at(i)?;
+            let after = b.snap_at(i + 1)?;
+            (b.ids.get(i) == Some(&ids[i]) && w.same_ahead(&x.w)).then(|| (b, after.w.clone()))
+        });
+        let made = ahead.and_then(|a| a.pages.get(i));
+        let mut known: Option<Arc<Docs>> = None;
+        let o: Option<Arc<[Op]>> = if let Some((b, after)) = was {
+            w = after;
+            known = Some(b.docs[i].clone());
+            b.ops[i].clone()
+        } else if let Some(x) = made
+            .and_then(|a| a.walked.get())
+            .filter(|x| w.same_ahead(&x.from))
+        {
+            w = x.after.clone();
+            known = made.and_then(|a| a.docs.get()).cloned();
+            x.ops.clone()
+        } else {
+            walk(&mut w, p, f.defs, f.origins).map(Arc::<[Op]>::from)
+        };
         t.walk += t0.elapsed();
         let st = match &o {
             Some(o) => s.state_before(o),
@@ -803,7 +958,7 @@ fn fold(
             Some(x) if **x == *bytes => chunks.push(x.clone()),
             _ => chunks.push(bytes),
         }
-        docs.push(Arc::new(Docs::of(o.as_deref(), i, &mut s)));
+        docs.push(known.unwrap_or_else(|| Arc::new(Docs::of(o.as_deref(), i, &mut s))));
         ops.push(o);
         i += 1;
     }
@@ -1294,7 +1449,7 @@ pub(crate) fn file(
     packed_next();
     // (each page decoded once while it is the same)
     let t = std::time::Instant::now();
-    let mut n_decoded = 0usize;
+    let n_decoded;
     let walks: Vec<Arc<Walk>> = {
         let b = base.as_ref().map(|b| b.locked());
         let mut old: phitex_defuse::FxHashMap<u64, &Arc<Walk>> =
@@ -1302,16 +1457,22 @@ pub(crate) fn file(
         if let Some(b) = &b {
             old.extend(b.ids.iter().copied().zip(b.walks.iter()));
         }
+        // (the others side by side)
+        let new: Vec<usize> = (0..pages.len())
+            .filter(|&i| !old.contains_key(&pages[i].raw()))
+            .collect();
+        let mut ex = crate::exec::Inner(cx.threads());
+        let made = crate::exec::map_on(&mut ex, new.len(), &|k| {
+            Arc::new(Walk::of(v, pages[new[k]]))
+        });
+        n_decoded = new.len();
+        let mut made = made.into_iter();
         pages
             .iter()
-            .map(|pg| {
-                old.get(&pg.raw()).map_or_else(
-                    || {
-                        n_decoded += 1;
-                        Arc::new(Walk::of(v, *pg))
-                    },
-                    |w| Arc::clone(w),
-                )
+            .filter_map(|pg| {
+                old.get(&pg.raw())
+                    .map(|w| Arc::clone(w))
+                    .or_else(|| made.next())
             })
             .collect()
     };
@@ -1364,6 +1525,7 @@ pub(crate) fn file(
             comment: &comment,
             defs: &defs,
             origins: inst,
+            threads: cx.threads(),
         };
         let r = fold(&fo, &ids, &walks, true);
         // (`PHITEX_XDV_CONVERGE_CHECK`, observe: a fold that kept the
@@ -1516,6 +1678,7 @@ fn exact_maker(
                 comment: &comment,
                 defs: &defs,
                 origins: None,
+                threads: 1,
             },
             &ids,
             &walks,
