@@ -2492,7 +2492,7 @@ impl<'a> Ctx<'a> {
     /// end of the build).
     fn prior_run_stands(&mut self) -> Option<ValueId> {
         let p = self.me.prior.lock().clone()?;
-        if !p.may_stand_again() || !p.made_from(&self.product.text) {
+        if !p.may_stand_again(self.eng) || !p.made_from(&self.product.text) {
             return None;
         }
         let eng = self.eng;

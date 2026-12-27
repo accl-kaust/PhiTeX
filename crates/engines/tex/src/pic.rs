@@ -1818,6 +1818,10 @@ impl Operation for Pic {
     fn may_define(&self, _: &[ValueId], _: &phitex_defuse::Values) -> phitex_defuse::MayDefine {
         phitex_defuse::MayDefine::Nothing
     }
+    /// A costly call's, its parent reading the call itself (`crate::call`).
+    fn idle_unread(&self, args: &[ValueId], v: &phitex_defuse::Values) -> bool {
+        of_call(v, args)
+    }
     /// A costly call's: its parent, asked again too, takes its output;
     /// made first, the parent runs once. (A picture's parent goes on as if
     /// it were empty, or on its last output.)

@@ -778,15 +778,20 @@ impl RunRecord {
     }
 
     /// Whether this record, replaced by a later commit, may be taken as a
-    /// run's again (`Node::prior`): it placed, claimed, parked, waited for
+    /// run's again (`Node::prior`): it placed (but nodes that do
+    /// nothing unread, `Operation::idle_unread`, whose outputs it did not
+    /// read), claimed, parked, waited for
     /// and told the client nothing, and every read of it is of a field,
     /// an environment value or a fold (no placement's output, sibling,
     /// hole or next contribution, which name the structure it stood in).
-    pub(crate) fn may_stand_again(&self) -> bool {
+    pub(crate) fn may_stand_again(&self, eng: &crate::Engine) -> bool {
         !self.provisional
             && !self.told
             && self.state.is_none()
-            && self.placed.is_empty()
+            && self.placed.iter().all(|&c| {
+                eng.placed_node(c)
+                    .is_some_and(|n| eng.op(n.op()).idle_unread(&n.args(), eng.values()))
+            })
             && self.claim == 0
             && !self.claim_all
             && self.waits.is_empty()

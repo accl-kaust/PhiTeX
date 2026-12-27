@@ -38,6 +38,9 @@ impl Operation for Kid {
     fn name(&self) -> &'static str {
         "kid"
     }
+    fn idle_unread(&self, _: &[ValueId], _: &phitex_defuse::Values) -> bool {
+        true
+    }
     fn runs_before_placer(&self, _: &[ValueId], _: &phitex_defuse::Values) -> bool {
         true
     }
@@ -78,6 +81,48 @@ impl Operation for Placer {
             v.int(2 * v.as_int(x).unwrap_or(0))
         };
         Ok(cx.values().list(vec![y, x]))
+    }
+}
+
+/// A run that placed such a node and did its work itself stands again when
+/// its reads come back, as one that placed nothing: a value moved and moved
+/// back, and moved again, runs its reader twice in all.
+#[test]
+fn a_run_whose_placement_nobody_reads_stands_again() {
+    let c = Arc::new(Counts::default());
+    let e = Engine::new();
+    let v = e.values();
+    let def = e.register(Arc::new(Def));
+    let kid = e.register(Arc::new(Kid(c.clone())));
+    let own = e.register(Arc::new(Own(kid, c.clone())));
+    let f = v.field("f");
+    let u = e.new_unit();
+    let d = e.push(u, def, vec![f.0, v.int(1)]);
+    let p = e.push(u, own, vec![f.0]);
+    e.evaluate(1).unwrap();
+    for (k, x) in [(2, 5), (2, 1), (2, 5), (2, 1)] {
+        e.replace(d, def, vec![f.0, v.int(x)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(p), Some(v.int(2 * x)));
+        assert_eq!(c.own.load(SeqCst), k, "the work done for {x}");
+    }
+    assert_eq!(c.worked.load(SeqCst), 0, "none by the child");
+}
+
+/// `[f]`: twice f by its own work, its child placed, never read.
+struct Own(OpId, Arc<Counts>);
+
+impl Operation for Own {
+    fn name(&self) -> &'static str {
+        "own"
+    }
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let f = cx.args()[0];
+        let x = cx.read(Field(f))?.unwrap_or(ValueId::UNIT);
+        cx.child_once(self.0, vec![f]);
+        self.1.own.fetch_add(1, SeqCst);
+        let v = cx.values();
+        Ok(v.int(2 * v.as_int(x).unwrap_or(0)))
     }
 }
 
