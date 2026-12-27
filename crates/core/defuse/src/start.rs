@@ -1240,7 +1240,13 @@ fn ask_again(eng: &Engine, w: &Worker, quiet: bool) {
             .iter()
             .copied()
             .min_by_key(|&id| eng.node(id).pos_hint())
-            .filter(|&id| quiet || (!past(eng, eng.node(id)) && settled_before(eng, eng.node(id))));
+            // (one the front has yet to come to, put right on the way, is the
+            // front's: taken off its start at once, Grail's pictures ran again
+            // on a line without the arrows and the fonts of those before them)
+            .filter(|&id| {
+                let n = eng.node(id);
+                quiet || (behind(eng, n) && !past(eng, n) && settled_before(eng, n))
+            });
         early.retain(|&id| Some(id) != first);
         fr.early_n.store(early.len(), Ordering::SeqCst);
         first
