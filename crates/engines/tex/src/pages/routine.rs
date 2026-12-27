@@ -209,26 +209,32 @@ impl Run<'_, '_> {
                 }
             }
         }
-        // (and each class whose registers the routine set (§1008 reads
-        // them where the class's next insertion meets the page, not
-        // where the routine ran): a box, `\count`, `\dimen` or `\skip`
-        // under 255 this run defined. Which numbers are classes only an
-        // `\insert` says: those one on the line names
-        // ([`Run::name_insert`]). Given back whatever their number,
-        // `\count0` among them, LaTeX's routine gave back another value on
-        // every page: no guess of it ever held, so the pages after each
-        // waited for it, one after another, and each page's own value, the
-        // classes the builder has where it begins, moved with every page
-        // before it)
+        // (and each number a box, `\dimen`, `\skip` or `\count` of which the
+        // routine set, under 255, that may be a class (§1008 reads its
+        // registers where its next insertion meets the page, not where the
+        // routine ran). Of one whose `\count` alone it set, only if an
+        // `\insert` on the line names it ([`Run::name_insert`]): `\count0`
+        // given back, LaTeX's routine gave back another value on every page,
+        // no guess of it ever held, the pages after each waited for it, one
+        // after another, and each page's own value, the classes the builder
+        // has where it begins, moved with every page before it. Of the
+        // others it is not asked: `\box\footins`, which every routine
+        // empties, was named by the first footnote after the first pages'
+        // routines had run, and they ran again, 3% of acm at -j1)
         let end = phitex_defuse::At::End(self.cx.unit());
         for n in 0..255 {
-            if !ns.contains(&n)
-                && self.ins_registers_defined(n)
-                && matches!(
+            if ns.contains(&n) {
+                continue;
+            }
+            let may = match self.ins_registers_defined(n) {
+                None => false,
+                Some(false) => true,
+                Some(true) => matches!(
                     self.cx.read_at(ins_name(v, n), end)?,
                     phitex_defuse::FieldAt::Def(..)
-                )
-            {
+                ),
+            };
+            if may {
                 ns.push(n);
             }
         }

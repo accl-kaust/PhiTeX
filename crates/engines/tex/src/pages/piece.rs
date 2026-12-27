@@ -392,7 +392,7 @@ impl Run<'_, '_> {
             // defined one; else as they reach the fold, read there:
             // `Run::resolve_page_params`)
             let own = self.ins_registers_defined(n);
-            let m = if own {
+            let m = if own.is_some() {
                 self.ins_params_marker(n)?
             } else {
                 v.list(vec![v.int(nodes::T_INS_PARAMS), v.int(i64::from(n))])
@@ -959,16 +959,18 @@ impl Run<'_, '_> {
     }
 
     /// Whether this run defined one of class `n`'s registers (its box,
-    /// `\count`, `\dimen` or `\skip`).
-    pub(crate) fn ins_registers_defined(&mut self, n: u16) -> bool {
+    /// `\count`, `\dimen` or `\skip`), and if so whether its `\count` alone.
+    pub(crate) fn ins_registers_defined(&mut self, n: u16) -> Option<bool> {
         let bl = self.box_loc(i64::from(n));
         if self.st.defined_after(bl, 0) {
-            return true;
+            return Some(false);
         }
-        (0..3).any(|r| {
+        let set = |r: usize| {
             let l = self.reg_loc(r, i32::from(n));
             self.st.defined_after(l, 0)
-        })
+        };
+        let [count, dimen, skip] = [0, 1, 2].map(set);
+        (count || dimen || skip).then_some(!dimen && !skip)
     }
 
     pub(crate) fn insert_class(&mut self, n: u16) -> R<InsertClass> {
