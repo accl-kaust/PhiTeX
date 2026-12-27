@@ -77,6 +77,27 @@ pub(crate) fn output(cx: &mut Ctx<'_>, o: &crate::run::Ops) -> Result<ValueId, S
     r
 }
 
+/// A part of [`output`]'s work made ahead of it (`Operation::ahead`):
+/// XeTeX's PDF file's, a page at a time ([`crate::xdvpdf::ahead`]).
+pub(crate) fn output_ahead(cx: &mut Ctx<'_>, o: &crate::run::Ops) -> Result<bool, Stop> {
+    let Some(p) = o.xe.get().and_then(|x| x.pdf.as_ref()) else {
+        return Ok(false);
+    };
+    if pdf_mode(cx)? {
+        return Ok(false);
+    }
+    let v = cx.values();
+    let f = v.field("pages");
+    let mut behind = v.seq_to_vec(cx.fold_behind_frontier(f)?).len();
+    let pages = v.seq_to_vec(cx.fold(f, None, None)?);
+    let (pages, _) = fill_sealed_pages(cx, pages)?;
+    // (a page whose lines are not all there yet is still to come)
+    let short = |&p: &ValueId| v.with_list(p, |xs| xs.len() > 5).unwrap_or(false);
+    behind = behind.min(pages.iter().position(short).unwrap_or(pages.len()));
+    let origins = o.origins.load(std::sync::atomic::Ordering::Relaxed);
+    crate::xdvpdf::ahead(cx, &pages, behind, o.xe.get(), origins, p)
+}
+
 /// The pages with their sealed lines filled in (`crate::pages::seal`):
 /// a DVI's or XeTeX's page leaves its finisher as its shape, with where
 /// its lines' units are (its sixth element, `[after, to, piece, place,
@@ -162,7 +183,12 @@ pub(crate) fn fill_sealed_pages(
             t_fill += t0.elapsed();
             continue;
         }
-        let y = filled_page(v, page, &xs, &units);
+        let y = filled_page(v, page, &xs, &units, cx.is_trial());
+        if xs.len() > 5 && y == page {
+            out.push(y);
+            ids.push(y.raw());
+            continue;
+        }
         keep_filled_pieces(v, y, &named);
         // (its identity: what it holds, not its value's id in this store)
         let id = v.digest(y);
@@ -264,7 +290,13 @@ pub(crate) fn filled_pieces(v: &Values, page: ValueId) -> Option<Arc<[i64]>> {
     clippy::assertions_on_constants,
     reason = "a debug or observe build stops on the defect"
 )]
-fn filled_page(v: &Values, page: ValueId, xs: &[ValueId], units: &[(i64, ValueId)]) -> ValueId {
+fn filled_page(
+    v: &Values,
+    page: ValueId,
+    xs: &[ValueId],
+    units: &[(i64, ValueId)],
+    ahead: bool,
+) -> ValueId {
     if xs.len() > 5 {
         let mut line = |s: &nodes::Sealed| -> Option<ValueId> {
             let items = units.iter().find(|e| e.0 == s.piece)?.1;
@@ -280,9 +312,13 @@ fn filled_page(v: &Values, page: ValueId, xs: &[ValueId], units: &[(i64, ValueId
             v.list(ys)
         } else {
             // (a line whose unit is not where the page names it: the
-            // finishers have all run, their windows' units are there)
+            // finishers have all run, their windows' units are there; not
+            // yet where this is work ahead of them, [`output_ahead`])
             let msg = "a sealed line's unit is not in its page's window";
-            assert!(!cfg!(any(debug_assertions, feature = "observe")), "{msg}");
+            assert!(
+                ahead || !cfg!(any(debug_assertions, feature = "observe")),
+                "{msg}"
+            );
             page
         }
     } else {
@@ -856,7 +892,7 @@ fn dvi_memo() -> &'static std::sync::Mutex<Option<DviMemo>> {
 }
 
 /// The fonts page entry `page` uses, by id.
-fn page_fonts(v: &Values, page: ValueId) -> Vec<u32> {
+pub(crate) fn page_fonts(v: &Values, page: ValueId) -> Vec<u32> {
     list_of(v, page)
         .get(2)
         .map(|&l| list_of(v, l))

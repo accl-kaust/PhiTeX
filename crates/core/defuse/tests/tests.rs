@@ -44,6 +44,7 @@ mod start;
 mod steps;
 mod stood;
 mod stress;
+mod trials;
 mod wasted;
 mod within;
 mod yield_release;

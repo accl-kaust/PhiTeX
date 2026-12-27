@@ -570,3 +570,31 @@ Such a rest is lazy, as a file read as units is, and was first encoded as one
 with no units: every document lost all of an `.ind` or `.bbl` after its first
 cut. Its edits agreed with its own clean builds, so nothing but a comparison
 with the revision before could show it: `bench/par106/pdfcmp.sh`.
+
+## 11. Work ahead of its turn (par106-edits2, 2026-12-27)
+
+An edit's evaluation is mostly one chain, and most workers rest. Two kinds
+of work are made by a worker with nothing to run, never by the caller's (a
+quiet point waits for that one), and only in an edit's evaluation on more
+than one thread:
+
+- **A held node's next run** (`sched::Pool::try_held`, `node::Trial`). A
+  node held for one before it (`hold_for`) whose runs are long is run on
+  what stands, committed by nobody. At its turn it is that run where it
+  began as this one does (its text, its last run) and every read of it
+  gives what it gave; the commit checks its reads again as any run's. Its
+  turn come meanwhile, the trial looks at its reads at once and goes on
+  only if they stand. A run that waits for the settled line, claims, parks
+  or tells the client something is not made ahead.
+- **The exact XeTeX file's pages** (`Operation::ahead`, `xdvpdf::ahead`).
+  Each page the page layer's frontier has passed is written on the link's
+  state so far, a page at a time, into a guess; the link goes on from it as
+  far as its own pages, by their content, are those, with the same head
+  and files. What `ahead` reads is recorded nowhere: nothing it makes is an
+  answer until the link finds its pages the same.
+
+What a hand-over costs (`sched::move_ns`, `awake_ns`): a core that rested
+runs at less than half its speed for 10 to 20 ms (measured by a fixed
+loop, `bench/par106/clock.sh` and `PHITEX_INTERMED_LOG`'s `ck`). So an
+edit's evaluation moves a run only where it stands 2 ms or longer, and a
+worker stays awake for 10 ms after its last run.

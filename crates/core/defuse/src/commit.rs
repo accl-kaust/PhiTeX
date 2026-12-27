@@ -966,7 +966,7 @@ fn covers(eng: &Engine, r: &RangeReader, by: NodeId, at: Pos, left: Option<&Left
 }
 
 /// Whether two records are the same one (or both none).
-fn same_record(a: Option<&Arc<RunRecord>>, b: Option<&Arc<RunRecord>>) -> bool {
+pub(crate) fn same_record(a: Option<&Arc<RunRecord>>, b: Option<&Arc<RunRecord>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),

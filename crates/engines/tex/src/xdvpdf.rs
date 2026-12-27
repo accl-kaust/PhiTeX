@@ -75,14 +75,17 @@ pub struct XdvPdf {
 }
 
 /// What the link's state depends on beyond the pages: the values'
-/// table, `\mag`, the preamble's comment, the fonts' numbering, the
-/// PDF's name and date.
+/// table, `\mag`, the preamble's comment, the PDF's name and date. Not
+/// the fonts' numbers (TeX's, in the order it loaded them): the file says
+/// none, xdvipdfmx finds a font defined by its number and no more, and so
+/// the writer here keeps the fonts' own ids for them. Numbered as TeX
+/// does, an edit that loaded a font earlier renumbered the others, and the
+/// link began again at the first page.
 #[derive(Clone, PartialEq, Eq)]
 struct Head {
     inst: u64,
     mag: i32,
     comment: String,
-    order: Vec<i64>,
     name: String,
     date: i64,
 }
@@ -270,6 +273,19 @@ struct Walk {
 }
 
 impl Walk {
+    /// A page not shipped.
+    fn none() -> Walk {
+        Walk {
+            id: 0,
+            bx: None,
+            counts: [0; 10],
+            offsets: (0, 0),
+            size: (0, 0),
+            specials: Vec::new(),
+            pieces: None,
+        }
+    }
+
     fn of(v: &Values, page: ValueId) -> Walk {
         let parts = crate::assemble::dvi_parts(v, page);
         let (bx, counts, specials) = match parts {
@@ -363,6 +379,24 @@ struct Base {
 }
 
 impl Base {
+    /// The latest state kept before one of the first `same` pages, or
+    /// after them, that is before one of `n`.
+    fn resume(&self, same: usize, n: usize) -> Option<&Arc<Snap>> {
+        let mut xs = self.snaps.iter().rev();
+        xs.find(|x| x.at <= same && x.at < n)
+    }
+
+    /// The file and its pages, where they are the pages `ids`.
+    fn whole(&self, ids: &[u64]) -> Option<(phitex_pdf::Layout, Vec<Arc<Walk>>)> {
+        (self.ids == ids).then(|| (self.layout.clone(), self.walks.clone()))
+    }
+
+    /// The page a fold of the pages `ids` begins at from here.
+    fn begins(&self, ids: &[u64]) -> usize {
+        let same = same_pages(&self.ids, ids);
+        self.resume(same, ids.len()).map_or(0, |x| x.at)
+    }
+
     /// The state kept before page `i`, or after the last.
     fn snap_at(&self, i: usize) -> Option<&Snap> {
         if i == self.ids.len() {
@@ -596,7 +630,6 @@ struct Fold<'a> {
     start: &'a Mutex<Session>,
     base: Option<&'a Base>,
     files: Arc<dyn Files>,
-    nums: Arc<std::collections::BTreeMap<u32, u32>>,
     mag: i32,
     comment: &'a str,
     defs: &'a Defs,
@@ -606,13 +639,13 @@ struct Fold<'a> {
 }
 
 /// What other threads make ready of the pages that changed while the fold
-/// writes the pages before them: their operations, walked from the base's
-/// writer before them, their specials on the document, and their streams
-/// compressed, in the memo ([`packed_put`]), by writing the page on the
-/// base's session before it. The fold takes the operations where its own
-/// writer is what they were walked from, and a stream where its bytes are
-/// the same; what is not ready, or made from another state, it makes
-/// itself.
+/// writes the pages before them: one walks them in order from the fold's
+/// own writer and tells their specials on the document
+/// ([`Ahead::walk_on`]); the others compress their streams, in the memo
+/// ([`packed_put`]), by writing each page on the base's session before it.
+/// The fold takes the operations where its own writer is what they were
+/// walked from, and a stream where its bytes are the same; what is not
+/// ready, or made from another state, it makes itself.
 struct Ahead {
     /// The fold's page now: one it has come to is made ready no more.
     now: std::sync::atomic::AtomicUsize,
@@ -634,20 +667,51 @@ struct Walked {
 }
 
 impl Ahead {
-    /// Page `i` walked from the base's writer before it, if the base kept
-    /// it.
-    fn walk(&self, f: &Fold<'_>, b: &Base, walks: &[Arc<Walk>], i: usize) {
-        let Some(x) = b.snap_at(i) else { return };
-        let mut w = x.w.clone();
-        let ops = walk(&mut w, &walks[i], f.defs, f.origins).map(Arc::<[Op]>::from);
-        let _ = self.pages[i].walked.set(Walked {
-            from: x.w.clone(),
-            ops,
-            after: w,
-        });
+    /// The pages from the fold's on walked one after another from its
+    /// writer `w`, and their specials told ([`Docs`]): the fold's own
+    /// walks, on another thread. A page
+    /// the base has walked from the same writer is passed over, and the
+    /// walks end where it keeps no writer to go on from.
+    fn walk_on(
+        &self,
+        f: &Fold<'_>,
+        ids: &[u64],
+        walks: &[Arc<Walk>],
+        from: usize,
+        mut w: DviWriter,
+    ) {
+        let mut s = f.start.locked().snapshot();
+        for i in from..walks.len() {
+            // (the fold done, or gone on past here: its own pages first)
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            if now == usize::MAX {
+                return;
+            }
+            let was = f.base.and_then(|b| {
+                let same = b.ids.get(i) == Some(&ids[i]) && w.same_ahead(&b.snap_at(i)?.w);
+                same.then(|| b.snap_at(i + 1).map(|x| x.w.clone()))
+            });
+            match was {
+                Some(Some(after)) => {
+                    w = after;
+                    continue;
+                }
+                Some(None) => return,
+                None => {}
+            }
+            let start = w.clone();
+            let ops = walk(&mut w, &walks[i], f.defs, f.origins).map(Arc::<[Op]>::from);
+            let docs = Docs::of(ops.as_deref(), i, &mut s);
+            let _ = self.pages[i].docs.set(Arc::new(docs));
+            let _ = self.pages[i].walked.set(Walked {
+                from: start,
+                ops,
+                after: w.clone(),
+            });
+        }
     }
 
-    /// Page `i`'s streams compressed and its specials told, once walked.
+    /// Page `i`'s streams compressed, once walked.
     fn write(&self, b: &Base, files: &Arc<dyn Files>, i: usize) {
         let Some(ops) = self.pages[i].walked.get().and_then(|x| x.ops.as_ref()) else {
             return;
@@ -655,9 +719,6 @@ impl Ahead {
         let Some(x) = b.snap_at(i) else { return };
         let mut s = x.session();
         s.set_files(files.clone());
-        let _ = self.pages[i]
-            .docs
-            .set(Arc::new(Docs::of(Some(ops), i, &mut s)));
         // (its bytes and any error are the fold's own to make)
         if s.state_before(ops).is_ok() {
             let _ = s.page_ops(ops);
@@ -672,51 +733,58 @@ fn fold(
     ids: &[u64],
     walks: &[Arc<Walk>],
     converge: bool,
+    from: Option<Going>,
 ) -> Result<(Base, Times), String> {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-    let changed: Vec<usize> = f.base.map_or_else(Vec::new, |b| {
-        (0..walks.len())
-            .filter(|&i| b.ids.get(i) != Some(&ids[i]) && b.snap_at(i).is_some())
-            .collect()
-    });
-    // (the first is the fold's own, at once)
-    let rest = changed.get(1..).unwrap_or_default();
-    let n = f.threads.saturating_sub(1).min(rest.len());
-    let (Some(b), true) = (f.base, n > 0 && !cfg!(target_arch = "wasm32")) else {
-        return fold_on(f, ids, walks, converge, None);
+    let whole = |x: (Folded, Times)| match x {
+        (Folded::Whole(b), t) => Ok((b, t)),
+        (Folded::Part(g), _) => Err(format!("the fold stopped before page {}", g.i + 1)),
     };
+    let from = from.unwrap_or_else(|| Going::new(f, ids));
+    let begin = from.i;
+    let kept = |i: usize| f.base.is_some_and(|b| b.ids.get(i) == Some(&ids[i]));
+    let changed: Vec<usize> = (begin..walks.len()).filter(|&i| !kept(i)).collect();
+    // (the first is the fold's own, at once)
+    let n = f.threads.saturating_sub(1).min(changed.len());
+    if n == 0 || changed.len() < 2 || cfg!(target_arch = "wasm32") {
+        return fold_on(f, ids, walks, converge, None, Some(from), &|_| false).and_then(whole);
+    }
     let ahead = Ahead {
-        now: AtomicUsize::new(0),
+        now: AtomicUsize::new(begin),
         pages: walks.iter().map(|_| AheadPage::default()).collect(),
     };
-    let next = AtomicUsize::new(0);
-    let work = || {
-        loop {
-            let k = next.fetch_add(1, Relaxed);
-            let Some(&i) = rest.get(k % rest.len()).filter(|_| k < 2 * rest.len()) else {
-                return;
-            };
-            if i <= ahead.now.load(Relaxed) {
-                continue;
+    let w = from.w.clone();
+    // (one walks them, faster than they are written, and tells their
+    // specials; the others compress their streams)
+    let walker = || ahead.walk_on(f, ids, walks, begin, w);
+    let next = AtomicUsize::new(1);
+    let writer = || {
+        let Some(b) = f.base else { return };
+        while let Some(&i) = changed.get(next.fetch_add(1, Relaxed)) {
+            while ahead.pages[i].walked.get().is_none() && ahead.now.load(Relaxed) < i {
+                std::thread::sleep(std::time::Duration::from_micros(50));
             }
-            if k < rest.len() {
-                ahead.walk(f, b, walks, i);
-            } else {
+            if ahead.now.load(Relaxed) < i {
                 ahead.write(b, &f.files, i);
             }
         }
     };
     std::thread::scope(|sc| {
-        for _ in 0..n {
-            // (none started: the fold makes every page itself)
-            let _ = std::thread::Builder::new()
+        // (one not started: the fold makes every page itself)
+        let thread = || {
+            std::thread::Builder::new()
                 .name("phitex-worker".to_owned())
                 .stack_size(phitex_defuse::WORKER_STACK)
-                .spawn_scoped(sc, work);
+        };
+        let _ = thread().spawn_scoped(sc, walker);
+        for _ in 1..n {
+            let _ = thread().spawn_scoped(sc, writer);
         }
-        let r = fold_on(f, ids, walks, converge, Some(&ahead));
-        next.store(2 * rest.len(), Relaxed);
-        r
+        let r = fold_on(f, ids, walks, converge, Some(&ahead), Some(from), &|_| {
+            false
+        });
+        ahead.now.store(usize::MAX, Relaxed);
+        r.and_then(whole)
     })
 }
 
@@ -742,6 +810,116 @@ struct Times {
     end: std::time::Duration,
 }
 
+/// A fold under way ([`fold_on`]) before its page `i`: what it has of the
+/// pages before, xdvipdfmx's session and the walk's writer there. What
+/// [`ahead`] leaves and a fold goes on from.
+struct Going {
+    i: usize,
+    s: Session,
+    w: DviWriter,
+    ids: Vec<u64>,
+    walks: Vec<Arc<Walk>>,
+    ops: Vec<Option<Arc<[Op]>>>,
+    docs: Vec<Arc<Docs>>,
+    states: Vec<PageState>,
+    snaps: Vec<Arc<Snap>>,
+    labels: Vec<u32>,
+    usage: Vec<Arc<[u64]>>,
+    chunks: Vec<Arc<[u8]>>,
+    /// The page the fold went on from last: the one it began at, or one
+    /// after a stretch of the base's pages kept.
+    seg: usize,
+    /// A state kept from the base, grafted, the fold goes on from: pushed
+    /// as the snapshot before its page.
+    kept_snap: Option<Arc<Snap>>,
+}
+
+impl Going {
+    /// Before the first page: a session begun, or from the state `b` kept
+    /// before the first page whose identity is not `ids`' (the latest kept
+    /// at or before it).
+    fn new(f: &Fold<'_>, ids: &[u64]) -> Going {
+        let same = f.base.map_or(0, |b| same_pages(&b.ids, ids));
+        let resume = f.base.and_then(|b| Some((b, b.resume(same, ids.len())?)));
+        match resume {
+            Some((b, r)) => {
+                let k = r.at;
+                Going {
+                    i: k,
+                    s: r.session(),
+                    w: r.w.clone(),
+                    ids: b.ids[..k].to_vec(),
+                    walks: b.walks[..k].to_vec(),
+                    ops: b.ops[..k].to_vec(),
+                    docs: b.docs[..k].to_vec(),
+                    states: b.states[..k].to_vec(),
+                    snaps: b.snaps.iter().filter(|x| x.at < k).cloned().collect(),
+                    labels: b.labels[..k].to_vec(),
+                    usage: b.usage[..k].to_vec(),
+                    chunks: b.chunks[..k].to_vec(),
+                    seg: k,
+                    kept_snap: Some(r.clone()),
+                }
+            }
+            None => Going {
+                i: 0,
+                s: f.start.locked().snapshot(),
+                w: DviWriter::new_xdv_ops(f.mag, f.comment),
+                ids: Vec::new(),
+                walks: Vec::new(),
+                ops: Vec::new(),
+                docs: Vec::new(),
+                states: Vec::new(),
+                snaps: Vec::new(),
+                labels: Vec::new(),
+                usage: Vec::new(),
+                chunks: Vec::new(),
+                seg: 0,
+                kept_snap: None,
+            },
+        }
+    }
+
+    /// This fold gone back to where it can go on as one of the pages `ids`:
+    /// as it stands where its pages are their first, else at the latest
+    /// state it kept before the first that is not; none kept: not at all.
+    fn on(mut self, ids: &[u64]) -> Option<Going> {
+        let same = same_pages(&self.ids, ids);
+        if same == self.i {
+            return Some(self);
+        }
+        let r = self.snaps.iter().rev().find(|x| x.at <= same)?.clone();
+        let k = r.at;
+        self.snaps.retain(|x| x.at < k);
+        self.ids.truncate(k);
+        self.walks.truncate(k);
+        self.ops.truncate(k);
+        self.docs.truncate(k);
+        self.states.truncate(k);
+        self.labels.truncate(k);
+        self.usage.truncate(k);
+        self.chunks.truncate(k);
+        (self.i, self.seg) = (k, k);
+        self.s = r.session();
+        self.w = r.w.clone();
+        self.kept_snap = Some(r);
+        Some(self)
+    }
+}
+
+/// How many pages `a` and `b` begin with that are the same.
+fn same_pages(a: &[u64], b: &[u64]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+/// Where [`fold_on`] ended.
+#[allow(clippy::large_enum_variant)]
+enum Folded {
+    Whole(Base),
+    /// Stopped as asked, before the page it says.
+    Part(Going),
+}
+
 /// The exact file of `walks` (the pages, `ids` their identities): a fold
 /// over one xdvipdfmx session, from the state the base kept before the
 /// first page that differs from its (the pages before it keep their
@@ -752,6 +930,10 @@ struct Times {
 /// before it grew, and the end is written from the base's last state
 /// with that graft ([`Session::graft`]). A letter typed on one page
 /// writes that page and the end, not every page after it.
+///
+/// It goes on from `from`, a fold of the same pages up to its page
+/// ([`Going::on`]), or begins ([`Going::new`]); and stops before a page
+/// `until` says.
 #[allow(clippy::too_many_lines)]
 fn fold_on(
     f: &Fold<'_>,
@@ -759,65 +941,41 @@ fn fold_on(
     walks: &[Arc<Walk>],
     converge: bool,
     ahead: Option<&Ahead>,
-) -> Result<(Base, Times), String> {
+    from: Option<Going>,
+    until: &dyn Fn(usize) -> bool,
+) -> Result<(Folded, Times), String> {
     let t_fold = std::time::Instant::now();
     let n = walks.len();
-    let same = f.base.map_or(0, |b| {
-        b.ids.iter().zip(ids).take_while(|(a, c)| a == c).count()
-    });
-    // (the state before the first page that differs: the latest kept at
-    // or before it)
-    let resume = f
-        .base
-        .and_then(|b| b.snaps.iter().rev().find(|x| x.at <= same && x.at < n));
-    let (k, mut s, mut w) = match resume {
-        Some(r) => (r.at, r.session(), r.w.clone()),
-        None => (
-            0,
-            f.start.locked().snapshot(),
-            DviWriter::new_xdv_ops(f.mag, f.comment),
-        ),
-    };
+    let Going {
+        mut i,
+        mut s,
+        mut w,
+        ids: _,
+        walks: _,
+        mut ops,
+        mut docs,
+        mut states,
+        mut snaps,
+        mut labels,
+        mut usage,
+        mut chunks,
+        mut seg,
+        mut kept_snap,
+    } = from.unwrap_or_else(|| Going::new(f, ids));
     s.set_files(f.files.clone());
     s.record_usage(true);
-    w.set_font_numbers(f.nums.clone());
     let mut t = Times {
-        from: k,
+        from: i,
         ..Times::default()
     };
-    let (mut snaps, mut ops, mut docs, mut states, mut chunks, mut labels, old) = match f.base {
-        Some(b) => (
-            b.snaps.iter().filter(|x| x.at < k).cloned().collect(),
-            b.ops[..k].to_vec(),
-            b.docs[..k].to_vec(),
-            b.states[..k].to_vec(),
-            b.chunks[..k].to_vec(),
-            b.labels[..k].to_vec(),
-            &b.chunks[..],
-        ),
-        None => (
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            &[][..],
-        ),
-    };
-    let mut usage: Vec<Arc<[u64]>> = f.base.map_or_else(Vec::new, |b| b.usage[..k].to_vec());
+    let old = f.base.map_or(&[][..], |b| &b.chunks[..]);
     t.start = t_fold.elapsed();
     let every = n.div_ceil(SNAPS).max(1);
     let mut grafted: Option<(usize, Arc<Graft>)> = None;
-    // (the page the fold went on from last: the resumed one, or one after
-    // a stretch of the base's pages kept)
-    let mut seg = k;
-    let mut i = k;
-    // (a state kept from the base, grafted, the fold goes on from: pushed
-    // as the snapshot before its page)
-    let mut kept_snap: Option<Arc<Snap>> = resume.cloned();
     while i < n {
         let p = &walks[i];
+        // (asked past the check below that the base's pages go on here)
+        let stop = until(i);
         if let Some(a) = ahead {
             a.now.store(i, std::sync::atomic::Ordering::Relaxed);
         }
@@ -896,7 +1054,33 @@ fn fold_on(
                     i + 1,
                     s.differs(&x.s)
                 );
+                if crate::exec::obs_flag!("PHITEX_XDV_STATE") {
+                    let d = s.moved_objects(&x.s, &b.post.s);
+                    eprintln!("xdv pdf: {} objects moved", d.len());
+                    d.iter().take(6).for_each(|x| eprintln!("  {x}"));
+                }
             }
+        }
+        if stop {
+            return Ok((
+                Folded::Part(Going {
+                    i,
+                    s,
+                    w,
+                    ids: ids[..i].to_vec(),
+                    walks: walks[..i].to_vec(),
+                    ops,
+                    docs,
+                    states,
+                    snaps,
+                    labels,
+                    usage,
+                    chunks,
+                    seg,
+                    kept_snap,
+                }),
+                t,
+            ));
         }
         if i == seg
             && let Some(r) = kept_snap.take()
@@ -1013,7 +1197,7 @@ fn fold_on(
         .ok_or("xdvipdfmx: the file's cross-reference section was not written")?;
     t.layout = t0.elapsed();
     Ok((
-        Base {
+        Folded::Whole(Base {
             ids: ids.to_vec(),
             walks: walks.to_vec(),
             ops,
@@ -1027,7 +1211,7 @@ fn fold_on(
             size: s.next_label(),
             layout,
             end,
-        },
+        }),
         t,
     ))
 }
@@ -1058,18 +1242,32 @@ impl Docs {
         let mut d = Docs::default();
         for o in ops.unwrap_or_default() {
             let Op::Special(x) = o else { continue };
-            let bound = [
+            let keys = [
                 &b"@thispage"[..],
                 b"@prevpage",
                 b"@nextpage",
                 b"@xpos",
                 b"@ypos",
                 b"@page",
-            ]
-            .iter()
-            .any(|k| x.windows(k.len()).any(|w| w == *k))
+            ];
+            // (a picture's page has some thousands of specials, few with an
+            // `@`; the two searches as they were took as long as writing
+            // the page)
+            let ats = x.iter().enumerate().filter(|&(_, &c)| c == b'@');
+            let bound = (x.contains(&b'@')
+                && ats
+                    .into_iter()
+                    .any(|(i, _)| keys.iter().any(|k| x[i..].starts_with(k))))
             .then_some(page);
-            if (x.windows(4).any(|w| w == b"xobj" || w == b"form"))
+            let four = |k: &[u8; 4]| {
+                let k = u32::from_be_bytes(*k);
+                let mut w = 0u32;
+                x.iter().any(|&c| {
+                    w = w << 8 | u32::from(c);
+                    w == k
+                })
+            };
+            if ((x.contains(&b'j') && four(b"xobj")) || (x.contains(&b'm') && four(b"form")))
                 && let Ok(Some(f)) = s.form_defined(x)
             {
                 d.forms.push(f);
@@ -1323,6 +1521,221 @@ fn live(
         .ok_or_else(|| "no cross-reference section".to_owned())
 }
 
+/// What the link takes beyond the pages: `p` with the job's date, its
+/// [`Head`].
+fn inputs(cx: &mut Ctx<'_>, p: &XdvPdf) -> Result<(XdvPdf, Head), Stop> {
+    let v = cx.values();
+    // (the PDF's date read as the job's binding, `epoch`, where the job
+    // has one: a value the link's run reads, so a build whose date moved
+    // (a graph loaded in a later process with no `SOURCE_DATE_EPOCH`,
+    // docs/spec-persisted-graph.md §3.3) links again, not only one whose
+    // `\time` moved)
+    let date = crate::assemble::field(cx, EPOCH)?.map_or(p.date, |x| int_of(v, x));
+    let p = XdvPdf { date, ..p.clone() };
+    let comment = crate::assemble::field(cx, "dvicomment")?
+        .map(|x| str_of(v, x))
+        .unwrap_or_default();
+    let mag =
+        i32::try_from(crate::assemble::field(cx, "param:mag")?.map_or(1000, |x| int_of(v, x)))
+            .unwrap_or(1000);
+    let head = Head {
+        inst: v.instance(),
+        mag,
+        comment,
+        name: p.name.clone(),
+        date: p.date,
+    };
+    Ok((p, head))
+}
+
+/// The exact file's link made ahead of its run ([`ahead`]), on pages as
+/// they stood: the run goes on from it as far as its own pages are those.
+struct Guess {
+    head: Head,
+    /// The session it began from: the [`Memo`]'s.
+    start: Arc<Mutex<Session>>,
+    /// The base it folds against: the memo's, or a whole file it made
+    /// itself of pages that have moved since.
+    base: Option<Arc<Mutex<Base>>>,
+    going: Option<Going>,
+}
+
+fn guess() -> &'static Mutex<Option<Guess>> {
+    static M: std::sync::OnceLock<Mutex<Option<Guess>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+/// The one of `a` and `b` with more of the pages `ids` in their places
+/// (`a` where they have as many).
+fn nearest(
+    a: Option<Arc<Mutex<Base>>>,
+    b: Option<Arc<Mutex<Base>>>,
+    ids: &[u64],
+) -> Option<Arc<Mutex<Base>>> {
+    let k = |x: &Arc<Mutex<Base>>| {
+        let x = x.locked();
+        x.ids.iter().zip(ids).filter(|(a, b)| a == b).count()
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if k(&b) > k(&a) { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// One page of the exact file's link made ahead of its run
+/// (`Operation::ahead`), into the [`Guess`]: the next page that the page
+/// layer has behind it ([`Ctx::fold_behind_frontier`]), or, where the
+/// base's pages go on from there, the whole file; whether there was one.
+/// The pages past the layer's frontier are the last run's, which an edit
+/// that changes a page or two leaves as they are. What this reads may
+/// still change: a page is its value's content ([`Walk::of`]), so the run
+/// takes a page made here only for the same page, after the same pages,
+/// with the same head and files.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn ahead(
+    cx: &mut Ctx<'_>,
+    pages: &[ValueId],
+    behind: usize,
+    xe: Option<&crate::xetex::XeTeX>,
+    origins: bool,
+    p: &XdvPdf,
+) -> Result<bool, Stop> {
+    let t0 = std::time::Instant::now();
+    let v = cx.values();
+    let told = |why: &str| {
+        if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
+            eprintln!("xdv pdf: ahead: nothing: {why}, {:?}", t0.elapsed());
+        }
+        Ok(false)
+    };
+    if p.live || pages.is_empty() {
+        return told("no page");
+    }
+    let (p, head) = inputs(cx, p)?;
+    let ids: Vec<u64> = pages.iter().map(|x| x.raw()).collect();
+    let mut defs = Defs::default();
+    // (not the pages past the frontier's: none of them is written now)
+    for &page in &pages[..behind.min(pages.len())] {
+        crate::assemble::page_defs(cx, page, xe, &mut defs)?;
+        // (a font whose record is not there now)
+        let fonts = crate::assemble::page_fonts(v, page);
+        if !fonts.iter().all(|f| defs.contains_key(f)) {
+            return told("a font without its record");
+        }
+    }
+    let mut slot = guess().locked();
+    // (the last link's state; none: the run is at it, or there was none)
+    let Some((start, log, last)) = memo().locked().as_ref().and_then(|m| {
+        let h = &m.head;
+        if (h.mag, &h.comment, &h.name, h.date) != (head.mag, &head.comment, &head.name, head.date)
+        {
+            return None;
+        }
+        let base = m.base.clone().filter(|_| *h == head);
+        Some((m.start.clone(), m.log.clone(), base))
+    }) else {
+        return told("no link before");
+    };
+    let files = (p.files)();
+    let mut g = match slot.take() {
+        Some(g) if g.head == head && Arc::ptr_eq(&g.start, &start) => g,
+        _ => {
+            if !still(&log, &*files) {
+                return told("a file moved");
+            }
+            Guess {
+                head: head.clone(),
+                start: start.clone(),
+                base: last.clone(),
+                going: None,
+            }
+        }
+    };
+    g.base = nearest(g.base, last, &ids);
+    let base = g.base.clone();
+    let b = base.as_ref().map(|b| b.locked());
+    if b.as_ref().is_some_and(|b| b.ids == ids) {
+        drop(b);
+        *slot = Some(g);
+        return told("every page made");
+    }
+    // (the pages decoded before, and the next to fold; the others' places
+    // held by a page that is not shipped, which the fold stops before)
+    let at = g.going.as_ref().map_or(0, |x| same_pages(&x.ids, &ids));
+    let mut left = 1;
+    let none = Arc::new(Walk::none());
+    let walks: Vec<Arc<Walk>> = {
+        let mut old: phitex_defuse::FxHashMap<u64, &Arc<Walk>> =
+            phitex_defuse::FxHashMap::default();
+        if let Some(b) = &b {
+            old.extend(b.ids.iter().copied().zip(b.walks.iter()));
+        }
+        if let Some(x) = &g.going {
+            old.extend(x.ids.iter().copied().zip(x.walks.iter()));
+        }
+        pages
+            .iter()
+            .enumerate()
+            .map(|(i, pg)| match old.get(&pg.raw()) {
+                Some(w) => Arc::clone(w),
+                None if i >= at && i < behind && left > 0 => {
+                    left -= 1;
+                    Arc::new(Walk::of(v, *pg))
+                }
+                None => none.clone(),
+            })
+            .collect()
+    };
+    let t = std::time::Instant::now();
+    let fo = Fold {
+        start: &start,
+        base: b.as_deref(),
+        files: Arc::new(Logged { files, log }),
+        mag: head.mag,
+        comment: &head.comment,
+        defs: &defs,
+        origins: origins.then(|| v.instance()),
+        threads: 1,
+    };
+    let going = g
+        .going
+        .take()
+        .and_then(|x| x.on(&ids))
+        .unwrap_or_else(|| Going::new(&fo, &ids));
+    let from = going.i;
+    let until = |i: usize| i > from || i >= behind || Arc::ptr_eq(&walks[i], &none);
+    let r = fold_on(&fo, &ids, &walks, true, None, Some(going), &until);
+    drop(b);
+    if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
+        let to = match &r {
+            Ok((Folded::Whole(_), _)) => "whole".to_owned(),
+            Ok((Folded::Part(x), _)) => x.i.to_string(),
+            Err(e) => e.clone(),
+        };
+        eprintln!(
+            "xdv pdf: ahead: {behind} of {} pages behind the frontier, from {from} to {to}: {:?}, in all {:?}",
+            ids.len(),
+            t.elapsed(),
+            t0.elapsed()
+        );
+    }
+    let more = match r {
+        Ok((Folded::Whole(b), _)) => {
+            g.base = Some(Arc::new(Mutex::new(b)));
+            true
+        }
+        Ok((Folded::Part(x), _)) => {
+            let more = x.i > from;
+            g.going = Some(x);
+            more
+        }
+        // (an error is its run's to tell, if its pages still make it)
+        Err(_) => return Ok(false),
+    };
+    *slot = Some(g);
+    Ok(more)
+}
+
 /// The PDF file of `pages` (the end node's, [`crate::assemble`]): its
 /// value, or the empty string with no pages or after xdvipdfmx's fatal
 /// error (logged as the job's error).
@@ -1339,28 +1752,8 @@ pub(crate) fn file(
     if pages.is_empty() {
         return Ok(v.str(""));
     }
-    // (the PDF's date read as the job's binding, `epoch`, where the job
-    // has one: a value the link's run reads, so a build whose date moved
-    // (a graph loaded in a later process with no `SOURCE_DATE_EPOCH`,
-    // docs/spec-persisted-graph.md §3.3) links again, not only one whose
-    // `\time` moved)
-    let date = crate::assemble::field(cx, EPOCH)?.map_or(p.date, |x| int_of(v, x));
-    let p = &XdvPdf { date, ..p.clone() };
-    let comment = crate::assemble::field(cx, "dvicomment")?
-        .map(|x| str_of(v, x))
-        .unwrap_or_default();
-    let mag =
-        i32::try_from(crate::assemble::field(cx, "param:mag")?.map_or(1000, |x| int_of(v, x)))
-            .unwrap_or(1000);
-    let (nums, order) = crate::assemble::font_numbers(cx)?;
-    let head = Head {
-        inst: v.instance(),
-        mag,
-        comment: comment.clone(),
-        order,
-        name: p.name.clone(),
-        date: p.date,
-    };
+    let (p, head) = inputs(cx, p)?;
+    let (p, comment, mag) = (&p, head.comment.clone(), head.mag);
     let ids: Vec<u64> = pages.iter().map(|x| x.raw()).collect();
     let t_head = t0.elapsed();
     // (the pages' fonts by id, read before the last link's state is taken:
@@ -1395,6 +1788,15 @@ pub(crate) fn file(
     {
         kept = None;
     }
+    // (what was made ahead, of the same head from the same session, its
+    // files' questions in the same log; a part being made is waited for)
+    let mut guessed = guess().locked().take().filter(|g| {
+        !p.live
+            && g.head == head
+            && kept
+                .as_ref()
+                .is_some_and(|m| Arc::ptr_eq(&g.start, &m.start))
+    });
     let t_files = t_files.elapsed();
     let inst = origins.then(|| v.instance());
     // (every page the last file's: that file)
@@ -1405,7 +1807,7 @@ pub(crate) fn file(
         let x = crate::assemble::layout_value(v, l.clone());
         let walks = walks.clone();
         *memo().locked() = kept;
-        shown(cx, pages, &walks, &defs, &nums, inst);
+        shown(cx, pages, &walks, &defs, inst);
         if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
             eprintln!(
                 "xdv pdf: the last file kept ({} pages), files checked {t_files:?}, {:?}",
@@ -1427,7 +1829,8 @@ pub(crate) fn file(
         .unwrap_or_default();
     let t_start = std::time::Instant::now();
     let (start, base) = if let Some(m) = kept {
-        (m.start, m.base)
+        let b = guessed.as_mut().and_then(|g| g.base.take());
+        (m.start, nearest(m.base, b, &ids))
     } else {
         let dvi_mag = u32::try_from(mag).unwrap_or(0);
         match Session::direct(
@@ -1445,6 +1848,26 @@ pub(crate) fn file(
         }
     };
     let t_start = t_start.elapsed();
+    // (every page made ahead: that file)
+    let whole = base.as_ref().and_then(|b| b.locked().whole(&ids));
+    if let Some((l, walks)) = whole {
+        let x = crate::assemble::layout_value(v, l.clone());
+        *memo().locked() = Some(Memo {
+            head,
+            start,
+            log,
+            base: base.clone(),
+            last: Some((ids, walks.clone(), l)),
+        });
+        shown(cx, pages, &walks, &defs, inst);
+        if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
+            eprintln!(
+                "xdv pdf: every page made ahead, files checked {t_files:?}, in all {:?}",
+                t0.elapsed()
+            );
+        }
+        return Ok(x);
+    }
     // (a link that compresses: what the last two such did not use dropped)
     packed_next();
     // (each page decoded once while it is the same)
@@ -1456,6 +1879,9 @@ pub(crate) fn file(
             prev.iter().map(|w| (w.id, w)).collect();
         if let Some(b) = &b {
             old.extend(b.ids.iter().copied().zip(b.walks.iter()));
+        }
+        if let Some(g) = guessed.as_ref().and_then(|g| g.going.as_ref()) {
+            old.extend(g.ids.iter().copied().zip(g.walks.iter()));
         }
         // (the others side by side)
         let new: Vec<usize> = (0..pages.len())
@@ -1490,9 +1916,7 @@ pub(crate) fn file(
             eprintln!("xdv pdf: live: not ({why}), {:?}", t.elapsed());
         }
         if let Ok((k, l, times)) = r {
-            let make = exact_maker(
-                p, &head, &start, b, &log, &ids, &walks, &defs, &nums, &comment,
-            );
+            let make = exact_maker(p, &head, &start, b, &log, &ids, &walks, &defs, &comment);
             let l = if k == 0 { l } else { l.live(make) };
             let x = crate::assemble::layout_value(v, l.clone());
             *memo().locked() = Some(Memo {
@@ -1502,7 +1926,7 @@ pub(crate) fn file(
                 base: base.clone(),
                 last: Some((ids, walks.clone(), l)),
             });
-            shown(cx, pages, &walks, &defs, &nums, inst);
+            shown(cx, pages, &walks, &defs, inst);
             if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
                 eprintln!(
                     "xdv pdf: live: {k} of {} pages written again: files checked {t_files:?}, {n_decoded} pages decoded {t_decode:?}, link {:?} ({times}), in all {:?}",
@@ -1514,20 +1938,27 @@ pub(crate) fn file(
             return Ok(x);
         }
     }
+    let n_ahead;
     let r = {
         let b = base.as_ref().map(|b| b.locked());
         let fo = Fold {
             start: &start,
             base: b.as_deref(),
             files: logged,
-            nums: nums.clone(),
             mag,
             comment: &comment,
             defs: &defs,
             origins: inst,
             threads: cx.threads(),
         };
-        let r = fold(&fo, &ids, &walks, true);
+        // (from what was made ahead where that is further on than the
+        // base's own state before the first page that differs)
+        let from = guessed
+            .and_then(|g| g.going)
+            .and_then(|g| g.on(&ids))
+            .filter(|g| g.i > fo.base.map_or(0, |b| b.begins(&ids)));
+        n_ahead = from.as_ref().map_or(0, |g| g.i);
+        let r = fold(&fo, &ids, &walks, true, from);
         // (`PHITEX_XDV_CONVERGE_CHECK`, observe: a fold that kept the
         // base's pages from one on made again to the end, the files
         // compared)
@@ -1535,7 +1966,7 @@ pub(crate) fn file(
             && let Ok((nb, t)) = &r
             && let Some(to) = t.to
         {
-            let whole = fold(&fo, &ids, &walks, false);
+            let whole = fold(&fo, &ids, &walks, false, None);
             let (a, b) = (
                 nb.layout.exact().unwrap_or_default(),
                 whole
@@ -1601,10 +2032,10 @@ pub(crate) fn file(
         base: Some(Arc::new(Mutex::new(nb))),
         last: Some((ids, walks.clone(), l)),
     });
-    shown(cx, pages, &walks, &defs, &nums, inst);
+    shown(cx, pages, &walks, &defs, inst);
     if crate::exec::prof_flag!("PHITEX_TEX_TIME") {
         eprintln!(
-            "xdv pdf: from page {} of {}: {} pages folded{}, head {t_head:?}, fonts {t_defs:?}, files checked {t_files:?}, start {t_start:?}, pages decoded {t_decode:?}, fold's start {:?}, converge checks {:?}, walk {:?}, xdvipdfmx pages {:?}, snapshots {:?}, end {:?}{}, layout {:?}, value {:?}, shown {:?}, in all {:?}",
+            "xdv pdf: from page {} of {} ({n_ahead} made ahead): {} pages folded{}, head {t_head:?}, fonts {t_defs:?}, files checked {t_files:?}, start {t_start:?}, pages decoded {t_decode:?}, fold's start {:?}, converge checks {:?}, walk {:?}, xdvipdfmx pages {:?}, snapshots {:?}, end {:?}{}, layout {:?}, value {:?}, shown {:?}, in all {:?}",
             t.from + 1,
             pages.len(),
             t.done,
@@ -1646,7 +2077,6 @@ fn exact_maker(
     ids: &[u64],
     walks: &[Arc<Walk>],
     defs: &Defs,
-    nums: &Arc<std::collections::BTreeMap<u32, u32>>,
     comment: &str,
 ) -> phitex_pdf::MakeExact {
     let (p, head, start, b, log) = (
@@ -1656,11 +2086,10 @@ fn exact_maker(
         b.clone(),
         log.clone(),
     );
-    let (ids, walks, defs, nums, comment) = (
+    let (ids, walks, defs, comment) = (
         ids.to_vec(),
         walks.to_vec(),
         defs.clone(),
-        nums.clone(),
         comment.to_owned(),
     );
     Arc::new(move || {
@@ -1673,7 +2102,6 @@ fn exact_maker(
                 start: &start,
                 base: Some(&b.locked()),
                 files: logged,
-                nums: nums.clone(),
                 mag: head.mag,
                 comment: &comment,
                 defs: &defs,
@@ -1683,6 +2111,7 @@ fn exact_maker(
             &ids,
             &walks,
             true,
+            None,
         );
         let (nb, _) = r.map_err(|e| phitex_pdf::PdfError::Pdf(String::new(), e))?;
         let l = nb.layout.clone();
@@ -1711,7 +2140,6 @@ fn shown(
     pages: &[ValueId],
     walks: &[Arc<Walk>],
     defs: &Defs,
-    nums: &Arc<std::collections::BTreeMap<u32, u32>>,
     origins: Option<u64>,
 ) {
     let v = cx.values();
@@ -1719,7 +2147,6 @@ fn shown(
         for p in walks {
             if !crate::origins::has(inst, p.id) {
                 let mut w = DviWriter::new_xdv_ops(1000, "");
-                w.set_font_numbers(nums.clone());
                 let _ = walk(&mut w, p, defs, Some(inst));
             }
         }

@@ -122,6 +122,47 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
     }
 }
 
+/// A costly call past the point where a file the job writes is read back
+/// is taken from its child, and what is written after it reads as in a
+/// clean build. (The file is read back as its text, a line of it doing
+/// more than define: one read back a field at a time refuses the call.)
+#[test]
+fn a_costly_call_past_a_read_back_point_is_taken() {
+    let doc = |x: &str, y: &str| {
+        format!(
+            "{WORK}\\def\\old{{old}}\\def\\mark{{before the piece}}\\def\\got{{nothing}}\\def\\last{{none}}\n\
+             \\def\\sets{{\\work\\gdef\\mark{{new}}\\xdef\\last{{\\last +\\y}}}}\n\
+             \\def\\y{{{y}}}\\def\\x{{{x}}}\n\
+             \\def\\start{{\\gdef\\mark{{old}}\\openin1=d.aux \\ifeof1 \\closein1 \\else\\closein1 \\input d.aux \\fi\n\
+             \\immediate\\openout1=d.aux \\sets\\x}}\n\
+             \\begingroup\\start\\endgroup\n\n\
+             \\immediate\\write1{{\\string\\ifx\\string\\mark\\string\\old\\string\\gdef\\string\\got{{as at the point \\y}}\
+             \\string\\else\\string\\gdef\\string\\got{{as after it \\y}}\\string\\fi}}\n\
+             \\immediate\\write1{{\\string\\penalty0 }}\n\
+             \\got, \\mark, \\last, \\x.\n\n\\immediate\\closeout1 {}\\bye\n",
+            sentences(3)
+        )
+    };
+    let texts: Vec<String> = [
+        ("two", "a"),
+        ("three", "a"),
+        ("four", "b"),
+        ("five", "b"),
+        ("six", "b"),
+    ]
+    .iter()
+    .map(|&(x, y)| doc(x, y))
+    .collect();
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("calls-point-{threads}"));
+        let taken = edits(&dir, threads, &doc("one", "a"), &texts);
+        assert!(
+            taken.iter().sum::<u64>() >= 2,
+            "-j{threads}: the call taken past the point in each edit: {taken:?}"
+        );
+    }
+}
+
 /// A file the job wrote, read back a paragraph at a time: all of it is
 /// read, as if its text stood where it is read, and, an entry near its end
 /// changed, the paragraphs before it stand. One that is text alone is cut

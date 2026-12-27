@@ -2,7 +2,8 @@
 # editcmp.sh DOC...: edits.py's kinds, the base (BASE_REV) against this tree:
 # one watch session of each in turn at each -j, ROUNDS times, on the same
 # cores. Each binary and -j keeps a cache of its own over the rounds (its
-# first session builds clean, the later ones load the graph saved).
+# first session builds clean, the later ones load the graph saved); CACHES=N:
+# N of them in turn, where a time goes with the graph loaded.
 set -u
 S=$r/summary.txt; ROUNDS=${ROUNDS:-5} JS=${JS:-"1 8"} REPS=${REPS:-3}
 git clone -q --shared . "$w/baset" && git -C "$w/baset" checkout -q ${BASE_REV:-d54b1d608} || exit 1
@@ -17,9 +18,9 @@ for d in "$@"; do
   for i in $(seq $ROUNDS); do for j in $JS; do
     o="base new"; [ $((i % 2)) = 0 ] && o="new base"
     for v in $o; do
-      mkdir -p "$w/e/$v-$j"; [ -d "$w/e/$v-$j/$d" ] || cp -a "$D/$d" "$w/e/$v-$j/$d"
+      mkdir -p "$w/e/$v-$j-$((i % ${CACHES:-1}))"; [ -d "$w/e/$v-$j-$((i % ${CACHES:-1}))/$d" ] || cp -a "$D/$d" "$w/e/$v-$j-$((i % ${CACHES:-1}))/$d"
       while pgrep -f "^$w/b/" > /dev/null; do sleep 0.1; done
-      python3 -I bench/par106/edits.py "$w/b/$v/phitex" - "$w/e/$v-$j/$d" "$(main_of $d)" "$r/log/$d-$v-j$j-$i" "$cores" "$j" "$REPS" --exact-pdf > "$r/$d-$v-j$j-$i.txt" 2>&1 || { echo "FAILED $d $v j$j $i" >> "$S"; tail -3 "$r/$d-$v-j$j-$i.txt" >> "$S"; }
+      python3 -I bench/par106/edits.py "$w/b/$v/phitex" - "$w/e/$v-$j-$((i % ${CACHES:-1}))/$d" "$(main_of $d)" "$r/log/$d-$v-j$j-$i" "$cores" "$j" "$REPS" --exact-pdf > "$r/$d-$v-j$j-$i.txt" 2>&1 || { echo "FAILED $d $v j$j $i" >> "$S"; tail -3 "$r/$d-$v-j$j-$i.txt" >> "$S"; }
     done
   done; done
 done
