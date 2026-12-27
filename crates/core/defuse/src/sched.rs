@@ -86,6 +86,10 @@ pub(crate) struct Shared {
     move_ns: u64,
     /// How long a worker with nothing to run stays awake ([`awake_ns`]).
     awake_ns: u64,
+    /// The runs made ([`Shared::runs_now`]) plus one when no deferred node
+    /// had work to do ahead ([`Pool::work_ahead`]), `u64::MAX` where none
+    /// is ever asked; [`AHEAD_NOW`] while one is.
+    ahead: AtomicU64,
     /// `Limits::final_reruns`.
     final_limit: u32,
     /// When the evaluation began (`Ctx::elapsed`, a run's own check of
@@ -804,6 +808,9 @@ const fn move_ns(edit: bool) -> u64 {
     if edit { 2_000_000 } else { 200_000 }
 }
 
+/// [`Shared::ahead`] while a worker works ahead.
+const AHEAD_NOW: u64 = u64::MAX - 1;
+
 /// How long after its last run a worker of an edit's evaluation looks for
 /// work without resting ([`Pool::stay_awake`]): about what a core takes to
 /// come back to its speed after a rest ([`move_ns`]), so that staying awake
@@ -876,6 +883,11 @@ impl Pool {
             n,
             move_ns: move_ns(edit),
             awake_ns: awake_ns(edit),
+            ahead: AtomicU64::new(if edit && n > 1 && !cfg!(target_family = "wasm") {
+                0
+            } else {
+                u64::MAX
+            }),
             final_limit: limits.final_reruns,
             t0,
             collect_wanted: AtomicBool::new(false),
@@ -1499,6 +1511,64 @@ impl Pool {
         release_frontier(eng, Some(w)) > 0
     }
 
+    /// Whether `w` may look for work to do ahead: a commit since there was
+    /// none. Never the caller's worker, whom a quiet point waits for.
+    fn may_work_ahead(&self, w: &Worker) -> bool {
+        let last = self.shared.ahead.load(Ordering::Relaxed);
+        w.ix != 0 && last < AHEAD_NOW && last != self.shared.runs_now.load(Ordering::Relaxed) + 1
+    }
+
+    /// A part of a deferred node's next run made ahead by `w`, idle, one
+    /// worker at a time (`Operation::ahead`); none to make: false.
+    fn work_ahead(&self, eng: &Engine, w: &Worker) -> bool {
+        let sh = &self.shared;
+        if !self.may_work_ahead(w) {
+            return false;
+        }
+        let last = sh.ahead.load(Ordering::Relaxed);
+        let runs = sh.runs_now.load(Ordering::SeqCst);
+        if last == AHEAD_NOW
+            || sh
+                .ahead
+                .compare_exchange(last, AHEAD_NOW, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
+        {
+            return false;
+        }
+        let nodes: Vec<Arc<Node>> = sh
+            .deferred
+            .lock()
+            .iter()
+            .filter_map(|&n| eng.placed_node(n))
+            .filter(|n| n.state() == State::Dirty && eng.op(n.op()).works_ahead())
+            .cloned()
+            .collect();
+        // (at work, not idle: a wake goes to another)
+        sh.idle.fetch_sub(1, Ordering::SeqCst);
+        let mut next = runs + 1;
+        for n in nodes {
+            let _task = eng.values().task();
+            let t = Instant::now();
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                eng.op(n.op()).ahead(&mut Ctx::trial(eng, &n)).unwrap_or(false)
+            }));
+            crate::obs::task("ahead", t);
+            match r {
+                Ok(false) => {}
+                Ok(true) => next = 0,
+                // (its run will say what is wrong, if it is still so)
+                Err(_) => next = u64::MAX,
+            }
+            if next != runs + 1 {
+                break;
+            }
+        }
+        w.worked.store(ns(sh.t0), Ordering::Relaxed);
+        sh.idle.fetch_add(1, Ordering::SeqCst);
+        sh.ahead.store(next, Ordering::Release);
+        next == 0
+    }
+
     /// Whether `w`, with nothing to run, stayed awake for a wake instead of
     /// resting: until one was its ([`Shared::wake_one`]), its last run was
     /// [`awake_ns`] ago or, the caller's worker (`absorbs`: since when it
@@ -1521,6 +1591,7 @@ impl Pool {
                 && !sh.collect_wanted.load(Ordering::SeqCst)
                 && !(w.ix == 0 && sh.outstanding.load(Ordering::SeqCst) == 0)
                 && ns(sh.t0) < until
+                && !self.may_work_ahead(w)
                 && absorbs.is_none_or(|t| t.elapsed() < ABSORB_EVERY)
             {
                 for _ in 0..SPINS {
@@ -1586,6 +1657,9 @@ impl Pool {
             // (nothing to run: a part of the sweep the pass began, then
             // looked again)
             if eng.sweep_some() {
+                continue;
+            }
+            if self.work_ahead(eng, w) {
                 continue;
             }
             if edits && t_idle.elapsed() >= ABSORB_EVERY {
@@ -2009,10 +2083,15 @@ fn absorb(eng: &Engine, pool: &Pool, w: &Worker, s: &mut dyn EditSource) -> bool
 /// (`Operation::final_only`): then it is kept, uncounted, for it.
 fn defer(eng: &Engine, sh: &Shared, n: NodeId) -> bool {
     let Some(node) = eng.placed_node(n) else { return false };
-    if !eng.op(node.op()).final_only() {
+    let op = eng.op(node.op());
+    if !op.final_only() {
         return false;
     }
     sh.deferred.lock().push(n);
+    // (a worker for what can be made of it ahead, one started if need be)
+    if op.works_ahead() && sh.ahead.load(Ordering::Relaxed) < AHEAD_NOW {
+        sh.wake_one();
+    }
     true
 }
 

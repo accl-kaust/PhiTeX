@@ -77,6 +77,24 @@ pub(crate) fn output(cx: &mut Ctx<'_>, o: &crate::run::Ops) -> Result<ValueId, S
     r
 }
 
+/// A part of [`output`]'s work made ahead of it (`Operation::ahead`):
+/// XeTeX's PDF file's, a page at a time ([`crate::xdvpdf::ahead`]).
+pub(crate) fn output_ahead(cx: &mut Ctx<'_>, o: &crate::run::Ops) -> Result<bool, Stop> {
+    let Some(p) = o.xe.get().and_then(|x| x.pdf.as_ref()) else {
+        return Ok(false);
+    };
+    if pdf_mode(cx)? {
+        return Ok(false);
+    }
+    let v = cx.values();
+    let f = v.field("pages");
+    let behind = v.seq_to_vec(cx.fold_behind_frontier(f)?).len();
+    let pages = v.seq_to_vec(cx.fold(f, None, None)?);
+    let (pages, _) = fill_sealed_pages(cx, pages)?;
+    let origins = o.origins.load(std::sync::atomic::Ordering::Relaxed);
+    crate::xdvpdf::ahead(cx, &pages, behind, o.xe.get(), origins, p)
+}
+
 /// The pages with their sealed lines filled in (`crate::pages::seal`):
 /// a DVI's or XeTeX's page leaves its finisher as its shape, with where
 /// its lines' units are (its sixth element, `[after, to, piece, place,
@@ -856,7 +874,7 @@ fn dvi_memo() -> &'static std::sync::Mutex<Option<DviMemo>> {
 }
 
 /// The fonts page entry `page` uses, by id.
-fn page_fonts(v: &Values, page: ValueId) -> Vec<u32> {
+pub(crate) fn page_fonts(v: &Values, page: ValueId) -> Vec<u32> {
     list_of(v, page)
         .get(2)
         .map(|&l| list_of(v, l))

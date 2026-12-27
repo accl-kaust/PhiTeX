@@ -107,6 +107,8 @@ pub struct Ctx<'a> {
     /// The ranges of this pass's reads that are of my own cut
     /// ([`Ctx::own_cut_reads`]).
     own_cut: Vec<std::ops::Range<usize>>,
+    /// It is no run's ([`Ctx::trial`]).
+    trial: bool,
 }
 
 /// The check ([`Ctx::tick`]) from which a run's reads are looked at
@@ -125,6 +127,20 @@ fn stop() -> Stop {
 
 impl<'a> Ctx<'a> {
     pub(crate) fn new(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>) -> Ctx<'a> {
+        let merged = me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst);
+        Ctx::of(eng, worker, me, merged)
+    }
+
+    /// A context that is no run's (`Operation::ahead`): what it reads is
+    /// what stands now, waited for by nobody, and what it makes goes
+    /// nowhere. The node's own state is left as it is.
+    pub(crate) fn trial(eng: &'a Engine, me: &'a Arc<Node>) -> Ctx<'a> {
+        let mut cx = Ctx::of(eng, None, me, false);
+        cx.trial = true;
+        cx
+    }
+
+    fn of(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>, woke_merged: bool) -> Ctx<'a> {
         let args = me.args();
         let base = me.record();
         let last = base.clone().filter(|r| !r.provisional);
@@ -172,7 +188,7 @@ impl<'a> Ctx<'a> {
             unread_log: Vec::new(),
             stop_at: None,
             woke: me.woke.lock().as_ref().map(|w| w.cause.clone()),
-            woke_merged: me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst),
+            woke_merged,
             placed_keys: None,
             last,
             stuck: None,
@@ -192,6 +208,7 @@ impl<'a> Ctx<'a> {
             overlay: None,
             passes_before: Vec::new(),
             own_cut: Vec::new(),
+            trial: false,
         }
     }
 
@@ -578,6 +595,9 @@ impl<'a> Ctx<'a> {
     /// me, parked, its worker freed (`Ctx::wait_for_settling`).
     fn wait_for_routine(&mut self, f: Field, r: &crate::read::Reaching, at: NodeId) -> Result<(), Stop> {
         let eng = self.eng;
+        if self.trial {
+            return Ok(());
+        }
         if at != self.me.id
             || !self.has_other_threads()
             || !eng.settle_marked(f)
@@ -604,6 +624,9 @@ impl<'a> Ctx<'a> {
     /// loop is its finisher's: TeX's own chain from a routine to the text
     /// after it.
     fn wait_for_settling(&mut self, r: &crate::read::Reaching) -> Result<(), Stop> {
+        if self.trial {
+            return Ok(());
+        }
         // (a definition a stale run committed, its node to run again
         // (`Node::unwalked`): the run waits for that node's next commit,
         // instead of going on on a value that commit takes back and
@@ -662,6 +685,9 @@ impl<'a> Ctx<'a> {
     fn hold_at_frontier(&mut self, f: Field, at: NodeId) -> Result<(), Stop> {
         use std::sync::atomic::Ordering::{Acquire, Relaxed};
         let eng = self.eng;
+        if self.trial {
+            return Ok(());
+        }
         let fr = eng.frontier.load(Acquire);
         // (the speculation window, docs/spec-window.md: this run's distance
         // past the frontier noted at its first read, for a refutation of
@@ -1327,6 +1353,18 @@ impl<'a> Ctx<'a> {
             x,
         );
         Ok(x.unwrap_or_else(|| self.empty(f)))
+    }
+
+    /// The fold over the contributions to `f` that the settling layer's
+    /// frontier (`Ctx::set_frontier`) has passed, all of them where it
+    /// holds nothing: what of the layer's work an evaluation has behind
+    /// it. For [`Operation::ahead`](crate::Operation::ahead): read by a
+    /// run, where the frontier stood would be an input of it.
+    pub fn fold_behind_frontier(&mut self, f: Field) -> Result<ValueId, Stop> {
+        debug_assert!(self.trial, "a run reads where the frontier stands");
+        let fr = self.eng.frontier.load(std::sync::atomic::Ordering::Acquire);
+        let to = fr.checked_sub(1).map(NodeId::from_raw);
+        self.fold(f, None, to.filter(|&n| self.eng.placed_node(n).is_some()))
     }
 
     /// `fold` through a path.

@@ -353,6 +353,25 @@ pub trait Operation: Send + Sync {
         false
     }
 
+    /// Whether [`Operation::ahead`] is worth asking (default no).
+    fn works_ahead(&self) -> bool {
+        false
+    }
+
+    /// A part of the work a `final_only` node's next run will find made,
+    /// where it can keep some between runs (a memo): asked in an edit's
+    /// evaluation, while the node waits for the quiet point, of a worker
+    /// with nothing to run, and again until it says there is no more
+    /// (false) and then after each later commit. `cx` is no run's: it
+    /// answers what stands now, which the evaluation may yet change, and
+    /// nothing of it is recorded; a run may use what was made here only as
+    /// far as what the run itself reads says the same. A part is short (a
+    /// few ms): the node's run and the worker's next wait for it.
+    fn ahead(&self, cx: &mut Ctx<'_>) -> Result<bool, Stop> {
+        let _ = cx;
+        Ok(false)
+    }
+
     /// Whether its nodes' definitions settle at quiet points (default no;
     /// docs/spec-settle.md). A change of a definition by such a node
     /// re-asks a reader of another such operation at once, and any other
