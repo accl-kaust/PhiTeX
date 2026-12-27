@@ -660,8 +660,9 @@ pub(crate) fn im_committing_now() -> u64 {
 /// (`PHITEX_INTERMED_LOG`, profile, Linux) This thread's hardware counts
 /// since its first call, `[cycles, instructions, cache references, cache
 /// misses]`, user and kernel, from one perf group opened per thread
-/// (`perf_event_open`, pid 0, any cpu); zeros where the kernel refuses it
-/// (`perf_event_paranoid` above 2). Observe only: a run's cost split into
+/// (`perf_event_open`, pid 0, any cpu); where the kernel refuses it
+/// (`perf_event_paranoid` above 2), `[user µs, system µs, minor page
+/// faults, context switches]` (`getrusage`, the thread's). Observe only: a run's cost split into
 /// work (instructions), memory (misses, IPC) and clock (cycles per ns).
 #[allow(unsafe_code)]
 pub(crate) fn hw() -> [u64; 4] {
@@ -696,7 +697,20 @@ pub(crate) fn hw() -> [u64; 4] {
             c.get()
         });
         if fd < 0 {
-            return [0; 4];
+            // (refused: what the kernel counts of the thread itself)
+            // SAFETY: a zeroed `rusage` is a value, filled by the call.
+            let u = unsafe {
+                let mut u: libc::rusage = std::mem::zeroed();
+                libc::getrusage(libc::RUSAGE_THREAD, &raw mut u);
+                u
+            };
+            let us = |t: libc::timeval| (t.tv_sec * 1_000_000 + t.tv_usec).cast_unsigned();
+            return [
+                us(u.ru_utime),
+                us(u.ru_stime),
+                u.ru_minflt.cast_unsigned(),
+                (u.ru_nvcsw + u.ru_nivcsw).cast_unsigned(),
+            ];
         }
         let mut b = [0u64; 5];
         // SAFETY: reading the group's values into a buffer of 5 u64.

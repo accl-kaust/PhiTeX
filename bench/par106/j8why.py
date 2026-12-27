@@ -4,8 +4,10 @@ times (the first WARM left out). CFGS: NAME:J:CPUS[:A=1+B=2] by spaces, CPUS `al
 (CORES) or `l3` (the most of them that share one last-level cache, at most
 8). The medians of the release binary's; and of the profile's, by its run
 log (PHITEX_INTERMED_LOG), where an edit's time goes: its runs, their time,
-CPU time, instructions, cycles and cache misses, their waits for locks, and
-the time no run was at work."""
+CPU time, waits for locks, the time no run was at work, and h0-h3, the
+thread's user ms, system ms, page faults and context switches where the
+node refuses hardware counters, else cycles, instructions, cache references
+and misses (`obs::hw`)."""
 import collections, gzip, importlib.util, json, os, statistics as st, sys, time
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -70,7 +72,7 @@ def sums(rs):
         last = r["on"]
         end = max(end, r["t1"])
     f = lambda k: sum(r[k] for r in rs) / 1e6
-    return dict(wall=(end - rs[0]["t0"]) / 1e6, runs=len(rs), busy=sum(r["t1"] - r["t0"] for r in rs) / 1e6, cpu=f("cpu"), gap=gap / 1e6, lock=f("lock"), Mins=f("ins"), Mcyc=f("cyc"), Mmiss=f("miss"), workers=len({r["w"] for r in rs}), cpus=len({r["on"] for r in rs}), moved=moved)
+    return dict(wall=(end - rs[0]["t0"]) / 1e6, runs=len(rs), busy=sum(r["t1"] - r["t0"] for r in rs) / 1e6, cpu=f("cpu"), gap=gap / 1e6, lock=f("lock"), h0=f("cyc") * 1e3, h1=f("ins") * 1e3, h2=f("ref") * 1e6, h3=f("miss") * 1e6, workers=len({r["w"] for r in rs}), cpus=len({r["on"] for r in rs}), moved=moved)
 
 
 res = collections.defaultdict(list)
