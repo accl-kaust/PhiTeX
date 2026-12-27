@@ -48,3 +48,15 @@ And one found as dev's lines of a cut file (`Run::cut_files`) met these rules:
   Not on one thread, where the pieces cost acm 3% and Grail 2% (accl 59274).
   A rest that is not a document's, or stands in a group of the run's own, is a
   field as before.
+
+## Walls, s (accl 59280, medians of 9, dev 053056072 and new in turn)
+
+| | dev -j1, -j8, -j16 | new | new / dev |
+|---|---|---|---|
+| acm | 1.778, 1.237, 1.357 | 1.767, 1.191, 1.293 | 0.99, 0.96, 0.95 |
+| amsldoc | 1.379, 1.393, 1.421 | 1.378, 1.346, 1.386 | 1.00, 0.97, 0.98 |
+| Grail | 8.627, 5.633, 5.823 | 8.569, 5.350, 5.522 | 0.99, 0.95, 0.95 |
+| para4000 | 1.502, 0.476, 0.453 | 1.500, 0.472, 0.459 | 1.00, 0.99, 1.01 |
+
+Against dev as it was before its lines of a cut file (b8d4a5f28), acm -j8 is 1.293
+to 1.179, 0.91 (accl 59244): those lines had taken half of it.
