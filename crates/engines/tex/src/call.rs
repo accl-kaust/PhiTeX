@@ -71,6 +71,8 @@ pub(crate) struct Reading {
     nest: usize,
     conds: usize,
     marks: [usize; 11],
+    /// The work before it.
+    work: u64,
     /// The contributions before it, on the main list.
     main: Option<usize>,
     /// Its child, to place if a child may do what the call did; none for
@@ -437,6 +439,7 @@ impl Run<'_, '_> {
             nest: self.nest.len(),
             conds: self.conds.len(),
             marks: self.call_marks(),
+            work: self.cmds + self.exps,
             main: main.then_some(self.contribs.len()),
             place,
             inner: Vec::new(),
@@ -484,7 +487,13 @@ impl Run<'_, '_> {
                 && self.conds.len() == c.conds
                 && self.call_marks() == c.marks
                 && !c.main.is_some_and(|n| self.main_items_since(n));
-            let places = if fit {
+            let cheap = self.cmds + self.exps - c.work < HEAVY / 4;
+            let places = if fit && cheap {
+                // (costly in another place alone, a font's set-up the first
+                // time it is met: a child here would cost what it saves)
+                self.ops.calls.spend(c.name.raw());
+                c.inner
+            } else if fit {
                 c.place.into_iter().collect()
             } else {
                 self.ops.calls.refuse(c.name.raw());
@@ -495,10 +504,10 @@ impl Run<'_, '_> {
                     "call: node {} {:?}: ended, {}",
                     self.cx.node().raw(),
                     c.name,
-                    if fit {
-                        "its child may stand"
-                    } else {
-                        "no child can do it"
+                    match (fit, cheap) {
+                        (false, _) => "no child can do it",
+                        (true, true) => "cheap here",
+                        (true, false) => "its child may stand",
                     }
                 );
             }
