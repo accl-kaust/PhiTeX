@@ -301,6 +301,8 @@ pub struct Engine {
     /// (`sched::allow_final_rerun`): each evaluation, and each edit taken
     /// during one (`sched::absorb`), a document of its own.
     pub(crate) final_gen: AtomicU64,
+    /// The nodes a move is taking along now (`commit::relocate`).
+    pub(crate) on_move: crate::commit::OnMove,
     /// A test's hook into `relocate` ([`Engine::set_move_hook`]).
     pub(crate) move_hook: std::sync::OnceLock<MoveHook>,
     /// The seeds of an earlier build (docs/spec-seeded-reads.md), asked
@@ -595,6 +597,7 @@ impl Engine {
             committing: AtomicU64::new(0),
             commit_peak: AtomicU64::new(0),
             last_report: Mx::new(None),
+            on_move: crate::commit::OnMove::new(),
             move_hook: std::sync::OnceLock::new(),
         }
     }

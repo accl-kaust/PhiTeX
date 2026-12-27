@@ -1384,6 +1384,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // grow there: nothing is allocated under it)
     let np = p.placements.len();
     let mut deferred: Vec<Deferred> = Vec::with_capacity(np);
+    // (the placements kept after another node, and how often that had been
+    // lifted: looked at again after the lock, `OnMove::passed`)
+    let mut kept_after: Vec<(NodeId, u64, NodeId)> = Vec::new();
     let mut replaced: Vec<(NodeId, Field, ValueId, u16)> = Vec::with_capacity(filed.len());
     let mut widened: Vec<(Field, u16)> = Vec::new();
     let mut removed_kept: Vec<NodeId> = Vec::with_capacity(np);
@@ -1666,6 +1669,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 // (one placed after another node stands while it is still
                 // after that node and its children, wherever the placer is:
                 // a node may place after a node before itself)
+                let mut lifted = 0;
                 let (floor, ceiling) = match what {
                     Placement::FollowAfter(at, ..) => {
                         // (a node that stands nowhere now, lifted by a move
@@ -1673,6 +1677,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                         // place to be after: every label is past none. Not
                         // kept, it goes after that node once it stands,
                         // `land`)
+                        lifted = eng.node(*at).lifts.load(Ordering::SeqCst);
                         let (e, before) = children_end(eng, *at);
                         let place = |n: NodeId| Some(eng.node(n).pos_hint()).filter(|&p| p != Pos(0));
                         let floor = place(*at).and_then(|_| place(e)).unwrap_or(Pos(u64::MAX));
@@ -1731,6 +1736,9 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                     kept_end = Some(k);
                     prev = Some(k);
                     elsewhere = matches!(what, Placement::FollowAfter(..));
+                    if let Placement::FollowAfter(at, ..) = what {
+                        kept_after.push((*at, lifted, k));
+                    }
                     for d in waiting.drain(..) {
                         if deferred[d].2.is_none() {
                             deferred[d].2 = Some(k);
@@ -2147,6 +2155,15 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // (those still to move: the place of one is not after another that
     // stands where it stood, about to come after it)
     let mut to_move: FxHashSet<NodeId> = deferred.iter().filter(|d| d.4.is_none()).map(|d| d.3.id).collect();
+    for (at, lifts, k) in kept_after {
+        if node.state() == State::Gone || !node.record().is_some_and(|r| Arc::ptr_eq(&r, &rec)) {
+            break;
+        }
+        if eng.on_move.passed(eng, at, lifts, node.id, k) {
+            let kn = eng.node(k).clone();
+            relocate(eng, ww, node.id, &kn, Target::AfterChildren(at), &to_move, &mut st);
+        }
+    }
     for (i, at, before, n, pred) in deferred {
         // (a relocation: after what it is placed after now, if this run
         // still stands)
@@ -2175,7 +2192,12 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             p.placements[i],
             Placement::FollowAfter(..) | Placement::FollowAfterPlaced(..)
         ) {
-            place_after_children(eng, at, n, pred)
+            let lifts = eng.node(at).lifts.load(Ordering::SeqCst);
+            let n = place_after_children(eng, at, n, pred);
+            if eng.on_move.passed(eng, at, lifts, node.id, n.id) {
+                relocate(eng, ww, node.id, &n, Target::AfterChildren(at), &to_move, &mut st);
+            }
+            n
         } else if let Some(b) = before {
             place_before_node(eng, b, at, n, pred)
         } else {
@@ -6694,6 +6716,10 @@ struct Left {
 /// ends at, and the finisher stood past that frame's later pieces, its
 /// slides out of order in the PDF
 /// (`relocate::a_node_its_placer_moved_while_another_move_listed_it_stays_where_its_placer_put_it`).
+///
+/// Its subtree goes node by node: one placed after a node of it meanwhile stands
+/// after what that node has left, or is about to. Its placer leaves its name
+/// ([`OnMove`]), and this puts it where it belongs once it is done.
 pub(crate) fn relocate(
     eng: &Engine,
     w: Option<&Worker>,
@@ -6703,6 +6729,99 @@ pub(crate) fn relocate(
     moving: &FxHashSet<NodeId>,
     st: &mut CommitStats,
 ) -> bool {
+    loop {
+        let after = match to {
+            Target::AfterChildren(at) => Some((at, eng.node(at).lifts.load(Ordering::SeqCst))),
+            _ => None,
+        };
+        let mut taken = Vec::new();
+        let moved = relocate_once(eng, w, placer, k, to, moving, &mut taken, st);
+        for (at, by, n) in eng.on_move.ends(&taken) {
+            let n = eng.node(n).clone();
+            if n.state() != State::Gone && n.anchor() == Some(at) && n.slot() == 1 && n.parent == Some(by) {
+                relocate(eng, w, by, &n, Target::AfterChildren(at), &FxHashSet::default(), st);
+            }
+        }
+        match after {
+            Some((at, lifts)) if k.state() != State::Gone && eng.on_move.passed(eng, at, lifts, placer, k.id) => {}
+            _ => return moved,
+        }
+    }
+}
+
+/// How many moves take a node along, and the nodes placed after it meanwhile, by
+/// their placers.
+type UnderWay = FxHashMap<NodeId, (u32, Vec<(NodeId, NodeId)>)>;
+
+/// The nodes being moved now.
+pub(crate) struct OnMove {
+    n: std::sync::atomic::AtomicUsize,
+    shards: Box<[crate::lock::Mx<UnderWay>]>,
+}
+
+impl OnMove {
+    pub(crate) fn new() -> OnMove {
+        OnMove {
+            n: std::sync::atomic::AtomicUsize::new(0),
+            shards: (0..64).map(|_| crate::lock::Mx::new(FxHashMap::default())).collect(),
+        }
+    }
+
+    fn shard(&self, n: NodeId) -> &crate::lock::Mx<UnderWay> {
+        &self.shards[usize::try_from(n.raw() % 64).unwrap_or(0)]
+    }
+
+    /// A move is to take `n` along: said before what stands under it is listed.
+    fn begins(&self, n: NodeId, taken: &mut Vec<NodeId>) {
+        self.n.fetch_add(1, Ordering::SeqCst);
+        self.shard(n).lock().entry(n).or_default().0 += 1;
+        taken.push(n);
+    }
+
+    /// The move that took these is done: what was placed after them meanwhile
+    /// (after which, by whom, and the node).
+    fn ends(&self, taken: &[NodeId]) -> Vec<(NodeId, NodeId, NodeId)> {
+        let mut late = Vec::new();
+        for &n in taken {
+            let mut m = self.shard(n).lock();
+            if let std::collections::hash_map::Entry::Occupied(mut e) = m.entry(n) {
+                e.get_mut().0 -= 1;
+                if e.get().0 == 0 {
+                    late.extend(e.remove().1.into_iter().map(|(by, y)| (n, by, y)));
+                }
+            }
+            drop(m);
+            self.n.fetch_sub(1, Ordering::SeqCst);
+        }
+        late
+    }
+
+    /// `n` stands where `by` placed it after node `at`, which had been lifted
+    /// `lifts` times when its place was looked for: true where `at` has moved
+    /// since, and `n` is to be placed again. Moving still, the mover does it.
+    fn passed(&self, eng: &Engine, at: NodeId, lifts: u64, by: NodeId, n: NodeId) -> bool {
+        if self.n.load(Ordering::SeqCst) != 0
+            && let Some(x) = self.shard(at).lock().get_mut(&at)
+        {
+            x.1.push((by, n));
+            return false;
+        }
+        eng.node(at).lifts.load(Ordering::SeqCst) != lifts
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn relocate_once(
+    eng: &Engine,
+    w: Option<&Worker>,
+    placer: NodeId,
+    k: &Arc<Node>,
+    to: Target,
+    moving: &FxHashSet<NodeId>,
+    taken: &mut Vec<NodeId>,
+    st: &mut CommitStats,
+) -> bool {
+    eng.on_move.begins(k.id, taken);
     // its subtree, as it stands
     let mut sub: Vec<NodeId> = Vec::new();
     let mut skip: FxHashSet<NodeId> = FxHashSet::default();
@@ -6719,6 +6838,7 @@ pub(crate) fn relocate(
             if cn.state() == State::Gone || cn.pos_hint() == Pos(0) || !skip.insert(c) {
                 continue;
             }
+            eng.on_move.begins(c, taken);
             sub.push(c);
             todo.push(c);
         }
@@ -6745,6 +6865,7 @@ pub(crate) fn relocate(
                 break;
             }
             if skip.insert(x) {
+                eng.on_move.begins(x, taken);
                 sub.push(x);
                 under_k.insert(x);
             }
