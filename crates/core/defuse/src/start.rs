@@ -2090,9 +2090,10 @@ pub(crate) fn check_all(eng: &Engine, w: &Worker) {
 pub(crate) fn end(eng: &Engine) {
     line_out(eng);
     // (`PHITEX_END_CHECK=1`, a check: every read of every clean node asked
-    // again, `Engine::unheld`, of any build)
+    // again, `Engine::unheld`, and where each node stands, `Engine::misplaced`,
+    // of any build)
     if std::env::var_os("PHITEX_END_CHECK").is_some() {
-        for l in eng.unheld() {
+        for l in eng.unheld().into_iter().chain(eng.misplaced()) {
             eprintln!("end-check: {l}");
         }
     }

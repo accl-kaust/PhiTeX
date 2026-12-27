@@ -138,7 +138,7 @@ fn todo_room() {
 /// `subtree_end` passing over the nodes of `skip` and theirs: a node
 /// being relocated and its subtree (`relocate`).
 fn subtree_end_skip(eng: &Engine, n: NodeId, skip: Option<&FxHashSet<NodeId>>) -> NodeId {
-    let (mut best, mut best_pos) = (n, eng.node(n).pos_hint());
+    let (mut best, mut best_pos) = (n, read::label(eng, eng.node(n)));
     let mut todo = TODO.take();
     todo.clear();
     todo.push(n);
@@ -154,8 +154,9 @@ fn subtree_end_skip(eng: &Engine, n: NodeId, skip: Option<&FxHashSet<NodeId>>) -
             if cn.state() == State::Gone || skip.is_some_and(|k| k.contains(&c)) {
                 continue;
             }
-            if cn.pos_hint() > best_pos {
-                (best, best_pos) = (c, cn.pos_hint());
+            let p = read::label(eng, cn);
+            if p > best_pos {
+                (best, best_pos) = (c, p);
             }
             todo.push(c);
         }
@@ -333,7 +334,7 @@ fn stranded(
         .range((Excluded(floor), Excluded(kpos)))
         .any(|(_, &x)| strands(eng, x, by, a, s, rank))
         || others.iter().any(|&x| {
-            let p = eng.node(x).pos_hint();
+            let p = read::label(eng, eng.node(x));
             p > floor && p < kpos && strands(eng, x, by, a, s, rank)
         })
 }
@@ -381,7 +382,7 @@ pub(crate) fn children_end(eng: &Engine, n: NodeId) -> (NodeId, Option<Pos>) {
 
 /// `children_end` passing over the nodes of `skip` (`relocate`).
 fn children_end_skip(eng: &Engine, n: NodeId, skip: Option<&FxHashSet<NodeId>>) -> (NodeId, Option<Pos>) {
-    let (mut best, mut best_pos) = (n, eng.node(n).pos_hint());
+    let (mut best, mut best_pos) = (n, read::label(eng, eng.node(n)));
     let mut first_follow: Option<Pos> = None;
     let Some(r) = eng.node(n).run_record() else {
         return (best, None);
@@ -394,11 +395,12 @@ fn children_end_skip(eng: &Engine, n: NodeId, skip: Option<&FxHashSet<NodeId>>) 
             continue;
         }
         if cn.follows.load(Ordering::Acquire) {
-            first_follow = Some(first_follow.map_or(cn.pos_hint(), |p| p.min(cn.pos_hint())));
+            let q = read::label(eng, cn);
+            first_follow = Some(first_follow.map_or(q, |p| p.min(q)));
             continue;
         }
         let e = subtree_end_skip(eng, c, skip);
-        let ep = eng.node(e).pos_hint();
+        let ep = read::label(eng, eng.node(e));
         if ep > best_pos {
             (best, best_pos) = (e, ep);
         }
@@ -1202,17 +1204,17 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // text node its new finisher goes after: every loop commit read
     // every node after that page's text, para4000 -j8's page chain 0.5 s
     // of its 1.1 s)
-    let others: Vec<NodeId> = {
-        let mut lo = node.pos_hint();
+    let others: Vec<NodeId> = read::on_one_layout(eng, || {
+        let mut lo = read::label(eng, node);
         let mut spans: Vec<(Pos, Pos)> = Vec::new();
         for (what, k) in p.placements.iter().zip(&kept) {
             if let Placement::FollowAfter(at, ..) = what
                 && let Some(an) = eng.placed_node(*at)
             {
-                lo = lo.min(an.pos_hint());
+                lo = lo.min(read::label(eng, an));
             }
             if let Some(k) = k {
-                let kp = eng.node(*k).pos_hint();
+                let kp = read::label(eng, eng.node(*k));
                 if kp > lo {
                     spans.push((lo, kp));
                 }
@@ -1230,7 +1232,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             .into_iter()
             .flat_map(|(a, b)| foreign_between(eng, node.id, a, b))
             .collect()
-    };
+    });
     // (the definitions its last run made that this run does not, for the
     // first text node it places anew: a run that now ends earlier, its
     // rest made after it (a recut), left those to the rest, whose first
@@ -1615,6 +1617,15 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // one: one following it goes after it there, not before a
         // continuation of this node's that it replaces)
         let mut elsewhere = false;
+        // (the label a placement goes past: that of the last with one; none
+        // while that one is about to move)
+        let after_pos = |moving: &[NodeId], labelled: NodeId| {
+            if moving.contains(&labelled) {
+                Pos(0)
+            } else {
+                read::label(eng, eng.node(labelled))
+            }
+        };
         // (the placement before, where it stands: a kept one follows it)
         let mut prev: Option<NodeId> = None;
         // (`made_now`: whether each placement is a node made by this
@@ -1634,11 +1645,6 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 };
                 labelled = after;
             }
-            let after_pos = if moving.contains(&labelled) {
-                Pos(0)
-            } else {
-                eng.node(labelled).pos_hint()
-            };
             // (after a placement of this run: after the node it stands
             // for; one made by this commit is placed after it, not kept
             // where it stood before that node was)
@@ -1668,55 +1674,67 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 let kn = eng.node(k);
                 // (one placed after another node stands while it is still
                 // after that node and its children, wherever the placer is:
-                // a node may place after a node before itself)
-                let mut lifted = 0;
-                let (floor, ceiling) = match what {
-                    Placement::FollowAfter(at, ..) => {
-                        // (a node that stands nowhere now, lifted by a move
-                        // under way or made and yet to be placed, has no
-                        // place to be after: every label is past none. Not
-                        // kept, it goes after that node once it stands,
-                        // `land`)
-                        lifted = eng.node(*at).lifts.load(Ordering::SeqCst);
-                        let (e, before) = children_end(eng, *at);
-                        let place = |n: NodeId| Some(eng.node(n).pos_hint()).filter(|&p| p != Pos(0));
-                        let floor = place(*at).and_then(|_| place(e)).unwrap_or(Pos(u64::MAX));
-                        (floor, before)
+                // a node may place after a node before itself. Its label and
+                // theirs of one layout of the line, `read::on_one_layout`:
+                // the segments they stand in are not this commit's to hold,
+                // and with one relabelled between two of them, a page's
+                // finisher that stood just before the piece it was to follow
+                // was taken to stand after it. No read says where a node was
+                // put: nothing asked again, and the piece's float was lost,
+                // acm at -j16 on starts, 1 build in 6000)
+                let (floor, ceiling, kpos, (anchor, slot, rank), lifted, keep) = read::on_one_layout(eng, || {
+                    let place = |n: NodeId| Some(read::label(eng, eng.node(n))).filter(|&p| p != Pos(0));
+                    let mut lifted = 0;
+                    let (floor, ceiling) = match what {
+                        Placement::FollowAfter(at, ..) => {
+                            // (a node that stands nowhere now, lifted by a move
+                            // under way or made and yet to be placed, has no
+                            // place to be after: every label is past none. Not
+                            // kept, it goes after that node once it stands,
+                            // `land`)
+                            lifted = eng.node(*at).lifts.load(Ordering::SeqCst);
+                            let (e, before) = children_end(eng, *at);
+                            let floor = place(*at).and_then(|_| place(e)).unwrap_or(Pos(u64::MAX));
+                            (floor, before)
+                        }
+                        _ => (after_pos(&moving, labelled), None),
+                    };
+                    // (and nothing of a later slot under its anchor stands
+                    // between: one left where it was when the slots before
+                    // it moved back is made anew where it belongs)
+                    let (anchor, slot, sfloor) = match what {
+                        Placement::FollowAfter(at, ..) => (*at, 1, floor),
+                        Placement::Child(..) => (node.id, 0, floor),
+                        Placement::Follow(..) if elsewhere => {
+                            // (the placement before not in the table yet, made
+                            // by this commit and put off: the floor stands)
+                            let q = prev.expect("a placement before, placed elsewhere");
+                            let f = eng
+                                .placed_node(q)
+                                .filter(|qn| {
+                                    qn.state() != State::Gone && qn.pos_hint() != Pos(0) && !moving.contains(&qn.id)
+                                })
+                                .map_or(floor, |qn| read::label(eng, eng.node(subtree_end(eng, qn.id))));
+                            (q, 1, f)
+                        }
+                        Placement::Follow(..) => (node.id, 2, floor),
+                        Placement::FollowAfterPlaced(..) => unreachable!("resolved above"),
+                    };
+                    if let Some(h) = eng.move_hook.get() {
+                        h("keep", node.id, k);
                     }
-                    Placement::Child(..) | Placement::Follow(..) => (after_pos, None),
-                    Placement::FollowAfterPlaced(..) => unreachable!("resolved above"),
-                };
-                // (and nothing of a later slot under its anchor stands
-                // between: one left where it was when the slots before
-                // it moved back is made anew where it belongs)
-                let (anchor, slot, sfloor) = match what {
-                    Placement::FollowAfter(at, ..) => (*at, 1, floor),
-                    Placement::Child(..) => (node.id, 0, floor),
-                    Placement::Follow(..) if elsewhere => {
-                        // (the placement before not in the table yet, made
-                        // by this commit and put off: the floor stands)
-                        let q = prev.expect("a placement before, placed elsewhere");
-                        let f = eng
-                            .placed_node(q)
-                            .filter(|qn| {
-                                qn.state() != State::Gone && qn.pos_hint() != Pos(0) && !moving.contains(&qn.id)
-                            })
-                            .map_or(floor, |qn| eng.node(subtree_end(eng, qn.id)).pos_hint());
-                        (q, 1, f)
-                    }
-                    Placement::Follow(..) => (node.id, 2, floor),
-                    Placement::FollowAfterPlaced(..) => unreachable!("resolved above"),
-                };
-                let kpos = kn.pos_hint();
-                // (a ranked one after another node: of its rank still, no
-                // node of a higher rank before it, `Ctx::rank_placement`)
-                let rank = if slot == 1 { rank_i } else { 0 };
-                if kn.state() != State::Gone
-                    && kpos > floor
-                    && ceiling.is_none_or(|c| kpos < c)
-                    && kn.rank() == rank
-                    && !stranded(eng, &inner, &others, node.id, anchor, slot, sfloor, kpos, rank)
-                {
+                    let kpos = read::label(eng, kn);
+                    // (a ranked one after another node: of its rank still, no
+                    // node of a higher rank before it, `Ctx::rank_placement`)
+                    let rank = if slot == 1 { rank_i } else { 0 };
+                    let keep = kn.state() != State::Gone
+                        && kpos > floor
+                        && ceiling.is_none_or(|c| kpos < c)
+                        && kn.rank() == rank
+                        && !stranded(eng, &inner, &others, node.id, anchor, slot, sfloor, kpos, rank);
+                    (floor, ceiling, kpos, (anchor, slot, rank), lifted, keep)
+                });
+                if keep {
                     // (kept, it is placed after the node it is placed after
                     // now: what moves that node moves it, `relocate`, and
                     // the checks of slots under a node, `slot_under`, find
@@ -1829,12 +1847,15 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
             n.rank.store(if slot == 1 { rank_i } else { 0 }, Ordering::Release);
             prev = Some(id);
             let before = if matches!(what, Placement::Follow(..)) && !elsewhere {
-                while old_follows
-                    .get(follows_at)
-                    .is_some_and(|&(_, _, b)| eng.node(b).pos_hint() <= after_pos)
-                {
-                    follows_at += 1;
-                }
+                follows_at = read::on_one_layout(eng, || {
+                    let floor = after_pos(&moving, labelled);
+                    let past = |x: &(Pos, usize, NodeId)| read::label(eng, eng.node(x.2)) > floor;
+                    follows_at
+                        + old_follows[follows_at.min(old_follows.len())..]
+                            .iter()
+                            .take_while(|x| !past(x))
+                            .count()
+                });
                 follows_at += 1;
                 old_follows.get(follows_at - 1).map(|x| x.2)
             } else {
@@ -1848,7 +1869,10 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 let bp = bn.pos_hint();
                 bn.seg_hint() == seg.id
                     && inner.nodes.get(&bp) == Some(&b)
-                    && !stranded(eng, &inner, &others, node.id, node.id, 2, after_pos, bp, 0)
+                    && !read::on_one_layout(eng, || {
+                        let floor = after_pos(&moving, labelled);
+                        stranded(eng, &inner, &others, node.id, node.id, 2, floor, bp, 0)
+                    })
             });
             let in_here = at.is_none()
                 && pred.is_some()
@@ -6468,7 +6492,8 @@ pub(crate) fn place_after(eng: &Engine, at: NodeId, node: Arc<Node>, pred: Predi
 
 /// `place` after node `at` and its children, before its continuation.
 fn place_after_children(eng: &Engine, at: NodeId, node: Arc<Node>, pred: Predicted) -> Arc<Node> {
-    place_at_end(eng, at, children_end(eng, at).0, node, pred)
+    let end = read::on_one_layout(eng, || children_end(eng, at).0);
+    place_at_end(eng, at, end, node, pred)
 }
 
 fn place_at_end(eng: &Engine, at: NodeId, end: NodeId, node: Arc<Node>, pred: Predicted) -> Arc<Node> {
@@ -6873,8 +6898,14 @@ fn relocate_once(
     }
     // where it goes: after `end`, or before `before`
     let (end, before) = match to {
-        Target::AfterChildren(at) => (children_end_skip(eng, at, Some(&skip)).0, None),
-        Target::After(at) => (subtree_end_skip(eng, at, Some(&skip)), None),
+        Target::AfterChildren(at) => (
+            read::on_one_layout(eng, || children_end_skip(eng, at, Some(&skip)).0),
+            None,
+        ),
+        Target::After(at) => (
+            read::on_one_layout(eng, || subtree_end_skip(eng, at, Some(&skip))),
+            None,
+        ),
         Target::Before(b, at) => match eng.placed_node(b) {
             Some(bn) if bn.state() != State::Gone && bn.pos_hint() != Pos(0) && !skip.contains(&b) => (at, Some(b)),
             _ => (subtree_end_skip(eng, at, Some(&skip)), None),
@@ -9435,6 +9466,66 @@ mod tests {
             cx.define_rel(crate::values::Field(cx.args()[0]), 1);
             Ok(ValueId::UNIT)
         }
+    }
+
+    /// `[n]`: places a text node after node n.
+    struct After(crate::OpId);
+
+    impl Operation for After {
+        fn name(&self) -> &'static str {
+            "after"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let at = cx.values().as_int(cx.args()[0]).unwrap_or(0).unsigned_abs();
+            cx.follow_after(NodeId::from_raw(at), self.0, vec![ValueId::UNIT]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    #[test]
+    fn a_placement_is_kept_by_labels_of_one_layout() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // B and A stand near the start of a segment, P in another before it. P
+        // places K after B, then after A: as its commit looks whether K stands
+        // after A already, B's segment is relabelled between its look at A and
+        // its look at K, which has a label past A's old one now.
+        let e = Arc::new(Engine::new());
+        let text = e.register(Arc::new(Text));
+        let after = e.register(Arc::new(After(text)));
+        let v = e.values();
+        let raw = |n: NodeId| v.int(i64::try_from(n.raw()).unwrap());
+        let u = e.new_unit();
+        let p = e.push(u, after, vec![v.int(0)]);
+        let ts: Vec<NodeId> = (0..400).map(|k| e.push(u, text, vec![v.int(k)])).collect();
+        let seg = |n: NodeId| e.node(n).seg_hint();
+        let k = (100..300)
+            .find(|&k| seg(ts[k]) != seg(ts[k + 1]) && seg(ts[k + 1]) == seg(ts[k + 40]))
+            .expect("a segment of forty");
+        let b = ts[k + 1];
+        assert!(e.order.rebalance(&e, seg(b), 1));
+        let a = e.insert_after(b, text, vec![v.int(-1)]);
+        e.replace(p, after, vec![raw(b)]);
+        e.evaluate(1).unwrap();
+        let x = e.placed_by(p)[0];
+        assert!(e.before(b, x) && e.before(x, a), "K after B: {:?}", e.order(u));
+        assert!(seg(p) != seg(x) && seg(a) == seg(x));
+        let went = Arc::new(AtomicBool::new(false));
+        let (e2, went2) = (Arc::downgrade(&e), went.clone());
+        e.set_move_hook(Box::new(move |at, by, n| {
+            let Some(e) = e2.upgrade() else { return };
+            if at == "keep" && by == p && n == x && !went2.swap(true, Ordering::SeqCst) {
+                let was = e.node(a).pos_hint();
+                assert!(e.order.rebalance(&e, e.node(x).seg_hint(), 1));
+                assert!(was < e.node(x).pos_hint(), "K's new label past A's old one");
+            }
+        }));
+        e.replace(p, after, vec![raw(a)]);
+        e.evaluate(1).unwrap();
+        assert!(went.load(Ordering::SeqCst), "K was looked at");
+        assert_eq!(e.placed_by(p), vec![x]);
+        assert!(e.before(a, x), "K stands after A");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
     }
 
     #[test]

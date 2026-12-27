@@ -218,6 +218,22 @@ pub(crate) fn met(s: &Segment) {
     }
 }
 
+/// Where node `n` stands, its segment met: a label to compare with others in a
+/// read on one layout. (Its bare label is of a layout nobody notes.)
+pub(crate) fn label(eng: &Engine, n: &crate::node::Node) -> Pos {
+    if WATCHING.get() == 0 {
+        return n.pos_hint();
+    }
+    loop {
+        let s = n.seg_hint();
+        met(eng.seg_unmet(s));
+        let p = n.pos_hint();
+        if n.seg_hint() == s {
+            return p;
+        }
+    }
+}
+
 /// The last segment before `lo` defining `f` (the field index), noted
 /// while a read on one layout runs.
 fn last_def_before(eng: &Engine, f: Field, lo: Pos) -> Option<SegId> {

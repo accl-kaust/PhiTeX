@@ -208,15 +208,10 @@ a build on starts.
 Grail 4000 builds at -j16; amsldoc, acm and para4000 600 each at -j8 and at -j16:
 none failed, no PDF wrong. acm 6000 more at -j16: one failed.
 
-**Open**, acm at -j16 on starts only (dev with none: 8000 builds, none failed, mc
-104436):
-
-- LaTeX's "Float(s) lost", exit 1, with every read and relation holding: 1 build
-  in 6600. Not the same as Grail's above; never caught in a traced build.
-- Once in about 2900 traced builds, the panic "no page fires on the real nodes:
-  the page builder over the profiles and the finisher's page part" (mc 104490).
-- Once in 8327 traced builds, on `8ed5092cb`, a `gdefs` fold that no longer held;
-  the PDF was right. The finisher whose lines it kept had been moved past it.
+**Three failures left open here**, acm at -j16 on starts only: "Float(s) lost",
+exit 1, every read holding (1 build in about 6000); "no page fires on the real
+nodes" (1 in 2900 traced); and a `gdefs` fold that no longer held, the PDF right (1
+in 8327 traced). §6 says what is known of each since.
 
 And in dev with no starts: Grail at -j16 on `e99a3eee9`, one build that made no
 PDF, "the pages' writers ran before every page had finished" (accl 58438).
@@ -225,8 +220,7 @@ PDF, "the pages' writers ran before every page had finished" (accl 58438).
 
 `PHITEX_STARTS=1`: `phitex build` and `phitex watch` save, beside the document's
 graph and after it, what each node began from, and a clean build of the document
-with no graph to load takes them. **Off by default**: the two failures of §4 are
-not explained, and the times below miss their bars.
+with no graph to load takes them. **Off by default** (§6 has the numbers).
 
 **Not in a live session.** An edit of the preamble in `watch`, or on the graph an
 earlier process saved, finds the old values already: amsldoc 0.07-0.14 s for a
@@ -246,7 +240,8 @@ start answered is asked again once the node that changed is final (`Doubts`).
 
 **The file** (`crates/engines/tex/src/starts.rs`): names, values, final
 values, ids, and each node's start, decoded one node at a time as asked; a hash
-over all, any byte wrong refuses it whole. It is read and indexed on its own thread
+over each of its two parts, any byte wrong refuses it (a build on one thread reads
+the first alone, the final values, ids and symbols). It is read and indexed on its own thread
 while the format loads.
 
 **One naming.** What names a value inside another does so by content in every
@@ -302,8 +297,56 @@ load, is applied in 0.2 s (23 305 reads, 17 725 definitions); amsldoc's node 17 
 **Loops on the final code**, on starts, the end check on (mc 104949, accl 58969):
 acm 3000 at -j16 and 600 at -j8; amsldoc, para4000 and Grail 600 at each; 200 at
 -j16 after each of the five edits of acm, amsldoc and Grail: 10 200 builds, none
-failed, no PDF wrong, every read holding. The two failures of §4 did not come
-again, and their cause is not known.
+failed, no PDF wrong, every read holding.
 
 Ordinary edits of amsldoc (accl 58971, acclnode05, n=80), ms, dev then this: a letter
 8.3 8.3, a line broken again 20.5 20.7, a label 95.5 94.7.
+
+## 6. Round 4: what a start is held up by
+
+On `e5da37a27`, where a read of a list's names rests on the names (`Step::Names`).
+A start answers such a read, and is checked in each field the read found.
+
+**What changed.**
+
+- The front stands at a place, not at a node: one that moves no longer takes the
+  front with it (`Front::at_pos`).
+- A run at work on a start is told of a definition that moved, and stops at its next
+  look, at most an eighth of its run later (`correct_at_work`); one that ends is
+  looked at before its commit's walk. Before, a picture of 0.7 s ran to its end
+  first.
+- A field its start lacks is answered by what the last definer not yet run left
+  (`foresee`), and in a text moved about by the definer that now stands nearest
+  before the reader (`taken_over`).
+- A run that names a node not placed yet goes again once that is placed
+  (`lost_until`).
+- A run on its start that has been at work for 20 ms keeps its worker
+  (`Ctx::yield_to_prefix`), unless it has gone on for a second.
+- The values of the starts, and those a kept class load reads, are made once, on up
+  to seven threads, while the format loads (`Kept::warm`).
+
+**The lost float.** A page's loop places the page's finisher after the piece the page
+ends at. That piece could be one that stands nowhere at that moment: made and not
+placed yet, named by a start, or lifted by a move under way. Its label is then 0, and
+every label is past 0, so the finisher was taken to stand after it already and was
+kept where it was, before the float it was to take. No read says where a loop put its
+finisher, so nothing asked again: every read held, and the float was lost. In the
+line of a failed build of `b99da264b`, finisher 471 stood seven places before piece
+467, whose float no later one took. Now a node with no place is none to stand after,
+and one placed after a node on the move is placed again once the move is done
+(`OnMove`). `relocate::a_node_placed_after_one_lifted_goes_after_it_where_it_lands`
+fails without the second. The code is dev's, and the lifted case needs no start; it
+was not seen to fail there.
+
+**The `gdefs` fold.** A run asked again for a range it had kept, of the field it
+parked on, was taken for one woken by the answer it parked on, and what it kept went
+unchecked (§5, last defect; `park::a_kept_read_of_the_field_parked_on_is_checked`).
+
+@@LOOPS@@
+
+**What still holds a build up.** Grail with a section moved: its pictures use the
+arrow tip `\pgf@arrow@id@count` numbers and the font `\MT@font@list` lists in the
+order they first come, so with one moved each later picture reads what the one
+before it leaves. That chain is the document's.
+
+@@TIMES@@

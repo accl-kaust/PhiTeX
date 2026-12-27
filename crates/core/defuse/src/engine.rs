@@ -2306,7 +2306,7 @@ impl Engine {
                 })
             }) {
                 if std::env::var_os("PHITEX_END_CHECK").is_some() {
-                    for l in self.unheld() {
+                    for l in self.unheld().into_iter().chain(self.misplaced()) {
                         eprintln!("end-check: {l}");
                     }
                 }
@@ -3300,6 +3300,41 @@ impl Engine {
         out
     }
 
+    /// What is said of a live node that stands before its anchor.
+    ///
+    /// A node placed after another stands after it: a placement's anchor is the
+    /// node it was put after, `place_after`, and what moves the anchor moves
+    /// what stands under it.
+    fn before_its_anchor(&self, node: &Node) -> Option<String> {
+        let held = |n: &Node| matches!(n.state(), State::Gone | State::Inert);
+        let an = self.placed_node(node.anchor()?)?;
+        if held(node) || held(an) || an.pos_hint() < node.pos_hint() {
+            return None;
+        }
+        Some(format!(
+            "node {} ({}, parent {:?}, slot {}) stands at {} before its anchor {} ({}, parent {:?}) at {}",
+            node.id.raw(),
+            self.op(node.op()).name(),
+            node.parent.map(NodeId::raw),
+            node.slot(),
+            node.pos_hint().0,
+            an.id.raw(),
+            self.op(an.op()).name(),
+            an.parent.map(NodeId::raw),
+            an.pos_hint().0
+        ))
+    }
+
+    /// Every live node that stands before its anchor (`PHITEX_END_CHECK`): no
+    /// read says where a node was put.
+    pub(crate) fn misplaced(&self) -> Vec<String> {
+        (0..self.nodes.len())
+            .filter_map(|i| self.nodes.get(i))
+            .filter(|n| n.pos_hint() != Pos(0))
+            .filter_map(|n| self.before_its_anchor(n))
+            .collect()
+    }
+
     /// Checks every recorded read against its current answer and every
     /// relation against its input: a line per violation. Empty after any
     /// evaluation, or the engine is wrong.
@@ -3368,28 +3403,7 @@ impl Engine {
                     _ => {}
                 }
             }
-            // (a node placed after another stands after it: a placement's
-            // anchor is the node it was put after, `place_after`, and what
-            // moves the anchor moves what stands under it)
-            if !matches!(node.state(), State::Gone | State::Inert)
-                && let Some(a) = node.anchor()
-                && let Some(an) = self.placed_node(a)
-                && !matches!(an.state(), State::Gone | State::Inert)
-                && an.pos_hint() >= node.pos_hint()
-            {
-                out.push(format!(
-                    "node {} ({}, parent {:?}, slot {}) stands at {} before its anchor {} ({}, parent {:?}) at {}",
-                    n.raw(),
-                    self.op(node.op()).name(),
-                    node.parent.map(NodeId::raw),
-                    node.slot(),
-                    node.pos_hint().0,
-                    a.raw(),
-                    self.op(an.op()).name(),
-                    an.parent.map(NodeId::raw),
-                    an.pos_hint().0
-                ));
-            }
+            out.extend(self.before_its_anchor(node));
             match node.state() {
                 State::Gone | State::Inert => continue,
                 State::Dirty | State::Running | State::RunningDirty | State::RunningInert => {
