@@ -3723,6 +3723,7 @@ impl Graph {
             cut_min: Arc::new(std::sync::atomic::AtomicU64::new(crate::cut::CUT_MIN)),
             spec_window: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             give_back_guesses: Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 2]),
+            give_back_streak: Arc::default(),
             fatal_starts: Arc::default(),
             siblings_pulled: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             counters: Arc::default(),

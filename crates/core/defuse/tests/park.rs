@@ -201,3 +201,69 @@ fn an_edit_of_the_node_drops_its_parked_state() {
     );
     assert!(e.check_invariants().is_empty());
 }
+
+/// `[s]`: reads the first contribution to `s`, and the one after
+/// that where `far`; parks for the next either way. What it makes rests on the
+/// first alone.
+struct Short {
+    far: std::sync::atomic::AtomicBool,
+    runs: AtomicU64,
+}
+
+impl Operation for Short {
+    fn name(&self) -> &'static str {
+        "short"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let n = self.runs.fetch_add(1, Ordering::Relaxed);
+        assert!(n < 50, "asked again for ever");
+        let s = Field(cx.args()[0]);
+        cx.resumed();
+        let first = cx.next_contribution(s, None)?;
+        if self.far.load(Ordering::Relaxed)
+            && let Some((n, _)) = first
+        {
+            cx.next_contribution(s, Some(n))?;
+        }
+        cx.park(cx.values().int(1));
+        cx.parked_on(s);
+        Ok(first.map_or(ValueId::UNIT, |x| x.1))
+    }
+}
+
+/// A run that goes on from its last run's state keeps what that one read, and
+/// is asked again as one of those reads moves. It is of the field the run
+/// parked on, as the answer it waits for would be, and yet no wake by that
+/// answer: the kept reads are checked, and one that moved and is not read again
+/// is not in its record at the end. (acm with a section moved, on starts, at
+/// -j16: 33 builds in 200 ended with one.)
+#[test]
+fn a_kept_read_of_the_field_parked_on_is_checked() {
+    for n in [1, 4] {
+        let e = Engine::new();
+        let v = e.values();
+        let contrib = e.register(Arc::new(Contrib));
+        let op = Arc::new(Short {
+            far: true.into(),
+            runs: AtomicU64::new(0),
+        });
+        let short = e.register(op.clone());
+        let s = v.field("s");
+        let u = e.new_unit();
+        e.push(u, contrib, vec![s.0, v.int(1), v.int(0)]);
+        let b = e.push(u, contrib, vec![s.0, v.int(2), v.int(0)]);
+        let l = e.push(u, short, vec![s.0]);
+        e.evaluate(n).unwrap();
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+        // (from here on it parks before the second)
+        op.far.store(false, Ordering::Relaxed);
+        let before = op.runs.load(Ordering::Relaxed);
+        e.replace(b, contrib, vec![s.0, v.int(20), v.int(0)]);
+        e.evaluate(n).unwrap();
+        assert!(op.runs.load(Ordering::Relaxed) > before, "the change asked it");
+        assert_eq!(e.output(l).and_then(|x| v.as_int(x)), Some(1));
+        assert_eq!(e.check_invariants(), Vec::<String>::new(), "-j{n}");
+        assert!(e.check_invariants().is_empty());
+    }
+}

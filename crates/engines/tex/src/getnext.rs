@@ -1832,6 +1832,12 @@ impl Run<'_, '_> {
         if f.units.is_some() {
             return f.sliceable;
         }
+        self.document_by_text(f)
+    }
+
+    /// [`Run::doc_file`] by a file's name and text alone: what is asked of
+    /// the rest a cut left as its text, which keeps no word of its writer.
+    pub(crate) fn document_by_text(&self, f: &crate::run::FileRest) -> bool {
         // (the same test as for a file the text names, `inputs.rs`: a
         // file of the distribution is read as one load, and a file that
         // ends itself early or reads its own line numbers is read inline)

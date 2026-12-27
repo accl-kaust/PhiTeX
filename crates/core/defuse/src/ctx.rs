@@ -535,7 +535,12 @@ impl<'a> Ctx<'a> {
             Some(Cause::Range { by, .. } | Cause::Changed { site: Some(by), .. }) => Some(by),
             _ => None,
         };
+        // (woken for a read it kept, of the field it parked on, it was taken for
+        // one woken by that answer, its kept reads went unchecked, and one that
+        // had moved stood in its record: acm with a section moved, on starts at
+        // -j16, 1 build in 6, the PDF right)
         self.product.on_park = !self.woke_merged
+            && !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)
             && match &self.woke {
                 Some(Cause::Range { field, .. } | Cause::Changed { field, .. } | Cause::Rebind { field, .. }) => {
                     *self.me.parked_on.lock() == Some(*field)
@@ -2335,6 +2340,25 @@ impl<'a> Ctx<'a> {
     /// Never for what a run makes, only for how far it goes on a guess.
     pub fn has_other_threads(&self) -> bool {
         self.worker.is_some_and(|w| w.shared.n > 1)
+    }
+
+    /// Whether a loop-back pass went before this one, others at work beside me.
+    #[must_use]
+    pub fn after_first_pass(&self) -> bool {
+        self.worker.is_some_and(|w| w.shared.n > 1 && w.shared.passes() > 0)
+    }
+
+    /// A guess of my own, of what a node has not made yet, was wrong.
+    pub fn guess_missed(&self) {
+        let ep = self.me.run_epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.me.guess_missed.store(ep, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether one was in this evaluation ([`Ctx::guess_missed`]).
+    #[must_use]
+    pub fn guess_was_wrong(&self) -> bool {
+        let ep = self.me.run_epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire) == ep
     }
 
     /// Stops the run until I stand at the committed frontier: every node

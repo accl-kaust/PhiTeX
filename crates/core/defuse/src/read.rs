@@ -1878,8 +1878,10 @@ pub(crate) fn edited_before(eng: &Engine, me: &Node) -> Option<NodeId> {
         .filter(|&x| {
             x != me.id
                 && eng.placed_node(x).is_some_and(|n| {
+                    // (clean: it committed, and has yet to say what goes on
+                    // for it, `sched::edited_goes_on`; its mark goes then)
                     n.unit == me.unit
-                        && matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                        && !matches!(n.state(), State::Gone | State::Inert | State::RunningInert)
                         && !n.held_panic.load(Ordering::Acquire)
                 })
         })

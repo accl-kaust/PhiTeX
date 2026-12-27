@@ -222,6 +222,8 @@ pub(crate) struct Ops {
     /// finisher gave back yet while the guesses hold.
     pub spec_window: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub give_back_guesses: std::sync::Arc<[std::sync::atomic::AtomicU64; 2]>,
+    /// The guesses held since one was missed.
+    pub give_back_streak: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The node whose run claimed the rest of the input at a fatal error
     /// ([`Run::fatal_hit`]), and the runs of text pieces after it begun
     /// since: none begins once it has, whatever had begun before (§93;
@@ -1521,6 +1523,8 @@ pub(crate) struct Run<'c, 'a> {
         Vec<Loc>,
     )>,
     pub ins_pending: Vec<u16>,
+    /// The insertion classes it has named ([`Run::name_insert`]).
+    pub ins_named: Vec<u16>,
     pub fin: Option<crate::pages::FinCtx>,
     /// While a builder folds (the loop, a finisher's replay, the text's
     /// page reads): the piece the page before fired in (raw id, -1 none)
@@ -1768,6 +1772,7 @@ impl<'c, 'a> Run<'c, 'a> {
             scope_kind_memo: None,
             pubs: None,
             ins_pending: Vec::new(),
+            ins_named: Vec::new(),
             fin: None,
             ins_fold: None,
             loop_keys: crate::pages::LoopKeys::default(),
@@ -3456,10 +3461,30 @@ impl<'c, 'a> Run<'c, 'a> {
             .map(|l| l.a as usize)
             .collect();
         for i in slots {
-            let f = self.input.file_at_mut(i);
+            let f = self.input.file_at(i);
             if !f.cut_apart() {
                 continue;
             }
+            // (one that is a document's by its text, on a clean build: the
+            // run after the cut stops at it and its lines are pieces of
+            // their own. As a field, one node read it on, and each cut's
+            // rest waited for the one before: acm's bibliography, 7% of
+            // its clean build at -j8. An edit's is a field: of a changed
+            // bibliography the entries before the change stand, and as
+            // pieces acm's new `\cite` took 227 ms, not 153. Nor on one
+            // thread, where nothing runs beside: the pieces cost 3% there)
+            if self
+                .ops
+                .edit_stall_ms
+                .load(std::sync::atomic::Ordering::Relaxed)
+                == 0
+                && self.cx.has_other_threads()
+                && self.stops_at_doc_file()
+                && self.document_by_text(f)
+            {
+                continue;
+            }
+            let f = self.input.file_at_mut(i);
             let field = v.field(&format!("crest:{node}:{}", defs.len()));
             defs.push((field, f.lines_left(v)));
             *f = FileRest::rest_of_cut(v, field.0, 0, f.line, f.name);
