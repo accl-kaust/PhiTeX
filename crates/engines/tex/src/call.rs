@@ -38,11 +38,12 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 
-use phitex_defuse::{FxHashMap, FxHashSet, Locality, ValueId};
+use phitex_defuse::{Field, FxHashMap, FxHashSet, Locality, ValueId};
 
 use crate::exec::LockWait as _;
 use crate::input::{Lv, Seg, kind, ty};
 use crate::run::{Halt, R, Run};
+use crate::val::Tok;
 
 /// The work (commands and expansions) from which a call is costly: a few
 /// milliseconds, many times what a node costs.
@@ -56,6 +57,28 @@ const CREDIT_MAX: i8 = 4;
 /// What a call's child whose output its placer does not read gives
 /// ([`phitex_defuse::Ctx::output_wanted`]): nothing made.
 pub(crate) const NOT_MADE: i64 = 2;
+
+/// What places a call's child: the field of its bindings, those, and its
+/// arguments.
+type Place = (Field, ValueId, Vec<ValueId>);
+
+/// A costly call read inline, until it ends ([`Run::calls_end`]).
+pub(crate) struct Reading {
+    name: Tok,
+    /// The input's levels, the nest's and the conditionals below it, and
+    /// what the run had done ([`Run::call_marks`]).
+    depth: usize,
+    nest: usize,
+    conds: usize,
+    marks: [usize; 11],
+    /// The contributions before it, on the main list.
+    main: Option<usize>,
+    /// Its child, to place if a child may do what the call did; none for
+    /// one placed already.
+    place: Option<Place>,
+    /// Those of the costly calls inside it, to place if not.
+    inner: Vec<Place>,
+}
 
 /// What is known of a call, by its name.
 #[derive(Clone, Copy)]
@@ -314,15 +337,9 @@ impl Run<'_, '_> {
     pub(crate) fn call_begin(&mut self) -> R<bool> {
         self.input.pop_spent();
         let depth = self.input.levels.len();
-        // (inside a call read inline, its child placed: a part of it
-        // placed too would run twice)
-        if self.call_until.is_some_and(|u| depth > u) {
-            return Ok(false);
-        }
-        self.call_until = None;
         let name = self.cur.tok.raw();
         let node = self.cx.node().raw();
-        let say = |what: &str, tok: crate::val::Tok| {
+        let say = |what: &str, tok: Tok| {
             if trace() {
                 eprintln!("call: node {node} {tok:?}: {what}");
             }
@@ -362,26 +379,26 @@ impl Run<'_, '_> {
             self.pic_params(how.code()),
             v.int(i64::from_ne_bytes(body.hash.to_ne_bytes())),
         ];
-        let ran = self.cx.placed_before_ran(self.ops.pic, &args);
-        let view_held = ran && self.cx.last_def(field) == Some(locals);
+        if !self.cx.placed_before_ran(self.ops.pic, &args) {
+            // (read here; its child placed at its end, if it did nothing
+            // a child may not, for the runs after)
+            say("inline", self.cur.tok);
+            self.call_reads(depth, main, Some((field, locals, args)));
+            return Ok(false);
+        }
+        let view_held = self.cx.last_def(field) == Some(locals);
         let i = self.cx.child_once(self.ops.pic, args);
-        let tag = self
-            .cx
-            .placed_output_peek(i)
-            .filter(|_| ran)
-            .map_or(NOT_MADE, |x| {
-                crate::val::list_of(v, x)
-                    .first()
-                    .map_or(1, |&t| crate::val::int_of(v, t))
-            });
+        let tag = self.cx.placed_output_peek(i).map_or(NOT_MADE, |x| {
+            crate::val::list_of(v, x)
+                .first()
+                .map_or(1, |&t| crate::val::int_of(v, t))
+        });
         // (one that made nothing has no reads yet to judge by: it is asked
         // on the bindings my last run handed it, and what it reads of them
         // says whether its output is this run's too. A routine's bindings
         // are never all the last ones, its page's box among them)
-        let holds = view_held || tag == 0 && self.cx.placed_reads_hold(i, field, locals);
-        if tag == 0 && holds && self.cx.placed_pending(i)
-            || tag == NOT_MADE && ran && self.asks(name)
-        {
+        let holds = tag == 0 && (view_held || self.cx.placed_reads_hold(i, field, locals));
+        if holds && self.cx.placed_pending(i) || tag == NOT_MADE && self.asks(name) {
             // (its output of what it reads now: it runs first, and this run
             // goes again once it has)
             say("its child runs first", self.cur.tok);
@@ -389,7 +406,7 @@ impl Run<'_, '_> {
         }
         self.cx.define_with(field, locals, Locality::Global);
         self.muts += 1;
-        if tag == 0 && holds {
+        if holds {
             let x = self.cx.placed_output_or(i, ValueId::UNIT);
             self.pic_apply(&body, x);
             self.ops.calls.took(name);
@@ -402,18 +419,99 @@ impl Run<'_, '_> {
             return Ok(false);
         }
         // (read here: the child, whose output this run does not read, does
-        // nothing until a run asks for it)
-        self.ops.calls.spend(name);
-        self.call_until = Some(depth);
-        say(
-            if ran {
-                "inline, its view moved"
-            } else {
-                "inline, its child placed"
-            },
-            self.cur.tok,
-        );
+        // nothing until a run asks for it. One that ran for nothing, its
+        // view moved, has one time less)
+        if tag == 0 {
+            self.ops.calls.spend(name);
+        }
+        say("inline, its view moved", self.cur.tok);
+        self.call_reads(depth, main, None);
         Ok(false)
+    }
+
+    /// The call `cur` is read inline from here ([`Reading`]).
+    fn call_reads(&mut self, depth: usize, main: bool, place: Option<Place>) {
+        let r = Reading {
+            name: self.cur.tok,
+            depth,
+            nest: self.nest.len(),
+            conds: self.conds.len(),
+            marks: self.call_marks(),
+            main: main.then_some(self.contribs.len()),
+            place,
+            inner: Vec::new(),
+        };
+        self.calls_reading.push(r);
+    }
+
+    /// Counts of what a child may not do ([`Run::call_shape`],
+    /// [`Run::pic_shape`]): moved over a call, its child would refuse.
+    fn call_marks(&self) -> [usize; 11] {
+        let n = |x: i64| usize::try_from(x).unwrap_or(0);
+        [
+            n(i64::from(self.shipped)),
+            self.pdf_occ,
+            n(self.rt_cells),
+            n(self.rt_rels),
+            n(self.rt_made),
+            self.closed.len(),
+            self.ins_pending.len(),
+            self.uread.len(),
+            self.tool_failures.len(),
+            self.kids.len(),
+            usize::from(
+                self.closed_scope()
+                    || self.rd.claim_rest
+                    || self.read_back_done
+                    || self.rb.is_some(),
+            ),
+        ]
+    }
+
+    /// Between two commands: the costly calls read inline that ended (all
+    /// of them at the input's end, `end`). One that did what a child may
+    /// not is refused, with no run of a child to find it out, and the
+    /// costly calls inside it are placed in its stead; else its child is.
+    pub(crate) fn calls_end(&mut self, end: bool) {
+        while let Some(c) = self.calls_reading.last() {
+            let over = self.input.levels.len() <= c.depth;
+            if !over && !end {
+                return;
+            }
+            let c = self.calls_reading.pop().expect("a call");
+            let fit = over
+                && self.nest.len() == c.nest
+                && self.conds.len() == c.conds
+                && self.call_marks() == c.marks
+                && !c.main.is_some_and(|n| self.main_items_since(n));
+            let places = if fit {
+                c.place.into_iter().collect()
+            } else {
+                self.ops.calls.refuse(c.name.raw());
+                c.inner
+            };
+            if trace() {
+                eprintln!(
+                    "call: node {} {:?}: ended, {}",
+                    self.cx.node().raw(),
+                    c.name,
+                    if fit {
+                        "its child may stand"
+                    } else {
+                        "no child can do it"
+                    }
+                );
+            }
+            if let Some(o) = self.calls_reading.last_mut() {
+                o.inner.extend(places);
+                continue;
+            }
+            for (field, locals, args) in places {
+                self.cx.define_with(field, locals, Locality::Global);
+                self.cx.child_once(self.ops.pic, args);
+                self.muts += 1;
+            }
+        }
     }
 
     /// Whether the run stops for the child of a call that has made nothing
@@ -476,7 +574,7 @@ impl Run<'_, '_> {
 }
 
 /// The body of a call: its name alone.
-pub(crate) fn call_text(tok: crate::val::Tok) -> Vec<Seg> {
+pub(crate) fn call_text(tok: Tok) -> Vec<Seg> {
     vec![Seg::Toks(vec![tok], Lv::default())]
 }
 

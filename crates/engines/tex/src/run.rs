@@ -1056,11 +1056,10 @@ pub(crate) struct Run<'c, 'a> {
     pub pic_child: Option<crate::pic::PicChild>,
     /// The costly calls this run places as children (`crate::call`), the
     /// macros its last tick saw being read (their list, name and the work
-    /// when first seen), and the depth of the input below a call read
-    /// inline whose child is placed.
+    /// when first seen), and those it is reading inline.
     pub calls: Option<std::sync::Arc<phitex_defuse::FxHashSet<u32>>>,
     pub calls_open: Vec<(u32, u32, u64)>,
-    pub call_until: Option<usize>,
+    pub calls_reading: Vec<crate::call::Reading>,
     /// The child's output, in place of the run's ([`Run::finish`]).
     pub pic_out: Option<ValueId>,
     /// A refused child: nothing of it published or contributed.
@@ -1633,7 +1632,7 @@ impl<'c, 'a> Run<'c, 'a> {
             pic_child: None,
             calls: None,
             calls_open: Vec::new(),
-            call_until: None,
+            calls_reading: Vec::new(),
             pic_out: None,
             pic_void: false,
             depth_add: 0,
@@ -7328,6 +7327,15 @@ impl<'c, 'a> Run<'c, 'a> {
     /// correct, and serial for exactly that span.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn run_all(&mut self) -> R<()> {
+        self.run_input()?;
+        // (the costly calls read here to the input's end, `crate::call`)
+        self.calls_end(true);
+        Ok(())
+    }
+
+    /// [`Run::run_all`], the input alone.
+    #[allow(clippy::too_many_lines)]
+    fn run_input(&mut self) -> R<()> {
         let args = self.cx.args();
         // the node's text kind (`args[1]`: 1 the job's text, 2 a
         // document's; a resume's flags, its first)

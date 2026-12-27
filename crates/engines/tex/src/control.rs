@@ -59,6 +59,9 @@ impl Run<'_, '_> {
             // (spec-final §2.4: a run-local count and one branch; the
             // heartbeat's own work every `HB_BATCH` commands)
             self.cmds += 1;
+            if !self.calls_reading.is_empty() {
+                self.calls_end(false);
+            }
             if self.cmds >= self.hb_at {
                 self.note_calls();
                 if Self::heartbeat_on() {
