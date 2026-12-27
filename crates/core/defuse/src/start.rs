@@ -1409,8 +1409,10 @@ pub(crate) fn verify(eng: &Engine, w: &Worker, n: &Arc<Node>) {
     note(n, "verify");
     let doubt = n.start_doubt.swap(false, Ordering::SeqCst);
     if n.on_start.load(Ordering::SeqCst) {
-        if doubt {
-            correct(eng, w, n, true);
+        // (left in doubt of a node: one that has settled since looked before that
+        // doubt was there, and may be the last to commit for long)
+        if doubt && !correct(eng, w, n, true) {
+            ask_doubts(eng, w);
         }
         return;
     }
