@@ -1,0 +1,99 @@
+diff --git a/crates/core/defuse/src/ctx.rs b/crates/core/defuse/src/ctx.rs
+index a0bf7d443..b70fc9483 100644
+--- a/crates/core/defuse/src/ctx.rs
++++ b/crates/core/defuse/src/ctx.rs
+@@ -235,6 +235,7 @@ impl<'a> Ctx<'a> {
+             return None;
+         }
+         self.trial_ns = m.ns;
++        eprintln!("trial taken: node {}", self.me.id.raw());
+         Some(out)
+     }
+ 
+diff --git a/crates/core/defuse/src/sched.rs b/crates/core/defuse/src/sched.rs
+index 5e23e7385..41f15dbb8 100644
+--- a/crates/core/defuse/src/sched.rs
++++ b/crates/core/defuse/src/sched.rs
+@@ -932,11 +932,13 @@ impl Pool {
+             active: AtomicUsize::new(1),
+             arrived: AtomicUsize::new(0),
+             collect_gen: AtomicU64::new(0),
+-            collect_next: AtomicU64::new(
++            collect_next: AtomicU64::new(if edit {
++                1
++            } else {
+                 limits
+                     .collect_at_bytes
+-                    .map_or(u64::MAX, |floor| floor.max(collect_mark)),
+-            ),
++                    .map_or(u64::MAX, |floor| floor.max(collect_mark))
++            }),
+         });
+         let workers = blocks
+             .into_iter()
+@@ -1396,7 +1398,17 @@ impl Pool {
+                 } else {
+                     stood.saturating_mul(2)
+                 };
+-                let next = floor.max(grown);
++                // (a check, not to merge: as often as can be, and counted)
++                let next = if self.epoch > 1 {
++                    stood.saturating_add(256 << 10)
++                } else {
++                    floor.max(grown)
++                };
++                eprintln!(
++                    "collected: epoch {} stood {stood} tried {}",
++                    self.epoch,
++                    sh.tried.lock().len()
++                );
+                 sh.collect_next.store(next, Ordering::SeqCst);
+                 eng.collect_mark.store(next, Ordering::SeqCst);
+                 if let Some(c) = collected {
+@@ -2684,9 +2696,9 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
+         std::env::var("PHITEX_STALL_SECS")
+             .ok()
+             .and_then(|v| v.parse().ok())
+-            .unwrap_or(0)
++            .unwrap_or(12)
+     });
+-    if secs == 0 || !crate::obs::enabled() || t_idle.elapsed().as_secs() < secs || DONE.load(Ordering::Relaxed) {
++    if secs == 0 || t_idle.elapsed().as_secs() < secs || DONE.load(Ordering::Relaxed) {
+         return;
+     }
+     // (progress: runs ending anywhere; none for `secs` is a stall even
+@@ -2737,6 +2749,14 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
+             eng.window_on.load(Ordering::Acquire)
+         ));
+     }
++    out.push_str(&format!(
++        "  epoch {} pass {} active {} arrived {} wanted {} ahead {} ready {:?} injector {} deal {} deferred {:?} waiting {:?} tries {:?} tried {:?} at work {:?}\n",
++        0, shared.passes.load(Ordering::SeqCst), shared.active.load(Ordering::SeqCst), shared.arrived.load(Ordering::SeqCst),
++        shared.collect_wanted.load(Ordering::SeqCst), shared.ahead.load(Ordering::SeqCst),
++        shared.ready.iter().map(Ready::len).collect::<Vec<_>>(), shared.injector.len(), shared.deal.lock().len(),
++        *shared.deferred.lock(), *shared.waiting.lock(), *shared.tries.lock(), *shared.tried.lock(),
++        shared.at_work.iter().map(|x| x.load(Ordering::SeqCst)).collect::<Vec<_>>()
++    ));
+     for sid in eng.order.all() {
+         let seg = eng.seg(sid);
+         let inner = seg.inner.read();
+@@ -2748,8 +2768,18 @@ fn stall_dump(eng: &Engine, shared: &Shared, t_idle: Instant) {
+             }
+             let op = eng.ops.get(n.op().0 as usize).map_or("?", |o| o.name());
+             out.push_str(&format!(
+-                "  node {} {op} {st:?} pos {:?} committing {}\n",
++                "  node {} {op} {st:?} held {} awaited {} trial {} edited {} pos {:?} committing {}\n",
+                 nid.raw(),
++                n.held.load(Ordering::SeqCst),
++                n.awaited.load(Ordering::SeqCst),
++                match &*n.trial.lock() {
++                    Trial::None => "none",
++                    Trial::Running(true) => "running, turn",
++                    Trial::Running(false) => "running",
++                    Trial::Made(_) => "made",
++                    Trial::Never => "never",
++                },
++                n.edited.load(Ordering::SeqCst),
+                 pos.0,
+                 n.committing.load(Ordering::Acquire)
+             ));
