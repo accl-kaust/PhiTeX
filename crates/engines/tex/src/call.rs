@@ -471,6 +471,15 @@ impl Run<'_, '_> {
         ]
     }
 
+    /// Call `name` placed no more by this run.
+    fn call_dropped(&mut self, name: Tok) {
+        if let Some(c) = &mut self.calls
+            && c.contains(&name.raw())
+        {
+            Arc::make_mut(c).remove(&name.raw());
+        }
+    }
+
     /// Why call `c`, ended (`over`: its text is), is none a child can
     /// make: what it left or did that its child would refuse at.
     fn call_unfit(&self, c: &Reading, over: bool) -> Option<String> {
@@ -522,7 +531,18 @@ impl Run<'_, '_> {
         // call, was the call's)
         self.input.pop_spent();
         while let Some(c) = self.calls_reading.last() {
-            let over = self.input.levels.len() <= c.depth;
+            // (a token put back above it alone, its groups and conditionals
+            // closed: the last command of the call, an assignment, looked
+            // for an optional space or `=` and met the token after the call,
+            // §325. Waited for, that token's command was the call's)
+            let n = self
+                .input
+                .levels
+                .iter()
+                .rposition(|l| l.kind != kind::TOKS || l.ty != ty::BACKED_UP)
+                .map_or(0, |i| i + 1);
+            let over = self.input.levels.len() <= c.depth
+                || n <= c.depth && self.nest.len() == c.nest && self.conds.len() == c.conds;
             if !over && !end {
                 return;
             }
@@ -534,11 +554,13 @@ impl Run<'_, '_> {
                 // (costly in another place alone, a font's set-up the first
                 // time it is met: a child here would cost what it saves)
                 self.ops.calls.spend(c.name.raw());
+                self.call_dropped(c.name);
                 c.inner
             } else if fit {
                 c.place.into_iter().collect()
             } else {
                 self.ops.calls.refuse(c.name.raw());
+                self.call_dropped(c.name);
                 c.inner
             };
             if trace() {
