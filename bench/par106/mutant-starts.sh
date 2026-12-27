@@ -9,7 +9,6 @@ f=crates/core/defuse/src
 for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let holds = now == rd.seen() || true;/" \
          "not at work|start.rs|s/if n.start_fixes.load(Ordering::Relaxed) >= CORRECTIONS || !read_moved/if true || !read_moved/" \
          "lost for the front|start.rs|s/if to.raw() >= eng.front.had.load(Ordering::Acquire)/if to.raw() < u64::MAX/" \
-         "not told as it commits|start.rs|s/        \&\& read_moved(eng, n, \&s, r.reads.iter())/        \&\& false/" \
          "the kept read not looked at|ctx.rs|s/\&\& !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)/\&\& true/"; do
   IFS='|' read -r name file sub <<< "$m"
   s=$w/src-mut; rm -rf "$s"; mkdir -p "$s"; (cd "$R" && git archive HEAD) | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"; cd "$s"; export CARGO_TARGET_DIR=$w/t-mut

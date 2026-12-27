@@ -894,10 +894,10 @@ fn until(cx: &mut Ctx<'_>, f: impl Fn() -> bool) -> Result<bool, Stop> {
     Ok(f())
 }
 
-/// What two nodes tell the text around them: the reader has begun, and has run
-/// as it should.
+/// What the text's nodes tell one another: the reader has begun, has run as it
+/// should, has committed.
 #[derive(Clone, Default)]
-struct Told(Arc<[std::sync::atomic::AtomicBool; 2]>);
+struct Told(Arc<[std::sync::atomic::AtomicBool; 3]>);
 
 impl Told {
     fn say(&self, i: usize) {
@@ -939,11 +939,24 @@ impl Told {
         at
     }
 
-    /// `[f, x]`: defines `f` := `x`, once the reader has begun.
-    fn set(&self, e: &Engine) -> OpId {
+    /// Tells once "done", which the reader defines, is on the line.
+    fn done(&self, e: &Engine) -> OpId {
+        let told = self.clone();
+        e.register(Arc::new(Fun("done", move |cx: &mut Ctx<'_>| {
+            let f = cx.values().field("done");
+            if cx.read(f)?.is_some() {
+                told.say(2);
+            }
+            Ok(ValueId::UNIT)
+        })))
+    }
+
+    /// `[f, x]`: defines `f` := `x`, once the reader has begun, or (`done`) has
+    /// committed.
+    fn set(&self, e: &Engine, done: bool) -> OpId {
         let told = self.clone();
         e.register(Arc::new(Fun("set", move |cx: &mut Ctx<'_>| {
-            until(cx, || told.said(0))?;
+            until(cx, || told.said(if done { 2 } else { 0 }))?;
             let (f, x) = (Field(cx.args()[0]), cx.args()[1]);
             cx.define(f, x);
             Ok(x)
@@ -960,12 +973,13 @@ impl Told {
 fn a_start_is_put_right_past_a_node_at_work() {
     for (n, long) in [(4, false), (4, true), (8, false), (8, true)] {
         let (e, told) = (Engine::new(), Told::default());
-        let (set, slow) = (told.set(&e), told.slow(&e));
+        let (set, slow, done) = (told.set(&e, !long), told.slow(&e), told.done(&e));
         let t = told.clone();
         let read = e.register(Arc::new(Fun("read", move |cx: &mut Ctx<'_>| {
             t.say(0);
             let v = cx.values();
             let x = cx.read(v.field("len"))?.unwrap_or(ValueId::UNIT);
+            cx.define(v.field("done"), x);
             if x == v.int(2) {
                 t.say(1);
             } else if long {
@@ -975,7 +989,7 @@ fn a_start_is_put_right_past_a_node_at_work() {
         })));
         let (u, v) = (e.new_unit(), e.values());
         let len = vec![v.field("len").0, v.int(2)];
-        let at = Told::push(&e, u, vec![(set, len), (slow, vec![]), (read, vec![])]);
+        let at = Told::push(&e, u, vec![(set, len), (slow, vec![]), (read, vec![]), (done, vec![])]);
         let (by, mid, r) = (at[0], at[1], at[2]);
         e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
@@ -1001,7 +1015,7 @@ fn a_names_read_on_a_start_rests_on_the_fields_it_finds() {
         let (e, told) = (Engine::new(), Told::default());
         let list = e.register_projection(Arc::new(|x, v| v.list(vec![x])));
         let class = e.register_projection(Arc::new(|x, _| x));
-        let (set, slow) = (told.set(&e), told.slow(&e));
+        let (set, slow) = (told.set(&e, false), told.slow(&e));
         let (t, runs) = (told.clone(), Arc::new(AtomicU64::new(0)));
         let ran = runs.clone();
         let read = e.register(Arc::new(Fun("names", move |cx: &mut Ctx<'_>| {
