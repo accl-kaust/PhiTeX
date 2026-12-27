@@ -8353,7 +8353,10 @@ const CUT_LINES: usize = 4;
 /// it as a file (a document's run stops there, its units the region
 /// children, [`Run::leftover`]), never as its units' lines inline.
 pub(crate) fn units_frame(v: &Values, f: &FileRest) -> Option<ValueId> {
-    if !f.lazy() {
+    // (a cut's rest, lazy too, is its lines' field, not units,
+    // [`FileRest::rest_frame`]: given as units, of which it has none, all
+    // of the file after its first cut was lost)
+    if f.win.is_some() || !f.lazy() {
         return None;
     }
     // (a cut file: `["d", name, key]`, [`FileRest::cut`])
