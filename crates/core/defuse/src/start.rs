@@ -390,6 +390,10 @@ pub(crate) struct Front {
     pub(crate) had: AtomicU64,
     pub(crate) moved: Moved,
     pub(crate) doubts: Doubts,
+    /// The nodes lost on their starts, each with the node it met there that is
+    /// not on the line yet ([`lost_until`]).
+    lost: crate::lock::Mx<Vec<(NodeId, NodeId)>>,
+    lost_n: std::sync::atomic::AtomicUsize,
     /// The nodes that wait to be claimed, let go as the front reaches one.
     pub(crate) kept: crate::lock::Mx<Vec<NodeId>>,
 }
@@ -451,6 +455,8 @@ impl Front {
             given: crate::lock::Lock::new(None),
             finals: crate::lock::Lock::new(FxHashMap::default()),
             kept: crate::lock::Mx::new(Vec::new()),
+            lost: crate::lock::Mx::new(Vec::new()),
+            lost_n: std::sync::atomic::AtomicUsize::new(0),
             ids: crate::lock::Lock::new(None),
             had: AtomicU64::new(u64::MAX),
             moved: Moved::new(),
@@ -535,6 +541,57 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
 pub(crate) fn keep(eng: &Engine, node: &Node) {
     node.start_kept.store(true, Ordering::SeqCst);
     eng.front.kept.lock().push(node.id);
+}
+
+/// `node`'s start named node `to`, on the line nowhere: false where that is no
+/// node the earlier build had, or it has been so too often. Else it stays on its
+/// start, kept ([`keep`]), and goes again once that node is placed
+/// ([`let_found`]). Kept for the front alone, the text of Grail that writes to
+/// the `.aux` file, met before the preamble's end had placed the point it writes
+/// from, ran one node after another behind the front; one of them held the pages
+/// back, and the pages the front, until nothing else was left to run.
+pub(crate) fn lost_until(eng: &Engine, node: &Node, to: NodeId) -> bool {
+    if to.raw() >= eng.front.had.load(Ordering::Acquire)
+        || !node.on_start.load(Ordering::SeqCst)
+        || node.start_fixes.fetch_add(1, Ordering::Relaxed) >= CORRECTIONS
+    {
+        return false;
+    }
+    let mut lost = eng.front.lost.lock();
+    lost.push((to, node.id));
+    eng.front.lost_n.store(lost.len(), Ordering::SeqCst);
+    true
+}
+
+/// Lets go the nodes lost on one that is on the line now. (After each commit,
+/// [`advance`]: the one that placed it, or that of the node lost itself.)
+fn let_found(eng: &Engine, w: &Worker) {
+    if eng.front.lost_n.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let mut found = Vec::new();
+    {
+        let mut lost = eng.front.lost.lock();
+        lost.retain(|&(to, id)| {
+            let Some(n) = eng.placed_node(id) else { return false };
+            match n.state() {
+                // (its worker about to put it back: that one looks after)
+                State::Running | State::RunningDirty => true,
+                State::Dirty if n.start_kept.load(Ordering::SeqCst) => {
+                    let there = eng.placed_node(to).is_some();
+                    if there {
+                        found.push(id);
+                    }
+                    !there
+                }
+                _ => false,
+            }
+        });
+        eng.front.lost_n.store(lost.len(), Ordering::SeqCst);
+    }
+    for n in found.into_iter().filter_map(|n| eng.placed_node(n)) {
+        let_go(eng, Some(w), n, false);
+    }
 }
 
 /// Lets go a node kept ([`keep`]). (One still `Running`, its
@@ -1556,6 +1613,7 @@ pub(crate) fn advance(eng: &Engine, w: Option<&Worker>) {
         return;
     }
     if let Some(w) = w {
+        let_found(eng, w);
         ask_again(eng, w, false);
     }
     fr.again.store(true, Ordering::SeqCst);
@@ -1743,6 +1801,8 @@ pub(crate) fn end(eng: &Engine) {
     eng.front.passed.store(0, Ordering::Release);
     eng.front.at_pos.store(0, Ordering::Release);
     eng.front.passed_pos.store(0, Ordering::Release);
+    eng.front.lost.lock().clear();
+    eng.front.lost_n.store(0, Ordering::Release);
     eng.front.quiet_at.store(0, Ordering::Release);
     eng.front.commits.store(0, Ordering::Release);
     eng.front.began.lock().clear();

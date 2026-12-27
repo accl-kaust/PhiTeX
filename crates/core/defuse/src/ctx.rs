@@ -45,7 +45,7 @@ pub struct Ctx<'a> {
     from_start: bool,
     /// My start named a node not on the line yet ([`Ctx::there`]): what I
     /// make is dropped, and I run again on the line.
-    pub(crate) lost: std::cell::Cell<bool>,
+    pub(crate) lost: std::cell::Cell<Option<NodeId>>,
     /// The change count the read in hand loaded ([`ReadRec::epoch`]).
     pub(crate) ep: u64,
     /// The last sibling `following` found, to go on from.
@@ -189,7 +189,7 @@ impl<'a> Ctx<'a> {
             last,
             start: crate::start::of(me),
             from_start: false,
-            lost: std::cell::Cell::new(false),
+            lost: std::cell::Cell::new(None),
             stuck: None,
             wait_on: None,
             wait_why: "",
@@ -498,7 +498,7 @@ impl<'a> Ctx<'a> {
                     ))
                 );
             }
-            self.lost.set(true);
+            self.lost.set(n);
         }
         ok
     }

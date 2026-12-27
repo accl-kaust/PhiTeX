@@ -3412,8 +3412,15 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         // on the line, once every node before it has committed. Sooner, it
         // read a line without their definitions, and panicked in earnest)
         // (one lost is, checked meanwhile or not: nothing it made can stand)
-        _ if cx.lost.get() || ((r.is_err() || cx.stuck.is_some()) && node.on_start.load(Ordering::SeqCst)) => {
-            node.on_start.store(false, Ordering::SeqCst);
+        _ if cx.lost.get().is_some()
+            || ((r.is_err() || cx.stuck.is_some()) && node.on_start.load(Ordering::SeqCst)) =>
+        {
+            // (one lost on a node the earlier build had goes again on its start
+            // once that is on the line)
+            let to = cx.lost.get().filter(|_| r.is_ok());
+            if !to.is_some_and(|to| crate::start::lost_until(eng, node, to)) {
+                node.on_start.store(false, Ordering::SeqCst);
+            }
             drop(cx);
             eng.front.refuted.fetch_add(1, Ordering::Relaxed);
             Worker::add(&w.stale_panics, 1);
