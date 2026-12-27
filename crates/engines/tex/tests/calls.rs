@@ -16,6 +16,7 @@ const WORK: &str =
 fn opts(dir: &std::path::Path, threads: usize) -> Options {
     Options {
         threads: Some(threads),
+        fixpoint: true,
         ..common::options("./d.tex", "d", "", dir)
     }
 }
@@ -172,6 +173,10 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
             common::build(opts(&dir, 1), Some(&common::plain()), &doc(x, inline))
         };
         let mut b = clean("one", false);
+        assert!(
+            b.output().0.len() > 10_000,
+            "{name} {last}: its entries are read"
+        );
         for (k, x) in ["one", "two", "a longer one", "one"]
             .into_iter()
             .enumerate()
