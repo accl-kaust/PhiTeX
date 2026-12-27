@@ -125,11 +125,15 @@ def main():
         if os.path.exists(pdf):
             os.remove(pdf)
         a = time.monotonic()
-        r = subprocess.run(["taskset", "-c", cores, b, "build", "-v", "--exact-pdf", "--no-synctex", "-j", str(j), mainf], cwd=wd,
-                           env=dict(os.environ, PHITEX_CACHE_DIR=here, PHITEX_STARTS_REPORT="1", **env), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        d = time.monotonic() - a
+        # (its report to a file: the worker that saves the graph after the
+        # command has returned holds a pipe open, and the save was in the time)
+        with open(f"{base}/err.txt", "wb") as e:
+            r = subprocess.run(["taskset", "-c", cores, b, "build", "-v", "--exact-pdf", "--no-synctex", "-j", str(j), mainf], cwd=wd,
+                               env=dict(os.environ, PHITEX_CACHE_DIR=here, PHITEX_STARTS_REPORT="1", **env), stdout=subprocess.DEVNULL, stderr=e)
+            d = time.monotonic() - a
+        m = E.md5(pdf)
         gone(b)
-        return d, r.returncode, E.md5(pdf), r.stderr.decode(errors="replace")
+        return d, r.returncode, m, open(f"{base}/err.txt", errors="replace").read()
 
     warm, graph, starts = {}, f"{base}/graph-{name}", f"{base}/starts-{name}"
     for w, b in (("dev", dev), ("new", new)):
