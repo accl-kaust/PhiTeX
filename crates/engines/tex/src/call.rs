@@ -153,6 +153,35 @@ impl Calls {
         self.taken.swap(0, Relaxed)
     }
 
+    /// (the persisted graph, `crate::api::Build::save`) What is known of
+    /// each call, by its name, sorted: its work, the most of one inside it,
+    /// its credit. A session that begins with a loaded graph has run nothing
+    /// to learn them from.
+    pub(crate) fn learned(&self) -> Vec<(String, u64, u64, i64)> {
+        let mut out: Vec<_> = self
+            .costs
+            .locked()
+            .iter()
+            .filter_map(|(&t, c)| {
+                let name = Tok::from_raw(t).as_cs()?.to_string();
+                Some((name, c.work, c.inner, i64::from(c.credit)))
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// (the persisted graph, `crate::api::Build::load`) [`Calls::learned`].
+    pub(crate) fn learn(&self, calls: Vec<(String, u64, u64, i64)>) {
+        for (name, work, inner, credit) in calls {
+            self.change(Tok::cs(&name).raw(), |c| {
+                c.work = work;
+                c.inner = inner;
+                c.credit = i8::try_from(credit).unwrap_or(0);
+            });
+        }
+    }
+
     /// The most work a call was seen to take.
     fn work(&self, name: u32) -> u64 {
         self.costs.locked().get(&name).map_or(0, |c| c.work)
@@ -687,5 +716,18 @@ mod tests {
         c.refuse(3);
         c.took(3);
         assert!(!c.placed().contains(&3));
+    }
+
+    #[test]
+    fn what_is_known_of_the_calls_is_the_saved_graphs() {
+        let (c, d) = (Calls::default(), Calls::default());
+        let [good, bad, part] = ["good call", "bad", "part"].map(|n| Tok::cs(n).raw());
+        c.note(good, 90_000, 20_000);
+        c.note(bad, 50_000, 0);
+        c.note(part, 90_000, 89_000);
+        c.refuse(bad);
+        d.learn(c.learned());
+        assert_eq!(d.learned(), c.learned());
+        assert_eq!(*d.placed(), [good].into_iter().collect());
     }
 }
