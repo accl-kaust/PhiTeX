@@ -1162,7 +1162,14 @@ impl Run<'_, '_> {
         // (nor where most guesses miss: lineno's routine gives back other
         // lines at each line's fire, and each page step on a guess placed
         // the finisher after on a wrong page)
+        // (nor before one routine has given anything back: the document's
+        // first sets what all later ones find, its fonts and marks. acm's
+        // first six ran side by side, 75 ms each of what the first alone
+        // has to do, and corrected one another for 200 ms more)
+        let first_done =
+            hits.load(ordering) + misses.load(ordering) != 0 || crate::exec::env_flag!("PHITEX_X9");
         let given = self.cx.may_guess()
+            && first_done
             && misses.load(ordering) * 2 <= hits.load(ordering) + 8
             && !crate::exec::env_flag!("PHITEX_STARTS_WAIT");
         // (nor in a later pass, the text run whole in the one before: pages
