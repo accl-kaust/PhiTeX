@@ -405,13 +405,17 @@ fn trace() -> bool {
 /// called with the point ("begin": a run at a picture's `\begin`, the
 /// picture's place `k` among the run's pictures of its text; "child": a
 /// picture's child about to run, `k` 0), the node and the body's text
-/// hash. The build's own, not the process's: a hook set for the process
+/// hash. A child it answers `true` for is held in its run and checks in
+/// ([`Ctx::tick`]), as any long run does, until it answers `false`: asleep
+/// in the hook, a child held its worker's queue as well, which is offered
+/// to the others at a run's checks, and the pictures queued there never
+/// ran beside it (#88). The build's own, not the process's: a hook set for the process
 /// saw (and held) the pictures of every build that ran beside its test's,
 /// another test's in the same process
 /// (`latex_pictures_pending_while_their_paragraph_runs_ask_it_once` and
 /// `latex_pictures_that_all_change_take_one_run` red together in the
 /// latex suite at 6 test threads, 3 of 41 runs on mc).
-pub type PicHook = std::sync::Arc<dyn Fn(&'static str, u64, u64, u32) + Send + Sync>;
+pub type PicHook = std::sync::Arc<dyn Fn(&'static str, u64, u64, u32) -> bool + Send + Sync>;
 
 impl Run<'_, '_> {
     /// At `\begin` read by the command loop: whether the picture's body
@@ -1853,7 +1857,10 @@ impl Operation for Pic {
                 .get(3)
                 .and_then(|&x| cx.values().as_int(x))
                 .map_or(0, |x| u64::from_ne_bytes(x.to_ne_bytes()));
-            h("child", cx.node().raw(), hash, 0);
+            while h("child", cx.node().raw(), hash, 0) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                cx.tick(1)?;
+            }
         }
         let o = ops(&self.0);
         let t0 = std::time::Instant::now();

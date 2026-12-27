@@ -1374,7 +1374,12 @@ fn latex_pictures_in_a_paragraph_are_children() {
 /// where the label's number reaches the pictures in the second (one
 /// round, as the test first ran, had them never change). Counted as the
 /// paragraphs' runs the pictures' outputs asked for (`Output pic`): one
-/// at most, at -j1 and -j8 (one per picture made three). Not as all the
+/// at most, in a clean build at -j1 and in an edit that moves the label's
+/// number at -j1 and -j8 (one per picture made three). Not in a clean
+/// build at -j8: its first pass may ask the paragraph once too, where the
+/// schedule ran it and its pictures before the preamble had defined what
+/// they read, and the second pass once more, 5 of 300 builds (#88; never
+/// twice in one pass of 600). Not as all the
 /// paragraphs' runs against the same document whose pictures do not
 /// change: at -j8 both make some 40 runs more than at -j1, each asked for
 /// by the preamble's definitions their pieces ran before
@@ -1384,12 +1389,12 @@ fn latex_pictures_in_a_paragraph_are_children() {
 fn latex_pictures_that_all_change_take_one_run() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("latex-pics-change");
     let _ = std::fs::create_dir_all(&dir);
-    let doc = |inside: &str| {
+    let doc = |inside: &str, sections: &str| {
         let pic = format!(
             "\\begin{{tikzpicture}}\\foreach \\i in {{1,...,12}}{{\\draw (\\i*0.3,0) circle (0.1);}}\\node at (1,0.5) {{{inside}}};\\end{{tikzpicture}}"
         );
         format!(
-            "\\documentclass{{article}}\n\\usepackage{{tikz}}\n\\usepackage{{refcount}}\n\\begin{{document}}\n\\xdef\\lastref{{\\getrefnumber{{last}}}}First words, a paragraph of its own.\n\nWords {pic} and {pic} then {pic} and {pic} end the paragraph.\n\n\\section{{One}}\\section{{Two}}Last words.\\label{{last}}\n\\end{{document}}\n"
+            "\\documentclass{{article}}\n\\usepackage{{tikz}}\n\\usepackage{{refcount}}\n\\begin{{document}}\n\\xdef\\lastref{{\\getrefnumber{{last}}}}First words, a paragraph of its own.\n\nWords {pic} and {pic} then {pic} and {pic} end the paragraph.\n\n{sections}Last words.\\label{{last}}\n\\end{{document}}\n"
         )
     };
     let runs = |b: &phitex_tex::Build| common::runs_of(b, "exec") + common::runs_of(b, "resume");
@@ -1401,7 +1406,7 @@ fn latex_pictures_that_all_change_take_one_run() {
             .filter(|(_, op, why)| (*op == "exec" || *op == "resume") && why == "Output pic")
             .count()
     };
-    let mut out = Vec::new();
+    let (mut out, mut edited) = (Vec::new(), Vec::new());
     for threads in [1, 8] {
         // (latexmk's rounds: the label's number reaches the pictures in
         // the second)
@@ -1410,11 +1415,12 @@ fn latex_pictures_that_all_change_take_one_run() {
             fixpoint: true,
             ..pdf_opts(name, &dir)
         };
-        let moving = doc("see \\lastref");
-        let still = doc("see one");
+        let two = "\\section{One}\\section{Two}";
+        let moving = doc("see \\lastref", two);
+        let still = doc("see one", two);
         std::fs::write(dir.join("moving.tex"), &moving).expect("write");
         std::fs::write(dir.join("still.tex"), &still).expect("write");
-        let a = common::build(opts("moving"), Some(&prelude(true)), &moving);
+        let mut a = common::build(opts("moving"), Some(&prelude(true)), &moving);
         let b = common::build(opts("still"), Some(&prelude(true)), &still);
         let (ra, rb) = (runs(&a), runs(&b));
         eprintln!(
@@ -1424,17 +1430,17 @@ fn latex_pictures_that_all_change_take_one_run() {
             common::runs_of(&a, "pic"),
             common::runs_of(&b, "pic")
         );
-        assert!(
-            by_pictures(&a) <= 1,
-            "-j{threads}: the pictures that moved asked their paragraph {} times: {:?}",
-            by_pictures(&a),
-            a.stats.reruns
-        );
         // (at -j1 the runs the label's number adds where the pictures show
         // it: the pictures' paragraph reads `\lastref`, which changed, its
         // rest after it, and the pictures' outputs taken once: 33 against
         // 30, where one per picture made 35)
         if threads == 1 {
+            assert!(
+                by_pictures(&a) <= 1,
+                "-j{threads}: the pictures that moved asked their paragraph {} times: {:?}",
+                by_pictures(&a),
+                a.stats.reruns
+            );
             assert!(
                 ra <= rb + 3,
                 "-j1: the pictures that moved ran the paragraphs {ra} times, {rb} where none moved: {:?}",
@@ -1442,8 +1448,25 @@ fn latex_pictures_that_all_change_take_one_run() {
             );
         }
         out.push(a.output().0);
+        a.edit(&doc(
+            "see \\lastref",
+            "\\section{One}\\section{Two}\\section{Three}",
+        ));
+        assert!(
+            common::runs_of(&a, "pic") >= 4,
+            "-j{threads}: the edit moved the pictures: {:?}",
+            a.stats.reruns
+        );
+        assert!(
+            by_pictures(&a) <= 1,
+            "-j{threads}: the edit's pictures asked their paragraph {} times: {:?}",
+            by_pictures(&a),
+            a.stats.reruns
+        );
+        edited.push(a.output().0);
     }
     assert!(out[0] == out[1], "-j8's PDF is not -j1's");
+    assert!(edited[0] == edited[1], "-j8's edited PDF is not -j1's");
 }
 
 /// What [`latex_pictures_pending_while_their_paragraph_runs_ask_it_once`]'s
@@ -1452,125 +1475,145 @@ fn latex_pictures_that_all_change_take_one_run() {
 struct PicHold {
     /// The pictures' hash: the one a run has a fifth picture of.
     hash: std::sync::atomic::AtomicU64,
-    children: std::sync::atomic::AtomicU32,
     /// The paragraph's runs past its last picture.
     passed: std::sync::atomic::AtomicU32,
-    held: std::sync::atomic::AtomicBool,
-    /// Those runs when the second pass's first child came.
-    base: std::sync::Mutex<Option<u32>>,
-    released: std::sync::atomic::AtomicBool,
+    /// The edit whose children are held.
+    edit: std::sync::Mutex<Option<HeldEdit>>,
 }
 
-fn wait_until(secs: u64, until: &dyn Fn() -> bool) -> bool {
-    let t = std::time::Instant::now();
-    while t.elapsed() < std::time::Duration::from_secs(secs) {
-        if until() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    false
+struct HeldEdit {
+    /// The paragraph's runs past its last picture before it.
+    before: u32,
+    /// The children (their nodes) in the order they came.
+    children: Vec<u64>,
+    /// When the fifth came, and the first went.
+    gone: Option<std::time::Instant>,
+    /// When the paragraph's next run was past them, the first gone.
+    asked: Option<std::time::Instant>,
 }
 
 impl PicHold {
-    fn event(&self, at: &str, h: u64, k: u32) {
+    fn edit(&self) -> std::sync::MutexGuard<'_, Option<HeldEdit>> {
+        self.edit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// From here on the pictures' children are held in their runs.
+    fn hold(&self) {
+        *self.edit() = Some(HeldEdit {
+            before: self.passed.load(std::sync::atomic::Ordering::SeqCst),
+            children: Vec::new(),
+            gone: None,
+            asked: None,
+        });
+    }
+
+    /// The hook: whether the child `node` is held.
+    fn event(&self, at: &str, node: u64, h: u64, k: u32) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         if at == "begin" && k == 4 {
             let _ = self.hash.compare_exchange(0, h, SeqCst, SeqCst);
             if self.hash.load(SeqCst) == h {
                 self.passed.fetch_add(1, SeqCst);
             }
-            return;
         }
-        // (the first pass's five children run; the second pass's are held
-        // in their runs)
-        if at != "child"
-            || h == 0
-            || self.hash.load(SeqCst) != h
-            || self.children.fetch_add(1, SeqCst) < 5
-        {
-            return;
+        if at != "child" || self.hash.load(SeqCst) != h {
+            return false;
         }
-        let (at, first) = {
-            let mut b = self
-                .base
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(x) = *b {
-                (x + 1, false)
-            } else {
-                let x = self.passed.load(SeqCst);
-                *b = Some(x);
-                (x, true)
-            }
+        let mut g = self.edit();
+        let Some(e) = g.as_mut() else {
+            return false;
         };
-        if first {
-            // (the first goes once the paragraph has run past them and all
-            // five are in their runs)
-            if wait_until(20, &|| {
-                self.passed.load(SeqCst) > at && self.children.load(SeqCst) >= 10
-            }) {
-                self.held.store(true, SeqCst);
-            }
-            self.released.store(true, SeqCst);
-        } else {
-            // (the others stay in their runs until the first has gone and
-            // committed: the paragraph's next run past them, or three
-            // seconds)
-            wait_until(30, &|| self.released.load(SeqCst));
-            wait_until(3, &|| self.passed.load(SeqCst) > at);
+        if !e.children.contains(&node) {
+            e.children.push(node);
         }
+        let now = std::time::Instant::now();
+        // (the first goes once all five are in their runs)
+        if e.children.len() < 5 {
+            return true;
+        }
+        let gone = *e.gone.get_or_insert(now);
+        if e.children[0] == node {
+            return false;
+        }
+        // (the others stay in theirs until the first has gone and committed:
+        // three seconds, in which that commit asks nothing; where it asks
+        // the paragraph, until that run is past them and has had the time
+        // to commit, or theirs would only join it)
+        if self.passed.load(SeqCst) > e.before {
+            e.asked.get_or_insert(now);
+        }
+        e.asked.map_or(gone.elapsed().as_secs() < 3, |t| {
+            t.elapsed().as_millis() < 300
+        })
     }
 }
 
 /// [`latex_pictures_that_all_change_take_one_run`]'s document with five
-/// pictures, at -j8. The second pass's picture children are held in their
-/// runs (`Options::pic_hook`); once the paragraph's run has passed its last
-/// picture, the first of them goes and commits while the others are
-/// still in their runs. The pictures ask their paragraph once: counted as
-/// run, the others let that commit ask it at once, and their own commits
-/// asked it again (that test's failures at -j8, gates 88045 and 91032).
+/// pictures, at -j8, and an edit that puts a section before the label they
+/// show: its number reaches them in the edit's second pass. Their children
+/// are held in their runs there (`Options::pic_hook`) until all five are
+/// in them; then the first goes and commits, the others still in theirs.
+/// The pictures ask their paragraph once: counted as run, the others let
+/// that commit ask it at once, and their own commits asked it again (that
+/// test's failures at -j8, gates 88045 and 91032).
+///
+/// In an edit, whose children are all of that pass: a clean build's first
+/// pass runs them as often as the schedule has it (before the preamble has
+/// defined what they read, and again after), so the sixth child to run
+/// was not always the second pass's, and that pass may ask the paragraph
+/// once of its own (#88).
 #[test]
 fn latex_pictures_pending_while_their_paragraph_runs_ask_it_once() {
-    use std::sync::atomic::Ordering;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("latex-pics-pending");
     let _ = std::fs::create_dir_all(&dir);
     let pic = "\\begin{tikzpicture}\\foreach \\i in {1,...,12}{\\draw (\\i*0.3,0) circle (0.1);}\\node at (1,0.5) {seen \\lastref};\\end{tikzpicture}";
-    let doc = format!(
-        "\\documentclass{{article}}\n\\usepackage{{tikz}}\n\\usepackage{{refcount}}\n\\begin{{document}}\n\\xdef\\lastref{{\\getrefnumber{{last}}}}First words, a paragraph of its own.\n\nWords {pic} and {pic} then {pic} and {pic} and {pic} end the paragraph.\n\n\\section{{One}}\\section{{Two}}Last words.\\label{{last}}\n\\end{{document}}\n"
-    );
-    std::fs::write(dir.join("pending.tex"), &doc).expect("write");
+    let doc = |sections: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{tikz}}\n\\usepackage{{refcount}}\n\\begin{{document}}\n\\xdef\\lastref{{\\getrefnumber{{last}}}}First words, a paragraph of its own.\n\nWords {pic} and {pic} then {pic} and {pic} and {pic} end the paragraph.\n\n{sections}Last words.\\label{{last}}\n\\end{{document}}\n"
+        )
+    };
+    let one = doc("\\section{One}");
+    let two = doc("\\section{One}\\section{Two}");
+    let three = doc("\\section{One}\\section{Two}\\section{Three}");
+    std::fs::write(dir.join("pending.tex"), &one).expect("write");
     let st = std::sync::Arc::new(PicHold::default());
     let hs = st.clone();
     let opts = Options {
-        pic_hook: Some(std::sync::Arc::new(move |at, _node, h, k| {
-            hs.event(at, h, k);
+        pic_hook: Some(std::sync::Arc::new(move |at, node, h, k| {
+            hs.event(at, node, h, k)
         })),
         threads: Some(8),
         fixpoint: true,
         ..pdf_opts("pending", &dir)
     };
-    let b = common::build(opts, Some(&prelude(true)), &doc);
+    let mut b = common::build(opts, Some(&prelude(true)), &one);
+    // (one such edit first, nothing held: the paragraph's runs then hand
+    // the pictures the view they have, and none is asked again in its held
+    // run, which would be pending for that; and a number new to them, or
+    // the runs kept of the last one would stand)
+    b.edit(&two);
+    st.hold();
+    b.edit(&three);
     let asked = b
         .stats
         .reruns
         .iter()
-        .filter(|(_, op, why)| (*op == "exec" || *op == "resume") && why == "Output pic")
+        .filter(|(_, op, why)| (*op == "exec" || *op == "resume") && why.starts_with("Output pic"))
         .count();
+    let held = st.edit().as_ref().map_or(0, |e| e.children.len());
     eprintln!(
-        "pictures' children {}, the paragraph past them {} times, held {}, asked {asked}, pic runs {}",
-        st.children.load(Ordering::SeqCst),
-        st.passed.load(Ordering::SeqCst),
-        st.held.load(Ordering::SeqCst),
+        "the edit: children held {held}, asked {asked}, pic runs {}",
         common::runs_of(&b, "pic")
     );
-    assert!(
-        st.held.load(Ordering::SeqCst),
-        "a picture's child was held while its paragraph ran: {:?}",
+    assert_eq!(
+        held, 5,
+        "the pictures' children in their runs together: {:?}",
         b.stats.reruns
     );
-    assert!(
-        asked <= 1,
+    assert_eq!(
+        asked, 1,
         "the pictures asked their paragraph {asked} times: {:?}",
         b.stats.reruns
     );
