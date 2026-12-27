@@ -852,6 +852,20 @@ fn the_starts_a_build_leaves_are_right() {
     }
 }
 
+/// Starts given by a function, that say who defines otherwise now, as those of
+/// an earlier build do: here every node that defines.
+struct Says<F>(F);
+
+impl<F: Fn(&Engine, NodeId, OpId, &[ValueId]) -> Option<Arc<Start>> + Send + Sync> Starts for Says<F> {
+    fn start(&self, e: &Engine, n: NodeId, op: OpId, args: &[ValueId]) -> Option<Arc<Start>> {
+        self.0(e, n, op, args)
+    }
+
+    fn moved(&self, _: &Engine, _: NodeId, defs: Vec<(Field, ValueId)>) -> Vec<(Field, ValueId)> {
+        defs
+    }
+}
+
 /// An operation given by a function.
 struct Fun<F>(&'static str, F);
 
@@ -942,7 +956,7 @@ fn a_start_is_put_right_past_a_node_at_work() {
         let by = e.push(u, set, vec![v.field("len").0, v.int(2)]);
         let mid = e.push(u, slow, vec![]);
         let r = e.push(u, read, vec![]);
-        e.set_starts(Arc::new(By(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+        e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             (op == read).then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(1)), Some(by)))])))
         })));
@@ -985,7 +999,7 @@ fn a_names_read_on_a_start_rests_on_the_fields_it_finds() {
         let l = e.push(u, set, vec![v.field("list").0, names]);
         let mid = e.push(u, slow, vec![]);
         let r = e.push(u, read, vec![]);
-        e.set_starts(Arc::new(By(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+        e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             let of = [
                 (v.field("list"), (Some(names), Some(l))),
@@ -1054,7 +1068,7 @@ fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
         let (e, told) = (Engine::new(), Told::default());
         e.set_ids(&ids, count);
         let (read, at) = doc(&e, &told);
-        e.set_starts(Arc::new(By(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
+        e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             let x = Some(v.int(who.raw().cast_signed()));
             (op == read).then(|| Arc::new(Start::defined([(v.field("who"), (x, Some(who)))])))
