@@ -554,7 +554,7 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
     }
     if let Some(f) = bad {
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
-        crate::guide::wrong(eng, f);
+        crate::guide::wrong(eng, f, "a start");
         crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
     }
     true
@@ -753,7 +753,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
             });
         }
         let f = rd.kind().field().unwrap_or(eng.depth_field);
-        crate::guide::wrong(eng, f);
+        crate::guide::wrong(eng, f, "a start");
         crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
         return Some(false);
     }

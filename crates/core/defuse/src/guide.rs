@@ -440,14 +440,18 @@ pub(crate) fn waits() -> bool {
 /// its routine takes from, which the guide does not run: a quarter of the starts
 /// were wrong, each found once the text before it stood, and the routines ran
 /// 1000 to 2800 times for 194 pages; 196 to 211 so, mc 105263.)
-pub(crate) fn wrong(eng: &Engine, f: Field) {
+pub(crate) fn wrong(eng: &Engine, f: Field, by: &str) {
     if let Some(t) = eng.guide.trail.read().as_ref()
         && t.wrong.write().insert(f)
     {
         t.wrong_n.fetch_add(1, Ordering::Release);
         // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
         if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
-            elog!("guide-wrong: {}", eng.values.render(f.0));
+            elog!(
+                "guide-wrong: {} by {by}, a routine's {}",
+                eng.values.render(f.0),
+                eng.settle_marked(f)
+            );
         }
     }
 }
@@ -467,7 +471,7 @@ pub(crate) fn defined(eng: &Engine, n: &crate::node::Node, defs: &[crate::node::
     let k = k.checked_sub(1).unwrap_or_else(|| t.seq.load(Ordering::Acquire));
     for d in defs {
         if t.has(eng, d.f) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value))) {
-            wrong(eng, d.f);
+            wrong(eng, d.f, eng.op(n.op()).name());
         }
     }
 }
