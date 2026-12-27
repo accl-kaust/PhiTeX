@@ -1148,8 +1148,17 @@ impl Run<'_, '_> {
         // last while the text's float macros read and extend the lists
         // it handed back: floats2col's guesses held, and the fold on
         // them ran the finishers again with each wave of the text)
-        let trusted =
-            beside && self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole();
+        // (nor does it wait in a later pass, the text run whole in the one
+        // before: pages moved by what was read back are made anew, one by
+        // one, each after the one before's routine had run. The last few
+        // guesses held: those the first pass missed, with little to go on,
+        // say nothing of these)
+        let later = self.ops.give_back_streak.load(ordering) >= 4
+            && self.cx.after_first_pass()
+            && !self.cx.guess_was_wrong();
+        let trusted = beside
+            && (later
+                || (self.ops.spec_window.load(ordering) && holds && self.cx.spec_window_whole()));
         self.rest_begun_at = Some(p.node);
         let gave = match out {
             // (its finisher, the definer of the give-back, whether or not
@@ -1162,6 +1171,12 @@ impl Run<'_, '_> {
                 // counted held or missed)
                 if let Some(o) = page_out_parts(v, x).filter(|o| o.1 == r.page) {
                     self.ops.give_back_guesses[usize::from(o.0 != r.guess)].fetch_add(1, ordering);
+                    if o.0 == r.guess {
+                        self.ops.give_back_streak.fetch_add(1, ordering);
+                    } else {
+                        self.ops.give_back_streak.store(0, ordering);
+                        self.cx.guess_missed();
+                    }
                 }
                 page_out_parts(v, x)
                     .filter(|o| o.1 == r.page || (beside && o.0 == r.guess))

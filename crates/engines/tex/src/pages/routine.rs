@@ -238,6 +238,10 @@ impl Run<'_, '_> {
                 ns.push(n);
             }
         }
+        // (by number: in the order the page met them, two pages alike but
+        // for which class came first gave back two values, and a guess of
+        // one from the other missed)
+        ns.sort_unstable();
         for n in ns {
             out.push(self.ins_params_marker(n)?);
         }

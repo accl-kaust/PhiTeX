@@ -470,6 +470,65 @@ fn a_routines_insertion_box_reaches_the_builder_in_fold_order() {
     }
 }
 
+/// A routine that sets the registers of two insertion classes and other
+/// numbers' too (`\count0`, `\skip200`) on every page, the first insertion of
+/// each class pages later: the builder has them as the routine before left
+/// them, though a routine gives back only the classes an `\insert` names
+/// (`Run::name_insert`). The DVI is TeX's (dvi/insclasses); so are the pages
+/// after an edit that takes a class's first insertion away, puts one on an
+/// early page, or takes every one of a class.
+#[test]
+fn a_routines_registers_of_a_class_named_later_reach_the_builder() {
+    let dir = common::fixtures().join("dvi");
+    let src = common::read(&dir.join("insclasses.tex"));
+    let want = std::fs::read(dir.join("insclasses.dvi")).expect("the oracle");
+    let less = src.replacen("\\insert\\notes{\\hbox{note 20}}", "", 1);
+    let mut none = String::new();
+    for l in src.lines() {
+        match (l.find("\\insert\\marks"), l.find(" The rest")) {
+            (Some(i), Some(j)) => none.push_str(&[&l[..i], &l[j..]].concat()),
+            _ => none.push_str(l),
+        }
+        none.push('\n');
+    }
+    let more = src.replacen(
+        "Paragraph 6 has",
+        "Paragraph 6\\insert\\marks{\\hbox{an early mark}} has",
+        1,
+    );
+    for threads in [1, 8] {
+        let opts = || phitex_tex::Options {
+            threads: Some(threads),
+            ..common::options(
+                "./insclasses.tex",
+                "insclasses",
+                &common::dvi_comment(&want),
+                &dir,
+            )
+        };
+        let mut b = common::build(opts(), Some(&common::plain()), &src);
+        let (dvi, log) = b.output();
+        assert_eq!(
+            dvi,
+            want,
+            "-j{threads}: DVI differs; log tail:\n{}",
+            common::log_excerpt(&log)
+        );
+        for (name, new) in [
+            ("less", &less),
+            ("none", &none),
+            ("more", &more),
+            ("back", &src),
+        ] {
+            assert_eq!(new == &src, name == "back", "{name}: the edit is one");
+            b.edit(new);
+            let cold = common::build(opts(), Some(&common::plain()), new);
+            assert_eq!(b.pages(), cold.pages(), "-j{threads}: {name}: edit != cold");
+        }
+        assert_eq!(b.output().0, want, "-j{threads}: back");
+    }
+}
+
 /// LaTeX's two-stage float output in plain TeX: the routine at
 /// `\penalty-10004` holds the page and sets `\vsize` to `\maxdimen`, the
 /// one at `-10003` gives the held material back and sets `\vsize` again

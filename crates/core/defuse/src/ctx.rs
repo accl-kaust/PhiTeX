@@ -2135,6 +2135,25 @@ impl<'a> Ctx<'a> {
         self.worker.is_some_and(|w| w.shared.n > 1)
     }
 
+    /// Whether a loop-back pass went before this one, others at work beside me.
+    #[must_use]
+    pub fn after_first_pass(&self) -> bool {
+        self.worker.is_some_and(|w| w.shared.n > 1 && w.shared.passes() > 0)
+    }
+
+    /// A guess of my own, of what a node has not made yet, was wrong.
+    pub fn guess_missed(&self) {
+        let ep = self.me.run_epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.me.guess_missed.store(ep, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether one was in this evaluation ([`Ctx::guess_missed`]).
+    #[must_use]
+    pub fn guess_was_wrong(&self) -> bool {
+        let ep = self.me.run_epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire) == ep
+    }
+
     /// Stops the run until I stand at the committed frontier: every node
     /// before me in my unit has committed in this pass with no re-ask
     /// pending (none to run, again or for the first time, none running or

@@ -220,6 +220,8 @@ pub(crate) struct Ops {
     /// finisher gave back yet while the guesses hold.
     pub spec_window: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub give_back_guesses: std::sync::Arc<[std::sync::atomic::AtomicU64; 2]>,
+    /// The guesses held since one was missed.
+    pub give_back_streak: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The node whose run claimed the rest of the input at a fatal error
     /// ([`Run::fatal_hit`]), and the runs of text pieces after it begun
     /// since: none begins once it has, whatever had begun before (§93;
