@@ -6,7 +6,7 @@
 //! engine, removed, or of a format since built anew. Nothing here is trusted:
 //! a start that is wrong costs a run.
 //!
-//! The bytes: [`MAGIC`] and a hash of the rest; the names of the fields; the values, each once, a
+//! The bytes: [`MAGIC`] and the parts' hashes ([`HEAD`]); the names of the fields; the values, each once, a
 //! list by its elements' places (`crate::seeds::Table`); what the build's read
 //! back fields ended on; the nodes' ids by their names
 //! ([`phitex_defuse::NamedId`]) and where in its file each piece of text
@@ -30,11 +30,12 @@ use crate::val::{field_name, int_of, list_of};
 /// Any change of what the bytes say, or of what a value or a field means to
 /// the engine, needs no other magic: a start it makes wrong is found so.
 /// One of how they are laid out does.
-const MAGIC: &[u8; 8] = b"PXSTART1";
+const MAGIC: &[u8; 8] = b"PXSTART2";
 
-/// The bytes before the payload: the magic and the payload's hash, seeded
-/// [`SUM`].
-const HEAD: usize = MAGIC.len() + 8;
+/// The bytes before the payload: the magic; the length of its first part, the
+/// names to the symbols; and each part's hash, seeded [`SUM`]. A build on one
+/// thread takes no node's start, and goes over the first part alone.
+const HEAD: usize = MAGIC.len() + 24;
 const SUM: u64 = 0x7374_6172_7473;
 
 /// What a build leaves ([`encode`]).
@@ -183,12 +184,13 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
             + 64,
     );
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&[0; 8]);
+    out.extend_from_slice(&[0; HEAD - MAGIC.len()]);
     put_u32(&mut out, len32(o.names.len()));
     out.extend_from_slice(&o.name_bytes);
     put_u32(&mut out, o.vals.n);
     out.extend_from_slice(&o.vals.out);
     out.extend_from_slice(&rest);
+    let first = out.len();
     put_u32(&mut out, len32(o.triple_rows.len()));
     out.extend(o.triple_rows.iter().flatten().flat_map(|x| x.to_le_bytes()));
     // (by definer, for [`Kept::moved`])
@@ -197,8 +199,16 @@ pub(crate) fn encode(v: &Values, left: &Left) -> Vec<u8> {
     out.extend(by.iter().flat_map(|x| x.to_le_bytes()));
     put_u32(&mut out, len32(left.starts.len()));
     out.extend_from_slice(&starts);
-    let sum = phitex_defuse::hash_bytes(SUM, &out[HEAD..]);
-    out[MAGIC.len()..HEAD].copy_from_slice(&sum.to_le_bytes());
+    let hashes = [&out[HEAD..first], &out[first..]].map(|x| phitex_defuse::hash_bytes(SUM, x));
+    let said = [(first - HEAD) as u64, hashes[0], hashes[1]];
+    for (to, x) in out[MAGIC.len()..HEAD]
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(said)
+    {
+        to.copy_from_slice(&x.to_le_bytes());
+    }
     out
 }
 
@@ -223,7 +233,8 @@ pub(crate) struct Kept {
     left: std::sync::OnceLock<FxHashMap<Field, Vec<Defined>>>,
 }
 
-pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
+/// `nodes`: with the nodes' starts, or for what the build ended on alone.
+pub(crate) fn index(bytes: Arc<[u8]>, nodes: bool) -> Option<Kept> {
     let mut r = Rd(&bytes, 0);
     if r.0.get(..MAGIC.len())? != MAGIC {
         return None;
@@ -231,7 +242,10 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
     // (what is no start costs a run; what is no node's id, or no length, is not
     // to be met: a file with a byte lost is none)
     r.1 = MAGIC.len();
-    if r.u64()? != phitex_defuse::hash_bytes(SUM, r.0.get(HEAD..)?) {
+    let first = HEAD.checked_add(usize::try_from(r.u64()?).ok()?)?;
+    let hashes = [r.u64()?, r.u64()?];
+    let holds = |x: &[u8], sum: u64| phitex_defuse::hash_bytes(SUM, x) == sum;
+    if !holds(r.0.get(HEAD..first)?, hashes[0]) || nodes && !holds(r.0.get(first..)?, hashes[1]) {
         return None;
     }
     let many = |r: &mut Rd<'_>| -> Option<usize> {
@@ -270,10 +284,11 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
         places.insert(r.u32()?, i64::from(r.u32()?));
     }
     let syms = r.u32()?;
-    let nt = many(&mut r)?;
+    (r.1 == first).then_some(())?;
+    let nt = if nodes { many(&mut r)? } else { 0 };
     let triples = r.1;
     r.skip(16 * nt)?;
-    let ns = many(&mut r)?;
+    let ns = if nodes { many(&mut r)? } else { 0 };
     let mut starts = FxHashMap::default();
     starts.reserve(ns);
     for _ in 0..ns {
@@ -286,7 +301,7 @@ pub(crate) fn index(bytes: Arc<[u8]>) -> Option<Kept> {
             r.skip(9 * at as usize)?;
         }
     }
-    (r.1 == bytes.len()).then_some(())?;
+    (!nodes || r.1 == bytes.len()).then_some(())?;
     let zeros = |n: usize| (0..n).map(|_| AtomicU64::new(0)).collect();
     Some(Kept {
         made: zeros(nv),
@@ -563,7 +578,7 @@ mod tests {
             }
         };
         let bytes = encode(&a, &of(&a));
-        let (k, want) = (index(bytes.clone().into()).expect("read"), of(&b));
+        let (k, want) = (index(bytes.clone().into(), true).expect("read"), of(&b));
         let eng = Engine::new();
         // (its own store: compared as made there)
         let there = of(eng.values());
@@ -574,15 +589,19 @@ mod tests {
             assert_eq!(*got, *s, "node {id}");
         }
         assert!(k.start_of(&eng, NodeId::from_raw(7), &[]).is_none());
-        let k = index(bytes.clone().into()).expect("read");
-        assert_eq!(k.finals(&b), want.finals);
-        assert_eq!(k.syms(&b), want.syms);
-        assert_eq!(k.ids(), (&want.ids.0[..], 9));
+        let k = index(bytes.clone().into(), true).expect("read");
+        let ends = index(bytes.clone().into(), false).expect("read");
+        assert!(ends.start_of(&eng, NodeId::from_raw(4), &[]).is_none());
+        for k in [k, ends] {
+            assert_eq!(k.finals(&b), want.finals);
+            assert_eq!(k.syms(&b), want.syms);
+            assert_eq!(k.ids(), (&want.ids.0[..], 9));
+        }
         for n in 0..bytes.len() {
-            assert!(index(bytes[..n].into()).is_none(), "cut at {n}");
+            assert!(index(bytes[..n].into(), true).is_none(), "cut at {n}");
             let mut bad = bytes.clone();
             bad[n] ^= 0x41;
-            assert!(index(bad.into()).is_none(), "changed at {n}");
+            assert!(index(bad.into(), true).is_none(), "changed at {n}");
         }
     }
 }

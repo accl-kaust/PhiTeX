@@ -7350,11 +7350,12 @@ impl Build {
             .clone()
             .filter(|_| is_doc(prelude, document))
             .map(|s| {
+                let several = crate::exec::threads(opts.threads) > 1;
                 let read = move || {
-                    s().and_then(|b| crate::starts::index(b.into()))
+                    s().and_then(|b| crate::starts::index(b.into(), several))
                         .map(Arc::new)
                 };
-                if crate::exec::THREADED && crate::exec::threads(opts.threads) > 1 {
+                if crate::exec::THREADED && several {
                     Ok(std::thread::spawn(read))
                 } else {
                     Err(read())
