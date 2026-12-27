@@ -926,7 +926,6 @@ fn walk(eng: &Engine, w: Option<&Worker>) {
                 let_go(eng, w, n);
             }
             if stops {
-                crate::guide::level(eng, w, id);
                 return;
             }
         }
