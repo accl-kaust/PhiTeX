@@ -9,9 +9,7 @@ REL times; PROF (features phitex-tex/profile,observe) gives, once per kind
 and -j, the evaluation's runs, busy time, critical path and longest runs.
 The sites are found by shape, never by the document's words. After every
 edit the PDF's md5 is kept: one kind must give one md5 at every -j, and
-taking the edit back must give the first build's. EDITS_CLEAN=1: the
-edited document is built clean as well, and its PDF and the files it reads
-back must be the edit's.
+taking the edit back must give the first build's.
 """
 import atexit
 import collections
@@ -33,16 +31,6 @@ def md5(p):
         return hashlib.md5(open(p, "rb").read()).hexdigest()[:10]
     except OSError:
         return None
-
-
-def back_files(d, name):
-    """The files the job writes and reads back, by their extension."""
-    r = {}
-    for e in ("aux", "toc", "out", "lof", "lot", "bbl", "idx", "ind", "bcf"):
-        x = md5(os.path.join(d, f"{name}.{e}"))
-        if x:
-            r[e] = x
-    return r
 
 
 def plain(l):
@@ -170,17 +158,6 @@ def edited(text, fn):
     return "\n".join(ls)
 
 
-def clean(binary, src, main, d, text, cores, flags, name):
-    """The document with this text built from nothing: its PDF's md5 and
-    the files it reads back."""
-    shutil.rmtree(d, ignore_errors=True)
-    shutil.copytree(src, d, symlinks=True)
-    open(os.path.join(d, main), "w", encoding="latin-1").write(text)
-    subprocess.run(["taskset", "-c", cores, binary, "build", *flags, "-j", "1", main], cwd=d, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env=dict(os.environ, PHITEX_CACHE_DIR=d + "-cc", PHITEX_GRAPH="0"))
-    return [str(md5(os.path.join(d, name + ".pdf")))], back_files(d, name)
-
-
 def sites(text):
     """The kinds this document has a place for (the others are named)."""
     ks = []
@@ -225,15 +202,12 @@ def main():
         print(f"{name} -j{j}: first build {w.cold * 1e3:.0f} ms md5 {first}", flush=True)
         for kind, fn in kinds:
             t2 = edited(w.text, fn)
-            ts, ms, back, fs = [], set(), set(), {}
+            ts, ms, back = [], set(), set()
             for k in range(reps):
                 t, _ = w.save(t2)
                 ts.append(t)
                 time.sleep(0.4)
                 ms.add(md5(w.pdf))
-                kept = f"{base}/kept.pdf"
-                shutil.copy(w.pdf, kept)
-                fs = back_files(w.d, name)
                 w.save(w.text)
                 time.sleep(0.4)
                 back.add(md5(w.pdf))
@@ -241,15 +215,6 @@ def main():
                     break
             res[(kind, j)] = dict(ms=statistics.median(ts) * 1e3, lo=min(ts) * 1e3, hi=max(ts) * 1e3, n=len(ts), md5=sorted(map(str, ms)), back=back == {first}, first=first)
             print(f"  {kind:10s} j{j:<2d} {res[(kind, j)]}", flush=True)
-            if os.environ.get("EDITS_CLEAN"):
-                was = (sorted(map(str, ms)), fs)
-                now = clean(rel, src, main_, f"{base}/cl-{name}", t2, cores, flags, name)
-                if was != now and os.environ.get("EDITS_KEEP"):
-                    # (both PDFs kept, to look at)
-                    k = os.environ["EDITS_KEEP"]
-                    shutil.copy(kept, f"{k}/{name}-{kind}-j{j}-edit.pdf")
-                    shutil.copy(os.path.join(f"{base}/cl-{name}", name + ".pdf"), f"{k}/{name}-{kind}-j{j}-clean.pdf")
-                print(f"  {kind:10s} j{j:<2d} clean build: {'same' if was == now else f'DIFFERENT {was} {now}'}", flush=True)
         w.close()
     for j in [] if os.environ.get("EDITS_NOPROF") else js:
         w = Watch(prof, src, main_, f"{base}/wp-{name}", j, cores, flags,

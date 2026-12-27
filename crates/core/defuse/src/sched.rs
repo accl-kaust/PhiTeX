@@ -2876,6 +2876,30 @@ pub(crate) fn mark_edited(eng: &Engine, n: &Node) {
     }
 }
 
+/// Edited node `node` has committed: what it defines goes on in what it
+/// placed, and is not known until those of them that are to run have, too.
+/// They stand for it then (`mark_edited`). (An edited `\begin{document}` cut
+/// at a page candidate: the new paragraphs after it ran beside its rest, on the
+/// state it had before, claimed the first use of a font and its ratios, and
+/// every paragraph after them ran again twice, 4 edits in 600 at -j8.)
+fn edited_goes_on(eng: &Engine, node: &Node) {
+    if !node.edited.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(r) = node.record() else { return };
+    for c in r.placed.iter().filter_map(|&c| eng.placed_node(c)) {
+        let to_run = || matches!(c.state(), State::Dirty | State::Running | State::RunningDirty);
+        if to_run() {
+            mark_edited(eng, c);
+            std::sync::atomic::fence(Ordering::SeqCst);
+            // (it committed between the two looks)
+            if !to_run() {
+                clear_edited(eng, c);
+            }
+        }
+    }
+}
+
 /// An edited node's commit, or its removal (`mark_edited`).
 pub(crate) fn clear_edited(eng: &Engine, node: &Node) {
     if node.edited.load(Ordering::Relaxed)
@@ -2936,11 +2960,14 @@ fn on_last_pass(pool: &Pool, node: &Node) -> bool {
     if pass == 0 || !node.committed() || node.held_settled.load(Ordering::Acquire) {
         return false;
     }
+    let now = pool.epoch << 24 | (pass & 0xffff) << 8;
     let was = node.ahead_pass.load(Ordering::Acquire);
-    let k = if was >> 16 == pass { was & 0xffff } else { 0 };
-    node.ahead_pass
-        .store(pass << 16 | (k + 1).min(0xffff), Ordering::Release);
-    k < AHEAD_A_PASS
+    let k = if was & !0xff == now { was & 0xff } else { 0 };
+    if k >= AHEAD_A_PASS {
+        return false;
+    }
+    node.ahead_pass.store(now | (k + 1), Ordering::Release);
+    true
 }
 
 /// (Once and then held, a node corrected twice in a pass waited for the text
@@ -3008,8 +3035,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     }
     // (after the first pass what stands past the frontier is a whole state,
     // the last pass's, and most of it is this one's: a node that ran then
-    // runs on it once a pass, and waits for the frontier only where that was
-    // wrong)
+    // runs on it, and waits for the frontier only where that was wrong)
     if pool.shared.n > 1 && on_last_pass(pool, node) {
         node.frontier_pass.store(true, Ordering::Release);
     }
@@ -3617,6 +3643,7 @@ fn end_run(eng: &Engine, pool: &Pool, w: &Worker, node: &Node, done: State) -> b
         // commit's definitions were filed and again after, block_heads at
         // -j8 201 runs for 200 readers)
         if to != State::Dirty {
+            edited_goes_on(eng, node);
             clear_edited(eng, node);
         }
         // (not open any more: the readers filed at it after its commit

@@ -1192,8 +1192,6 @@ impl Run<'_, '_> {
                         self.ops.give_back_streak.fetch_add(1, ordering);
                     } else {
                         self.ops.give_back_streak.store(0, ordering);
-                    }
-                    if o.0 != r.guess {
                         self.cx.guess_missed();
                     }
                 }

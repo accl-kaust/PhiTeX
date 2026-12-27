@@ -497,12 +497,6 @@ impl<'a> Ctx<'a> {
             && !self.eng.guide.silent.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Whether a loop-back pass went before this one, others at work beside me.
-    #[must_use]
-    pub fn after_first_pass(&self) -> bool {
-        self.worker.is_some_and(|w| w.shared.n > 1 && w.shared.passes() > 0)
-    }
-
     /// Whether I may go on on a guess of my own of what a node has not made
     /// yet: where this evaluation is given starts, until one was wrong
     /// ([`Ctx::guess_missed`]). As a start, wrong once at most: a guess made
@@ -510,17 +504,6 @@ impl<'a> Ctx<'a> {
     #[must_use]
     pub fn may_guess(&self) -> bool {
         self.starts_given() && !self.guess_was_wrong()
-    }
-
-    /// Whether a guess I went on was wrong ([`Ctx::guess_missed`]).
-    #[must_use]
-    pub fn guess_was_wrong(&self) -> bool {
-        self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// A guess I went on was wrong: I make none again in this evaluation.
-    pub fn guess_missed(&self) {
-        self.me.guess_missed.store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Whether my start answers a read of `f`.
@@ -2388,6 +2371,25 @@ impl<'a> Ctx<'a> {
     /// Never for what a run makes, only for how far it goes on a guess.
     pub fn has_other_threads(&self) -> bool {
         self.worker.is_some_and(|w| w.shared.n > 1)
+    }
+
+    /// Whether a loop-back pass went before this one, others at work beside me.
+    #[must_use]
+    pub fn after_first_pass(&self) -> bool {
+        self.worker.is_some_and(|w| w.shared.n > 1 && w.shared.passes() > 0)
+    }
+
+    /// A guess of my own, of what a node has not made yet, was wrong.
+    pub fn guess_missed(&self) {
+        let ep = self.me.run_epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.me.guess_missed.store(ep, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether one was in this evaluation ([`Ctx::guess_missed`]).
+    #[must_use]
+    pub fn guess_was_wrong(&self) -> bool {
+        let ep = self.me.run_epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.me.guess_missed.load(std::sync::atomic::Ordering::Acquire) == ep
     }
 
     /// Stops the run until I stand at the committed frontier: every node

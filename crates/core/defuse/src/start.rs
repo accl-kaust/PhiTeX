@@ -1056,7 +1056,7 @@ fn leave(eng: &Engine) {
             n.start_kept.store(false, Ordering::Release);
             n.start_missed.store(false, Ordering::Release);
             n.start_again.store(false, Ordering::Release);
-            n.guess_missed.store(false, Ordering::Release);
+            n.guess_missed.store(0, Ordering::Release);
         }
     }
 }
