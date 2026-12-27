@@ -471,6 +471,44 @@ impl Run<'_, '_> {
         ]
     }
 
+    /// Why call `c`, ended (`over`: its text is), is none a child can
+    /// make: what it left or did that its child would refuse at.
+    fn call_unfit(&self, c: &Reading, over: bool) -> Option<String> {
+        const MARKS: [&str; 11] = [
+            "a page shipped",
+            "a PDF object's place",
+            "read-time cells",
+            "read-time relations",
+            "read-time objects",
+            "streams closed",
+            "insertions",
+            "a file of the document",
+            "a tool's failure",
+            "children of its own",
+            "the scope closed or a read-back",
+        ];
+        if !over {
+            return Some("not at its end".to_owned());
+        }
+        if self.nest.len() != c.nest {
+            return Some(format!(
+                "{} levels open, {} before",
+                self.nest.len(),
+                c.nest
+            ));
+        }
+        if self.conds.len() != c.conds {
+            return Some("a conditional opened or closed".to_owned());
+        }
+        if c.main.is_some_and(|n| self.main_items_since(n)) {
+            return Some("items for the page".to_owned());
+        }
+        let now = self.call_marks();
+        (0..MARKS.len())
+            .find(|&i| now[i] != c.marks[i])
+            .map(|i| MARKS[i].to_owned())
+    }
+
     /// Between two commands: the costly calls read inline that ended (all
     /// of them at the input's end, `end`). One that did what a child may
     /// not is refused, with no run of a child to find it out, and the
@@ -489,11 +527,8 @@ impl Run<'_, '_> {
                 return;
             }
             let c = self.calls_reading.pop().expect("a call");
-            let fit = over
-                && self.nest.len() == c.nest
-                && self.conds.len() == c.conds
-                && self.call_marks() == c.marks
-                && !c.main.is_some_and(|n| self.main_items_since(n));
+            let why = self.call_unfit(&c, over);
+            let fit = why.is_none();
             let cheap = self.cmds + self.exps - c.work < HEAVY / 4;
             let places = if fit && cheap {
                 // (costly in another place alone, a font's set-up the first
@@ -508,13 +543,14 @@ impl Run<'_, '_> {
             };
             if trace() {
                 eprintln!(
-                    "call: node {} {:?}: ended, {}",
+                    "call: node {} {:?}: ended after {} of work, {}",
                     self.cx.node().raw(),
                     c.name,
-                    match (fit, cheap) {
-                        (false, _) => "no child can do it",
-                        (true, true) => "cheap here",
-                        (true, false) => "its child may stand",
+                    self.cmds + self.exps - c.work,
+                    match (&why, cheap) {
+                        (Some(w), _) => format!("no child can do it: {w}"),
+                        (None, true) => "cheap here".to_owned(),
+                        (None, false) => "its child may stand".to_owned(),
                     }
                 );
             }
