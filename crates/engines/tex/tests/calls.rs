@@ -123,59 +123,55 @@ fn a_pieces_costly_calls_leave_what_reading_them_leaves() {
 
 /// A file the job wrote, read back a paragraph at a time: all of it is
 /// read, as if its text stood where it is read, and, an entry near its end
-/// changed, the paragraphs before it stand. At the text's own level its
-/// paragraphs are pieces; in a group the run that reads it reads all of it
-/// and is cut where an entry's macro closes a group, the rest a field of
-/// its lines (`Run::cut_files`).
+/// changed, the paragraphs before it stand. One that is text alone is cut
+/// into its paragraphs' pieces; one that ends itself (`\\endinput`), as a
+/// tool's output, is read by one run, cut at its paragraphs' ends, the rest
+/// a field of its lines (`Run::cut_files`).
 #[test]
 fn a_read_back_files_paragraphs_before_a_change_stand() {
     let entry = |i: usize, x: &str| {
         format!(
-            "\\e{{Entry {i}, {}, {}}}",
+            "Entry {i}, {}, {}",
             if i == 55 { x } else { "the same" },
             "with words after it to fill a line or two of the page it stands on. ".repeat(3)
         )
     };
-    let begin = ("\\begingroup ", "\\endgroup ");
-    for (name, (open, close)) in [
-        ("part.tex", ("", "")),
-        ("d.lst", ("", "")),
-        ("part.tex", begin),
-        ("d.lst", begin),
+    for (name, last) in [
+        ("part.tex", ""),
+        ("part.tex", "\\endinput"),
+        ("d.lst", ""),
+        ("d.lst", "\\endinput"),
     ] {
         let doc = |x: &str, inline: bool| {
             let mut s = format!(
-                "\\def\\e#1{{{{\\count5=1 }}#1\\par}}\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\else\\closein\\r {open}"
+                "\\newwrite\\w \\newread\\r \\openin\\r={name} \\ifeof\\r\\def\\go{{}}\\else\\def\\go{{\\input {name} }}\\fi\\closein\\r\n\n"
             );
             if inline {
-                s.push('\n');
                 for i in 0..60 {
                     let _ = write!(s, "{}\n\n", entry(i, x));
                 }
             } else {
-                let _ = write!(s, "\\input {name} ");
+                s.push_str("\\go\n");
             }
-            let _ = writeln!(s, "{close}\\fi\n\\immediate\\openout\\w={name}");
+            let _ = writeln!(s, "\\immediate\\openout\\w={name}");
             for i in 0..60 {
                 let _ = writeln!(
                     s,
-                    "\\immediate\\write\\w{{\\string{}}}\\immediate\\write\\w{{}}",
+                    "\\immediate\\write\\w{{{}}}\\immediate\\write\\w{{}}",
                     entry(i, x)
                 );
+            }
+            if !last.is_empty() {
+                let _ = writeln!(s, "\\immediate\\write\\w{{\\string{last}}}");
             }
             s.push_str("\\immediate\\closeout\\w\n\nThe text.\\bye\n");
             s
         };
-        let dir = common::scratch(&format!("calls-rest-{name}-{}", open.len()));
+        let dir = common::scratch(&format!("calls-rest-{name}-{}", last.len()));
         let clean = |x: &str, inline: bool| {
             common::build(opts(&dir, 1), Some(&common::plain()), &doc(x, inline))
         };
         let mut b = clean("one", false);
-        assert!(
-            open.is_empty() || b.stats.group_cuts > 50,
-            "{open}{name}: cut {} times",
-            b.stats.group_cuts
-        );
         for (k, x) in ["one", "two", "a longer one", "one"]
             .into_iter()
             .enumerate()
@@ -185,14 +181,14 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
                 let c = clean(x, inline);
                 if let Some(d) = common::first_difference(&b.output().0, &c.output().0) {
                     panic!(
-                        "{open}{name}, edit {k} differs from a clean build (inline: {inline}): {d}"
+                        "{name} {last}, edit {k} differs from a clean build (inline: {inline}): {d}"
                     );
                 }
             }
             let n = common::runs_of(&b, "resume") + common::runs_of(&b, "exec");
             assert!(
                 n < 30,
-                "{open}{name}, edit {k}: {n} runs of the text for one entry of sixty: {:?}",
+                "{name} {last}, edit {k}: {n} runs of the text for one entry of sixty: {:?}",
                 b.stats.runs_by_op
             );
         }
