@@ -918,12 +918,25 @@ impl Told {
         })))
     }
 
-    /// More text after what is there: every worker is woken for its share.
-    fn fill(e: &Engine, u: phitex_defuse::UnitId) {
+    /// Pushes these nodes, each with text enough before it that another worker
+    /// is dealt it (four at a time), and more after them all.
+    fn push(e: &Engine, u: phitex_defuse::UnitId, nodes: Vec<(OpId, Vec<ValueId>)>) -> Vec<NodeId> {
         let fill = e.register(Arc::new(Fun("fill", |_: &mut Ctx<'_>| Ok(ValueId::UNIT))));
-        for i in 0..200 {
-            e.push(u, fill, vec![e.values().int(i)]);
-        }
+        let few = |k: usize, n: i64| {
+            for i in 0..n {
+                e.push(u, fill, vec![e.values().int(i), e.values().str(&k.to_string())]);
+            }
+        };
+        let at = nodes
+            .into_iter()
+            .enumerate()
+            .map(|(k, (op, args))| {
+                few(k, 4);
+                e.push(u, op, args)
+            })
+            .collect();
+        few(99, 200);
+        at
     }
 
     /// `[f, x]`: defines `f` := `x`, once the reader has begun.
@@ -961,10 +974,9 @@ fn a_start_is_put_right_past_a_node_at_work() {
             Ok(x)
         })));
         let (u, v) = (e.new_unit(), e.values());
-        let by = e.push(u, set, vec![v.field("len").0, v.int(2)]);
-        let mid = e.push(u, slow, vec![]);
-        let r = e.push(u, read, vec![]);
-        Told::fill(&e, u);
+        let len = vec![v.field("len").0, v.int(2)];
+        let at = Told::push(&e, u, vec![(set, len), (slow, vec![]), (read, vec![])]);
+        let (by, mid, r) = (at[0], at[1], at[2]);
         e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             (op == read).then(|| Arc::new(Start::defined([(v.field("len"), (Some(v.int(1)), Some(by)))])))
@@ -1003,12 +1015,12 @@ fn a_names_read_on_a_start_rests_on_the_fields_it_finds() {
             Ok(v.bool(ok))
         })));
         let (u, v) = (e.new_unit(), e.values());
-        let b = e.push(u, set, vec![v.field("b").0, v.int(x)]);
         let names = v.list(vec![v.str("a"), v.str("b")]);
-        let l = e.push(u, set, vec![v.field("list").0, names]);
-        let mid = e.push(u, slow, vec![]);
-        let r = e.push(u, read, vec![]);
-        Told::fill(&e, u);
+        let defs = [vec![v.field("b").0, v.int(x)], vec![v.field("list").0, names]];
+        let mut nodes: Vec<_> = defs.into_iter().map(|a| (set, a)).collect();
+        nodes.extend([(slow, vec![]), (read, vec![])]);
+        let at = Told::push(&e, u, nodes);
+        let (b, l, mid, r) = (at[0], at[1], at[2], at[3]);
         e.set_starts(Arc::new(Says(move |e: &Engine, _: NodeId, op: OpId, _: &[ValueId]| {
             let v = e.values();
             let of = [
@@ -1032,7 +1044,7 @@ fn a_names_read_on_a_start_rests_on_the_fields_it_finds() {
 /// not when the front comes.
 #[test]
 fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
-    let doc = |e: &Engine, told: &Told| -> (OpId, [NodeId; 3]) {
+    let doc = |e: &Engine, told: &Told| -> (OpId, Vec<NodeId>) {
         let slow = told.slow(e);
         let own = e.register(Arc::new(Fun("own", |cx: &mut Ctx<'_>| {
             let (f, me) = (cx.values().field("who"), cx.node().raw().cast_signed());
@@ -1060,12 +1072,7 @@ fn a_run_lost_on_a_node_to_come_goes_again_as_it_is_placed() {
             Ok(cx.values().int(x))
         })));
         let u = e.new_unit();
-        let at = [
-            e.push(u, place, vec![]),
-            e.push(u, slow, vec![]),
-            e.push(u, read, vec![]),
-        ];
-        Told::fill(e, u);
+        let at = Told::push(e, u, vec![(place, vec![]), (slow, vec![]), (read, vec![])]);
         (read, at)
     };
     for n in [4, 8] {
