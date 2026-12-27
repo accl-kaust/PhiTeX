@@ -12,7 +12,7 @@ preamble, two of the text; the sites found by shape), at each -j, median s:
   start  NEW, a new process on the starts the unedited build wrote
   kept, unkept  NEW with PHITEX_STARTS=1, after a build of the unedited text by
          the command line whose graph was then lost, its starts there or
-         turned off (as by default)
+         turned off (on by default with more than one thread)
   bare, cleanbare  start and clean without the document's own records (the
          names it writes and reads back), as in a cache that never saw it
 and for `start` how many nodes began on a start and how many of those stood.
@@ -154,7 +154,7 @@ def main():
             for kind in [None] + list(texts):
                 # (in turn: what a build finds, a warm core, freed pages, is
                 # left by the one before it)
-                ways = [x for x in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {"PHITEX_STARTS": "1"}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {})) if x[0] in hows]
+                ways = [x for x in (("graph", dev, graph, {"PHITEX_GRAPH": "sync"}), ("clean", dev, warm["dev"], {"PHITEX_STARTS": "0"}), ("start", new, warm["new"], {"PHITEX_STARTS_IN": starts}), ("kept", new, warm["new"], {"PHITEX_STARTS": "1"}), ("unkept", new, warm["new"], {"PHITEX_STARTS": "0"}), ("bare", new, warm["new"] + "-bare", {"PHITEX_STARTS_IN": starts}), ("cleanbare", new, warm["new"] + "-bare", {"PHITEX_STARTS": "0"})) if x[0] in hows]
                 k = rep % len(ways)
                 for how, b, cache, env in ways[k:] + ways[:k]:
                     d, e, m, log = one(b, j, cache, kind, env)
