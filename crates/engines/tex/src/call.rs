@@ -523,7 +523,10 @@ impl Run<'_, '_> {
     /// not is refused, with no run of a child to find it out, and the
     /// costly calls inside it are placed in its stead; else its child is.
     pub(crate) fn calls_end(&mut self, end: bool) {
-        if self.calls_reading.is_empty() {
+        // (a written line read as its reader will, `Run::interpret_line`, is
+        // on an input of its own, inside the call: an empty one there was
+        // the call's end)
+        if self.calls_reading.is_empty() || self.interp.is_some() {
             return;
         }
         // (a list read to its end is still there until the next token is
