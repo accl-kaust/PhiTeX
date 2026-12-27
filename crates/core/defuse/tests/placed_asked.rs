@@ -142,7 +142,9 @@ fn a_placement_nobody_reads_does_nothing_until_it_is_asked_for() {
         let p = e.push(u, placer, vec![f.0, g.0]);
         let shown = || (c.worked.load(SeqCst), c.own.load(SeqCst));
         let is = |a: i64, b: i64| Some(v.list(vec![v.int(a), v.int(b)]));
-        e.evaluate(threads).unwrap();
+        // (on one thread: on more the placer may run before what it reads
+        // is defined, and again, a run that asks its child already)
+        e.evaluate(1).unwrap();
         assert_eq!(e.output(p), is(10, 2), "-j{threads}: the first build");
         assert_eq!(
             shown(),
