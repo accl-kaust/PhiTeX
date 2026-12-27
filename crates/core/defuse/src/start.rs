@@ -1670,7 +1670,9 @@ fn certain(
         .or_insert_with(|| is_final(eng, last) || is_likely(eng, last));
     // (another's than the one it had: not one a group may end yet)
     let stays = r.by == by || now.is_none_or(|d| own_def(eng, d, f).is_some_and(|y| y.base));
-    if ok && stays && !r.provisional {
+    // (read again once that is known: as `verify_reads`)
+    let same = || crate::read::reaching_at(eng, f, n, false).is_some_and(|x| (x.value, x.by) == (r.value, r.by));
+    if ok && stays && !r.provisional && same() {
         Ok((r.value, r.by))
     } else {
         Err(Some(last.id))
@@ -1701,6 +1703,9 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
     if n.state() != State::Clean {
         return Some(false);
     }
+    // (asked before the reads are: settled after, they had been read off a line
+    // a node before was yet to correct)
+    let settled = settled_before(eng, n) || eng.front.decide.load(Ordering::SeqCst) == n.id.raw() + 1;
     let mut memo = crate::node::HoldMemo::default();
     let moved = r.scope_moved(eng);
     let bad = r.reads.iter().find(|rd| {
@@ -1708,7 +1713,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
             && (!r.read_holds(eng, n, rd, moved, &mut memo) || !crate::commit::witnessed(eng, n, &r, rd))
     });
     if let Some(rd) = bad {
-        if !settled_before(eng, n) && eng.front.decide.load(Ordering::SeqCst) != n.id.raw() + 1 {
+        if !settled {
             return None;
         }
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
