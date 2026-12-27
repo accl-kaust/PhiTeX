@@ -1050,7 +1050,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         for d in &p.defs {
             eng.mark_settled(d.f);
         }
-        crate::guide::defined(eng, node, &p.defs);
+        crate::guide::defined(eng, node, &p.defs, &p.reads);
     }
     let frontier = p.frontier;
     // (a run that went on from its last run's state rests on that run's

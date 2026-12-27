@@ -435,31 +435,39 @@ pub(crate) fn waits() -> bool {
     *F.get_or_init(|| std::env::var_os("PHITEX_GUIDE_WAIT").is_none_or(|v| v != "0"))
 }
 
-/// What the guide said of `f` was not so where a node began: no start answers
-/// for it from here on. (floats2col's float macros read and extend the lists
-/// its routine takes from, which the guide does not run: a quarter of the starts
-/// were wrong, each found once the text before it stood, and the routines ran
-/// 1000 to 2800 times for 194 pages; 196 to 211 so, mc 105263.)
-pub(crate) fn wrong(eng: &Engine, f: Field, by: &str) {
+/// What the guide said of `f` was not so where a node began (`by` `None`), or
+/// after a routine (its operation's name): no start answers for `f` from here
+/// on. (floats2col's float macros read and extend the lists its routine takes
+/// from, which the guide does not run: a quarter of the starts were wrong, each
+/// found once the text before it stood, and the routines ran 1000 to 2800 times
+/// for 194 pages; 196 to 211 so, mc 105263.) A field no routine defines is the
+/// guide's to say still, wrong once as it was: every paragraph of amsldoc reads
+/// `\parindent` and `\leftskip`, wrong at one place.
+pub(crate) fn wrong(eng: &Engine, f: Field, by: Option<&str>) {
+    if by.is_none() && !eng.settle_marked(f) {
+        return;
+    }
     if let Some(t) = eng.guide.trail.read().as_ref()
         && t.wrong.write().insert(f)
     {
         t.wrong_n.fetch_add(1, Ordering::Release);
         // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
         if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
-            elog!(
-                "guide-wrong: {} by {by}, a routine's {}",
-                eng.values.render(f.0),
-                eng.settle_marked(f)
-            );
+            elog!("guide-wrong: {} by {}", eng.values.render(f.0), by.unwrap_or("a start"));
         }
     }
 }
 
 /// The definitions of a node of the settling layer, which the guide does not
 /// run: a field it leaves otherwise than the guide has it there is not the
-/// guide's to say.
-pub(crate) fn defined(eng: &Engine, n: &crate::node::Node, defs: &[crate::node::DefRec]) {
+/// guide's to say, unless it leaves it as it found it (LaTeX's routine keeps
+/// `\if@newlist`, which every paragraph reads, and gives it back).
+pub(crate) fn defined(
+    eng: &Engine,
+    n: &crate::node::Node,
+    defs: &[crate::node::DefRec],
+    reads: &[crate::node::ReadRec],
+) {
     let Some(t) = eng.guide.trail.read().clone() else {
         return;
     };
@@ -470,8 +478,13 @@ pub(crate) fn defined(eng: &Engine, n: &crate::node::Node, defs: &[crate::node::
     let k = t.begun.get(k).map_or(0, |b| b.load(Ordering::Acquire));
     let k = k.checked_sub(1).unwrap_or_else(|| t.seq.load(Ordering::Acquire));
     for d in defs {
-        if t.has(eng, d.f) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value))) {
-            wrong(eng, d.f, eng.op(n.op()).name());
+        let kept = || {
+            reads
+                .iter()
+                .any(|r| r.kind().field() == Some(d.f) && r.seen() == Some(d.value))
+        };
+        if t.has(eng, d.f) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value)) && !kept()) {
+            wrong(eng, d.f, Some(eng.op(n.op()).name()));
         }
     }
 }
