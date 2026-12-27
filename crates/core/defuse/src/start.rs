@@ -666,6 +666,16 @@ impl Doubts {
         self.n.store(of.len(), Ordering::Release);
     }
 
+    /// Whether `n`, or a node before it, waits to be told whether its start is
+    /// right.
+    fn any(&self, eng: &Engine, n: &Node) -> bool {
+        self.n.load(Ordering::Acquire) != 0
+            && self.of.lock().values().flatten().any(|&x| {
+                eng.placed_node(x)
+                    .is_some_and(|x| x.on_start.load(Ordering::SeqCst) && x.pos_hint() <= n.pos_hint())
+            })
+    }
+
     fn clear(&self) {
         self.of.lock().clear();
         self.n.store(0, Ordering::Release);
@@ -692,7 +702,9 @@ impl Doubts {
         // quiet point: Grail with a package more, 1.7 s)
         let Some(first) = first.filter(|&d| {
             eng.placed_node(d).is_none_or(|d| {
-                matches!(d.state(), State::Gone | State::Inert | State::RunningInert) || is_final(eng, d)
+                matches!(d.state(), State::Gone | State::Inert | State::RunningInert)
+                    || is_final(eng, d)
+                    || is_likely(eng, d)
             })
         }) else {
             return Vec::new();
@@ -712,6 +724,27 @@ fn is_final(eng: &Engine, n: &Node) -> bool {
         && !unsettled(n)
         && n.pos_hint().0 < eng.front.passed_pos.load(Ordering::Acquire)
         && settled_before(eng, n)
+        && n.run_record().is_some_and(|r| !takes_unsettled(eng, n, &r))
+}
+
+/// Whether `n` is as it will be as far as anything says ([`is_final`] once the
+/// front has been past it): it has committed, neither it nor a node before it is
+/// in doubt or to run again for one. The front stands at the first node at work,
+/// though its start may be right and nothing doubt it: held to what it had
+/// passed, Grail's pictures were put right for a new package 0.4 s after the
+/// value was known, behind a picture that did not read it. Told too early costs
+/// a run ([`CORRECTIONS`] at most), never a result.
+fn is_likely(eng: &Engine, n: &Node) -> bool {
+    let fr = &eng.front;
+    let at = n.pos_hint();
+    n.state() == State::Clean
+        && !n.start_checked.load(Ordering::SeqCst)
+        && settled_before(eng, n)
+        && !fr.doubts.any(eng, n)
+        && !fr.early.lock().iter().any(|&id| {
+            eng.placed_node(id)
+                .is_some_and(|x| x.state() != State::Clean && x.pos_hint() <= at)
+        })
         && n.run_record().is_some_and(|r| !takes_unsettled(eng, n, &r))
 }
 
@@ -1473,7 +1506,9 @@ fn certain(
         (Some(d), _) => d,
         (None, b) => b.ok_or(None)?,
     };
-    let ok = *settled.entry(last.id).or_insert_with(|| is_final(eng, last));
+    let ok = *settled
+        .entry(last.id)
+        .or_insert_with(|| is_final(eng, last) || is_likely(eng, last));
     // (another's than the one it had: not one a group may end yet)
     let stays = r.by == by || now.is_none_or(|d| own_def(eng, d, f).is_some_and(|y| y.base));
     if ok && stays && !r.provisional {
