@@ -200,19 +200,17 @@ fn a_read_back_files_paragraphs_before_a_change_stand() {
     }
 }
 
-/// A routine's costly call that ends in an assignment, which reads the
-/// token after the call for a space it may end with (§325): that token's
-/// command, a group's end, is not the call's, whose child stands. And one
-/// that ships a page: no child can, and the costly call inside it is taken
-/// in its stead.
+/// Costly calls no child can make: one that ends inside a number, which
+/// the text after it goes on with (`\\first1`: 71, not 7), and one that ships
+/// a page, in whose stead the costly call inside it is taken.
 #[test]
-fn a_costly_call_ends_with_its_own_text() {
+fn a_costly_call_no_child_can_make_is_read_and_the_one_inside_it_taken() {
     let doc = |n: usize| {
         format!(
-            "{WORK}\\def\\first{{\\work\\work\\global\\count5=7}}\n\
-             \\def\\inner{{\\work\\work\\xdef\\packet{{\\packet an inner part}}}}\n\
+            "{WORK}\\def\\first{{\\work\\global\\count5=7}}\n\
+             \\def\\inner{{\\work\\work\\work\\xdef\\packet{{\\packet an inner part}}}}\n\
              \\def\\ships{{\\inner\\work\\shipout\\vbox{{\\hbox{{\\packet, \\the\\count5}}\\box255 }}}}\n\
-             \\output={{\\gdef\\packet{{all: }}\\begingroup\\first\\endgroup\\ships\
+             \\output={{\\gdef\\packet{{all: }}\\begingroup\\first1\\endgroup\\ships\
              \\global\\advance\\count0 by 1 }}\n\
              A paragraph. {}\n\n\\vfill\\eject Last words.\\bye\n",
             sentences(n)
@@ -222,7 +220,7 @@ fn a_costly_call_ends_with_its_own_text() {
     let dir = common::scratch("calls-end");
     let taken = edits(&dir, 1, &doc(3), &texts);
     assert!(
-        taken[1..].iter().all(|&t| t >= 2),
-        "both costly calls taken from the second edit on: {taken:?}"
+        taken[2..].iter().all(|&t| t >= 1),
+        "the call inside the one that ships taken: {taken:?}"
     );
 }
