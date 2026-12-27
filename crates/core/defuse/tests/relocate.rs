@@ -848,28 +848,31 @@ fn a_node_its_placer_moved_since_is_not_put_after_the_one_on_the_move() {
     let step2 = step.clone();
     let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     e.set_move_hook(Box::new(move |at, by, n| {
-        let step = &*step2;
-        if at == "land" && by == p && n == x && step.load(Ordering::SeqCst) == 0 {
-            step.store(1, Ordering::SeqCst);
+        // (Q's commit looks whether Y stands where it is placed)
+        let q_commits = || {
+            let rx = seen_rx.lock().unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("Q's next commit");
+        };
+        let next = |k: u64| {
+            step2
+                .compare_exchange(k, k + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        };
+        if at == "keep" && by == q {
+            seen_tx.lock().unwrap().send(()).unwrap();
+        } else if at == "land" && by == p && n == x && next(0) {
+            q_commits();
             open_g.lock().unwrap().send(()).unwrap();
-            // (Q's commit cannot end before X lands: time enough to come to it)
-            pause();
-        } else if at == "done" && by == p && n == x && step.load(Ordering::SeqCst) == 1 {
-            step.store(2, Ordering::SeqCst);
+            q_commits();
+        } else if at == "done" && by == p && n == x && next(1) {
             // (Q's commit ends, and leaves Y to P's move)
             pause();
-        } else if at == "late" && n == y && step.load(Ordering::SeqCst) == 2 {
-            step.store(3, Ordering::SeqCst);
+        } else if at == "late" && n == y && next(2) {
             open_h.lock().unwrap().send(()).unwrap();
-            seen_rx
-                .lock()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(20))
-                .expect("Q runs again");
-            // (and its commit ends)
+            q_commits();
+            // (and ends)
             pause();
-        } else if at == "keep" && by == q && step.load(Ordering::SeqCst) == 3 {
-            let _ = seen_tx.lock().unwrap().send(());
         }
     }));
     e.replace(g, g_op, vec![f, v.int(0)]);
