@@ -117,7 +117,9 @@ def main():
         else:
             for g in glob.glob(f"{here}/docs/*/graph") + glob.glob(f"{here}/docs/*/starts"):
                 os.remove(g)
-            for g, x in kept.get(here, {}).items():
+            # (written back for the builds that take them alone: 10 MB written
+            # as another begins is time of its)
+            for g, x in kept.get(here, {}).items() if env.get("PHITEX_STARTS") == "1" else ():
                 open(g, "wb").write(x)
         if kind:
             f, x = texts[kind]
