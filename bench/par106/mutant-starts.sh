@@ -11,7 +11,7 @@ for m in "stood on the old start|start.rs|s/let holds = now == rd.seen();/let ho
          "lost for the front|start.rs|s/if to.raw() >= eng.front.had.load(Ordering::Acquire)/if to.raw() < u64::MAX/" \
          "nothing foreseen|start.rs|s/if !s.by || f == eng.depth_field {/if !s.by || f != eng.depth_field {/" \
          "none taken over|start.rs|s/    } else if !fr.moved_about.load(Ordering::Acquire) {/    } else if true {/" \
-         "an anchor with no place|commit.rs|s/.unwrap_or(Pos(u64::MAX));/.unwrap_or(Pos(0));/" \
+         "nobody told after a move|commit.rs|s/x.1.push((by, n));/let _ = (by, n);/" \
          "the kept read not looked at|ctx.rs|s/\&\& !self.me.kept_moved.load(std::sync::atomic::Ordering::Acquire)/\&\& true/"; do
   IFS='|' read -r name file sub <<< "$m"
   s=$w/src-mut; rm -rf "$s"; mkdir -p "$s"; (cd "$R" && git archive HEAD) | tar -xm -C "$s"; ln -s "$R/upstream" "$s/upstream"; cd "$s"; export CARGO_TARGET_DIR=$w/t-mut
