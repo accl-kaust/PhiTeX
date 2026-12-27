@@ -1656,8 +1656,12 @@ impl Pool {
                     false
                 })
             }));
-            if run_log() && r.is_err() {
-                elog!("ahead: node {} panicked", n.id.raw());
+            if run_log()
+                && let Err(p) = &r
+            {
+                let said = p.downcast_ref::<String>().cloned();
+                let said = said.or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()));
+                elog!("ahead: node {} panicked: {}", n.id.raw(), said.unwrap_or_default());
             }
             crate::obs::task("ahead", t);
             match r {
