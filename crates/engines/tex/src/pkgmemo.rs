@@ -1696,6 +1696,9 @@ pub(crate) fn load(
             l.memos.end(cx.node().raw(), true);
         }
         Applied::Check(ref m) => {
+            if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
+                eprintln!("pkgmemo: load {n} {key}: holds, run to be checked");
+            }
             l.memos.checks.locked().push((n, Arc::clone(m)));
             l.memos.runs(n);
         }
