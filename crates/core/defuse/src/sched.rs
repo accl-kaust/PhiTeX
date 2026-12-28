@@ -2142,10 +2142,22 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // go (`release_waiting`); let go with
             // it, one read what it had yet to define and ran again once it
             // had: `settle::runs_held_at_the_frontier_are_let_go_the_
-            // earliest_first`, red on every try with T2 waiting for T1)
+            // earliest_first`, red on every try with T2 waiting for T1. Nor
+            // those waiting for one that so waits on, however many between:
+            // a page's routine that waited for its text, held for a routine
+            // before it, went on the page of before the edit, six routines
+            // at once in Grail's, and each again on its own)
             {
-                let going: crate::values::FxHashSet<NodeId> = rel.iter().chain(&read_backs).copied().collect();
+                let mut going: crate::values::FxHashSet<NodeId> = rel.iter().chain(&read_backs).copied().collect();
                 let mut m = pool.shared.waiting.lock();
+                let mut from: Vec<NodeId> = going.iter().copied().collect();
+                while let Some(on) = from.pop() {
+                    for &n in m.get(&on).into_iter().flatten() {
+                        if going.insert(n) {
+                            from.push(n);
+                        }
+                    }
+                }
                 // (none waits on a stale run's definitions past here: the
                 // quiet point walked them all above, `Ctx::wait_for_settling`)
                 debug_assert!(
