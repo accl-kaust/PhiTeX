@@ -2107,6 +2107,30 @@ pub(crate) fn end(eng: &Engine) {
         return;
     }
     report_failed(eng);
+    #[cfg(debug_assertions)]
+    for n in (0..eng.nodes.len()).filter_map(|i| eng.nodes.get(i)) {
+        assert!(
+            !n.on_start.load(Ordering::Acquire) || matches!(n.state(), State::Gone | State::Inert),
+            "node {} never checked against the line",
+            n.id.raw()
+        );
+    }
+    clear(eng);
+}
+
+/// The evaluation fails: its starts end with it, those that no check has come to
+/// too. What they answered is asked of the line as the next one begins, with all
+/// a commit cut short may have left (`Engine::repair`). (A node queued to be
+/// asked is clean, and only what was to run was left to the next evaluation: it
+/// kept the start's answer, and an edit went on from it.)
+pub(crate) fn given_up(eng: &Engine) {
+    if eng.front.on.swap(false, Ordering::AcqRel) {
+        eng.repair.store(true, Ordering::Release);
+        clear(eng);
+    }
+}
+
+fn clear(eng: &Engine) {
     eng.front.at.store(0, Ordering::Release);
     eng.front.passed.store(0, Ordering::Release);
     eng.front.at_pos.store(0, Ordering::Release);
@@ -2133,11 +2157,6 @@ pub(crate) fn end(eng: &Engine) {
     for i in 0..eng.nodes.len() {
         if let Some(n) = eng.nodes.get(i) {
             *n.start.lock() = None;
-            debug_assert!(
-                !n.on_start.load(Ordering::Acquire) || matches!(n.state(), State::Gone | State::Inert),
-                "node {} never checked against the line",
-                n.id.raw()
-            );
             n.on_start.store(false, Ordering::Release);
             n.start_checked.store(false, Ordering::Release);
             n.start_asked.store(false, Ordering::Release);

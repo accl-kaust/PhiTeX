@@ -1070,6 +1070,7 @@ impl Pool {
     /// The nodes still queued when a failure stopped the evaluation, to the
     /// engine's pending list: the next evaluation runs them.
     fn leave_queued(&self, eng: &Engine, workers: &[Worker]) {
+        crate::start::given_up(eng);
         let mut left: Vec<NodeId> = self.shared.deal.lock().drain(..).collect();
         self.shared.deal_left.store(0, Ordering::SeqCst);
         for w in workers {
@@ -3610,7 +3611,11 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     // go with the park it was let go from: left set, a page's finisher stayed
     // unsettled for good, and a long run waiting for it was let go and parked
     // again at every quiet point, for ever; Grail at -j16, 4 builds in 50)
-    node.start_checked.store(false, Ordering::SeqCst);
+    if node.start_checked.swap(false, Ordering::SeqCst) {
+        // (but what it keeps, gone on from its state, is of its start: its
+        // commit asks that)
+        node.kept_moved.store(true, Ordering::SeqCst);
+    }
     // (nor its doubt: its commit looks again, `start::committed`)
     node.start_doubt.store(false, Ordering::SeqCst);
     release_yielders(eng, w, node);

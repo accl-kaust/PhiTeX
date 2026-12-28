@@ -2336,6 +2336,7 @@ impl Engine {
                     }
                 }
                 crate::start::line_out(self);
+                crate::start::given_up(self);
                 return Err(EvalError::OpPanicked {
                     node: *node,
                     op,
