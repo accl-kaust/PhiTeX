@@ -360,6 +360,19 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if at_front() || passed(eng, node) {
         return false;
     }
+    // (a page's routine, where the text is on a guide's starts: once all before
+    // it is asked, not on a page of pieces yet to be; each put right had the
+    // routine run again, floats2col's for one page in twelve)
+    if node.record().is_none()
+        && eng.op(node.op()).settles_at_quiet()
+        && !eng.op(node.op()).works_at_frontier()
+        && !eng.op(node.op()).final_only()
+        && eng.guide.trail.read().is_some()
+        && std::env::var_os("PHITEX_X1").is_none()
+    {
+        node.start_asked.store(false, Ordering::Release);
+        return true;
+    }
     if node.start.lock().is_none() {
         let guided = (node.start_again.swap(false, Ordering::SeqCst) || node.record().is_none())
             .then(|| crate::guide::start_for(eng, node.id))
