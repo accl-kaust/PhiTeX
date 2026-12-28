@@ -1127,6 +1127,14 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // did not reach this run, past where it stopped, its state does
         // not rest on, and kept it would refute the state when that
         // placement runs)
+        // (what that run filed itself stands as what it kept filed does (`plan_reads`,
+        // `FILED`), though it is not marked so: taken for a reader of that commit
+        // alone, one read again was neither kept nor retired, and stood beside the
+        // new one. A page loop of 14 900 runs had 12 300 readers for one read; each
+        // paragraph taken back asked it for every one, each asking made another run
+        // and another reader, and the build went on for ever: acm at -j16 with
+        // waits, a claim that took 80 paragraphs, 1 build in some 4000)
+        let filed = |x: &crate::node::ReadRec| x.filed() || (r.state.is_some() && stays_filed(x.kind(), x));
         // (a filed read this run read again with the same answer stays
         // filed, and this run's own read of it is dropped: filed again it
         // would be one more live reader of the same read, one a commit,
@@ -1134,7 +1142,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // floor (xassoccnt's manual 8% slower at -j1))
         let filed_again: FxHashSet<(ReadKind, PathId)> = rreads
             .iter()
-            .filter(|x| x.filed() && again.get(&x.key()) == Some(&x.seen()))
+            .filter(|x| filed(x) && again.get(&x.key()) == Some(&x.seen()))
             .map(crate::node::ReadRec::key)
             .collect();
         if !filed_again.is_empty() {
@@ -1146,7 +1154,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 .iter()
                 .filter(|x| {
                     let read_again = again.get(&x.key());
-                    if x.filed() {
+                    if filed(x) {
                         let keep = read_again.is_none_or(|&seen| seen == x.seen()) && !gone(x);
                         lost_filed |= !keep;
                         return keep;
@@ -1155,7 +1163,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 })
                 .map(|x| {
                     let mut y = *x;
-                    y.set_filed(r.state.is_some() && stays_filed(x.kind(), x));
+                    y.set_filed(filed(x));
                     y
                 }),
         );
