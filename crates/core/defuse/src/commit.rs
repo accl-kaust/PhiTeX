@@ -9637,6 +9637,63 @@ mod tests {
         assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
     }
 
+    /// `[op, n]`: no sibling; places a node of `op` that claims its next n.
+    struct Within;
+
+    impl Operation for Within {
+        fn name(&self) -> &'static str {
+            "within"
+        }
+
+        fn sibling(&self) -> bool {
+            false
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let op = u32::try_from(cx.values().as_int(cx.args()[0]).unwrap()).unwrap();
+            cx.follow(crate::api::OpId(op), vec![cx.args()[1]]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// D, a claimer on the line before C, takes over T, which C holds, and gives it
+    /// back (moved, say) before C is asked for either: C's reads of what follows it
+    /// answer as they did, and T is held by none. C holds it again.
+    #[test]
+    fn a_claimer_whose_sibling_was_taken_over_and_given_back_holds_it_again() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let within = e.register(Arc::new(Within));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let d = e.push(u, claimer, vec![v.int(0)]);
+        let p = e.push(u, within, vec![v.int(i64::from(claimer.0)), v.int(1)]);
+        let t = e.push(u, text, vec![v.int(7)]);
+        e.push(u, text, vec![v.int(8)]);
+        e.evaluate(1).unwrap();
+        let c = e.placed_by(p)[0];
+        assert_eq!(e.claimed(c), vec![t]);
+        let b = Arc::new(Barrier::new(2));
+        *PAUSE.lock().unwrap() = Some(b.clone());
+        PAUSE_AFTER.store(d.raw() + 1, Ordering::Release);
+        let taker = {
+            let e = Arc::clone(&e);
+            std::thread::spawn(move || super::apply_claim(&e, None, e.node(d), 1))
+        };
+        b.wait();
+        assert_eq!(e.node_info(t).unwrap().claimer, Some(d), "T taken over");
+        super::apply_claim(&e, None, e.node(d), 0);
+        b.wait();
+        taker.join().unwrap();
+        *PAUSE.lock().unwrap() = None;
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.claimed(c), vec![t], "held by C again");
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+    }
+
     #[test]
     fn a_claimer_moved_into_what_it_holds_leaves_none_of_it_behind() {
         a_claimer_moved(Some(4), 0, 0);
