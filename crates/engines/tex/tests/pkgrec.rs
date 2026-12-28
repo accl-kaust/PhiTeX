@@ -959,10 +959,12 @@ fn a_kept_load_that_asks_how_the_jobs_name_begins_serves_another_document() {
             r##"\def\quoted"#1"\relax{\xdef\nm{#1}\def\how{q}}\def\plainly#1\relax{\xdef\nm{#1}\def\how{p}}
 \def\setjob#1\relax{\def\pick{\ifx\next"\let\go\quoted\else\let\go\plainly\fi\go}\futurelet\next\pick#1\relax}
 \expandafter\setjob\jobname\relax
+\edef\when{\pdffilemoddate{\nm.log}}
 "##,
         )],
     );
-    let doc = format!("{DEF}\\usepackage{{pq}}\n\\how: \\nm. \\next\\meaning\\next\n\n\\bye\n");
+    let doc =
+        format!("{DEF}\\usepackage{{pq}}\n\\how: \\nm. (\\when) \\next\\meaning\\next\n\n\\bye\n");
     let kept = Kept::default();
     let go = |job: &str| {
         let k = kept.clone();

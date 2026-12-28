@@ -1774,7 +1774,7 @@ impl Run<'_, '_> {
 
     /// Whether `\jobname`'s first character is `c`: asked of what that
     /// character is ([`crate::val::job_first_projection`]) where it can tell.
-    fn job_first_is(&mut self, c: i32) -> R<bool> {
+    pub(crate) fn job_first_is(&mut self, c: i32) -> R<bool> {
         use crate::val::{JOB_ALNUM, job_first_class};
         let l = crate::fields::cell::JOBNAME;
         let is = if self.st.is_loaded(l) || self.lazy_pre(l) {
