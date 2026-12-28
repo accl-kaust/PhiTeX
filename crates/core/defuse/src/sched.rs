@@ -5325,6 +5325,125 @@ mod limit_tests {
 }
 
 #[cfg(test)]
+mod start_tests {
+    //! What a run read of its start is asked of the line, whatever comes between
+    //! ([`crate::start`]).
+    use super::*;
+    use crate::{Field, Operation, Stop, ValueId, Values};
+
+    /// `[f, x]`: defines f, and gives it, x.
+    struct Gives;
+
+    impl Operation for Gives {
+        fn name(&self) -> &'static str {
+            "gives"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let (f, x) = (Field(cx.args()[0]), cx.args()[1]);
+            cx.define(f, x);
+            cx.contribute(f, x);
+            Ok(x)
+        }
+
+        fn contributes(&self, _: &[ValueId], _: &Values, _: Field) -> bool {
+            true
+        }
+    }
+
+    /// `[f, s]`: outputs f, kept as it goes on from its last run's state, and
+    /// parks on the first contribution to s.
+    struct Rests;
+
+    impl Operation for Rests {
+        fn name(&self) -> &'static str {
+            "rests"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [f, s] = [0, 1].map(|i| Field(cx.args()[i]));
+            let x = match cx.resumed() {
+                Some(x) => x,
+                None => cx.read(f)?.unwrap_or(ValueId::UNIT),
+            };
+            cx.next_contribution(s, None)?;
+            cx.park(x);
+            cx.parked_on(s);
+            Ok(x)
+        }
+
+        fn contributes(&self, _: &[ValueId], _: &Values, _: Field) -> bool {
+            false
+        }
+    }
+
+    /// The line says 7 of f; the last node has run on a start that says 5, and
+    /// is taken off it, to be asked ([`crate::start::verify`]), which `then`
+    /// comes before.
+    fn taken_off(then: impl FnOnce(&Engine, &Pool, &[Worker], NodeId, NodeId, Field)) -> (Engine, NodeId) {
+        let e = Engine::new();
+        let v = e.values();
+        let (gives, rests) = (e.register(Arc::new(Gives)), e.register(Arc::new(Rests)));
+        let (f, s) = (v.field("f"), v.field("s"));
+        let u = e.new_unit();
+        e.push(u, gives, vec![f.0, v.int(7)]);
+        let b = e.push(u, gives, vec![s.0, v.int(1)]);
+        let r = e.push(u, rests, vec![f.0, s.0]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(v.int(7)));
+        {
+            let _task = v.task();
+            let (p, w) = Pool::new(2, 2, Limits::default(), 0);
+            p.shared.outstanding.store(100, Ordering::SeqCst);
+            let n = e.placed_node(r).unwrap();
+            e.front.on.store(true, Ordering::SeqCst);
+            *n.start.lock() = Some(Arc::new(crate::Start::new([(f, Some(v.int(5)))])));
+            for x in [&n.on_start, &n.start_asked, &n.state_stale] {
+                x.store(true, Ordering::SeqCst);
+            }
+            assert!(n.cas_state(State::Clean, State::Dirty));
+            work(&e, &p, &w[1], r).unwrap();
+            assert_eq!(e.output(r), Some(v.int(5)), "it runs on its start");
+            crate::start::check(&e, Some(&w[1]), n);
+            assert_eq!(n.state(), State::Clean);
+            assert!(crate::start::unsettled(n), "to be asked");
+            then(&e, &p, &w, b, r, s);
+        }
+        (e, r)
+    }
+
+    /// The evaluation fails before the check is made: the next one makes it.
+    #[test]
+    fn an_evaluation_that_fails_leaves_no_answer_of_a_start_unasked() {
+        let (e, r) = taken_off(|e, p, w, _, _, _| p.leave_queued(e, w));
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(e.values().int(7)));
+        assert_eq!(e.unheld(), Vec::<String>::new());
+    }
+
+    /// The answer it parked on asks it to run before the check is made: that run
+    /// goes on from its state, and what it keeps of the start is asked at its
+    /// commit.
+    #[test]
+    fn a_run_that_goes_on_off_its_start_is_asked_what_it_kept_of_it() {
+        let (e, r) = taken_off(|e, p, w, b, r, s| {
+            let wake = Wake {
+                by: Some(b),
+                cause: Cause::Range { field: s, by: b },
+                at_ns: 0,
+            };
+            assert!(mark_dirty_now(e, Some(&w[1]), e.node(r), wake));
+            work(e, p, &w[1], r).unwrap();
+            assert_eq!(e.node(r).state(), State::Dirty, "it kept the start's f");
+            p.leave_queued(e, w);
+        });
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(e.values().int(7)));
+        assert_eq!(e.unheld(), Vec::<String>::new());
+    }
+}
+
+#[cfg(test)]
 mod trial_tests {
     //! What a run made ahead of its turn holds until then
     //! ([`crate::node::Trial`]).
