@@ -353,10 +353,11 @@ pub(crate) struct Node {
     /// How long its longest run that committed took, ns (`sched::work`).
     pub(crate) full_ns: AtomicU64,
     /// How long its runs take, for whether one waits for the nodes before
-    /// it (`sched::LONG_RUN_NS`, [`Node::long_ns`]): the longest that
-    /// committed in evaluation `long_epoch`, or half of what this was
-    /// before it.
+    /// it (`sched::LONG_RUN_NS`, [`Node::long_ns`]): what evaluation
+    /// `long_epoch`, the last it ran in, began with, and its longest run
+    /// that committed in it.
     pub(crate) long: AtomicU64,
+    pub(crate) longest: AtomicU64,
     pub(crate) long_epoch: AtomicU64,
     /// Its order among the nodes placed after the same anchor in slot 1
     /// by different placers (`Ctx::rank_placement`): one of a lower rank
@@ -425,24 +426,40 @@ impl Node {
     /// A run of `ns` that committed in evaluation `epoch`.
     pub(crate) fn took(&self, ns: u64, epoch: u64) {
         self.full_ns.fetch_max(ns, Ordering::Relaxed);
-        self.long.store(ns.max(self.long_ns(epoch)), Ordering::Relaxed);
-        self.long_epoch.store(epoch, Ordering::Relaxed);
+        if self.long_epoch.load(Ordering::Relaxed) == epoch {
+            self.longest.fetch_max(ns, Ordering::Relaxed);
+        } else {
+            self.long.store(self.long_next(), Ordering::Relaxed);
+            self.longest.store(ns, Ordering::Relaxed);
+            self.long_epoch.store(epoch, Ordering::Relaxed);
+        }
     }
 
     /// How long its runs take, as evaluation `epoch` counts it: the longest
-    /// in it; one of an evaluation before (or of the session that saved the
-    /// graph) counts half, and half again in each it runs in after that. (The longest ever,
-    /// one clean build's 101 ms decided for good: sample-sigconf's last
-    /// page, 89 to 118 ms there and 10 to 18 in an edit, waited for every
-    /// node before it in all the sessions on 17 of 24 graphs, a sentence's
-    /// edit 75 to 115 ms where the other seven gave 62 to 66.)
+    /// in it or in the one it last ran in, or half of what that one began
+    /// with (a run there may have been a short one on a value on the way).
+    /// The clean build's count half: a first run makes what the others find
+    /// made. (The longest ever, one clean build's 101 ms decided for good:
+    /// sample-sigconf's last page, 89 to 118 ms there and 10 to 18 in an
+    /// edit, waited for every node before it in all the sessions on 17 of
+    /// 24 graphs, a sentence's edit 75 to 115 ms where the other seven gave
+    /// 62 to 66.)
     pub(crate) fn long_ns(&self, epoch: u64) -> u64 {
-        let x = self.long.load(Ordering::Relaxed);
         if self.long_epoch.load(Ordering::Relaxed) == epoch {
-            x
+            self.long
+                .load(Ordering::Relaxed)
+                .max(self.longest.load(Ordering::Relaxed))
         } else {
-            x / 2
+            self.long_next()
         }
+    }
+
+    /// [`Node::long_ns`] in an evaluation after those it ran in: what a
+    /// saved graph has of it.
+    pub(crate) fn long_next(&self) -> u64 {
+        let clean = self.long_epoch.load(Ordering::Relaxed) == 1;
+        let x = self.longest.load(Ordering::Relaxed);
+        (if clean { x / 2 } else { x }).max(self.long.load(Ordering::Relaxed) / 2)
     }
 
     pub(crate) fn new(
@@ -496,6 +513,7 @@ impl Node {
             rank: AtomicU64::new(0),
             full_ns: AtomicU64::new(0),
             long: AtomicU64::new(0),
+            longest: AtomicU64::new(0),
             long_epoch: AtomicU64::new(u64::MAX),
             refuted: AtomicBool::new(false),
             moves: AtomicBool::new(false),

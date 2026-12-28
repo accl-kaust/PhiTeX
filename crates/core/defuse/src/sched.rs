@@ -2969,7 +2969,7 @@ fn work_caught(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), E
 }
 
 /// A run this long, as its node's longest one that committed took
-/// ([`Node::long_ns`]: of this evaluation, those before it counting less; its
+/// ([`Node::long_ns`]; its
 /// last may be a short one on a value on the way, where the routine's
 /// long part did not run: then it committed that, and the text after it
 /// ran the same 4 s at once, Grail's lastpage hook, accl 23633), starts
@@ -4854,30 +4854,51 @@ mod long_tests {
         }
     }
 
-    /// A long run counts whole in its evaluation, whatever short ones
-    /// follow it there, and half as much in each after it: one clean
-    /// build's time does not hold the node back for good, one of seconds
-    /// does for some.
-    #[test]
-    fn a_time_of_an_evaluation_before_counts_half() {
+    fn node() -> (Engine, NodeId) {
         let e = Engine::new();
         let op = e.register(Arc::new(Idle));
         let u = e.new_unit();
         let n = e.push(u, op, vec![]);
+        (e, n)
+    }
+    const MS: u64 = 1_000_000;
+
+    /// A clean build's long run counts whole in it and half in the edits
+    /// after it: the time of one build does not hold the node back for good.
+    #[test]
+    fn a_clean_builds_time_counts_half_after_it() {
+        let (e, n) = node();
         let node = e.placed_node(n).unwrap();
-        let ms = 1_000_000;
-        node.took(118 * ms, 1);
-        node.took(10 * ms, 1);
+        node.took(118 * MS, 1);
+        node.took(10 * MS, 1);
         assert!(node.long_ns(1) >= LONG_RUN_NS);
-        assert_eq!(node.long_ns(2), 59 * ms);
-        node.took(10 * ms, 2);
-        assert_eq!((node.long_ns(2), node.long_ns(3)), (59 * ms, 59 * ms / 2));
-        node.took(4000 * ms, 3);
-        for k in 4..8 {
-            assert!(node.long_ns(k) >= LONG_RUN_NS, "{k}");
-            node.took(ms, k);
+        assert_eq!(node.long_ns(2), 59 * MS);
+        node.took(10 * MS, 2);
+        assert_eq!((node.long_ns(2), node.long_ns(3)), (59 * MS, 59 * MS / 2));
+        assert_eq!(node.full_ns.load(Ordering::Relaxed), 118 * MS);
+    }
+
+    /// An edit's counts whole in the next, and is forgotten by halves where
+    /// the runs after it are short.
+    #[test]
+    fn an_edits_time_counts_whole_in_the_next() {
+        let (e, n) = node();
+        let node = e.placed_node(n).unwrap();
+        node.took(MS, 1);
+        for k in 2..6 {
+            node.took(MS, k);
+            node.took(115 * MS, k);
+            assert!(node.long_ns(k + 1) >= LONG_RUN_NS, "{k}");
         }
-        assert_eq!(node.full_ns.load(Ordering::Relaxed), 4000 * ms);
+        node.took(4000 * MS, 6);
+        for k in 7..12 {
+            assert!(node.long_ns(k) >= LONG_RUN_NS, "{k}");
+            node.took(MS, k);
+        }
+        for k in 12..15 {
+            node.took(MS, k);
+        }
+        assert!(node.long_ns(15) < LONG_RUN_NS);
     }
 }
 

@@ -1290,7 +1290,7 @@ impl Engine {
             put(nodes, t.put(f.0));
         }
         put(nodes, n.full_ns.load(Ordering::Acquire));
-        put(nodes, n.long.load(Ordering::Acquire));
+        put(nodes, n.long_next());
         put(nodes, n.run_start.load(Ordering::Acquire));
         let text = n.args();
         if state == State::Gone {
@@ -1810,7 +1810,7 @@ impl Engine {
             node.effect.store(dn.effect, Ordering::Release);
             *node.parked_on.lock() = dn.parked_on;
             node.full_ns.store(dn.full_ns, Ordering::Release);
-            node.long.store(dn.long, Ordering::Release);
+            node.longest.store(dn.long, Ordering::Release);
             node.run_start.store(dn.run_start, Ordering::Release);
             node.run_began.store(dn.run_start, Ordering::Release);
             node.set_state(dn.state);
