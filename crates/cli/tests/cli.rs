@@ -3722,7 +3722,8 @@ fn a_document_that_never_settles_ends_as_latexmks_last_run() {
     };
     let grows = "\\n=\\was \\advance\\n1\nIt has been \\was.\\par\n";
     let flips = "\\ifodd\\was\\newpage\\fi\n";
-    // (the last of each with nothing read back: it settles)
+    // (the last of each with nothing read back: it settles; the mark on the
+    // first page, an odd one, or the second)
     let texts = [
         doc("\\was{\\number\\n}", grows, 20),
         doc(
@@ -3731,8 +3732,8 @@ fn a_document_that_never_settles_ends_as_latexmks_last_run() {
             20,
         ),
         doc("\\other{\\number\\n}", grows, 20),
-        doc("\\was{\\thepage}", flips, 30),
-        doc("\\other{\\thepage}", flips, 30),
+        doc("\\was{\\thepage}", flips, 6),
+        doc("\\other{\\thepage}", flips, 6),
     ];
     let left = |dir: &Path| {
         (
