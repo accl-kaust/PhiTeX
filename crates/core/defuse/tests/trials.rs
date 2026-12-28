@@ -183,3 +183,90 @@ fn one_thread_runs_each_once() {
     assert_eq!(t.edit(27, 1), (27_002, 1));
     assert_eq!(t.edit(38, 1), (38_003, 1));
 }
+
+/// `[x, y, ms]`: y = x / 10, after `ms` and once the last node has begun a
+/// run since the edit (`Seen::meet`).
+struct Slow(Arc<Seen>, AtomicU32);
+
+impl Operation for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let (x, y) = (Field(cx.args()[0]), Field(cx.args()[1]));
+        let v = cx.values();
+        let ms = v.as_int(cx.args()[2]).unwrap_or(0).unsigned_abs();
+        let n = cx.read(x)?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        let t = Instant::now();
+        while self.0.meet.load(SeqCst) && self.0.begun.load(SeqCst) == self.1.load(SeqCst) {
+            if t.elapsed() > Duration::from_secs(20) {
+                self.0.alone.store(true, SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            cx.tick(1)?;
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(ms) {
+            std::thread::sleep(Duration::from_millis(1));
+            cx.tick(1)?;
+        }
+        cx.define(y, v.int(n / 10));
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[x, y, z]`: x + y + z, a long run.
+struct Sum(Arc<Seen>);
+
+impl Operation for Sum {
+    fn name(&self) -> &'static str {
+        "sum"
+    }
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        self.0.begun.fetch_add(1, SeqCst);
+        let v = cx.values();
+        let mut n = 0;
+        for f in cx.args().to_vec() {
+            n += cx.read(Field(f))?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        }
+        long(cx)?;
+        Ok(v.int(n))
+    }
+}
+
+/// Held for one node and then for another, a node tried for the first is
+/// not tried again for the second: its reads stand, and its turn takes the
+/// one trial.
+#[test]
+fn a_trial_is_kept_while_its_reads_hold() {
+    let eng = Engine::new();
+    let seen = Arc::new(Seen::default());
+    let slow = Arc::new(Slow(seen.clone(), AtomicU32::new(0)));
+    let (def, sl, sum) = (
+        eng.register(Arc::new(Def)),
+        eng.register(slow.clone()),
+        eng.register(Arc::new(Sum(seen.clone()))),
+    );
+    let v = eng.values();
+    let [x, y, z] = ["x", "y", "z"].map(|n| v.field(n).0);
+    let u = eng.new_unit();
+    let d = eng.push(u, def, vec![x, v.int(10)]);
+    eng.push(u, sl, vec![x, y, v.int(60)]);
+    eng.push(u, sl, vec![x, z, v.int(150)]);
+    let l = eng.push(u, sum, vec![x, y, z]);
+    eng.evaluate(4).unwrap();
+    // (once so that y and z move: it is held for both from then on)
+    eng.replace(d, def, vec![x, v.int(25)]);
+    eng.evaluate(4).unwrap();
+    seen.meet.store(true, SeqCst);
+    for n in [26, 27, 28] {
+        let was = seen.begun.load(SeqCst);
+        slow.1.store(was, SeqCst);
+        eng.replace(d, def, vec![x, v.int(n)]);
+        eng.evaluate(4).unwrap();
+        assert_eq!(eng.output(l).and_then(|x| v.as_int(x)), Some(n + 4));
+        assert!(!seen.alone.load(SeqCst), "no worker tried the held node");
+        assert_eq!(seen.begun.load(SeqCst) - was, 1, "x = {n}: its runs, trials or not");
+    }
+}
