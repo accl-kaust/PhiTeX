@@ -1847,9 +1847,11 @@ impl Operation for Pic {
         let _busy = crate::exec::Busy::new(&ops(&self.0).watch, 1, cx.node().raw());
         let args = cx.args().to_vec();
         // (a costly call's, its placer reading the call itself: nothing to
-        // do until it asks, `crate::call`)
+        // do until it asks, `crate::call`; made all the same where a worker
+        // has nothing else to do: its placer, run beside it, comes to the
+        // call and finds it made, and need not stop there and go again)
         let v = cx.values();
-        if of_call(v, &args) && !cx.output_wanted() {
+        if of_call(v, &args) && !cx.output_wanted() && !cx.worker_idle() {
             return Ok(v.list(vec![v.int(crate::call::NOT_MADE)]));
         }
         if let Some(h) = ops(&self.0).pic_hook.get() {

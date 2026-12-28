@@ -3614,6 +3614,7 @@ impl Graph {
         eng.set_limits(phitex_defuse::Limits {
             time,
             collect_at_bytes,
+            sweep_later: true,
             runs_per_node,
             stall,
             memory_bytes,
@@ -7694,6 +7695,19 @@ impl Build {
     /// evaluated again.
     pub fn tidy(&self) {
         self.g.tidy();
+    }
+
+    /// The readers' index swept where an edit left that due
+    /// (`phitex_defuse::Limits::sweep_later`), while `go` says to: once
+    /// the session is idle.
+    /// ([`phitex_defuse::Engine::sweep_while`]).
+    pub fn sweep_while(&self, go: &mut dyn FnMut(bool) -> bool) {
+        self.g.eng.sweep_while(go);
+    }
+
+    /// Whether [`Build::sweep_while`] has anything to do.
+    pub fn sweep_due(&self) -> bool {
+        self.g.eng.sweep_due()
     }
 
     /// `PHITEX_TEX_TIME`: the evaluation's phases (ends `t_before`,

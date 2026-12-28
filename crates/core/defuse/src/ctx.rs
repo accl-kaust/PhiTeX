@@ -1925,6 +1925,14 @@ impl<'a> Ctx<'a> {
             .any(|rd| matches!(*rd.kind(), ReadKind::Placed { i, .. } if r.placed.get(i) == Some(&self.me.id)))
     }
 
+    /// Whether a worker of my evaluation has nothing to run: work my
+    /// placer may not want costs nobody's time then. Not recorded: for
+    /// where work is done, never what it makes.
+    #[must_use]
+    pub fn worker_idle(&self) -> bool {
+        self.worker.is_some_and(Worker::others_idle)
+    }
+
     /// Whether every read the last run of the node my `i`-th placement
     /// stands for made of field `f` gives what it gave with `f` defined
     /// as `x`: the walk my commit of that definition makes would re-ask

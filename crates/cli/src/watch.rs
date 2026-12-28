@@ -3785,6 +3785,30 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                             }
                         },
                     }
+                    // (and what the edits left to clear away, until the next
+                    // event)
+                    let (t, mut looked, mut longest, mut looks) =
+                        (Instant::now(), Instant::now(), Duration::ZERO, 0u64);
+                    let due = s.sweep_due();
+                    s.sweep_while(&mut |_| {
+                        longest = longest.max(looked.elapsed());
+                        (looked, looks) = (Instant::now(), looks + 1);
+                        match rx.try_recv() {
+                            Ok(e) => {
+                                held.push_back(e);
+                                false
+                            }
+                            Err(_) => true,
+                        }
+                    });
+                    // (`PHITEX_TEX_TIME`: what an event could have waited)
+                    if due && phitex_tex::tex_time() {
+                        eprintln!(
+                            "sweep at idle: {:?}, {looks} looks for an event, at most {:?} apart",
+                            t.elapsed(),
+                            longest.max(looked.elapsed())
+                        );
+                    }
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,

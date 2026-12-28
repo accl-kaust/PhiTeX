@@ -3413,6 +3413,22 @@ impl Session {
         !self.job.ini && self.job.node_records
     }
 
+    /// The session idle: what the edits left the build to clear away
+    /// ([`phitex_tex::Build::sweep_while`]), while `go` says to.
+    pub fn sweep_while(&self, go: &mut dyn FnMut(bool) -> bool) {
+        if let Some(b) = &self.build {
+            b.sweep_while(go);
+        }
+    }
+
+    /// Whether [`Session::sweep_while`] has anything to do.
+    #[must_use]
+    pub fn sweep_due(&self) -> bool {
+        self.build
+            .as_ref()
+            .is_some_and(phitex_tex::Build::sweep_due)
+    }
+
     /// The package loads' and the document nodes' records stored, when
     /// a build changed them since last stored: once the session is idle
     /// (`phitex build` after its build, `watch` when no event came for a
