@@ -3693,6 +3693,114 @@ fn build_rounds_are_latexmks_runs() {
     }
 }
 
+/// A document whose files never settle ends as latexmk's fifth run of
+/// pdflatex leaves it, its most, and after every edit as a clean build does:
+/// a count one more in every run (the page has the 4 it read, the `.aux`
+/// the 5 it wrote; the loop-back made a pass more where a step placed in a
+/// later pass had passes of its own), and a mark that moves its own page and
+/// back. An edit went on from the state the last build stopped in, a text
+/// that settles too.
+#[test]
+fn a_document_that_never_settles_ends_as_latexmks_last_run() {
+    let _one = one();
+    let bin = Path::new(env!("CARGO_BIN_EXE_phitex"));
+    let words = |a: usize, b: usize| {
+        (a..b).fold(String::new(), |mut s, k| {
+            if k % 12 == 0 {
+                let _ = writeln!(s, "\\section{{Section {k}}}");
+            }
+            let _ = write!(s, "Some words of paragraph {k} that fill a few lines of the page they stand on, with \\emph{{an emphasis}} and more after it, so that it breaks.\n\n");
+            s
+        })
+    };
+    let doc = |save: &str, mark: &str, n: usize| {
+        format!(
+            "\\documentclass{{article}}\n\\pdftrailerid{{}}\n\\newcount\\n\n\\def\\was{{0}}\n\\begin{{document}}\n\\tableofcontents\n{}{mark}\\makeatletter\\protected@write\\@auxout{{}}{{\\gdef\\string{save}}}\\makeatother\n\n{}\\end{{document}}\n",
+            words(0, n),
+            words(n, 60)
+        )
+    };
+    let grows = "\\n=\\was \\advance\\n1\nIt has been \\was.\\par\n";
+    let flips = "\\ifodd\\was\\newpage\\fi\n";
+    // (the last of each with nothing read back: it settles; the mark on the
+    // first page, an odd one, or the second)
+    let texts = [
+        doc("\\was{\\number\\n}", grows, 20),
+        doc(
+            "\\was{\\number\\n}",
+            &grows.replace("been", "always been"),
+            20,
+        ),
+        doc("\\other{\\number\\n}", grows, 20),
+        doc("\\was{\\thepage}", flips, 6),
+        doc("\\other{\\thepage}", flips, 6),
+    ];
+    let left = |dir: &Path| {
+        (
+            std::fs::read(dir.join("d.pdf")).expect("the PDF"),
+            std::fs::read_to_string(dir.join("d.aux")).expect("the .aux"),
+        )
+    };
+    let clean: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(k, t)| {
+            let dir = scratch(&format!("never-settles-{k}"));
+            std::fs::write(dir.join("d.tex"), t).expect("the document");
+            let out = command(bin, &dir)
+                .env("PHITEX_GRAPH", "0")
+                .args(["build", "--exact-pdf", "-j", "2", "d.tex"])
+                .output()
+                .expect("phitex runs");
+            assert_eq!(out.status.success(), k == 2 || k == 4, "text {k}");
+            left(&dir)
+        })
+        .collect();
+    assert!(
+        clean[0].1.contains("\\gdef \\was{5}") || clean[0].1.contains("\\gdef\\was{5}"),
+        "not the fifth run's .aux:\n{}",
+        clean[0].1
+    );
+    let dir = scratch("never-settles-watch");
+    std::fs::write(dir.join("d.tex"), &texts[0]).expect("the document");
+    let mut child = command(bin, &dir)
+        .args([
+            "watch",
+            "--write",
+            "--json",
+            "--no-view",
+            "--exact-pdf",
+            "-j",
+            "2",
+            "d.tex",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("phitex watch runs");
+    let stdout = child.stdout.take().expect("its output");
+    let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+    let mut seen = Vec::new();
+    until(&mut lines, "build", &1.into(), &mut seen);
+    let mut wrong = Vec::new();
+    for (i, k) in [1, 0, 2, 0, 3, 4, 3, 4, 2].into_iter().enumerate() {
+        std::fs::write(dir.join("d.tex"), &texts[k]).expect("the edit");
+        until(&mut lines, "build", &(i + 2).into(), &mut seen);
+        if left(&dir) != clean[k] {
+            wrong.push((i, k));
+        }
+    }
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(b"q\n");
+    }
+    let _ = child.wait();
+    assert!(
+        wrong.is_empty(),
+        "not as clean builds: (edit, text) {wrong:?}"
+    );
+}
+
 /// A watch saves its persisted graph after its first build, not only as
 /// it ends: killed then, the next watch loads it and runs nothing. (A
 /// watch's graph is a watch's: `phitex build` writes its PDF in another
