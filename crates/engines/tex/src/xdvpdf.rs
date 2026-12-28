@@ -1818,9 +1818,9 @@ pub(crate) fn file(
     let t_defs = t0.elapsed().saturating_sub(t_head);
     let files = (p.files)();
     // (the start made ahead, waited for where it is being made)
-    let made = warming().locked().take();
-    if let Some(made) = made {
-        let _ = made.join();
+    let ahead = warming().locked().take();
+    if let Some(ahead) = ahead {
+        let _ = ahead.join();
     }
     // (the last link's state, taken: a build linking meanwhile starts
     // its own; another head of the same session's start (a font loaded

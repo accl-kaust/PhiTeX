@@ -875,6 +875,7 @@ impl Memo {
 
     /// Whether every read gives what it gave, each made as the load's;
     /// `Err`: the field of the first that does not.
+    #[allow(clippy::too_many_lines)]
     fn holds(
         &self,
         cx: &mut Ctx<'_>,
