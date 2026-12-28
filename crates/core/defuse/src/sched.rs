@@ -2082,6 +2082,19 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 .into_iter()
                 .filter(|&n| eng.placed_node(n).is_some_and(|x| x.state() == State::Dirty))
                 .partition(|&n| eng.op(eng.node(n).op()).read_back());
+            // (none being let go by an idle worker (`release_past_only`), off
+            // the list and not queued yet: it is counted under the list's
+            // lock (`release_frontier`), so one of the two sees the other.
+            // Unseen, the line was taken for quiet with that run to come, and
+            // the `.aux`'s writer, let go beside it, wrote the file twice)
+            let at_frontier = {
+                let mut m = pool.shared.frontier_waiting.lock();
+                (pool.outstanding() == 0).then(|| std::mem::take(&mut *m))
+            };
+            let Some(at_frontier) = at_frontier else {
+                pool.shared.deferred.lock().extend(outs.into_iter().chain(read_backs));
+                continue;
+            };
             pool.shared.deferred.lock().extend(outs);
             // (those at the frontier: the layer is quiet, nothing places a
             // node before them now. Let go together: one that reads what an
@@ -2089,7 +2102,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             eng.frontier_gen.fetch_add(1, Ordering::AcqRel);
             let old = eng.frontier.swap(0, Ordering::AcqRel);
             log_frontier(eng, old, 0, None, "quiet");
-            let mut rel: Vec<NodeId> = std::mem::take(&mut *pool.shared.frontier_waiting.lock())
+            let mut rel: Vec<NodeId> = at_frontier
                 .into_iter()
                 .filter(|&n| eng.placed_node(n).is_some_and(|x| x.state() == State::Dirty))
                 .collect();
@@ -4404,8 +4417,12 @@ pub(crate) fn release_frontier(eng: &Engine, w: Option<&Worker>) -> usize {
             }
         }
         *m = keep;
+        // (off the list and not queued yet: counted all the same, or the
+        // line looks quiet to the worker that decides so)
+        w.shared.outstanding.fetch_add(go.len(), Ordering::SeqCst);
         go
     };
+    let counted = go.len();
     if run_log() && !go.is_empty() {
         elog!(
             "frontier: released {} at {} t {}",
@@ -4435,6 +4452,9 @@ pub(crate) fn release_frontier(eng: &Engine, w: Option<&Worker>) -> usize {
             enqueue(eng, Some(w), x, wake);
             released += 1;
         }
+    }
+    for _ in 0..counted {
+        w.shared.done_one();
     }
     released
 }

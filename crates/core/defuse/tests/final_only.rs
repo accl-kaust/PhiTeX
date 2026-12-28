@@ -247,6 +247,11 @@ impl Operation for PageContrib {
     fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
         let v = cx.values();
         let a = cx.args().to_vec();
+        // (its run in its turn alone: a trial is not held at the frontier,
+        // and the turn that takes its product never stops there)
+        if cx.is_trial() {
+            cx.wait_settled()?;
+        }
         let x = cx.read(Field(a[0]))?.unwrap_or_else(|| v.int(0));
         let ms = v.as_int(a[1]).unwrap_or(0).unsigned_abs();
         std::thread::sleep(Duration::from_millis(ms));
