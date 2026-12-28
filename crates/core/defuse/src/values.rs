@@ -563,8 +563,7 @@ impl Values {
             let (_, plain, seqs) = self.footprint();
             plain as u64 + seqs as u64 * Self::ROPE_BYTES
         };
-        let n = self.plain.len();
-        let mut plain_mark = vec![0u64; n.div_ceil(64)];
+        let mut plain_mark = vec![0u64; self.plain.len().div_ceil(64)];
         let mut rope_mark: FxHashSet<u64> = FxHashSet::default();
         // (each root marked as it is given, through a stack of what it
         // reaches: a list of every root at once was 8 bytes a read of
@@ -573,7 +572,7 @@ impl Values {
         let mut stack: Vec<ValueId> = Vec::new();
         roots(&mut |root| {
             stack.push(root);
-            self.mark_from(&mut stack, n, &mut plain_mark, &mut rope_mark);
+            self.mark_from(&mut stack, &mut plain_mark, &mut rope_mark);
         });
         let mut out = Collected {
             bytes_before: before,
@@ -588,9 +587,15 @@ impl Values {
         for sh in &*self.plain_ix {
             sh.0.write().clear();
         }
-        for i in 0..n {
+        // (every slot there is now: a name the roots' giver was the first to ask
+        // for has one past those there were as this began. Left out, it was in no
+        // index, and was made again with another id by who asked next; from the
+        // next collection on, which found both, it was the first again: the pages'
+        // keys of amsldoc's first pages, defined under the second, were not found,
+        // the pages dropped, and no edit after changed the PDF)
+        for i in 0..self.plain.len() {
             let Some(slot) = self.plain.get(i) else { continue };
-            if slot.list && plain_mark[i / 64] & (1 << (i % 64)) == 0 {
+            if slot.list && plain_mark.get(i / 64).is_none_or(|m| m & (1 << (i % 64)) == 0) {
                 let p = slot.ptr.swap(std::ptr::null_mut(), Ordering::SeqCst);
                 if !p.is_null() {
                     // SAFETY: the slot's count of its `Arc`, taken with
@@ -685,7 +690,7 @@ impl Values {
     }
 
     /// Marks what `stack`'s values reach ([`Values::collect`]).
-    fn mark_from(&self, stack: &mut Vec<ValueId>, n: usize, plain_mark: &mut [u64], rope_mark: &mut FxHashSet<u64>) {
+    fn mark_from(&self, stack: &mut Vec<ValueId>, plain_mark: &mut Vec<u64>, rope_mark: &mut FxHashSet<u64>) {
         while let Some(x) = stack.pop() {
             match x.tag() {
                 T_SEQ if x != ValueId::NIL => {
@@ -702,7 +707,14 @@ impl Values {
                 }
                 T_STR | T_LIST | T_BIG => {
                     let i = self.plain_index(x);
-                    if i >= n || plain_mark[i / 64] & (1 << (i % 64)) != 0 {
+                    if self.plain.get(i).is_none() {
+                        continue;
+                    }
+                    // (made since the collection began, by who gives the roots)
+                    if i / 64 >= plain_mark.len() {
+                        plain_mark.resize(i / 64 + 1, 0);
+                    }
+                    if plain_mark[i / 64] & (1 << (i % 64)) != 0 {
                         continue;
                     }
                     plain_mark[i / 64] |= 1 << (i % 64);
@@ -1667,6 +1679,32 @@ mod tests {
             assert_ne!(a, b);
             assert_eq!(v.seq_to_vec(v.seq_concat(a, b)), vec![v.int(1), v.int(2)]);
         }
+    }
+
+    /// What the roots' giver makes as it gives them, the first to ask for a name,
+    /// is one value after as before: found by its content, with what it holds.
+    #[test]
+    fn a_value_made_while_the_roots_are_given_keeps_its_id() {
+        let v = super::Values::new();
+        let old = v.list(vec![v.str("held by one made now")]);
+        let mut made = Vec::new();
+        // (more than a thread's run of slots, so that some are past those there
+        // were as the collection began)
+        v.collect(&mut |keep: &mut dyn FnMut(ValueId)| {
+            for i in 0..200 {
+                made.push(v.str(&format!("asked for first by a collection {i}")));
+            }
+            let l = v.list(vec![old, made[0]]);
+            made.push(l);
+            keep(l);
+        });
+        let l = made.pop().unwrap();
+        for (i, &x) in made.iter().enumerate() {
+            assert_eq!(v.str(&format!("asked for first by a collection {i}")), x);
+        }
+        assert_eq!(v.with_list(l, <[ValueId]>::to_vec), Some(vec![old, made[0]]));
+        assert!(v.with_list(old, |xs| xs.len()).is_some(), "held by it, and taken");
+        assert_eq!(v.list(vec![old, made[0]]), l);
     }
 
     /// A content whose id is a probe's, its content hash's slot held by

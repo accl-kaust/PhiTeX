@@ -6959,6 +6959,12 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     });
     let beside = Beside::of(eng, &inner, pos, true);
     m.lifts.fetch_add(1, Ordering::AcqRel);
+    // (it may be committing now: a reader that commit asked, and that has run
+    // since, is asked again by this move for what it gave there,
+    // `sched::asked_before`. Taken for the commit's own second re-ask, the
+    // text before which a page's finisher stood for a moment kept the
+    // definitions of its routine: acm at -j16 on starts, 1 build in 22000)
+    m.restated.fetch_add(1, Ordering::AcqRel);
     let moves = seg.moved.load(Ordering::Acquire);
     inner.nodes.remove(&pos);
     eng.structure_changed();
@@ -7182,6 +7188,8 @@ fn land(
             }
             eng.bump(d.f);
         }
+        // (as where it was lifted: what it gives, it gives here now)
+        m.restated.fetch_add(1, Ordering::AcqRel);
         log_placed(eng, m, "moved after", after);
         return Some((p, seg.id, defs, b));
     }
@@ -9393,6 +9401,103 @@ mod tests {
                 "R kept what C took back (removed: {removed}): {had:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_node_moved_while_it_commits_asks_the_reader_its_commit_asked() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // C commits what it gives s where it stands before R, and asks R, which
+        // runs on it and is done while C's commit goes on. C's placer now moves C
+        // past R: R reads s without it, and is asked again.
+        let e = Engine::new();
+        let gives = e.register(Arc::new(Gives));
+        let folds = e.register(Arc::new(Folds));
+        let v = e.values();
+        let s = v.field("s").0;
+        let u = e.new_unit();
+        let c = e.push(u, gives, vec![s, v.int(5)]);
+        let r = e.push(u, folds, vec![s]);
+        e.evaluate(1).unwrap();
+        let had = e.output(r);
+        let (cn, rn) = (e.node(c), e.node(r));
+        cn.committing.store(true, Ordering::SeqCst);
+        let ask = || {
+            crate::sched::mark_stale(
+                &e,
+                None,
+                rn,
+                crate::node::Wake {
+                    by: Some(c),
+                    cause: crate::Cause::Range {
+                        field: crate::values::Field(s),
+                        by: c,
+                    },
+                    at_ns: 0,
+                },
+            )
+        };
+        assert!(ask(), "C's commit asks R");
+        e.evaluate(1).unwrap();
+        assert_eq!(rn.state(), crate::node::State::Clean);
+        assert!(!ask(), "once for all C's commit has published");
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(r);
+        assert!(super::relocate(&e, None, c, cn, to, &Default::default(), &mut st));
+        assert_ne!(rn.state(), crate::node::State::Clean, "R kept what C gave it before");
+        cn.committing.store(false, Ordering::SeqCst);
+        e.evaluate(1).unwrap();
+        assert_ne!(e.output(r), had);
+    }
+
+    /// `[s, t]`: folds `t`, and going on from its last run's state has what that
+    /// one folded; then reads the first contribution to `s`, which it parks on.
+    struct Keeps;
+
+    impl Operation for Keeps {
+        fn name(&self) -> &'static str {
+            "keeps"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [s, t] = [0, 1].map(|i| crate::values::Field(cx.args()[i]));
+            let sum = match cx.resumed() {
+                Some(x) => x,
+                None => cx.fold(t, None, None)?,
+            };
+            let first = cx.next_contribution(s, None)?;
+            cx.park(sum);
+            cx.parked_on(s);
+            Ok(cx.values().list(vec![first.map_or(ValueId::UNIT, |x| x.1), sum]))
+        }
+    }
+
+    #[test]
+    fn a_queued_reader_is_told_that_what_it_kept_moved_too() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // R, parked at the hole B was, is queued as that fills. Before it has run
+        // C, further on, gives t another value: R goes back far enough for that
+        // already and is not asked again, but goes on from its state with what it
+        // had folded of t.
+        let e = Engine::new();
+        let gives = e.register(Arc::new(Gives));
+        let keeps = e.register(Arc::new(Keeps));
+        let v = e.values();
+        let (s, t) = (v.field("s"), v.field("t"));
+        let u = e.new_unit();
+        let b = e.push(u, gives, vec![s.0, v.int(1)]);
+        let c = e.push(u, gives, vec![t.0, v.int(2)]);
+        let r = e.push(u, keeps, vec![s.0, t.0]);
+        e.evaluate(1).unwrap();
+        let had = e.output(r);
+        let filled = crate::node::Wake {
+            by: Some(b),
+            cause: crate::Cause::Range { field: s, by: b },
+            at_ns: 0,
+        };
+        assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), filled));
+        e.replace(c, gives, vec![t.0, v.int(20)]);
+        e.evaluate(1).unwrap();
+        assert_ne!(e.output(r), had);
     }
 
     #[test]
