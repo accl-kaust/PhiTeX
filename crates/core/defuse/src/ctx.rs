@@ -151,8 +151,11 @@ fn stop() -> Stop {
 
 impl<'a> Ctx<'a> {
     pub(crate) fn new(eng: &'a Engine, worker: Option<&'a Worker>, me: &'a Arc<Node>) -> Ctx<'a> {
-        let merged = me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst);
-        Ctx::of(eng, worker, me, merged)
+        let mut cx = Ctx::of(eng, worker, me, false);
+        // (after the cause is taken: one merged into it says so under the lock it
+        // is taken under, and is not missed)
+        cx.woke_merged = me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst);
+        cx
     }
 
     /// A context that is no run's (`Operation::ahead`): what it reads is
