@@ -125,7 +125,7 @@ Grail 400 at -j8 (accl 59078, with the guide asked for and refused) and -j16
 fails now and then at -j8, at the base too (300 runs each, mc 105167: base 1,
 the merge of the guide 4, this branch 4): not found out.
 
-## The guide by default: first not (2026-12-28, 3f194cb74; the next section: now it is)
+## The guide by default: first not (2026-12-28, 3f194cb74)
 
 Three rules on what the guide may say (`guide::wrong`, `guide::defined`):
 
@@ -163,32 +163,51 @@ What keeps it off:
 
 No run over more documents of the corpus was made, nor the 400 builds each.
 
-## The guide by default (2026-12-28, 143c9d23a)
+## The guide by default, again: not yet (2026-12-29)
 
-On more than one thread, not in WebAssembly, and not where the pieces are given
-an earlier build's states: one function decides, `api::guided`.
-`PHITEX_GUIDE=0`: never; `=1`: in WebAssembly too.
+Off unless `PHITEX_GUIDE=1`; one function decides, `api::guided`, and gives no
+guide where the pieces are given an earlier build's states.
 
-**Both misses were one rule's**: with starts given, the page loop went on past a
-routine that had not run, on a guess of what it gives back, as if the text on
-starts rested on no routine. floats2col's float macros read the lists the
-routines hand on (`\@freelist`, `\@currlist`, `\@currbox`): each wave of the text
-through them reached the pages the loop had made ahead, and a few pages'
-routines ran 5 to 9 times each. acm's first six pages' routines ran side by
-side, each doing the 75 ms that is the first one's to do, and then corrected one
-another. The loop now waits for its routines as without the guide.
+What was found:
 
-- floats2col: more than 213 runs in 0 of 80 builds at -j8 and 0 of 80 at -j16,
-  at most 211 (mc 105494); with the rule in 6 of 60 (mc 105486).
-- acm -j8, 30 builds each: 1.200 s and 1.191 without the guide, 1.01; -j16 1.251
-  and 1.285 (accl 59530). The first pass takes as long either way, some 650 ms:
-  the title and the first routine are its critical path, which no start
-  shortens. The other workers do half the work, 2.7 s for 5.1.
-- amsldoc -j8 0.75 to 0.77, -j16 0.77 (accl 59523, 59526).
-- Few threads (accl 59533): amsldoc -j2 0.94, -j3 0.79, -j4 0.76; acm 1.02, 1.00,
-  1.00; Grail 0.98 at each.
+- **The page loop went on past a routine on a guess where starts were given**, as
+  if the text on them rested on no routine. acm's first six pages' routines ran
+  side by side, each doing the 75 ms that is the first one's, and corrected one
+  another: its 2 to 5% at -j8. The loop waits now as without the guide.
+- **Reads a start had answered were never asked of the line once their field was
+  struck off** (13 of amsldoc's nodes in 1 build of 12 at -j16, the PDF right, the
+  graph an edit starts from not; mc 105515, found by the end check). A start
+  answers for the same fields all its life now (`Trail::has`; test
+  `start::a_field_struck_off_is_asked_where_it_was_answered`, red without; amsldoc
+  -j16 400 builds, 0 bad, mc 105523). Part of what the guide seemed to gain was
+  this: floats2col's "0 of 160 builds over 213" (mc 105494) and some of
+  amsldoc's.
+- A node asked for its start just before the guide came to it, and whether the
+  guide would come just after, had neither the start nor the wait and ran twice
+  (`start::the_text_waits_for_its_guide`, 5 in 2000, then 0 in 6000, mc 105505,
+  105506).
 
-And a race: a node asked for its start just before the guide came to it, and
-whether the guide would come just after, had neither the start nor the wait and
-ran twice (`start::the_text_waits_for_its_guide`, 5 in 2000, now 0 in 6000, mc
-105505, 105506).
+floats2col with the reads asked, builds over 213 runs for 194 pages:
+
+| | over | most runs |
+|---|---|---|
+| each start asked as the front comes to it (mc 105528) | 133 of 160 | 1723 |
+| a field's readers called back together (mc 105535) | 20 of 60 | 245 |
+| the guide gives up where it is wrong of a field in one start of 16 (mc 105543) | 21 of 80 | 235 |
+| and takes every start back (mc 105575) | 6 of 70 | 241 |
+| every routine held till the text before it is asked (mc 105546) | 0 of 80 | 211 |
+
+The last costs Grail 23% (6.55 s, 5.31 without the guide; accl 59562): its pages wait for
+all the text behind a slow picture. Cause: without a guide a piece that reads the
+float lists waits at the page loop's frontier for the routine, a hole the loop
+stops at; on a start it runs, and its wrong lines are on pages made before the
+text comes to it. It gives up early, after 1 to 26 routines in most builds, and the
+reruns come after: something of the pieces run till then stays.
+
+Walls against no guide, 12 builds each (accl 59565, before every start was taken
+back, which only a build whose guide gives up does; amsldoc's, acm's and Grail's
+do not): amsldoc -j8 0.77, -j16 0.76; acm 1.02, 0.96; Grail 1.00, 1.00; -j1 within
+1%. para4000 1.02, 1.02, for a look at each of its 4000 nodes for its
+`\begin{document}`, now at its text (not measured again). Few threads (accl 59533,
+before the reads were asked): amsldoc -j2 0.94, -j3 0.79, -j4 0.76; acm 1.02 at
+most; Grail 0.98.

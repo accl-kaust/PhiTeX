@@ -545,8 +545,9 @@ pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field) {
     }
 }
 
-/// The guide has given up over `f`: every node a start answered for it, or for
-/// any field a routine defines, runs again on no start, those at work too. It
+/// The guide has given up over `f`: every node a start answered for anything
+/// runs again on none, those at work too (only those answered for `f` or for a
+/// routine's field: floats2col over in 18 builds of 70, not 6, mc 105575). It
 /// waits then for the routine before it as with no guide, a hole the page loop
 /// stops at; left as it is, its wrong lines were on the pages made till the
 /// text came to it, and those pages' routines ran again.
@@ -569,18 +570,12 @@ pub(crate) fn recall_all(eng: &Engine, w: Option<&Worker>, f: Field) {
     }
 }
 
-/// `n`, on its start, taken back ([`recall_all`]) where that answered it for
-/// `f` or a routine's field.
+/// `n`, on its start, taken back ([`recall_all`]) where that answered it.
 fn redo(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, f: Field) {
     let Some(s) = of(n) else { return };
-    if (n.run_record()).is_some_and(|r| r.reads.iter().any(|rd| routines(eng, f, &rd) && s.answers(eng, n, &rd))) {
+    if (n.run_record()).is_some_and(|r| r.reads.iter().any(|rd| s.answers(eng, n, &rd))) {
         take_back(eng, w, n, f, false);
     }
-}
-
-fn routines(eng: &Engine, f: Field, rd: &ReadRec) -> bool {
-    (std::env::var_os("PHITEX_X2").is_none() && rd.kind().field().is_some())
-        || rd.kind().field().is_some_and(|g| g == f || eng.settle_marked(g))
 }
 
 /// Committed `n` off its start to run again, on a new one (`again`) or none.
@@ -626,7 +621,7 @@ pub(crate) const ASK: u8 = 1;
 /// The run asks the line for what it has read, and reads the line from there.
 pub(crate) const HAND_OVER: u8 = 2;
 /// The guide has given up ([`recall_all`]): the run ends, to be made again on
-/// no start, where one answered it for what a routine defines.
+/// no start, where its own has answered it.
 pub(crate) const REDO: u8 = 3;
 
 /// `n`, on its start, has committed: checked now where it was told at work
@@ -647,7 +642,7 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
     let mut memo = crate::read::FoldMemo::new();
     if told == REDO {
         let f = given_up_over(eng);
-        if !reads.iter().any(|rd| routines(eng, f, rd) && s.answers(eng, n, rd)) {
+        if !reads.iter().any(|rd| s.answers(eng, n, rd)) {
             return false;
         }
         {

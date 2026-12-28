@@ -2,7 +2,7 @@
 
 Branch `par106-feed`: the skeleton (docs/note-skeleton.md) runs on one worker of
 a clean build, beside the others, and gives nodes their starts
-(docs/spec-settled-checks.md). On by default (`PHITEX_GUIDE=0`: not).
+(docs/spec-settled-checks.md). Off unless `PHITEX_GUIDE=1`.
 
 **It is right, and it is not faster overall.** amsldoc gains; acm and para4000 do
 not change; Grail loses. It stays off.

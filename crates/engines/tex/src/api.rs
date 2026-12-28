@@ -3454,15 +3454,12 @@ type DocCuts = std::sync::Mutex<FxHashMap<String, Arc<OnceLock<Option<ValueId>>>
 /// Whether a clean build's text is run ahead of its pieces ([`Graph::guide`]),
 /// on `threads`: with others to work on what it says, and not where the
 /// pieces are given an earlier build's states (`started`), which say it at once.
-/// `PHITEX_GUIDE=0`: never; `=1`: in WebAssembly too, where a guide's state
-/// beside the text's is memory a build may not have.
+/// Only with `PHITEX_GUIDE=1`: floats2col's float macros rest on its routine,
+/// which the guide leaves out, and its routines ran more than 1.1 times a page in
+/// 1 build of 12 (docs/note-first-build.md). By default it would be on but in
+/// WebAssembly, where its state beside the text's is memory a build may not have.
 fn guided(threads: usize, started: bool) -> bool {
-    let asked = crate::exec::env_str!("PHITEX_GUIDE");
-    let on = match asked {
-        Some("0") => false,
-        Some(_) => true,
-        None => !cfg!(target_family = "wasm"),
-    };
+    let on = crate::exec::env_flag!("PHITEX_GUIDE");
     on && threads > 1 && !started
 }
 

@@ -1,9 +1,8 @@
 # First builds with the guide (2026-12-26)
 
 Branch `par106-guide`: the skeleton as a guide (docs/note-skeleton-feed.md) on
-the finished settled checks (docs/spec-settled-checks.md). On by default since
-2026-12-28 (`PHITEX_GUIDE=0`: not; docs/note-first-build.md); measured here with
-`PHITEX_GUIDE=1`; at one thread and for a text with no `\begin{document}`
+the finished settled checks (docs/spec-settled-checks.md). Off unless
+`PHITEX_GUIDE=1` (docs/note-first-build.md); at one thread and for a text with no `\begin{document}`
 (para4000) there is none.
 
 **amsldoc gains a quarter; acm does not change; Grail loses 13%.**
