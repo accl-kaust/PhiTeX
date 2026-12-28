@@ -3679,6 +3679,7 @@ impl Graph {
         let set_proj = eng.register_projection(Arc::new(crate::val::set_projection));
         eng.set_append(Arc::new(crate::val::append_items));
         let skel_proj = eng.register_projection(Arc::new(crate::val::skeleton_projection));
+        let job_first_proj = eng.register_projection(Arc::new(crate::val::job_first_projection));
         let allocs_proj = eng.register_projection(Arc::new(crate::pdfout::allocs_projection));
         let ops = Ops {
             exec,
@@ -3749,6 +3750,7 @@ impl Graph {
             num_proj,
             clist_proj,
             append_proj,
+            job_first_proj,
             set_proj,
             skel_proj,
             allocs_proj,

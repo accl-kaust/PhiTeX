@@ -1609,6 +1609,15 @@ impl Run<'_, '_> {
             let q = self.cur.tok;
             self.get_token();
             self.ck()?;
+            let t = self.cur.tok;
+            // (the job's name as its symbol: its first character, which one
+            // asked where it matters)
+            if self.rec_load && crate::defer::is_job(t) {
+                self.back_input(t);
+                self.back_input(q);
+                self.define_cs_owned(p, Mean::JobFirst, global);
+                return Ok(());
+            }
             self.unjob_cur()?;
             let t = self.cur.tok;
             self.back_input(t);
