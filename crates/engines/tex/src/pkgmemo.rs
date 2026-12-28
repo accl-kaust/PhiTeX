@@ -661,11 +661,44 @@ fn first_difference(v: &Values, x: ValueId, y: ValueId) -> Option<String> {
         .find_map(|(i, (x, y))| Some(format!("{i}.{}", first_difference(v, x, y)?)))
 }
 
-/// The records of one load from the bytes [`joined`] gave.
-pub(crate) fn read(b: &[u8]) -> Vec<Arc<Memo>> {
-    parts(b)
+/// A record as kept, decoded when it is first asked: the latest is the one
+/// nearly every build takes, and a large class's older ones are megabytes.
+pub(crate) struct Record {
+    bytes: Arc<Vec<u8>>,
+    at: std::ops::Range<usize>,
+    memo: OnceLock<Option<Arc<Memo>>>,
+}
+
+impl Record {
+    pub(crate) fn memo(&self) -> Option<&Arc<Memo>> {
+        self.memo
+            .get_or_init(|| {
+                let (table, rest) = FormatEnv::read_in(&self.bytes, self.at.clone())?;
+                Memo::read_with(table, rest).map(Arc::new)
+            })
+            .as_ref()
+    }
+}
+
+/// The records of one load from the bytes [`joined`] gave, the latest first.
+pub(crate) fn read(b: Vec<u8>) -> Vec<Arc<Record>> {
+    let start = b.as_ptr() as usize;
+    let ats: Vec<std::ops::Range<usize>> = parts(&b)
         .into_iter()
-        .filter_map(|p| Memo::read(p).map(Arc::new))
+        .map(|p| {
+            let a = p.as_ptr() as usize - start;
+            a..a + p.len()
+        })
+        .collect();
+    let bytes = Arc::new(b);
+    ats.into_iter()
+        .map(|at| {
+            Arc::new(Record {
+                bytes: Arc::clone(&bytes),
+                at,
+                memo: OnceLock::new(),
+            })
+        })
         .collect()
 }
 
@@ -691,12 +724,12 @@ pub(crate) fn apply(
     cx: &mut Ctx<'_>,
     o: &Ops,
     base: &dyn Fn(&Values, Field) -> Option<ValueId>,
-    memos: &[Arc<Memo>],
+    memos: &[Arc<Record>],
 ) -> Result<Applied, Stop> {
     let mut last = None;
     let texts = [false, true].map(|p| sibling_key(cx.values(), cx.node().raw(), cx.args(), p));
     let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
-    for m in memos {
+    for m in memos.iter().filter_map(|m| m.memo()) {
         let text = texts[usize::from(m.placed)];
         if m.node != cx.node().raw() || m.text != text {
             // (observe: what else would refuse it here)
@@ -1206,9 +1239,13 @@ impl Memo {
         o
     }
 
-    #[allow(clippy::too_many_lines)]
     fn read(b: &[u8]) -> Option<Memo> {
         let (table, rest) = FormatEnv::read(b)?;
+        Memo::read_with(table, rest)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn read_with(table: FormatEnv, rest: &[u8]) -> Option<Memo> {
         let mut d = In(rest);
         let node = d.u()?;
         let text = d.u()?;
@@ -1451,7 +1488,7 @@ pub(crate) struct Memos {
 /// The format's bindings by field.
 pub(crate) type BaseEnv = Arc<dyn Fn(&Values, Field) -> Option<ValueId> + Send + Sync>;
 
-type Kept = Arc<OnceLock<Vec<Arc<Memo>>>>;
+type Kept = Arc<OnceLock<Vec<Arc<Record>>>>;
 
 impl Memos {
     /// The records of load `key`, asked of `source` the first time.
@@ -1459,20 +1496,20 @@ impl Memos {
         &self,
         key: &str,
         source: Option<&crate::api::PkgrecSource>,
-    ) -> Vec<Arc<Memo>> {
+    ) -> Vec<Arc<Record>> {
         let Some(source) = source else {
             return Vec::new();
         };
         let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
         cell.get_or_init(|| {
             let t0 = std::time::Instant::now();
-            let b = source(key);
+            let b = source(key).unwrap_or_default();
             let t1 = t0.elapsed();
-            let ms = b.as_ref().map(|b| read(b)).unwrap_or_default();
-            crate::timeline::note(
-                &format!("a load's records, {} bytes: read", b.map_or(0, |b| b.len())),
-                t1,
-            );
+            crate::timeline::note(&format!("a load's records, {} bytes: read", b.len()), t1);
+            let ms = read(b);
+            // (the latest here: whoever reads the records ahead of the
+            // build, `LoadHints::read_ahead`, decodes it there)
+            let _ = ms.first().map(|m| m.memo());
             crate::timeline::note("a load's records: decoded", t0.elapsed().saturating_sub(t1));
             ms
         })
@@ -1513,7 +1550,7 @@ impl Memos {
     /// The values the records made, for a collection.
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         for ms in self.by_key.locked().values().filter_map(|c| c.get()) {
-            for m in ms {
+            for m in ms.iter().filter_map(|m| m.memo.get()?.as_ref()) {
                 m.roots(keep);
             }
         }
@@ -1549,11 +1586,12 @@ impl Memos {
 /// is made: a record of another place gives a guess as good.)
 pub(crate) fn predicted(
     v: &Values,
-    memos: &[Arc<Memo>],
+    memos: &[Arc<Record>],
     args: &[ValueId],
 ) -> Option<Vec<(Field, ValueId)>> {
     let m = memos
         .iter()
+        .filter_map(|m| m.memo())
         .find(|m| m.text == sibling_key(v, m.node, args, m.placed))?;
     let t0 = std::time::Instant::now();
     let ds = m.predicted(v);

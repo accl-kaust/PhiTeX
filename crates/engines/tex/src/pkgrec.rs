@@ -505,7 +505,7 @@ impl LoadHints {
         let n = threads.min(WARM_THREADS);
         *self.warming.locked() = Some(crate::exec::thread(move || {
             for k in l.ahead.get().into_iter().flatten() {
-                if let Some(m) = l.memos(k).first() {
+                if let Some(m) = l.memos(k).first().and_then(|m| m.memo()) {
                     m.warm(eng.values(), n);
                 }
             }
@@ -547,7 +547,7 @@ impl LoadHints {
     }
 
     /// The runs kept of load `key` ([`crate::pkgmemo`]).
-    pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Memo>> {
+    pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Record>> {
         self.memos.of(key, self.memo_source.get())
     }
 
