@@ -1818,7 +1818,7 @@ impl Pool {
             }
             // (nothing to run: a part of the sweep the pass began, then
             // looked again)
-            if eng.sweep_some() {
+            if !eng.sweeps_later() && eng.sweep_some() {
                 continue;
             }
             if self.try_held(eng, w) || self.work_ahead(eng, w) {
@@ -2169,7 +2169,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                 // (the records of the runs the pass before threw away dropped,
                 // by the workers with nothing to run while the pass goes
                 // on; one alone has no such time, and makes it now)
-                if eng.sweep_begin() {
+                if !eng.sweeps_later() && eng.sweep_begin() {
                     if pool.n > 1 {
                         pool.shared.wake_all();
                     } else {
@@ -3345,7 +3345,13 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         to_try(eng, &pool.shared, node, x);
         return Ok(());
     }
-    if await_trial(&pool.shared, node, quiet) {
+    // (not where its last run stands: nothing is run then. amsldoc's \section
+    // at -j8 waited up to 17 ms for a trial of a run that stood. What the
+    // trial makes is looked at as ever, `Ctx::trial_stands`)
+    if matches!(*node.trial.lock(), Trial::Running(_))
+        && Ctx::trial(eng, node).last_run_stands().is_none()
+        && await_trial(&pool.shared, node, quiet)
+    {
         return Ok(());
     }
     // (after the first pass what stands past the frontier is a whole state,
@@ -4972,6 +4978,34 @@ mod trial_tests {
         }
         assert!(matches!(*node.trial.lock(), Trial::Running(true)));
         assert_eq!(sh.outstanding.load(Ordering::SeqCst), 1);
+    }
+
+    /// A node whose last run stands at its turn is over then, its trial
+    /// still under way: it does not wait for it.
+    #[test]
+    fn a_node_whose_last_run_stands_waits_for_no_trial() {
+        let e = Engine::new();
+        let v = e.values();
+        let op = e.register(Arc::new(Idle));
+        let u = e.new_unit();
+        let n = e.push(u, op, vec![]);
+        e.evaluate(1).unwrap();
+        let _task = v.task();
+        let (p, w) = Pool::new(2, 2, Limits::default(), 0);
+        let (sh, node) = (&p.shared, e.placed_node(n).unwrap());
+        let f = v.field("moved and back");
+        *node.woke.lock() = Some(Wake {
+            by: None,
+            cause: Cause::Changed { field: f, site: None },
+            at_ns: 0,
+        });
+        assert!(node.cas_state(State::Clean, State::Dirty));
+        *node.trial.lock() = Trial::Running(false);
+        sh.outstanding.store(1, Ordering::SeqCst);
+        work(&e, &p, &w[1], n).unwrap();
+        assert_eq!(node.state(), State::Clean);
+        assert!(matches!(*node.trial.lock(), Trial::Running(false)));
+        assert_eq!(sh.outstanding.load(Ordering::SeqCst), 0);
     }
 }
 

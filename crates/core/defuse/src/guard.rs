@@ -52,15 +52,27 @@ fn at_x(x: NodeId, me: NodeId, rd: &ReadRec) -> Option<(Field, bool)> {
 /// and its live witnesses. Under `x`'s segment's lock (any guard of it),
 /// the nodes' locks taken one at a time.
 pub(crate) fn readers_at(eng: &Engine, x: NodeId, f: Option<Field>, out: &mut dyn FnMut(Field, Reader)) {
+    readers_at_while(eng, x, f, &mut || true, out);
+}
+
+/// [`readers_at`] while `go`, asked before each foreign reader's record,
+/// says to; whether it came to the end.
+fn readers_at_while(
+    eng: &Engine,
+    x: NodeId,
+    f: Option<Field>,
+    go: &mut dyn FnMut() -> bool,
+    out: &mut dyn FnMut(Field, Reader),
+) -> bool {
     let n = eng.node(x);
     of_record(eng, x, x, f, out);
     if !n.has_foreign.load(std::sync::atomic::Ordering::Acquire) {
-        return;
+        return true;
     }
     let (foreign, witness) = {
         let fo = n.foreign.lock();
         if fo.readers.is_empty() && fo.witness.is_empty() {
-            return;
+            return true;
         }
         let rs: Vec<NodeId> = if f.is_none_or(|f| fo.fields.contains(&f)) {
             fo.readers.iter().copied().collect()
@@ -77,12 +89,16 @@ pub(crate) fn readers_at(eng: &Engine, x: NodeId, f: Option<Field>, out: &mut dy
     };
     for r in foreign {
         if r != x {
+            if !go() {
+                return false;
+            }
             of_record(eng, x, r, f, out);
         }
     }
     for (g, r) in witness {
         out(g, r);
     }
+    true
 }
 
 /// [`readers_at`] for the record of node `me`.
@@ -120,40 +136,64 @@ fn of_record(eng: &Engine, x: NodeId, me: NodeId, f: Option<Field>, out: &mut dy
 
 /// The fields read at a segment's nodes now, with their nodes' bits,
 /// and those read through a derived path: what its `guarded` and
-/// `derived` sets are after a recount.
-pub(crate) fn fields_of(eng: &Engine, inner: &Inner) -> (Guarded, Guarded) {
+/// `derived` sets are after a recount. None: `go` said to stop.
+fn fields_of(eng: &Engine, inner: &Inner, go: &mut dyn FnMut() -> bool) -> Option<(Guarded, Guarded)> {
     let (mut s, mut d) = (Guarded::default(), Guarded::default());
     for &x in inner.nodes.values() {
-        file_at(eng, x, &mut s, &mut d);
+        if !go() || !file_at_while(eng, x, &mut s, &mut d, go, &mut |_| ()) {
+            return None;
+        }
     }
-    (s, d)
+    Some((s, d))
 }
 
 /// The fields read at node `x` filed in a segment's sets (`guarded` and
 /// `derived`), with its bit; the fields new to `guarded`.
 pub(crate) fn file_at(eng: &Engine, x: NodeId, g: &mut Guarded, d: &mut Guarded) -> Vec<Field> {
     let mut first = Vec::new();
-    readers_at(eng, x, None, &mut |f, r| {
+    file_at_while(eng, x, g, d, &mut || true, &mut |f| first.push(f));
+    first
+}
+
+/// [`file_at`] while `go` says to, each field new to `guarded` told to
+/// `first`; whether it came to the end.
+fn file_at_while(
+    eng: &Engine,
+    x: NodeId,
+    g: &mut Guarded,
+    d: &mut Guarded,
+    go: &mut dyn FnMut() -> bool,
+    first: &mut dyn FnMut(Field),
+) -> bool {
+    readers_at_while(eng, x, None, go, &mut |f, r| {
         if crate::segment::guard_insert(g, f, x) {
-            first.push(f);
+            first(f);
         }
         if crate::read::finds_fields(eng, r.path()) {
             crate::segment::guard_insert(d, f, x);
         }
-    });
-    first
+    })
 }
 
 /// Its `guarded` set counted again from its nodes: the fields that left
 /// it, and those that entered it (a node moved in), for the field index.
 pub(crate) fn recount(eng: &Engine, inner: &mut Inner) -> (Vec<Field>, Vec<Field>) {
-    let (now, derived) = fields_of(eng, inner);
+    recount_while(eng, inner, &mut || true).expect("never stopped")
+}
+
+/// [`recount`] while `go` says to; None: stopped, nothing changed.
+pub(crate) fn recount_while(
+    eng: &Engine,
+    inner: &mut Inner,
+    go: &mut dyn FnMut() -> bool,
+) -> Option<(Vec<Field>, Vec<Field>)> {
+    let (now, derived) = fields_of(eng, inner, go)?;
     let gone: Vec<Field> = inner.guarded.keys().filter(|f| !now.contains_key(f)).copied().collect();
     let new: Vec<Field> = now.keys().filter(|f| !inner.guarded.contains_key(f)).copied().collect();
     inner.guarded = now;
     inner.derived = derived;
     inner.replaced = 0;
-    (gone, new)
+    Some((gone, new))
 }
 
 /// The reads of node `r`'s record at node `x`, as reader records.
