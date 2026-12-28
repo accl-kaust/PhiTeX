@@ -382,8 +382,8 @@ impl Document {
             Err(m) => {
                 let first = m.lines().next().unwrap_or("the engine panicked").to_owned();
                 let failed = Built {
-                    pdf: v.pdf(),
-                    hashes: Vec::new(),
+                    pdf: None,
+                    hashes: v.page_hashes(),
                     history: 2,
                     ms: 0.0,
                     since_ms: None,
@@ -393,6 +393,7 @@ impl Document {
                         json!({"severity": "error", "code": "engine", "kind": "error", "message": first}),
                     ]),
                     parts: serde_json::Map::new(),
+                    unfinished: true,
                 };
                 v.built(&failed);
                 if let Some(l) = &lsp {
@@ -438,7 +439,13 @@ impl Document {
         let log = format!("{}.log", s.job.jobname);
         let built = Built {
             pdf,
-            hashes: r.out.page_hashes.clone(),
+            // (an engine failure's pages are a pass's on the way: the last
+            // build's are shown still, `Built::unfinished`)
+            hashes: if r.internal.is_some() {
+                v.page_hashes()
+            } else {
+                r.out.page_hashes.clone()
+            },
             history: r.history(),
             ms: r.wall.as_secs_f64() * 1e3,
             since_ms: Some(came.elapsed().as_secs_f64() * 1e3),
@@ -459,6 +466,7 @@ impl Document {
                 ))
             },
             parts: Built::parts_of(s, &r),
+            unfinished: r.internal.is_some(),
         };
         self.diagnostics_due = r.diagnostics_pending;
         v.built(&built);
