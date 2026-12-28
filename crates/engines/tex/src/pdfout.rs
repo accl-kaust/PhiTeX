@@ -4822,6 +4822,32 @@ fn allocs_range(r: &mut Run<'_, '_>, why: &str) -> R<ValueId> {
     Ok(r.cx.fold(v.field(ALLOCS), None, None)?)
 }
 
+/// The projection of the allocations' fold a read of a count goes
+/// through ([`alloc_count`]): `[objects, fonts]`, the objects the pages
+/// made and the fonts their shipouts loaded.
+pub(crate) fn allocs_projection(x: ValueId, v: &Values) -> ValueId {
+    let f = fold_allocs(v, x);
+    v.list(vec![v.int(f.objects), v.int(f.ship_fonts)])
+}
+const ALLOC_OBJECTS: u32 = 0;
+const ALLOC_FONTS: u32 = 1;
+
+/// Count `k` of the allocations before this node ([`allocs_projection`]):
+/// the read is of the count, which stands where they move and it does not.
+fn alloc_count(r: &mut Run<'_, '_>, why: &str, k: u32) -> R<i64> {
+    r.order_after_pages(why)?;
+    if crate::exec::obs_flag!("PHITEX_ALLOCS_TRACE") {
+        eprintln!("allocs-read: node {} {why}, count {k}", r.cx.node().raw());
+    }
+    let v = r.v;
+    let p = r.cx.path(&[
+        phitex_defuse::Step::Proj(r.ops.allocs_proj),
+        phitex_defuse::Step::Index(k),
+    ]);
+    let n = r.cx.fold_path(v.field(ALLOCS), None, None, p)?;
+    Ok(n.map_or(0, |n| int_of(v, n)))
+}
+
 /// An entry of [`ALLOCS`] a read-time command makes where it names a
 /// font, a destination, a form or a page first ([`rt_named`]): `[tag,
 /// kind, name]`.
@@ -5432,13 +5458,26 @@ fn fold_allocs(v: &Values, range: ValueId) -> AllocFold {
 /// node: no round, no loop-back.
 pub(crate) fn page_offset(r: &mut Run<'_, '_>) -> R<i64> {
     let v = r.v;
+    // (this run's own, not in the range before it)
+    let (fonts, dests) = (rt_mine(r, RT_FONT), rt_mine(r, RT_DEST));
+    // (none named here: how many objects those pages made, not which. An
+    // edit in a page before moves its entry (a font it names, a rule),
+    // seldom the count: sample-sigconf's sentence ran the pieces of an
+    // `\\immediate\\pdfobj` and of an image again after it, 18 and 11 ms of
+    // its 75, for the numbers they had)
+    if fonts.is_empty() && dests.is_empty() {
+        let n = alloc_count(r, "page_offset", ALLOC_OBJECTS)?;
+        if crate::exec::obs_flag!("PHITEX_ALLOC_TRACE") {
+            eprintln!(
+                "alloc-offset: node {}: the pages' records counted, {n} objects, 0 new read-time",
+                r.cx.node().raw()
+            );
+        }
+        return Ok(n);
+    }
     let range = allocs_range(r, "page_offset")?;
     let f = fold_allocs(v, range);
-    // (this run's own, not in the range before it)
-    let (fonts, dests) = (
-        Some(v.list(rt_mine(r, RT_FONT))),
-        Some(v.list(rt_mine(r, RT_DEST))),
-    );
+    let (fonts, dests) = (Some(v.list(fonts)), Some(v.list(dests)));
     if crate::exec::obs_flag!("PHITEX_ALLOC_TRACE") {
         eprintln!(
             "alloc-offset: node {}: {} pages' records, {} objects, {} new read-time",
@@ -5501,10 +5540,7 @@ pub(crate) fn page_offset_at(r: &mut Run<'_, '_>, at: u64, c: i64) -> R<i64> {
 /// the shipouts before this run loaded ([`ALLOCS`]), which pdfTeX
 /// numbers as it loads them.
 pub(crate) fn font_tag_read(r: &mut Run<'_, '_>, f: i64) -> R<i64> {
-    let n = font_number(r, f)?;
-    let v = r.v;
-    let range = allocs_range(r, "font_tag_read")?;
-    Ok(n + fold_allocs(v, range).ship_fonts)
+    Ok(font_number(r, f)? + alloc_count(r, "font_tag_read", ALLOC_FONTS)?)
 }
 
 /// The number TeX gives font `f` (a key, [`crate::fonts::key_of`]): its
