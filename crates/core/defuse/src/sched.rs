@@ -2391,12 +2391,20 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
         enqueue(eng, w, n, wake);
         return true;
     }
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("seen", n.id, n.id);
+    }
     match n.state() {
         State::Dirty => merge_woke(eng, n, wake),
         State::Running => {
             // (told before looking again: either its commit, which sets
             // `committing` and then reads `asked`, sees this, or this
             // sees `committing`. Its filed reads rest on it)
+            #[cfg(test)]
+            if let Some(h) = eng.move_hook.get() {
+                h("running", n.id, n.id);
+            }
             n.asked.store(true, Ordering::SeqCst);
             if n.committing.load(Ordering::SeqCst) {
                 return mark_dirty_now(eng, w, n, wake);
@@ -5070,5 +5078,135 @@ mod barrier_tests {
         assert_eq!(seen.beside.load(Ordering::SeqCst), 0, "of {made}, made beside a run");
         let wanted = wanted.load(Ordering::SeqCst);
         assert!(made > 100 && made <= wanted, "{made} made, {wanted} wanted");
+    }
+}
+
+/// A run that ends as its node is asked again.
+#[cfg(test)]
+mod asked_as_it_ends {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Weak};
+    use std::time::{Duration, Instant};
+
+    use crate::engine::Engine;
+    use crate::node::State;
+    use crate::values::Field;
+    use crate::{Ctx, Operation, Stop, ValueId};
+
+    /// `[f, x]`: defines f := x, or nothing where x is the unit.
+    struct Def;
+
+    impl Operation for Def {
+        fn name(&self) -> &'static str {
+            "def"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            if cx.args()[1] != ValueId::UNIT {
+                cx.define(Field(cx.args()[0]), cx.args()[1]);
+            }
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// How far the two runs are: 0 not begun, 1 the reader's has found that its
+    /// last one stands, 2 the definer's commit has seen it at work.
+    static STEP: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    fn wait(what: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !what() && t.elapsed() < Duration::from_secs(10) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// `[h, t]`: defines t := h where h is defined, once the reader's run is at its
+    /// end.
+    struct Late;
+
+    impl Operation for Late {
+        fn name(&self) -> &'static str {
+            "late"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [h, t] = [0, 1].map(|i| Field(cx.args()[i]));
+            if let Some(x) = cx.read(h)? {
+                wait(|| STEP.load(Ordering::SeqCst) >= 1);
+                cx.define(t, x);
+            }
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// `[g, t]`: what g and t hold.
+    struct Reads;
+
+    impl Operation for Reads {
+        fn name(&self) -> &'static str {
+            "reads"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [g, t] = [0, 1].map(|i| Field(cx.args()[i]));
+            let (g, t) = (cx.read(g)?, cx.read(t)?);
+            let v = cx.values();
+            Ok(v.list(vec![g.unwrap_or(ValueId::UNIT), t.unwrap_or(ValueId::UNIT)]))
+        }
+    }
+
+    /// A reader whose last run stands, all it read holding still, ends its run
+    /// while a commit that has just defined what it reads asks it again: seen at
+    /// work, it is told, and ends before that is done. `at`: where the asker is
+    /// held until it has ended.
+    fn asked(at: &'static str) {
+        let e = Arc::new(Engine::new());
+        let def = e.register(Arc::new(Def));
+        let late = e.register(Arc::new(Late));
+        let reads = e.register(Arc::new(Reads));
+        let v = e.values();
+        let (g, h, t) = (v.field("g"), v.field("h"), v.field("t"));
+        let u = e.new_unit();
+        let a = e.push(u, def, vec![g.0, v.int(1)]);
+        let b = e.push(u, def, vec![g.0, ValueId::UNIT]);
+        let c = e.push(u, def, vec![h.0, ValueId::UNIT]);
+        e.push(u, late, vec![h.0, t.0]);
+        let r = e.push(u, reads, vec![g.0, t.0]);
+        STEP.store(0, Ordering::SeqCst);
+        let weak: Weak<Engine> = Arc::downgrade(&e);
+        e.set_move_hook(Box::new(move |w, _, n| {
+            if n != r {
+                return;
+            }
+            let step = |k| {
+                STEP.compare_exchange(k, k + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            };
+            if w == "stood" && step(0) {
+                wait(|| STEP.load(Ordering::SeqCst) >= 2);
+            } else if w == at
+                && let Some(e) = weak.upgrade()
+                && e.node(r).state() == State::Running
+                && step(1)
+            {
+                wait(|| e.node(r).state() != State::Running);
+            }
+        }));
+        e.evaluate(1).unwrap();
+        // (g goes to 2 and back to 1 before the reader's turn: it is asked, and its
+        // last run stands)
+        e.replace(a, def, vec![g.0, v.int(2)]);
+        e.replace(b, def, vec![g.0, v.int(1)]);
+        e.replace(c, def, vec![h.0, v.int(7)]);
+        e.evaluate(2).unwrap();
+        assert_eq!(STEP.load(Ordering::SeqCst), 2, "the two met, held at {at}");
+        assert_eq!(e.output(r), Some(v.list(vec![v.int(1), v.int(7)])), "held at {at}");
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reader_that_ends_its_run_as_it_is_asked_runs_again() {
+        asked("seen");
+        asked("running");
     }
 }

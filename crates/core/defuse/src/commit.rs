@@ -3303,6 +3303,10 @@ pub(crate) fn commit_stood(
 ) -> Option<CommitStats> {
     let t0 = Instant::now();
     let ww = Some(w);
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("stood", node.id, node.id);
+    }
     // (a `next` read is filed at the node its search stops at now, which
     // the record does not hold: a commit files it again, `file_ranges`)
     if node.moved.load(Ordering::Acquire)
