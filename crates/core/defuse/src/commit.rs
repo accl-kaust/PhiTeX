@@ -6849,6 +6849,9 @@ pub(crate) fn relocate(
         let Some(left) = left else {
             continue;
         };
+        if let Some(h) = eng.move_hook.get() {
+            h("land", placer, m.id);
+        }
         hi = hi.max(left.pos);
         let parent = if first && m.slot() == 2 && before.is_none() {
             m.parent
