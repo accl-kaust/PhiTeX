@@ -204,10 +204,10 @@ stops at; on a start it runs, and its wrong lines are on pages made before the
 text comes to it. It gives up early, after 1 to 26 routines in most builds, and the
 reruns come after: something of the pieces run till then stays.
 
-Walls against no guide, 12 builds each (accl 59565, before every start was taken
-back, which only a build whose guide gives up does; amsldoc's, acm's and Grail's
-do not): amsldoc -j8 0.77, -j16 0.76; acm 1.02, 0.96; Grail 1.00, 1.00; -j1 within
-1%. para4000 1.02, 1.02, for a look at each of its 4000 nodes for its
-`\begin{document}`, now at its text (not measured again). Few threads (accl 59533,
+Walls with the guide against without (accl 59569, 15 builds each, 51f920b8d):
+amsldoc -j8 1.054 s and 1.366, 0.77, -j16 0.76; acm 0.98, 0.97; para4000 1.00,
+1.01. Grail 1.00, 1.00, and -j1 within 1% (accl 59565, 12 each, before every
+start was taken back, which only a build whose guide gives up does).
+Few threads (accl 59533,
 before the reads were asked): amsldoc -j2 0.94, -j3 0.79, -j4 0.76; acm 1.02 at
 most; Grail 0.98.
