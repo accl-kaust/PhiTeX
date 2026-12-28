@@ -115,7 +115,7 @@ def main():
             subprocess.run(["rm", "-rf", d, f"{work}/vc-{name}-{j}"], check=True)
             subprocess.run(["cp", "-a", src, d], check=True)
             env = dict(os.environ, PHITEX_CACHE_DIR=f"{work}/vc-{name}-{j}", XDG_RUNTIME_DIR=d)
-            p = subprocess.Popen(["taskset", "-c", cores, binary, "watch", "--json", "--no-synctex", "-j", j, name + ".tex"], cwd=d, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{out}/{name}-view-j{j}.err", "w"), env=env)
+            p = subprocess.Popen(["taskset", "-c", cores, binary, "watch", "--write", "--json", "--no-synctex", "-j", j, name + ".tex"], cwd=d, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{out}/{name}-view-j{j}.err", "w"), env=env)
             evs = []
 
             def read(p=p, evs=evs):
