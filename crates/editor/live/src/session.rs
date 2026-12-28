@@ -2205,8 +2205,8 @@ impl Session {
         phitex_tex::timeline::lap("session: the options (records read)");
         Ok(ColdPrep {
             opts,
-            cached_key,
             prelude,
+            cached_key,
             progress,
         })
     }
