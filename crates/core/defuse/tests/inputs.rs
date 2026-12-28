@@ -248,3 +248,71 @@ fn a_node_waits_for_no_placer_of_its_own() {
         );
     }
 }
+
+/// `[x, page]`: a page's text that is through at once: x to `page`.
+struct Quick;
+
+impl Operation for Quick {
+    fn name(&self) -> &'static str {
+        "quick"
+    }
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let n = int(cx, a[0])?;
+        let n = cx.values().int(n);
+        cx.define(Field(a[1]), n);
+        Ok(n)
+    }
+}
+
+/// `[page]`: the second page's routine: it says that it has begun.
+struct Second(Arc<Seen>);
+
+impl Operation for Second {
+    fn name(&self) -> &'static str {
+        "second"
+    }
+    fn waits_for_input(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let page = cx.args()[0];
+        let n = int(cx, page)?;
+        if n > 0 {
+            self.0.begun.store(true, SeqCst);
+        }
+        Ok(cx.values().int(n))
+    }
+}
+
+/// Two pages, a routine after each one's text: the second's does not wait
+/// for the first page's text, which runs until it has begun.
+#[test]
+fn a_routine_waits_for_no_page_before_its_own() {
+    let e = Engine::new();
+    let v = e.values();
+    let seen = Arc::new(Seen::default());
+    let (def, quick) = (e.register(Arc::new(Def)), e.register(Arc::new(Quick)));
+    let long = e.register(Arc::new(Long(seen.clone())));
+    let routine = e.register(Arc::new(Second(seen.clone())));
+    let [x, one, two] = ["x", "one", "two"].map(|n| v.field(n).0);
+    let u = e.new_unit();
+    let d = e.push(u, def, vec![x, v.int(1)]);
+    e.push(u, long, vec![x]);
+    // (the first page's routine reads what never moves: it stands)
+    e.push(u, routine, vec![one]);
+    e.push(u, quick, vec![x, two]);
+    let r = e.push(u, routine, vec![two]);
+    e.evaluate(4).unwrap();
+    for n in 2..6 {
+        seen.begun.store(false, SeqCst);
+        seen.late.store(false, SeqCst);
+        e.replace(d, def, vec![x, v.int(n)]);
+        e.evaluate(4).unwrap();
+        assert_eq!(e.output(r).and_then(|x| v.as_int(x)), Some(n));
+        assert!(
+            !seen.late.load(SeqCst),
+            "x = {n}: the second page's routine waited for the first page's text"
+        );
+    }
+}
