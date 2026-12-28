@@ -176,7 +176,7 @@ fn a_relation_on_an_alias_follows_its_target() {
         let rep = e.evaluate(threads).unwrap();
         let out = |r| e.output(r).and_then(|y| v.as_int(y));
         assert_eq!((out(r1), out(r2)), (Some(7), Some(9)), "-j{threads}: {rep:?}");
-        assert!(e.check_invariants().is_empty());
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
         e.replace(d, def, vec![f.0, v.int(105)]);
         let rep = e.evaluate(threads).unwrap();
         assert_eq!(
@@ -185,6 +185,42 @@ fn a_relation_on_an_alias_follows_its_target() {
             "-j{threads}: the readers past the relations follow the target: {rep:?}"
         );
         assert_eq!(e.check_invariants(), Vec::<String>::new());
+    }
+}
+
+/// The relations of an operation are given to its nodes yet to run as the
+/// first of them commits (`commit::learn_shape`): one after an alias of the
+/// field itself holds the value that names, plus its constant, as it does
+/// however else it is put right. Left as an alias plus something, it was not
+/// what its input gives, at the end of the evaluation (the test above, where
+/// the copier committed before the first step: 1 run in 30 000).
+#[test]
+fn a_relation_learnt_after_an_alias_of_its_field_follows_it() {
+    for threads in [1, 4] {
+        let e = Engine::new();
+        let v = e.values();
+        let def = e.register(Arc::new(Def));
+        let step = e.register(Arc::new(Step));
+        let copier = e.register(Arc::new(Copier {
+            runs: AtomicU64::new(0),
+        }));
+        let reader = e.register(Arc::new(Reader {
+            runs: AtomicU64::new(0),
+        }));
+        let f = v.field("count:200");
+        let u = e.new_unit();
+        let d = e.push(u, def, vec![f.0, v.int(5)]);
+        e.push(u, copier, vec![f.0, f.0]);
+        e.push(u, step, vec![f.0, v.int(1)]);
+        e.push(u, step, vec![f.0, v.int(1)]);
+        let r = e.push(u, reader, vec![f.0]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(e.check_invariants(), Vec::<String>::new(), "-j{threads}");
+        assert_eq!(e.output(r).and_then(|y| v.as_int(y)), Some(7), "-j{threads}");
+        e.replace(d, def, vec![f.0, v.int(105)]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(e.check_invariants(), Vec::<String>::new(), "-j{threads}");
+        assert_eq!(e.output(r).and_then(|y| v.as_int(y)), Some(107), "-j{threads}");
     }
 }
 

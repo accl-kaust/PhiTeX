@@ -821,6 +821,10 @@ pub struct Limits {
     /// default none): then at twice what the last collection left, if
     /// more.
     pub collect_at_bytes: Option<u64>,
+    /// The client sweeps the readers' index itself once an edit has been
+    /// told of ([`crate::Engine::sweep`]): an edit's evaluation leaves it, a
+    /// clean build's sweeps as it goes (default: each its own).
+    pub sweep_later: bool,
 }
 
 impl Default for Limits {
@@ -834,6 +838,7 @@ impl Default for Limits {
             stall: None,
             memory_bytes: None,
             collect_at_bytes: None,
+            sweep_later: false,
         }
     }
 }

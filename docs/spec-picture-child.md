@@ -543,6 +543,13 @@ are first read; they are read before its first child, which is handed them.
 Its registers are no symbols and its appends no relations, in the child as
 in the routine: its publication is the page loop's, which has none.
 
+A call past the point where a file the job writes is read back, in the run
+that reads it, is taken as well (`CallChild::point`): each definition its
+child made is noted with the value it had before (`pic_note_pre`), as the
+run's own are, so a line written after the call reads as at the point. A
+file read back a field at a time still refuses the call: those reads go
+through that child.
+
 ### 9.1 What building it found
 
 - An append the child made, taken into a routine that had set the list,
@@ -598,3 +605,57 @@ runs at less than half its speed for 10 to 20 ms (measured by a fixed
 loop, `bench/par106/clock.sh` and `PHITEX_INTERMED_LOG`'s `ck`). So an
 edit's evaluation moves a run only where it stands 2 ms or longer, and a
 worker stays awake for 10 ms after its last run.
+
+## 12. What a time decides, and what a number reads (par106-edits4, 2026-12-28)
+
+- **A run's time** (`Node::full_ns`). A node whose runs take 100 ms waits
+  for every node before it (`sched::LONG_RUN_NS`). It is its longest run
+  ever, saved with the graph: sample-sigconf's last page took 89 to 118 ms
+  in a clean build and 10 to 18 in an edit, so the first build decides for
+  every later session whether that page waits. Counting old runs by halves
+  was tried and left out: once that page read an object's number as below,
+  edits were no faster with it (sum over three documents at eight threads
+  1.006x, one kind 7% slower, accl 59702, 59704, 59706).
+- **An object's number** (`pdfout::allocs_projection`) is a read of how many
+  objects the pages before it made, not of which: a page edited before it
+  that makes as many leaves it standing. A command that names fonts or
+  destinations itself still reads which there are.
+
+## 13. Not done: a cut where a written file is read as text
+
+`\begin{document}` reads the `.out` back as text, some way into its hook.
+An edit that changes the `.out` (a heading) runs all of the hook again, and
+most of it stands before the read that moved. Measured on a long XeLaTeX
+paper (one thread, profiled build, so the shares count and not the times):
+42 of 75 ms lie before it in a heading's edit, 63 of 78 in a paragraph's,
+where a list read from the `.aux` moved instead.
+
+What refuses a cut there today:
+
+- The run stands past the `.aux`'s read-back point, in the same macro
+  (`Run::read_back_at`): what it defines from there on keeps its value at
+  the point for the lines written later (`Run::note_pre`), and no
+  continuation carries that (`Run::open_state_refusal`, "a read-back").
+- hyperref reads the file inside groups and conditionals its own macro has
+  open, where `Run::group_cut` does not cut: a cut there made a node of
+  every step of a package's macros (1.0.5's gate).
+- A call placed as a child is refused there for the same reason (§9).
+
+## 14. Not done: text let go of the page routines by field
+
+In an edit a text node waits for any node of the page routines' chain
+before it that moved something (`read::mover_before`), and for the nodes it
+read from that did (`read::open_definer_before`), whatever it was they
+moved. Tried (2026-12-28): each node keeps the names of the fields it moved
+(at most 64), and a text waits only where one of them is a field it reads.
+Dropped, for no edit was faster: a changed macro of a long paper took 249 ms
+before and 250 after at eight threads, a citation 98 and 106 (accl 59713,
+the second rule alone; both together were only traced).
+
+- **The fields are shared.** The routines move `\if@nobreak`, a scratch
+  token register and the split marks as well as the page's marks, and the
+  text reads those. By name they cannot be told apart; by value they can,
+  which is what a trial does (§11).
+- **The ceiling was low.** Of that edit's critical path of 248 ms about 20
+  were text. Fewer routines ran twice (28 to 14 in one trace each), beside
+  the path and not on it.

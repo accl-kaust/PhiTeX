@@ -36,6 +36,10 @@ type Emit = Arc<Mutex<Box<dyn FnMut(Value) + Send>>>;
 /// host ([`Document::step`]).
 const SYNCTEX_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 
+/// The time after which a step begins no other segment of the sweep
+/// ([`Session::sweep_while`]).
+const SWEEP_SLICE: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// A session with its viewer and the editor's buffers.
 pub struct Document {
     session: Session,
@@ -332,15 +336,23 @@ impl Document {
             // left for later: low priority, never on the typing path; an
             // edit before them drops them, its build has its own)
             self.diagnostics_now();
+        } else if self.session.sweep_due() && !self.viewer.has_asks() {
+            // (last, a segment's share a step, what the edits left the
+            // build to clear away: an ask stops it anywhere)
+            let (viewer, t) = (&self.viewer, Instant::now());
+            self.session.sweep_while(&mut |between| {
+                !viewer.has_asks() && (!between || t.elapsed() < SWEEP_SLICE)
+            });
         }
         std::mem::take(&mut *lock(&self.events))
     }
 
-    /// Whether work nobody waits for is left (the last build's origins):
+    /// Whether work nobody waits for is left (the last build's origins, its
+    /// diagnostics, what the edits left to clear away):
     /// [`Document::step`] does it when nothing is asked; a host that
     /// steps the document steps it again, after what waits.
     pub fn pending(&self) -> bool {
-        self.session.synctex_due() || self.diagnostics_due
+        self.session.synctex_due() || self.diagnostics_due || self.session.sweep_due()
     }
 
     /// The diagnostics the last build left for later, made and given to
