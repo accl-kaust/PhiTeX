@@ -579,7 +579,8 @@ fn redo(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, f: Field) {
 }
 
 fn routines(eng: &Engine, f: Field, rd: &ReadRec) -> bool {
-    rd.kind().field().is_some_and(|g| g == f || eng.settle_marked(g))
+    (std::env::var_os("PHITEX_X2").is_none() && rd.kind().field().is_some())
+        || rd.kind().field().is_some_and(|g| g == f || eng.settle_marked(g))
 }
 
 /// Committed `n` off its start to run again, on a new one (`again`) or none.

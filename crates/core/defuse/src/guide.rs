@@ -499,6 +499,7 @@ pub(crate) fn wrong(eng: &Engine, w: Option<&Worker>, f: Field, by: Option<&str>
         // text goes on as with none)
         if !eng.guide.gave_up.swap(true, Ordering::SeqCst) {
             eng.guide.enough();
+            eng.guide.silent.store(true, Ordering::SeqCst);
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 elog!("guide-gave-up: {}", eng.values.render(f.0));
             }
@@ -666,7 +667,10 @@ pub(crate) fn take(eng: &Engine, w: &Worker) -> bool {
     crate::skel::off();
     w.shared.aside.fetch_sub(1, Ordering::SeqCst);
     g.ended.store(eng.now_ns(), Ordering::Relaxed);
-    g.silent.store(t.seq.load(Ordering::Relaxed) == 0, Ordering::Release);
+    g.silent.store(
+        t.seq.load(Ordering::Relaxed) == 0 || g.gave_up.load(Ordering::SeqCst),
+        Ordering::Release,
+    );
     g.enough();
     pass(eng, w, &t, u32::MAX);
     true
