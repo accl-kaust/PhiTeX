@@ -575,6 +575,15 @@ impl Run<'_, '_> {
         self.cur.tok
     }
 
+    /// Whether a macro's arguments may take a list's tokens as they stand,
+    /// many at once ([`crate::input::Input::take_group`]): no brace to count
+    /// for an alignment, no token to look at for `\\outer`
+    /// ([`Run::get_token_tok`]), and no `\\par` §338 put in to end the call.
+    #[inline]
+    pub(crate) fn plain_tokens(&self) -> bool {
+        self.rd.aopen == 0 && self.outer_known == crate::run::OUTER_NONE && !self.rd.outer_call
+    }
+
     /// Reads whether any macro is `\outer` for [`Run::get_token_tok`]; false
     /// where the read raised a halt.
     #[cold]

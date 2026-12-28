@@ -744,6 +744,12 @@ impl Run<'_, '_> {
             let mut m_count = 0usize;
             let mut rbrace: Option<usize> = None;
             'cont: loop {
+                // (an argument's tokens before the token that may end it, a
+                // list's at once)
+                if s == Some(r) && r < len && !is_match(&p[r]) && self.plain_tokens() {
+                    let stop = (!long_state).then_some(par);
+                    m_count += self.input.take_until(p[r], stop);
+                }
                 let tok = self.get_token_tok();
                 if self.rd.halt.is_some() {
                     return false;
@@ -853,6 +859,16 @@ impl Run<'_, '_> {
                         let mut unbalance = 1;
                         self.input.arena.scratch_push(tok);
                         loop {
+                            // (a list's tokens at once, to the group's end
+                            // where that is in it)
+                            if self.plain_tokens()
+                                && self
+                                    .input
+                                    .take_group(&mut unbalance, (!long_state).then_some(par))
+                            {
+                                rbrace = Some(self.input.arena.scratch_len(base) - start - 1);
+                                break;
+                            }
                             let t2 = self.get_token_tok();
                             if self.rd.halt.is_some() {
                                 return false;
