@@ -2028,9 +2028,7 @@ impl Run<'_, '_> {
                 }
             }
         }
-        let old = self.get_loc(crate::fields::cell::PATTERNS)?;
-        let mut all = old.map(|x| list_of(v, x)).unwrap_or_default();
-        all.push(v.list(vec![v.int(i64::from(lang)), v.str("p"), v.list(words)]));
+        self.push_hyph('p', lang, v.list(words))?;
         // (e-TeX: `\savinghyphcodes` positive, the language's hyphenation
         // codes are the `\lccode`s now, used in its words' place of the
         // `\lccode`s in force where they are hyphenated: etex.ch's
@@ -2041,9 +2039,19 @@ impl Run<'_, '_> {
             for c in 0..256u32 {
                 codes.push(v.int(i64::from(self.code(0, c)?)));
             }
-            all.push(v.list(vec![v.int(i64::from(lang)), v.str("c"), v.list(codes)]));
+            self.set(&crate::fields::hyph_name('c', lang), v.list(codes), true);
         }
-        self.set_cell(crate::fields::cell::PATTERNS, v.list(all), true);
+        Ok(())
+    }
+
+    /// `words` after those of language `lang` so far, patterns (`p`) or
+    /// exceptions (`h`): that field alone read ([`crate::fields::hyph_name`]).
+    fn push_hyph(&mut self, kind: char, lang: u16, words: ValueId) -> R<()> {
+        let f = self.v.field(&crate::fields::hyph_name(kind, lang));
+        let loc = self.loc_of(f);
+        self.load(loc)?;
+        let e = self.st.push_list(loc, words, self.v);
+        self.set_loc(loc, e, true);
         Ok(())
     }
 
@@ -2051,19 +2059,8 @@ impl Run<'_, '_> {
     /// (`\savinghyphcodes`, the last `\patterns` that saved them).
     fn saved_hyph_codes(&mut self, lang: u16) -> R<Option<Vec<i64>>> {
         let v = self.v;
-        let Some(x) = self.get_loc(crate::fields::cell::PATTERNS)? else {
-            return Ok(None);
-        };
-        Ok(list_of(v, x).into_iter().rev().find_map(|e| {
-            let xs = list_of(v, e);
-            (xs.first().map(|&l| int_of(v, l)) == Some(i64::from(lang))
-                && xs.get(1).is_some_and(|&k| crate::val::str_of(v, k) == "c"))
-            .then(|| {
-                xs.get(2)
-                    .map(|&l| list_of(v, l).iter().map(|&c| int_of(v, c)).collect())
-                    .unwrap_or_default()
-            })
-        }))
+        let x = self.get(&crate::fields::hyph_name('c', lang))?;
+        Ok(x.map(|x| list_of(v, x).iter().map(|&c| int_of(v, c)).collect()))
     }
 
     /// `\hyphenation` (§934–§939).
@@ -2120,11 +2117,7 @@ impl Run<'_, '_> {
                 _ => {}
             }
         }
-        let old = self.get_loc(crate::fields::cell::PATTERNS)?;
-        let mut all = old.map(|x| list_of(v, x)).unwrap_or_default();
-        all.push(v.list(vec![v.int(i64::from(lang)), v.str("h"), v.list(words)]));
-        self.set_cell(crate::fields::cell::PATTERNS, v.list(all), true);
-        Ok(())
+        self.push_hyph('h', lang, v.list(words))
     }
 
     /// `open_or_close_in` (§1275).

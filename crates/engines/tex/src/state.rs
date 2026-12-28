@@ -231,6 +231,9 @@ const K_RAW: u8 = 1;
 const K_INT: u8 = 2;
 const K_GLUE: u8 = 3;
 const K_TOKS: u8 = 4;
+/// A list grown an element at a time ([`State::push_list`]): the first `chr`
+/// of the store's list `payload`.
+const K_LIST: u8 = 5;
 const K_MEAN0: u8 = 8;
 const K_PRIM: u8 = 8;
 const K_MACRO: u8 = 9;
@@ -510,6 +513,9 @@ pub(crate) struct State {
     /// glues, token lists and macros decoded or defined in this run.
     glues: Vec<Glue>,
     toks: Vec<Rc<[Tok]>>,
+    /// The lists grown in this run ([`State::push_list`]): only added to, an
+    /// entry that holds fewer elements than its list standing for those.
+    lists: Vec<Vec<ValueId>>,
     macros: Vec<Rc<crate::val::Macro>>,
     /// The store's length at which [`State::compact_macros`] next looks:
     /// a macro redefined leaves its old body behind (TeX frees it, §275),
@@ -592,7 +598,7 @@ pub(crate) struct Undo {
     logged: phitex_defuse::FxHashSet<Loc>,
     metas: Vec<(usize, Meta)>,
     metas_logged: phitex_defuse::FxHashSet<usize>,
-    lens: [usize; 7],
+    lens: [usize; 8],
     spill_added: Vec<Field>,
     save: Vec<Saved>,
     defined: Vec<Loc>,
@@ -676,6 +682,7 @@ impl Clone for State {
             cont_locs: self.cont_locs.clone(),
             glues: self.glues.clone(),
             toks: self.toks.clone(),
+            lists: self.lists.clone(),
             macros: self.macros.clone(),
             macros_at: self.macros_at,
             cat_gen: new_cat_gen(),
@@ -820,6 +827,7 @@ impl State {
             cont_locs: Vec::new(),
             glues: Vec::new(),
             toks: Vec::new(),
+            lists: Vec::new(),
             macros: Vec::new(),
             macros_at: MACROS_AT,
             cat_gen: new_cat_gen(),
@@ -922,6 +930,7 @@ impl State {
                 self.touched.len(),
                 self.glues.len(),
                 self.toks.len(),
+                self.lists.len(),
                 self.macros.len(),
                 self.eq.len(),
                 self.spill.len(),
@@ -949,7 +958,7 @@ impl State {
         let Some(u) = self.undo.take() else {
             return;
         };
-        let [metas, touched, glues, toks, macros, eq, spill] = u.lens;
+        let [metas, touched, glues, toks, lists, macros, eq, spill] = u.lens;
         self.metas.truncate(metas);
         for (i, m) in u.metas {
             self.metas[i] = m;
@@ -957,6 +966,7 @@ impl State {
         self.touched.truncate(touched);
         self.glues.truncate(glues);
         self.toks.truncate(toks);
+        self.lists.truncate(lists);
         self.macros.truncate(macros);
         for (loc, sl) in u.slots {
             if loc & SPILL == 0 {
@@ -1636,6 +1646,7 @@ impl State {
             K_INT => Some(crate::val::int_id(v, i64::from(e.chr))),
             K_GLUE => Some(crate::val::glue_value(v, &self.glues[e.payload as usize])),
             K_TOKS => Some(crate::val::toks_value(v, &self.toks[e.payload as usize])),
+            K_LIST => Some(v.list_from(self.list_at(e))),
             _ => Some(self.mean_of_entry(e).encode(v)),
         }
     }
@@ -1669,6 +1680,48 @@ impl State {
             cmd: 0,
             chr: 0,
             payload: u32::try_from(self.glues.len() - 1).unwrap_or(0),
+            id: None,
+        }
+    }
+
+    /// The elements a list entry stands for ([`State::push_list`]).
+    fn list_at(&self, e: &Entry) -> &[ValueId] {
+        let n = usize::try_from(e.chr).unwrap_or(0);
+        &self.lists[e.payload as usize][..n]
+    }
+
+    /// The entry of the list loaded `loc` holds with `x` after its last
+    /// element, no list made a value until it is asked for: a table of 5 000
+    /// lines (`glyphtounicode.tex`) made one of every length on its way. What
+    /// holds the list as it was (a group's saved binding, a candidate's) keeps
+    /// it: an entry is its list's first elements, and a list that has gone on
+    /// past them is copied.
+    pub(crate) fn push_list(&mut self, loc: Loc, x: ValueId, v: &Values) -> Entry {
+        let e = *self.entry_mut(loc);
+        let xs = if e.kind != K_LIST {
+            Some(
+                self.id_of(loc, v)
+                    .map(|x| crate::val::list_of(v, x))
+                    .unwrap_or_default(),
+            )
+        } else if self.list_at(&e).len() < self.lists[e.payload as usize].len() {
+            Some(self.list_at(&e).to_vec())
+        } else {
+            None
+        };
+        let k = if let Some(xs) = xs {
+            self.lists.push(xs);
+            self.lists.len() - 1
+        } else {
+            e.payload as usize
+        };
+        self.lists[k].push(x);
+        Entry {
+            kind: K_LIST,
+            flags: 0,
+            cmd: 0,
+            chr: i32::try_from(self.lists[k].len()).unwrap_or(i32::MAX),
+            payload: u32::try_from(k).unwrap_or(0),
             id: None,
         }
     }
@@ -3460,6 +3513,47 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list grown an element at a time ([`State::push_list`]): each entry
+    /// stands for the list as it was when it was made, whatever was added to
+    /// it since, after a rollback too, and the value is that of the list
+    /// built whole.
+    #[test]
+    fn a_grown_list_is_as_each_entry_had_it() {
+        let v = Values::new();
+        let mut st = State::new();
+        let xs: Vec<ValueId> = (0..6).map(|i| v.int(i)).collect();
+        st.load_read(&v, 7, Some(v.list(xs[..1].to_vec())));
+        let e2 = st.push_list(7, xs[1], &v);
+        st.set(7, e2, true, None);
+        let e3 = st.push_list(7, xs[2], &v);
+        st.set(7, e3, true, None);
+        let e4 = st.push_list(7, xs[3], &v);
+        for (e, n) in [(e2, 2), (e3, 3), (e4, 4)] {
+            assert_eq!(st.encode(&e, &v), Some(v.list(xs[..n].to_vec())));
+        }
+        // (gone on from an entry its list has gone past: a list of its own)
+        st.set(7, e2, true, None);
+        let other = st.push_list(7, xs[5], &v);
+        assert_eq!(
+            st.encode(&other, &v),
+            Some(v.list(vec![xs[0], xs[1], xs[5]]))
+        );
+        assert_eq!(st.encode(&e4, &v), Some(v.list(xs[..4].to_vec())));
+        // (one asked for goes on growing)
+        st.set(7, e4, true, None);
+        assert_eq!(st.id_of(7, &v), Some(v.list(xs[..4].to_vec())));
+        assert!(st.checkpoint());
+        let e5 = st.push_list(7, xs[4], &v);
+        st.set(7, e5, true, None);
+        assert_eq!(st.id_of(7, &v), Some(v.list(xs[..5].to_vec())));
+        st.rollback();
+        let e5 = st.push_list(7, xs[5], &v);
+        assert_eq!(
+            st.encode(&e5, &v),
+            Some(v.list([&xs[..4], &xs[5..]].concat()))
+        );
+    }
 
     /// The reads a run reports come in the run's own order, whatever the
     /// locations' numbers.

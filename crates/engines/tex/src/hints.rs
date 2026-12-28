@@ -402,7 +402,7 @@ fn class_state_of(name: &str) -> Option<&'static [&'static str]> {
             &["interaction"]
         }
         // (§960, §934: the pattern trie and exceptions)
-        "hyphenation" | "patterns" => &["patterns"],
+        "hyphenation" | "patterns" => &["hyph:"],
         // expansion only (§367, §369)
         "noexpand" => &[],
         // boxes in a box context (§1073 begin_box via §1084)

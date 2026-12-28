@@ -1732,63 +1732,58 @@ impl Run<'_, '_> {
         self.last_par.1
     }
 
-    /// The hyphenation patterns and exceptions so far, entered once per
-    /// value for the process.
     /// The hyphenation patterns and exceptions of languages `langs` (a
     /// trie of those alone: TeX's lookups for a language read only its
-    /// own), made once per patterns value and language set, by one
-    /// thread while the others asking wait: a format with every
-    /// language of TeX Live's language.dat makes a trie of one in a few
-    /// milliseconds, of all of them in seconds.
+    /// own), made once per their values by one thread while the others
+    /// asking wait: a format with every language of TeX Live's language.dat
+    /// makes a trie of one in a few milliseconds, of all of them in
+    /// seconds. Only those languages' fields are read
+    /// ([`crate::fields::hyph_name`]).
     fn patterns(&mut self, mut langs: Vec<u16>) -> R<Arc<phitex_typeset::hyph::Patterns>> {
         type Once = Arc<OnceLock<Arc<phitex_typeset::hyph::Patterns>>>;
-        type Cache = Mutex<phitex_defuse::FxHashMap<(u64, Vec<u16>), Once>>;
+        type Cache = Mutex<phitex_defuse::FxHashMap<Vec<(u16, [u64; 3])>, Once>>;
         static C: OnceLock<Cache> = OnceLock::new();
-        let x = self.get_loc(crate::fields::cell::PATTERNS)?;
         langs.sort_unstable();
+        langs.dedup();
+        let v = self.v;
+        let mut of: Vec<(u16, [Option<ValueId>; 3])> = Vec::with_capacity(langs.len());
+        for lang in langs {
+            let mut xs = [None; 3];
+            for (x, kind) in xs.iter_mut().zip(['p', 'h', 'c']) {
+                *x = self.get(&crate::fields::hyph_name(kind, lang))?;
+            }
+            of.push((lang, xs));
+        }
+        let key = of
+            .iter()
+            .map(|&(l, xs)| (l, xs.map(|x| x.map_or(0, ValueId::raw))))
+            .collect();
         let once = C
             .get_or_init(Default::default)
             .locked()
-            .entry((x.map_or(0, ValueId::raw), langs.clone()))
+            .entry(key)
             .or_default()
             .clone();
         if let Some(p) = once.get() {
             return Ok(p.clone());
         }
-        let v = self.v;
         // (the patterns' words read here, outside the cell: an error
         // reading them stays this run's)
         let mut words: Vec<(u16, bool, Vec<String>)> = Vec::new();
-        // (e-TeX's saved hyphenation codes, the last per language)
+        // (e-TeX's saved hyphenation codes)
         let mut codes: Vec<(u16, Vec<u16>)> = Vec::new();
-        if let Some(x) = x {
-            for e in list_of(v, x) {
-                let xs = list_of(v, e);
-                let lang = u16::try_from(xs.first().map_or(0, |&l| int_of(v, l))).unwrap_or(0);
-                if langs.binary_search(&lang).is_err() {
-                    continue;
+        for (lang, [p, h, c]) in of {
+            for (x, pattern) in [(p, true), (h, false)] {
+                for ws in x.map(|x| list_of(v, x)).unwrap_or_default() {
+                    let ws = list_of(v, ws);
+                    let ws = ws.iter().map(|&w| crate::val::str_of(v, w)).collect();
+                    words.push((lang, pattern, ws));
                 }
-                let kind = xs
-                    .get(1)
-                    .map(|&k| crate::val::str_of(v, k))
-                    .unwrap_or_default();
-                if kind == "c" {
-                    let cs = xs.get(2).map(|&l| list_of(v, l)).unwrap_or_default();
-                    let cs = cs
-                        .iter()
-                        .map(|&c| u16::try_from(int_of(v, c)).unwrap_or(0))
-                        .collect();
-                    codes.retain(|e| e.0 != lang);
-                    codes.push((lang, cs));
-                    continue;
-                }
-                let pattern = kind == "p";
-                let ws = xs.get(2).map(|&l| list_of(v, l)).unwrap_or_default();
-                words.push((
-                    lang,
-                    pattern,
-                    ws.iter().map(|&w| crate::val::str_of(v, w)).collect(),
-                ));
+            }
+            if let Some(c) = c {
+                let cs = list_of(v, c);
+                let code = |&c: &ValueId| u16::try_from(int_of(v, c)).unwrap_or(0);
+                codes.push((lang, cs.iter().map(code).collect()));
             }
         }
         Ok(once
