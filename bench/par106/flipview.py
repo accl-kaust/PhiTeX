@@ -94,15 +94,18 @@ class View:
 
 
 def pages(pdf):
-    o = subprocess.run(["pdfinfo", pdf], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False).stdout.decode("latin-1")
-    m = re.search(r"Pages:\s+(\d+)", o)
-    return int(m.group(1)) if m else None
+    # (its objects written plain, `\\pdfobjcompresslevel=0`)
+    try:
+        return len(re.findall(rb"/Type\s*/Page\b(?!s)", open(pdf, "rb").read()))
+    except OSError:
+        return None
 
 
 def main():
     binary, work, out, cores, js = sys.argv[1:6]
     bad = 0
     for name, t in flip.DOCS.items():
+        t = t.replace("\\pdftrailerid{}", "\\pdftrailerid{}\\pdfobjcompresslevel=0", 1)
         t = t.replace("fill a few lines", "fill " + "quite " * 60 + "a few lines")  # (some 15 pages)
         texts = flip.edits_of(t)
         texts["none"] = t.replace("\\begin{document}", "\\begin{documen}")
