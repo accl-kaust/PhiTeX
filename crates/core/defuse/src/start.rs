@@ -360,15 +360,16 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if at_front() || passed(eng, node) {
         return false;
     }
-    // (a page's routine, where the text is on a guide's starts: once all before
-    // it is asked, not on a page of pieces yet to be; each put right had the
-    // routine run again, floats2col's for one page in twelve)
+    // (a page's routine, where the guide has given up: once all before it is
+    // asked, not on a page of pieces answered wrong and yet to be put right,
+    // each of which had it run again, floats2col's for one page in twelve.
+    // Held where the guide is right, Grail's pages waited for the text behind
+    // its pictures, 23% of its build)
     if node.record().is_none()
+        && eng.guide.gave_up.load(Ordering::SeqCst)
         && eng.op(node.op()).settles_at_quiet()
         && !eng.op(node.op()).works_at_frontier()
         && !eng.op(node.op()).final_only()
-        && eng.guide.trail.read().is_some()
-        && std::env::var_os("PHITEX_X1").is_none()
     {
         node.start_asked.store(false, Ordering::Release);
         return true;
