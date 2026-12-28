@@ -186,11 +186,8 @@ impl<'a> Ctx<'a> {
                 _ => return None,
             }
         };
-        let p = m.product;
-        let text = p.text.0 == self.product.text.0 && p.text.1 == self.product.text.1;
-        // (one that went on from its last run's state chose where by the
-        // wake it had: the same is this turn's, `Node::wakes`)
-        let from = !p.resumed.get() || (m.wakes == self.me.wakes.load(SeqCst) && !self.me.refuted.load(SeqCst));
+        let p = &m.product;
+        let (text, from) = self.trial_begins_alike(&m);
         if !text
             || !from
             || !crate::commit::same_record(self.me.record().as_ref(), p.base.as_ref())
@@ -209,7 +206,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let out = p.output;
-        let fresh = std::mem::replace(&mut self.product, p);
+        let fresh = std::mem::replace(&mut self.product, m.product);
         if let Some(i) = self.moved_read() {
             if crate::sched::run_log() {
                 let rd = &self.product.reads[i];
@@ -239,6 +236,33 @@ impl<'a> Ctx<'a> {
         }
         self.trial_ns = m.ns;
         Some(out)
+    }
+
+    /// Whether trial `m` is of the text this run is of, and went on from
+    /// where this one would: one that went on from its last run's state chose
+    /// where by the wake it had, the same as this turn's (`Node::wakes`).
+    fn trial_begins_alike(&self, m: &crate::node::Made) -> (bool, bool) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let p = &m.product;
+        (
+            p.text.0 == self.product.text.0 && p.text.1 == self.product.text.1,
+            !p.resumed.get() || (m.wakes == self.me.wakes.load(SeqCst) && !self.me.refuted.load(SeqCst)),
+        )
+    }
+
+    /// Trial `m`, made before of the node this trial is of, if its turn
+    /// would still take it ([`Ctx::trial_stands`]): made again it would make
+    /// the same.
+    pub(crate) fn trial_kept(&mut self, mut m: Box<crate::node::Made>) -> Option<Box<crate::node::Made>> {
+        if self.trial_begins_alike(&m) != (true, true)
+            || !crate::commit::same_record(self.me.record().as_ref(), m.product.base.as_ref())
+        {
+            return None;
+        }
+        std::mem::swap(&mut self.product, &mut m.product);
+        let moved = self.moved_read();
+        std::mem::swap(&mut self.product, &mut m.product);
+        moved.is_none().then_some(m)
     }
 
     /// How long the run took that this one's product is of

@@ -1576,7 +1576,7 @@ impl Pool {
         if w.ix == 0 {
             return false;
         }
-        let node = loop {
+        let (node, before) = loop {
             let Some(n) = ({
                 let mut t = sh.tries.lock();
                 (!t.is_empty()).then(|| t.remove(0))
@@ -1589,9 +1589,9 @@ impl Pool {
                 && x.held.load(Ordering::Acquire)
                 && !matches!(*t, Trial::Running(_) | Trial::Never)
             {
-                *t = Trial::Running(false);
+                let before = std::mem::replace(&mut *t, Trial::Running(false));
                 drop(t);
-                break x;
+                break (x, before);
             }
         };
         // (at work, not idle: a wake goes to another)
@@ -1601,6 +1601,35 @@ impl Pool {
         let mut cx = Ctx::trial_run(eng, node, sh);
         let wakes = node.wakes.load(Ordering::SeqCst);
         let op = eng.op(node.op()).clone();
+        // (tried already, held again since for another node: what that
+        // trial read stands mostly, and it is kept. Made again each time,
+        // twice to seven times an edit, 200 ms of trials in one of 250, a
+        // node whose turn came waited for the last of them)
+        let kept = match before {
+            Trial::Made(m) => cx.trial_kept(m),
+            _ => None,
+        };
+        if let Some(m) = kept {
+            let turn = {
+                let mut x = node.trial.lock();
+                let turn = matches!(*x, Trial::Running(true));
+                *x = Trial::Made(m);
+                turn
+            };
+            drop(task);
+            if run_log() {
+                elog!(
+                    "try: node {} kept, its turn {}",
+                    node.id.raw(),
+                    if turn { "come" } else { "to come" }
+                );
+            }
+            sh.idle.fetch_add(1, Ordering::SeqCst);
+            if turn {
+                w.ready().push(eng, node);
+            }
+            return true;
+        }
         let r = catch_unwind(AssertUnwindSafe(|| op.run(&mut cx)));
         let why = cx.wait_why;
         // (stopped by what moved, or on a guess it could not go on from:
