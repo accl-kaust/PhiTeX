@@ -11079,3 +11079,91 @@ x
         }
     }
 }
+
+/// The first token of a kept page number where TeX takes one token and not a
+/// list (`\expandafter`, `\let`, `\futurelet`, `\afterassignment`,
+/// `\aftergroup`, a constant, `\string`, `\ifx`, `\noexpand`): its first
+/// digit, the rest after it. `\expandafter` before page 12 expanded what
+/// follows the number, where TeX has the 2. The strings are TeX Live 2026's
+/// own pdflatex's.
+#[test]
+fn a_page_numbers_first_digit_is_the_token_taken() {
+    let doc = r"\documentclass{article}
+\newwrite\w\immediate\openout\w=said.txt
+\makeatletter
+\protected\def\y{EXPANDED}
+\def\say#1{\immediate\write\w{#1}}
+\def\try#1{%
+  \edef\p{\noexpand\expandafter\the\c@page\noexpand\y}\edef\z{\p}\say{#1 expandafter \meaning\z}%
+  \edef\p{\noexpand\let\noexpand\q=\the\c@page}\p\relax \say{#1 let \meaning\q}%
+  \edef\p{\noexpand\futurelet\noexpand\q\noexpand\look\the\c@page}\def\look{\say{#1 futurelet \meaning\q}}\p\par
+  \edef\p{\noexpand\afterassignment\the\c@page}\setbox0\hbox{\p\count@=3 }\say{#1 afterassignment \the\wd0}%
+  \edef\p{\noexpand\aftergroup\the\c@page}\setbox0\hbox{{\p}}\say{#1 aftergroup \the\wd0}%
+  \edef\p{\the\c@page}\say{#1 constant \number\expandafter`\p}%
+  \edef\p{\noexpand\string\the\c@page}\say{#1 string \p}%
+  \edef\p{\noexpand\ifx\the\c@page\noexpand\else no\noexpand\fi}\setbox0\hbox{\p}\say{#1 ifx \the\wd0}%
+  \edef\p{\noexpand\noexpand\the\c@page}\edef\z{\p\noexpand\y}\say{#1 noexpand \meaning\z}%
+  \edef\p{\noexpand\uppercase{\the\c@page}}\setbox0\hbox{\p}\say{#1 uppercase \the\wd0}%
+}
+\begin{document}
+one
+
+\setcounter{page}{5}\try{five}
+
+two\clearpage
+
+\setcounter{page}{12}\try{twelve}
+
+three
+
+\try{again}
+
+four
+\end{document}
+";
+    let want = r"five expandafter macro:->5EXPANDED
+five let the character 5
+five futurelet the character 5
+five afterassignment 5.00002pt
+five aftergroup 5.00002pt
+five constant 53
+five string 5
+five ifx 0.0pt
+five noexpand macro:->5\y 
+five uppercase 5.00002pt
+twelve expandafter macro:->12\y 
+twelve let the character 1
+twelve futurelet the character 1
+twelve afterassignment 10.00003pt
+twelve aftergroup 10.00003pt
+twelve constant 492
+twelve string 12
+twelve ifx 10.55559pt
+twelve noexpand macro:->12\y 
+twelve uppercase 10.00003pt
+again expandafter macro:->12\y 
+again let the character 1
+again futurelet the character 1
+again afterassignment 10.00003pt
+again aftergroup 10.00003pt
+again constant 492
+again string 12
+again ifx 10.55559pt
+again noexpand macro:->12\y 
+again uppercase 10.00003pt
+";
+    let dir = scratch("first-digit");
+    std::fs::write(dir.join("doc.tex"), doc).expect("the document");
+    for threads in ["1", "4"] {
+        let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+            .args(["build", "--no-synctex", "-j", threads, "doc.tex"])
+            .output()
+            .expect("phitex build runs");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "-j{threads}: {err}");
+        let said = std::fs::read_to_string(dir.join("said.txt")).expect("said.txt");
+        assert_eq!(said, want, "-j{threads}");
+        let _ = std::fs::remove_file(dir.join("said.txt"));
+        let _ = std::fs::write(dir.join("doc.tex"), doc.replace("four", "Four"));
+    }
+}

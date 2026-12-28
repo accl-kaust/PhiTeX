@@ -575,6 +575,15 @@ impl Run<'_, '_> {
         self.cur.tok
     }
 
+    /// Whether a macro's arguments may take a list's tokens as they stand,
+    /// many at once ([`crate::input::Input::take_group`]): no brace to count
+    /// for an alignment, no token to look at for `\\outer`
+    /// ([`Run::get_token_tok`]), and no `\\par` §338 put in to end the call.
+    #[inline]
+    pub(crate) fn plain_tokens(&self) -> bool {
+        self.rd.aopen == 0 && self.outer_known == crate::run::OUTER_NONE && !self.rd.outer_call
+    }
+
     /// Reads whether any macro is `\outer` for [`Run::get_token_tok`]; false
     /// where the read raised a halt.
     #[cold]
@@ -969,6 +978,22 @@ impl Run<'_, '_> {
         }
     }
 
+    /// A load about to read text after it reads the codes of the characters
+    /// that may stand after a control word there ([`crate::pkgmemo::ENDS`]):
+    /// where none is a letter's (§354) or may begin `^^` (§352), the word is
+    /// the same before any of them, and its kept run serves a document with
+    /// another ([`Run::words_end`]).
+    fn note_word_ends(&mut self) -> R<()> {
+        if self.rec_load && self.words_end {
+            let mut end = true;
+            for c in crate::pkgmemo::ENDS {
+                end &= !matches!(self.cat(u32::from(c))?, 7 | 11);
+            }
+            self.words_end = end;
+        }
+        Ok(())
+    }
+
     /// Claims the next sibling's text (its frames go to the back of the
     /// text).
     pub(crate) fn pull(&mut self) -> R<bool> {
@@ -1043,6 +1068,7 @@ impl Run<'_, '_> {
                             .collect::<String>()
                     );
                 }
+                self.note_word_ends()?;
                 self.muts += 1;
                 self.pulled += 1;
                 self.ops

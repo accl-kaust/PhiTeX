@@ -67,6 +67,22 @@ pub(crate) fn env_value(eng: &Engine, f: Field) -> Option<ValueId> {
     x.1
 }
 
+/// The provider's answers for some fields, made ahead by the client: held as
+/// [`env_value`] holds the ones it asks for, where nothing is held yet. One
+/// lock for all of them, where a miss takes six and a cell of its own (a
+/// class's kept run asks some 140 000 fields of the format's in a row).
+pub(crate) fn env_provided(eng: &Engine, answers: &[(Field, ValueId)]) {
+    let mut vals = eng.env.values.write();
+    let mut provided = eng.env.provided.write();
+    vals.reserve(answers.len());
+    for &(f, x) in answers {
+        if let std::collections::hash_map::Entry::Vacant(e) = vals.entry(f) {
+            e.insert(Some(x));
+            provided.insert(f);
+        }
+    }
+}
+
 /// [`env_value`] from the shared map (and its provider on a miss), kept
 /// in this thread's copy with the count it was read at: (count, value).
 fn env_value_shared(eng: &Engine, f: Field) -> (u64, Option<ValueId>) {

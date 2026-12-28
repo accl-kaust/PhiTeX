@@ -408,17 +408,19 @@ fn children_end_skip(eng: &Engine, n: NodeId, skip: Option<&FxHashSet<NodeId>>) 
 
 /// One contribution per field: several to the same field combined.
 pub(crate) fn combine_dups(eng: &Engine, xs: Vec<(Field, ValueId)>) -> Vec<(Field, ValueId)> {
-    let mut out: Vec<(Field, ValueId)> = Vec::with_capacity(xs.len());
+    let mut out: Vec<(Field, Vec<ValueId>)> = Vec::new();
     for (f, x) in xs {
         match out.iter_mut().find(|(g, _)| *g == f) {
-            Some((_, acc)) => {
-                let m = eng.monoid(f);
-                *acc = m.combine(eng.values(), *acc, x);
-            }
-            None => out.push((f, x)),
+            Some((_, xs)) => xs.push(x),
+            None => out.push((f, vec![x])),
         }
     }
-    out
+    out.into_iter()
+        .map(|(f, xs)| match xs[..] {
+            [x] => (f, x),
+            _ => (f, eng.monoid(f).combine_all(eng.values(), &xs)),
+        })
+        .collect()
 }
 
 /// The last definition of each field at each locality wins.
@@ -1872,6 +1874,14 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         lap.lap("placements");
         // reads anchored here
         node.commits.fetch_add(1, Ordering::AcqRel);
+        // (the run has looked at it, `RunProduct::on_park`. Before it says that it
+        // commits: one that asks it before then sets `asked`, and its check below
+        // sees that; one after has it run again, and says this again after,
+        // `wake_reader`. Cleared at that check, what was said between went: a page
+        // loop that had parked at a piece running again went on past it with the
+        // lines the piece had taken back, acm at -j16 on starts, 1 build in 24 000,
+        // a wrong page)
+        node.kept_moved.store(false, Ordering::SeqCst);
         node.committing.store(true, Ordering::SeqCst);
         file_here_reads(eng, seg, &mut inner, node.id, &mut plan.here, &mut plan.other, &mut ix);
         lap.lap("readers");
@@ -2109,6 +2119,10 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         drop(old);
         break (seg.id, seg.lo, old_output, rec, pos, removed);
     };
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("filing", node.id, node.id);
+    }
     // 2. reads anchored elsewhere
     // (a node read at that is gone by now: a read that found a value there
     // finds none, and no removal will ask it again)
@@ -2383,9 +2397,6 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // the run, `Node::asked`, and they are checked with the rest; so too
     // for a run not woken by the answer it parked on, which a change
     // before it ran may have merged into its wake)
-    // (the run has looked at it, `RunProduct::on_park`: cleared before `asked`,
-    // `wake_reader`)
-    node.kept_moved.store(false, Ordering::SeqCst);
     let asked = node.asked.swap(false, Ordering::SeqCst);
     // (its reads of its siblings filed with the nodes they passed, then
     // the line's structure count read, `Engine::struct_gen`: moved since
@@ -5986,8 +5997,37 @@ pub(crate) fn check_pullers(eng: &Engine, w: Option<&Worker>, s: &Node, except: 
             note_skipped(eng, x, serial, s.id);
             continue;
         }
+        // (its reads answer as they did, but its claim holds it no more: another
+        // took it over and gave it back before the run was asked for either. Left
+        // so, the text was the claimer's and ran as its own too; amsldoc at -j16,
+        // 1 build in 800, one the end check said it of. It runs, and claims, again)
+        if x.state() == State::Clean && claim_lost(eng, x, s) {
+            mark_stale(
+                eng,
+                w,
+                x,
+                Wake {
+                    by: Some(s.id),
+                    cause: Cause::Structure,
+                    at_ns: eng.now_ns(),
+                },
+            );
+            continue;
+        }
         check_puller(eng, w, x, s.id);
     }
+}
+
+/// Whether sibling `s` stands within what `x` claims, and is not held by it.
+fn claim_lost(eng: &Engine, x: &Node, s: &Node) -> bool {
+    let Some(end) = x.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) else {
+        return false;
+    };
+    s.claimer() != Some(x.id)
+        && read::on_one_layout(eng, || {
+            let at = |n: NodeId| read::pos_of(eng, n);
+            matches!((at(x.id), at(s.id), at(end)), (Some(x), Some(s), Some(end)) if x < s && s <= end)
+        })
 }
 
 /// `x`, a run that read its siblings, asked again if it is not clean (its
@@ -6120,12 +6160,82 @@ pub(crate) fn check_inserted(eng: &Engine, w: Option<&Worker>, n: &Node) {
     }
 }
 
+/// `s`, or what holds it, has been moved: where it does not stand after its
+/// claimer, up to that claim's end, no walk of the claimer's comes to it again, and
+/// it is given back here. Where `s` was moved, the claimer runs again: what follows
+/// it is other nodes now, which its reads do not say where they have the same text
+/// (two blank lines). Moved itself, it does so in any case.
+fn give_back_unreached(eng: &Engine, w: Option<&Worker>, moved: NodeId, s: &Arc<Node>, st: &mut CommitStats) {
+    let Some(c) = s.claimer() else {
+        return;
+    };
+    let cn = eng.node(c);
+    let freed = {
+        // (no walk of the claimer's meanwhile)
+        let _walk = cn.claim_mx.lock();
+        if s.claimer() != Some(c) {
+            return;
+        }
+        let end = cn
+            .claim_end
+            .load(Ordering::Acquire)
+            .checked_sub(1)
+            .map(NodeId::from_raw);
+        let reached = read::on_one_layout(eng, || {
+            let at = |n: NodeId| read::pos_of(eng, n);
+            matches!((at(c), at(s.id), end.and_then(at)), (Some(c), Some(s), Some(end)) if c < s && s <= end)
+        });
+        if reached {
+            None
+        } else {
+            // (under the segment's lock, as `claim_walk` frees one)
+            let freed = own_write(eng, s).map(|_lock| {
+                s.claimer.store(0, Ordering::Release);
+                eng.structure_changed();
+                s.release()
+            });
+            // (its claim ends with the last it holds yet: its next walk frees to
+            // there what that run claims no more)
+            if end == Some(s.id) {
+                let last = held_to(eng, cn, None).last().map_or(0, |x| x.id.raw() + 1);
+                cn.claim_end.store(last, Ordering::Release);
+            }
+            freed
+        }
+    };
+    if let Some(queue) = freed {
+        file_effect(eng, w, s, None, st);
+        check_pullers(eng, w, s, None);
+        if queue {
+            let wake = Wake {
+                by: Some(c),
+                cause: Cause::Structure,
+                at_ns: eng.now_ns(),
+            };
+            enqueue(eng, w, s, wake);
+        }
+    }
+    if c != moved && cn.state() != State::Gone {
+        let wake = Wake {
+            by: Some(s.id),
+            cause: Cause::Structure,
+            at_ns: eng.now_ns(),
+        };
+        mark_stale(eng, w, cn, wake);
+    }
+}
+
 /// The nodes `m`'s claim holds: from it up to its claim's end
 /// (`Node::claim_end`), those whose claimer it is.
 fn held_by(eng: &Engine, m: &Node) -> Vec<Arc<Node>> {
-    let Some(end) = m.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) else {
-        return Vec::new();
-    };
+    match m.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) {
+        Some(end) => held_to(eng, m, Some(end)),
+        None => Vec::new(),
+    }
+}
+
+/// The nodes `m` holds from where it stands to `end`, or to its unit's end.
+fn held_to(eng: &Engine, m: &Node, end: Option<NodeId>) -> Vec<Arc<Node>> {
     let mut out = Vec::new();
     let mut cur = Some(m.seg_hint());
     let mut lower = Some(m.pos_hint());
@@ -6141,7 +6251,7 @@ fn held_by(eng: &Engine, m: &Node) -> Vec<Arc<Node>> {
                 if x.claimer() == Some(m.id) {
                     out.push(x.clone());
                 }
-                if *id == end {
+                if Some(*id) == end {
                     return out;
                 }
             }
@@ -6750,6 +6860,9 @@ pub(crate) fn relocate(
         let Some(left) = left else {
             continue;
         };
+        if let Some(h) = eng.move_hook.get() {
+            h("land", placer, m.id);
+        }
         hi = hi.max(left.pos);
         let parent = if first && m.slot() == 2 && before.is_none() {
             m.parent
@@ -6806,6 +6919,13 @@ pub(crate) fn relocate(
         }
         // then the old place
         lifted_walks(eng, w, &m, left, st);
+        // (what a claim holds stands after it, up to its end: this one, where a
+        // claim holds it, and what its own did, looked at where it has landed.
+        // Where it was to land is where the node it goes after stands, and that
+        // one may be on the move itself as the look above is made)
+        for h in held.iter().chain([&m]) {
+            give_back_unreached(eng, w, m.id, h, st);
+        }
         // (the runs that read their siblings over it where it stood, and
         // over where it stands now)
         check_pullers(eng, w, &m, None);
@@ -9514,6 +9634,124 @@ mod tests {
         }
     }
 
+    /// `[f]`: the first contribution to `f`, which going on from its last run's state
+    /// it has of that one; parks on the next.
+    struct First;
+
+    impl Operation for First {
+        fn name(&self) -> &'static str {
+            "first"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let f = crate::values::Field(cx.args()[0]);
+            let first = match cx.resumed() {
+                Some(x) => {
+                    met(cx, 1)?;
+                    x
+                }
+                None => cx.next_contribution(f, None)?.map_or(ValueId::UNIT, |x| x.1),
+            };
+            cx.park(first);
+            cx.parked_on(f);
+            Ok(first)
+        }
+    }
+
+    /// How far the two are: 0 the node that takes back has not begun, 1 it has, 2 the
+    /// reader's commit has said that it commits, 3 it has been asked.
+    static ASKED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    /// Waits for step `k`: the worker gives what it has queued away meanwhile.
+    fn met(cx: &mut Ctx<'_>, k: u64) -> Result<(), Stop> {
+        let t = std::time::Instant::now();
+        while ASKED.load(Ordering::SeqCst) < k && t.elapsed() < Duration::from_secs(10) {
+            cx.tick(1)?;
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    fn until(what: impl Fn() -> bool) {
+        let t = std::time::Instant::now();
+        while !what() && t.elapsed() < Duration::from_secs(10) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// `[f, x]`: contributes x to f; where x is the unit nothing, once the reader's
+    /// commit is under way.
+    struct TakesBack;
+
+    impl Operation for TakesBack {
+        fn name(&self) -> &'static str {
+            "takes_back"
+        }
+
+        fn contributes(&self, args: &[ValueId], _: &crate::values::Values, f: crate::values::Field) -> bool {
+            args[0] == f.0
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let x = cx.args()[1];
+            if x == ValueId::UNIT {
+                ASKED.store(1, Ordering::SeqCst);
+                met(cx, 2)?;
+            } else {
+                cx.contribute(crate::values::Field(cx.args()[0]), x);
+            }
+            Ok(x)
+        }
+    }
+
+    /// R, woken by the answer it parked on, goes on from its state and commits. As it
+    /// does, D takes back what R has of it: R is asked, to run again after its commit,
+    /// and is told that what it kept has moved. Its commit is not to forget that it was.
+    #[test]
+    fn a_reader_asked_as_it_commits_is_told_that_what_it_kept_moved() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let first = e.register(Arc::new(First));
+        let gives = e.register(Arc::new(Gives));
+        let takes = e.register(Arc::new(TakesBack));
+        let v = e.values();
+        let f = v.field("f");
+        let u = e.new_unit();
+        let r = e.push(u, first, vec![f.0]);
+        let d = e.push(u, takes, vec![f.0, v.int(1)]);
+        let b = e.push(u, gives, vec![f.0, v.int(2)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(v.int(1)));
+        ASKED.store(0, Ordering::SeqCst);
+        let weak = Arc::downgrade(&e);
+        e.set_move_hook(Box::new(move |at, _, n| {
+            if at == "filing"
+                && n == r
+                && ASKED.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+                && let Some(e) = weak.upgrade()
+            {
+                let asked = || e.node(r).state() == crate::node::State::RunningDirty;
+                until(asked);
+                // (D's walk done with it: it says so again after)
+                std::thread::sleep(Duration::from_millis(20));
+                if asked() {
+                    ASKED.store(3, Ordering::SeqCst);
+                }
+            }
+        }));
+        let more = crate::node::Wake {
+            by: Some(b),
+            cause: crate::Cause::Range { field: f, by: b },
+            at_ns: 0,
+        };
+        assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), more));
+        e.replace(d, takes, vec![f.0, ValueId::UNIT]);
+        e.evaluate(2).unwrap();
+        assert_eq!(ASKED.load(Ordering::SeqCst), 3, "asked as it committed");
+        assert_eq!(e.output(r), Some(v.int(2)));
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+    }
+
     #[test]
     fn a_queued_reader_is_told_that_what_it_kept_moved_too() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9635,6 +9873,240 @@ mod tests {
         e.evaluate(1).unwrap();
         assert!(ts.iter().all(|&t| info(t).state == NodeState::Done), "held by none");
         assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+
+    /// `[op, n]`: no sibling; places a node of `op` that claims its next n.
+    struct Within;
+
+    impl Operation for Within {
+        fn name(&self) -> &'static str {
+            "within"
+        }
+
+        fn sibling(&self) -> bool {
+            false
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let op = u32::try_from(cx.values().as_int(cx.args()[0]).unwrap()).unwrap();
+            cx.follow(crate::api::OpId(op), vec![cx.args()[1]]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// `[claimer, text]`: no sibling; places a claimer of one after it, a text after
+    /// that and another.
+    struct Three;
+
+    impl Operation for Three {
+        fn name(&self) -> &'static str {
+            "three"
+        }
+
+        fn sibling(&self) -> bool {
+            false
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let v = cx.values();
+            let op = |i: usize| crate::api::OpId(u32::try_from(v.as_int(cx.args()[i]).unwrap()).unwrap());
+            let (claimer, text) = (op(0), op(1));
+            cx.follow(claimer, vec![v.int(1)]);
+            cx.follow(text, vec![v.int(7)]);
+            cx.follow(text, vec![v.int(8)]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// C, which holds T after it, is moved after E while E is on the move itself: off
+    /// the line as C's move looks whether it goes past what it holds, which then lands
+    /// further on. T is left before C: held no more, it runs.
+    #[test]
+    fn a_claimer_moved_after_a_node_on_the_move_leaves_none_of_it_behind() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let first = e.push(u, text, vec![v.int(0)]);
+        let c = e.push(u, claimer, vec![v.int(1)]);
+        let ts: Vec<NodeId> = (1..6).map(|k| e.push(u, text, vec![v.int(k)])).collect();
+        let (t, at) = (ts[0], ts[1]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.claimed(c), vec![t]);
+        // (1: C's move is about to look, 2: E is lifted, 3: C is)
+        let step = Arc::new(AtomicU64::new(0));
+        let wait = |step: &AtomicU64, k: u64| {
+            let t = std::time::Instant::now();
+            while step.load(Ordering::SeqCst) < k && t.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+        };
+        let step2 = Arc::clone(&step);
+        e.set_move_hook(Box::new(move |w, _, n| {
+            let to = |k| {
+                step2
+                    .compare_exchange(k, k + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            };
+            if w == "held" && n == c && to(0) {
+                wait(&step2, 2);
+            } else if w == "land" && n == at && to(1) {
+                wait(&step2, 3);
+            } else if w == "land" && n == c {
+                to(2);
+            }
+        }));
+        let other = {
+            let (e, step, last) = (Arc::clone(&e), Arc::clone(&step), ts[3]);
+            std::thread::spawn(move || {
+                wait(&step, 1);
+                let mut st = super::CommitStats::default();
+                let to = super::Target::After(last);
+                super::relocate(&e, None, first, e.node(at), to, &Default::default(), &mut st)
+            })
+        };
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(at);
+        assert!(super::relocate(
+            &e,
+            None,
+            first,
+            e.node(c),
+            to,
+            &Default::default(),
+            &mut st
+        ));
+        assert!(other.join().unwrap());
+        assert_eq!(step.load(Ordering::SeqCst), 3, "the two moves met");
+        assert!(e.before(t, c) && e.before(ts[3], c));
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.node_info(t).unwrap().claimer, None, "T before C");
+        assert_eq!(e.claimed(c), vec![ts[4]]);
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+    }
+
+    /// T, one of those of one text that C before it holds (the first of `n`, or the
+    /// last), is moved to before C: C holds it no more, T runs, and C holds the one
+    /// that follows now, though its reads say the same.
+    fn a_held_node_moved(n: usize, last: bool) {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let first = e.push(u, text, vec![v.int(0)]);
+        let c = e.push(u, claimer, vec![v.int(i64::try_from(n).unwrap())]);
+        let ts: Vec<NodeId> = (0..5).map(|_| e.push(u, text, vec![v.int(7)])).collect();
+        e.evaluate(1).unwrap();
+        assert_eq!(e.claimed(c), ts[..n].to_vec());
+        let t = ts[if last { n - 1 } else { 0 }];
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(first);
+        assert!(super::relocate(
+            &e,
+            None,
+            first,
+            e.node(t),
+            to,
+            &Default::default(),
+            &mut st
+        ));
+        assert!(e.before(t, c));
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.node_info(t).unwrap().claimer, None, "T before C");
+        let left: Vec<NodeId> = ts.iter().copied().filter(|&x| x != t).take(n).collect();
+        assert_eq!(e.claimed(c), left);
+        assert!(left.iter().all(|&x| e.node_info(x).unwrap().claimer == Some(c)));
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+        // (and gives all back as it goes)
+        e.remove(c);
+        e.evaluate(1).unwrap();
+        assert!(ts.iter().all(|&x| e.node_info(x).unwrap().state == NodeState::Done));
+    }
+
+    #[test]
+    fn a_held_node_moved_before_its_claimer_is_held_no_more() {
+        a_held_node_moved(1, true);
+        a_held_node_moved(3, false);
+        a_held_node_moved(3, true);
+    }
+
+    /// T, held by C before it, is moved to before C: C holds it no more, and T runs.
+    #[test]
+    fn a_node_moved_before_what_holds_it_is_held_no_more() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let three = e.register(Arc::new(Three));
+        let v = e.values();
+        let u = e.new_unit();
+        let first = e.push(u, text, vec![v.int(0)]);
+        let p = e.push(u, three, vec![v.int(i64::from(claimer.0)), v.int(i64::from(text.0))]);
+        e.evaluate(1).unwrap();
+        let [c, t, x] = e.placed_by(p)[..] else {
+            panic!("three placed")
+        };
+        assert_eq!(e.claimed(c), vec![t]);
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(first);
+        assert!(super::relocate(
+            &e,
+            None,
+            first,
+            e.node(t),
+            to,
+            &Default::default(),
+            &mut st
+        ));
+        assert!(e.before(t, c));
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.node_info(t).unwrap().claimer, None, "T before C");
+        assert_eq!(e.claimed(c), vec![x]);
+    }
+
+    /// D, a claimer on the line before C, takes over T, which C holds, and gives it
+    /// back (moved, say) before C is asked for either: C's reads of what follows it
+    /// answer as they did, and T is held by none. C holds it again.
+    #[test]
+    fn a_claimer_whose_sibling_was_taken_over_and_given_back_holds_it_again() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let within = e.register(Arc::new(Within));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let d = e.push(u, claimer, vec![v.int(0)]);
+        let p = e.push(u, within, vec![v.int(i64::from(claimer.0)), v.int(1)]);
+        let t = e.push(u, text, vec![v.int(7)]);
+        e.push(u, text, vec![v.int(8)]);
+        e.evaluate(1).unwrap();
+        let c = e.placed_by(p)[0];
+        assert_eq!(e.claimed(c), vec![t]);
+        let b = Arc::new(Barrier::new(2));
+        *PAUSE.lock().unwrap() = Some(b.clone());
+        PAUSE_AFTER.store(d.raw() + 1, Ordering::Release);
+        let taker = {
+            let e = Arc::clone(&e);
+            std::thread::spawn(move || super::apply_claim(&e, None, e.node(d), 1))
+        };
+        b.wait();
+        assert_eq!(e.node_info(t).unwrap().claimer, Some(d), "T taken over");
+        super::apply_claim(&e, None, e.node(d), 0);
+        b.wait();
+        taker.join().unwrap();
+        *PAUSE.lock().unwrap() = None;
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.claimed(c), vec![t], "held by C again");
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
 
     #[test]

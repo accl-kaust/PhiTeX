@@ -978,6 +978,80 @@ impl Input {
         }
     }
 
+    /// The tokens of the list on top up to the `}` that brings `depth` to 0,
+    /// that one with them, put after a macro call's arguments so far
+    /// ([`Arena::scratch_push`]), as [`Input::next_plain_of_top`] gives them
+    /// one by one; short of it at a `stop` (`\\par` in the argument of a
+    /// macro not `\\long`, §396), a frozen control sequence or the list's
+    /// end. Whether it got there.
+    pub(crate) fn take_group(&mut self, depth: &mut i32, stop: Option<Tok>) -> bool {
+        let Some(l) = self.levels.last_mut().filter(|l| l.kind == kind::TOKS) else {
+            return false;
+        };
+        let xs = &self.arena.toks[l.a as usize..l.b.max(l.a) as usize];
+        let (mut n, mut d, mut ended) = (xs.len(), *depth, false);
+        for (i, &t) in xs.iter().enumerate() {
+            if t.is_cs() {
+                if t.is_frozen_cs() || Some(t) == stop {
+                    n = i;
+                    break;
+                }
+            } else if t.raw() >> 21 == 1 {
+                d += 1;
+            } else if t.raw() >> 21 == 2 {
+                d -= 1;
+                if d == 0 {
+                    (n, ended) = (i + 1, true);
+                    break;
+                }
+            }
+        }
+        *depth = d;
+        let xs = &xs[..n];
+        self.arena.scratch.extend_from_slice(xs);
+        l.a += u32::try_from(xs.len()).unwrap_or(0);
+        ended
+    }
+
+    /// The tokens of the list on top up to the first that is `delim`, `stop`,
+    /// a brace or a frozen control sequence, put after a macro call's
+    /// arguments so far, that one left; how many (§393, an argument's tokens
+    /// before its delimiter).
+    pub(crate) fn take_until(&mut self, delim: Tok, stop: Option<Tok>) -> usize {
+        let Some(l) = self.levels.last_mut().filter(|l| l.kind == kind::TOKS) else {
+            return 0;
+        };
+        let xs = &self.arena.toks[l.a as usize..l.b.max(l.a) as usize];
+        let n = xs.iter().position(|&t| {
+            t == delim
+                || match t.as_char() {
+                    None => t.is_frozen_cs() || Some(t) == stop,
+                    Some(c) => matches!(c >> 21, 1 | 2),
+                }
+        });
+        let xs = &xs[..n.unwrap_or(xs.len())];
+        self.arena.scratch.extend_from_slice(xs);
+        l.a += u32::try_from(xs.len()).unwrap_or(0);
+        xs.len()
+    }
+
+    /// The letters, others and spaces that come next in the list on top, up to
+    /// the first token that is none, their characters into `name`: §372's
+    /// loop, which only adds each to the name (nothing expands them, and no
+    /// scanner looks at them).
+    pub(crate) fn take_chars(&mut self, name: &mut String, code: impl Fn(u32) -> u32) {
+        let Some(l) = self.levels.last_mut().filter(|l| l.kind == kind::TOKS) else {
+            return;
+        };
+        for &t in &self.arena.toks[l.a as usize..l.b.max(l.a) as usize] {
+            let Some(c) = t.as_char().filter(|c| matches!(c >> 21, 10..=12)) else {
+                break;
+            };
+            crate::print::push_code(name, code(c & 0x1F_FFFF));
+            l.a += 1;
+        }
+    }
+
     /// `back_input` (§325): the token goes on top as a backed-up list,
     /// or, when it is the token just read from the list on top, that
     /// list steps back (no allocation).
@@ -1243,6 +1317,76 @@ mod tests {
         inp.back(Tok::c(7));
         assert_eq!(inp.depth(), 1);
         assert_eq!(inp.next_of_top(), Some(Tok::c(7)));
+    }
+
+    /// A name's characters taken from a list at once: up to the first token
+    /// that is no letter, other or space, which is left.
+    #[test]
+    fn a_name_is_taken_from_a_list_at_once() {
+        let (a, sp, one) = (Tok::ch(11, 97), Tok::ch(10, 32), Tok::ch(12, 49));
+        for end in [
+            Tok::cs("endcsname"),
+            Tok::ch(1, 123),
+            Tok::ch(4, 38),
+            Tok::ch(13, 126),
+        ] {
+            let mut inp = Input::new();
+            let r = inp.arena.alloc(&[a, sp, one, Tok::ch(11, 0x141), end, a]);
+            inp.push_toks(r, ty::MACRO);
+            let mut name = String::from("x");
+            inp.take_chars(&mut name, |c| c & 0xFF);
+            assert_eq!(name, "xa 1A");
+            assert_eq!(inp.next_of_top(), Some(end));
+            inp.take_chars(&mut name, |c| c);
+            assert_eq!(name, "xa 1Aa");
+            assert_eq!(inp.next_of_top(), None);
+        }
+    }
+
+    /// A macro's argument taken from a list at once is what it is taken token
+    /// by token, and stops at every token that is looked at.
+    #[test]
+    fn an_argument_is_taken_from_a_list_at_once() {
+        let (open, close) = (Tok::ch(1, 123), Tok::ch(2, 125));
+        let (x, y, par) = (Tok::ch(11, 120), Tok::cs("y"), Tok::cs("par"));
+        let end = Tok::cs("\u{10FFFE}eof");
+        // (tokens, depth before, stop, tokens taken, depth after)
+        let cases = [
+            (vec![x, open, y, close, close, x], 1, Some(par), 5, 0),
+            (vec![x, open, y], 1, Some(par), 3, 2),
+            (vec![x, par, close], 1, Some(par), 1, 1),
+            (vec![x, par, close], 1, None, 3, 0),
+            (vec![x, end, close], 1, None, 1, 1),
+            (vec![close, close], 1, None, 1, 0),
+            (vec![], 1, None, 0, 1),
+        ];
+        for (toks, mut depth, stop, n, after) in cases {
+            let mut inp = Input::new();
+            let base = inp.arena.scratch_begin();
+            let r = inp.arena.alloc(&toks);
+            inp.push_toks(r, ty::MACRO);
+            assert_eq!(inp.take_group(&mut depth, stop), after == 0, "{toks:?}");
+            assert_eq!(depth, after, "{toks:?}");
+            inp.arena.scratch_bound(0, inp.arena.scratch_len(base));
+            assert_eq!(inp.arena.scratch_arg(base, 0), Some(&toks[..n]));
+            assert_eq!(inp.next_of_top(), toks.get(n).copied());
+        }
+        for (toks, stop, n) in [
+            (vec![x, x, y, x], None, 2),
+            (vec![x, open, y, close, y], None, 1),
+            (vec![par, y], Some(par), 0),
+            (vec![par, y], None, 1),
+            (vec![x, end, y], None, 1),
+            (vec![x, x], None, 2),
+        ] {
+            let mut inp = Input::new();
+            let base = inp.arena.scratch_begin();
+            let r = inp.arena.alloc(&toks);
+            inp.push_toks(r, ty::MACRO);
+            assert_eq!(inp.take_until(y, stop), n, "{toks:?}");
+            assert_eq!(inp.arena.scratch_len(base), n);
+            assert_eq!(inp.next_of_top(), toks.get(n).copied());
+        }
     }
 
     #[test]

@@ -2062,6 +2062,7 @@ impl Session {
         // `Progress::on_format`, and the document's phase begins)
         self.status.set("format");
         let (prelude, cached) = self.prelude()?;
+        let (cached_key, prelude_bytes) = cached.unzip();
         phitex_tex::timeline::lap("session: the format found, read from the cache");
         let workers = threads(self.job.threads);
         let xe = self.job.engine.xetex();
@@ -2170,7 +2171,7 @@ impl Session {
             fixpoint: self.job.fixpoint,
             prelude_jobname: self.job.engine.name.to_owned(),
             program: self.job.engine.name.to_owned(),
-            prelude_bytes: cached.as_ref().map(|(_, b)| b.clone()),
+            prelude_bytes,
             // (the release's own format, when the store's is none
             // or stale: a download, not the format made here)
             prelude_fallback: prelude.as_deref().map(|t| {
@@ -2247,8 +2248,8 @@ impl Session {
         phitex_tex::timeline::lap("session: the options (records read)");
         Ok(ColdPrep {
             opts,
-            cached_key: cached.map(|(k, _)| k),
             prelude,
+            cached_key,
             progress,
         })
     }

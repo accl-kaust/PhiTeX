@@ -967,7 +967,9 @@ pub(crate) fn name_chars(
     let keep = r.defer_allowed() && r.rb.is_none();
     let was = r.reg_stop.replace(r.expand_depth);
     let mut kept = None;
+    let code = if r.xe { u32::MAX } else { 0xFF };
     let out = loop {
+        r.input.take_chars(name, |c| c & code);
         r.get_x_token();
         if let Err(e) = r.ck() {
             break Err(e);
@@ -989,7 +991,7 @@ pub(crate) fn name_chars(
         }
         // (XeTeX's names take every Unicode character)
         let c = r.cur.tok.chr();
-        crate::print::push_code(name, if r.xe { c } else { c & 0xFF });
+        crate::print::push_code(name, c & code);
     };
     r.reg_stop = was;
     out
