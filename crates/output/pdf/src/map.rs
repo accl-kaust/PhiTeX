@@ -368,8 +368,54 @@ pub fn parse_map_ps(bytes: &[u8]) -> BTreeMap<(Vec<u8>, i32, i32), MapEntry> {
     ps
 }
 
-/// A map's lines by their first field: each line's start and end.
-type Lines = std::collections::HashMap<Box<[u8]>, Vec<(usize, usize)>>;
+/// A map's lines by the hash of their first field ([`field_hash`]), then in
+/// order: each line's start and end.
+type Lines = Vec<(u32, u32, u32)>;
+
+/// The hash of a line's first field (two fields may share one: whoever finds
+/// a line by it compares the field).
+fn field_hash(f: &[u8]) -> u32 {
+    f.iter().fold(0x811c_9dc5, |h, &c| {
+        (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// The first field of the line `s`: past its blanks, up to a blank, `<` or
+/// `"`.
+fn first_field(s: &[u8]) -> &[u8] {
+    let a = s
+        .iter()
+        .position(|&c| !matches!(c, b' ' | b'\t'))
+        .unwrap_or(s.len());
+    let s = &s[a..];
+    let z = s
+        .iter()
+        .position(|&c| matches!(c, b' ' | b'\t' | b'<' | b'"'))
+        .unwrap_or(s.len());
+    &s[..z]
+}
+
+/// Where the line at `pos` of `b` ends: its `\n` or `\r`, or `b`'s end (eight
+/// bytes at a time: a map is 5 MB, nearly all of it passed over).
+fn line_end(b: &[u8], mut pos: usize) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    while let Some(w) = b.get(pos..).and_then(<[u8]>::first_chunk::<8>) {
+        let w = u64::from_le_bytes(*w);
+        let (n, r) = (w ^ (ONES * u64::from(b'\n')), w ^ (ONES * u64::from(b'\r')));
+        // (the lowest bit set is the first such byte's: only bytes after a
+        // zero one can be marked wrongly)
+        let z = ((n.wrapping_sub(ONES) & !n) | (r.wrapping_sub(ONES) & !r)) & HIGH;
+        if z != 0 {
+            return pos + z.trailing_zeros() as usize / 8;
+        }
+        pos += 8;
+    }
+    b[pos..]
+        .iter()
+        .position(|&c| c == b'\n' || c == b'\r')
+        .map_or(b.len(), |i| pos + i)
+}
 
 /// A map file read on demand (`fm_read_info` as [`parse_map`] reads it,
 /// a line parsed when its TFM name is asked for): the lines by their
@@ -403,26 +449,20 @@ impl MapIndex {
     fn lines(&self) -> &Lines {
         self.lines.get_or_init(|| {
             let b = &self.bytes[..];
-            let mut m: Lines = std::collections::HashMap::new();
+            let at = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+            let mut m: Lines = Vec::with_capacity(b.len() / 100);
             let mut pos = 0;
             while pos < b.len() {
-                let end = b[pos..]
-                    .iter()
-                    .position(|&c| c == b'\n' || c == b'\r')
-                    .map_or(b.len(), |i| pos + i);
-                let mut a = pos;
-                while a < end && matches!(b[a], b' ' | b'\t') {
-                    a += 1;
-                }
-                if a < end && !is_cfg_comment(b[a]) {
-                    let z = b[a..end]
-                        .iter()
-                        .position(|&c| matches!(c, b' ' | b'\t' | b'<' | b'"'))
-                        .map_or(end, |i| a + i);
-                    m.entry(b[a..z].into()).or_default().push((pos, end));
+                let end = line_end(b, pos);
+                let f = first_field(&b[pos..end]);
+                // (none: a blank line, or one that begins with `<` or `"`,
+                // no name's)
+                if f.first().is_some_and(|&c| !is_cfg_comment(c)) {
+                    m.push((field_hash(f), at(pos), at(end)));
                 }
                 pos = end + 1;
             }
+            m.sort_unstable();
             m
         })
     }
@@ -440,13 +480,13 @@ impl MapIndex {
             return x.clone();
         }
         let b = &self.bytes[..];
-        let x = self.lines().get(name).and_then(|ls| {
-            ls.iter().find_map(|&(pos, end)| {
-                map_lines(&b[pos..end])
-                    .into_iter()
-                    .find(|fm| fm.tfm_name == name)
-            })
-        });
+        let (ls, h) = (self.lines(), field_hash(name));
+        let x = ls[ls.partition_point(|l| l.0 < h)..]
+            .iter()
+            .take_while(|l| l.0 == h)
+            .map(|&(_, pos, end)| &b[pos as usize..end as usize])
+            .filter(|l| first_field(l) == name)
+            .find_map(|l| map_lines(l).into_iter().find(|fm| fm.tfm_name == name));
         got.insert(name.to_vec(), x.clone());
         x
     }
@@ -500,6 +540,25 @@ mod tests {
         assert_eq!(fm.slant, 167);
         assert!(fm.is_included() && !fm.is_subsetted());
         assert!(parse_line(b"% comment").is_none());
+    }
+
+    /// A line's end is found wherever it stands in the eight bytes looked at,
+    /// whatever bytes are around it.
+    #[test]
+    fn line_ends() {
+        for n in 0..20 {
+            for e in [b'\n', b'\r'] {
+                for f in [b'x', 0x0b, 0x0c, 0x0e, 0x8a, 0x8d, 0xff, 0] {
+                    let mut b = vec![f; n];
+                    assert_eq!(line_end(&b, 0), n);
+                    b.push(e);
+                    b.extend([f, b'\n', b'\r', f, f, f, f, f, f]);
+                    for from in 0..=n {
+                        assert_eq!(line_end(&b, from), n, "{n} {e} {f} {from}");
+                    }
+                }
+            }
+        }
     }
 
     /// [`MapIndex::get`] answers every name as [`parse_map`] does: the
