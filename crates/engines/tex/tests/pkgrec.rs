@@ -844,6 +844,7 @@ fn the_jobs_name_in_a_load_is_its_characters() {
 \def\rel#1\relax{\def\jx{#1}}\expandafter\rel\ja\relax
 \def\rel#1#2\relax{\def\jy{#1/#2}}\expandafter\rel\ja\relax
 \def\rel#1o\relax{\def\jz{#1}}\expandafter\rel\ja oo\relax\relax
+\edef\kb{\number\expandafter`\ja}\count30=\expandafter`\jobname
 "#,
         )],
     );
@@ -852,7 +853,7 @@ fn the_jobs_name_in_a_load_is_its_characters() {
             "\\def\\usepackage#1{{\\input #1.sty }}\\def\\readit#1{{\\input #1.sty }}\n\\{load}{{pj}}\n\n\\catcode`\\^=12 \\catcode`\\_=12 \
              \\def\\show#1{{\\par\\tt\\string#1: #1.}}\\show\\ja\\show\\jb\\show\\jd\\show\\je\\show\\jf\\show\\jg\\show\\jh\\show\\ji\\show\\jj\\show\\jk\
              \\show\\jl\\show\\jm\\show\\jn\\show\\jo\\show\\jp\\show\\jq\\show\\jr\\show\\js\n\n\
-             \\show\\jt\\show\\ju\\show\\jv\\show\\jx\\show\\jy\\show\\jz \\par\\nexta\\nextb\\meaning\\nextb \\ifx\\nextb\\nexta s\\fi \\if\\nexta\\nextb s\\fi\n\n\
+             \\show\\jt\\show\\ju\\show\\jv\\show\\jx\\show\\jy\\show\\jz\\show\\kb \\number\\count30 \\number\\expandafter`\\ja\\par\\nexta\\nextb\\meaning\\nextb \\ifx\\nextb\\nexta s\\fi \\if\\nexta\\nextb s\\fi\n\n\
              \\lowercase\\expandafter{{\\expandafter\\def\\expandafter\\ka\\expandafter{{\\ja}}}}\\show\\ka\n\n\
              \\expandafter\\til\\jd oo\\end \\csname n\\ja\\endcsname\\ \\meaning\\jc\n\n\\bye\n"
         )
@@ -905,6 +906,12 @@ fn the_jobs_date_in_a_load_is_its_characters() {
 \def\at#1#2\end{\def\til##1#1##2\end{(##1/##2)}\edef\jq{\til20#1\end}}\at0\end \edef\jr{\expandafter\til\last0\end}
 \edef\js{\detokenize\expandafter{\ja}}\toks0=\expandafter{\ja}\edef\jt{\the\toks0}
 \expandafter\afterassignment\last\count31=5
+\edef\ke{\number\expandafter`\last}\def\bq#1{\number`#1.}\edef\kb{\expandafter\bq\last}
+\def\hexd#1{\expandafter\string\ifcase#1 0\or 1\or 2\or 3\or 4\or 5\or 6\or 7\or 8\or 9\or A\or B\or C\or D\or E\or F\fi}
+\def\hexc#1{\hexd{\numexpr\dimexpr.0625\dimexpr`#1sp\relax\relax\relax}\hexd{\numexpr`#1-16*\dimexpr.0625\dimexpr`#1sp\relax\relax\relax}}
+\def\tohex#1{\ifx\relax#1\else\hexc{#1}\expandafter\tohex\fi}
+\edef\kc{\expandafter\tohex\ja\relax}
+\expandafter\def\csname z\expandafter\tohex\ja\relax\endcsname{named}\edef\kd{\csname z\kc\endcsname}
 ",
         )],
     );
@@ -918,7 +925,7 @@ fn the_jobs_date_in_a_load_is_its_characters() {
         format!(
             "\\def\\usepackage#1{{\\input #1.sty }}\\def\\readit#1{{\\input #1.sty }}\n\\{load}{{pd}}\n\n\
              \\def\\show#1{{\\par\\tt\\string#1: #1.}}{first}\n\n{rest}\n\n\
-             \\edef\\ka{{\\ja\\last}}\\show\\ka\\ \\ifx\\last\\three s\\else o\\fi\n\n\\meaning\\js \\par\\meaning\\ja\n\n\\bye\n"
+             \\show\\kb\\show\\kc\\show\\kd\\show\\ke\\par\\number\\expandafter`\\last.\\expandafter\\bq\\last\\expandafter\\tohex\\ja\\relax\\csname z\\expandafter\\tohex\\ja\\relax\\endcsname\n\n\\edef\\ka{{\\ja\\last}}\\show\\ka\\ \\ifx\\last\\three s\\else o\\fi\n\n\\meaning\\js \\par\\meaning\\ja\n\n\\bye\n"
         )
     };
     for (epoch, epoch_zone) in CLOCKS {
