@@ -306,6 +306,64 @@ fn page_fixtures_are_byte_identical() {
     }
 }
 
+/// A register the output routine sets, read in a run after a break point of
+/// its own, on a page with an insertion whose class's `\count` the routine
+/// sets too: whether a page fired at the break point is asked of the page
+/// so far, and the class's register read for that fold asks nothing of the
+/// kind again (it had no end: aastex's sample, a sentence added, the watch
+/// gone by a stack overflow in 7 sessions of 10). In an edit: what the
+/// routine sets is known from the build before (`crate::defer`). As the
+/// same text built clean, and as it cut there, at one and four threads.
+#[test]
+fn an_insertion_folded_for_a_page_registers_read_asks_for_no_page() {
+    let src = |open: &str, close: &str, word: &str| {
+        let mut s = String::from(
+            "\\output={\\shipout\\vbox{\\box255 \\ifvoid\\footins\\else\\unvbox\\footins\\fi}\\global\\advance\\count0 1 \\global\\count\\footins=1000 }\n",
+        );
+        for i in 0..40 {
+            let _ = write!(
+                s,
+                "{open}Paragraph {i}, with a note\\insert\\footins{{\\hbox{{Note {i}.}}}} of its own, long enough to make a second \
+                 {word} when it is set in ten point roman.\\par\\penalty0 On page \\the\\count0, {i}, at \\the\\count\\footins.\\par{close}\n\n"
+            );
+        }
+        s.push_str("\\bye\n");
+        s
+    };
+    let mut want = None;
+    for threads in [1, 4] {
+        for (open, close) in [("", ""), ("\\ifnum1=1 ", "\\fi")] {
+            let dir = common::scratch(&format!("pages2-insfold-{threads}-{}", open.len()));
+            let opts = Options {
+                threads: Some(threads),
+                ..common::options("./p.tex", "p", "", &dir)
+            };
+            let mut b = common::build(
+                opts.clone(),
+                Some(&common::plain()),
+                &src(open, close, "line"),
+            );
+            common::rebuild(&mut b, &src(open, close, "line of it"));
+            let dvi = b.output().0;
+            let clean = common::build(
+                opts,
+                Some(&common::plain()),
+                &src(open, close, "line of it"),
+            );
+            assert_eq!(
+                dvi,
+                clean.output().0,
+                "-j{threads} {open:?}: the clean build's"
+            );
+            assert_eq!(
+                &dvi,
+                want.get_or_insert(dvi.clone()),
+                "-j{threads} {open:?}"
+            );
+        }
+    }
+}
+
 fn runs_of_report(r: &phitex_tex::Report, op: &str) -> u64 {
     r.runs_by_op
         .iter()
