@@ -9571,7 +9571,12 @@ mod tests {
         fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
             let x = cx.args()[1];
             if x == ValueId::UNIT {
-                until(|| ASKED.load(Ordering::SeqCst) >= 1);
+                // (its worker gives the reader away as it ticks)
+                let t = std::time::Instant::now();
+                while ASKED.load(Ordering::SeqCst) < 1 && t.elapsed() < Duration::from_secs(10) {
+                    cx.tick(1)?;
+                    std::thread::yield_now();
+                }
             } else {
                 cx.contribute(crate::values::Field(cx.args()[0]), x);
             }
