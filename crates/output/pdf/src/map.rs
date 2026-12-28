@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn line_ends() {
         for n in 0..20 {
-            for e in [b'\n', b'\r'] {
+            for e in *b"\n\r" {
                 for f in [b'x', 0x0b, 0x0c, 0x0e, 0x8a, 0x8d, 0xff, 0] {
                     let mut b = vec![f; n];
                     assert_eq!(line_end(&b, 0), n);
