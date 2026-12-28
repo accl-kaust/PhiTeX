@@ -9535,7 +9535,10 @@ mod tests {
         fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
             let f = crate::values::Field(cx.args()[0]);
             let first = match cx.resumed() {
-                Some(x) => x,
+                Some(x) => {
+                    met(cx, 1)?;
+                    x
+                }
                 None => cx.next_contribution(f, None)?.map_or(ValueId::UNIT, |x| x.1),
             };
             cx.park(first);
@@ -9544,9 +9547,19 @@ mod tests {
         }
     }
 
-    /// How far the two are: 0 the reader has not run again, 1 its commit has said that
-    /// it commits, 2 it has been asked.
+    /// How far the two are: 0 the node that takes back has not begun, 1 it has, 2 the
+    /// reader's commit has said that it commits, 3 it has been asked.
     static ASKED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    /// Waits for step `k`: the worker gives what it has queued away meanwhile.
+    fn met(cx: &mut Ctx<'_>, k: u64) -> Result<(), Stop> {
+        let t = std::time::Instant::now();
+        while ASKED.load(Ordering::SeqCst) < k && t.elapsed() < Duration::from_secs(10) {
+            cx.tick(1)?;
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
 
     fn until(what: impl Fn() -> bool) {
         let t = std::time::Instant::now();
@@ -9571,12 +9584,8 @@ mod tests {
         fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
             let x = cx.args()[1];
             if x == ValueId::UNIT {
-                // (its worker gives the reader away as it ticks)
-                let t = std::time::Instant::now();
-                while ASKED.load(Ordering::SeqCst) < 1 && t.elapsed() < Duration::from_secs(10) {
-                    cx.tick(1)?;
-                    std::thread::yield_now();
-                }
+                ASKED.store(1, Ordering::SeqCst);
+                met(cx, 2)?;
             } else {
                 cx.contribute(crate::values::Field(cx.args()[0]), x);
             }
@@ -9607,7 +9616,7 @@ mod tests {
         e.set_move_hook(Box::new(move |at, _, n| {
             if at == "filing"
                 && n == r
-                && ASKED.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+                && ASKED.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok()
                 && let Some(e) = weak.upgrade()
             {
                 let asked = || e.node(r).state() == crate::node::State::RunningDirty;
@@ -9615,7 +9624,7 @@ mod tests {
                 // (D's walk done with it: it says so again after)
                 std::thread::sleep(Duration::from_millis(20));
                 if asked() {
-                    ASKED.store(2, Ordering::SeqCst);
+                    ASKED.store(3, Ordering::SeqCst);
                 }
             }
         }));
@@ -9627,7 +9636,7 @@ mod tests {
         assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), more));
         e.replace(d, takes, vec![f.0, ValueId::UNIT]);
         e.evaluate(2).unwrap();
-        assert_eq!(ASKED.load(Ordering::SeqCst), 2, "asked as it committed");
+        assert_eq!(ASKED.load(Ordering::SeqCst), 3, "asked as it committed");
         assert_eq!(e.output(r), Some(v.int(2)));
         assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
