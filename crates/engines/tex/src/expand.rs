@@ -111,9 +111,11 @@ impl Run<'_, '_> {
                     self.outer_reads = false;
                     self.ck()?;
                     // (a digit of the job's date is one token, and a
-                    // character, which nothing expands)
+                    // character, which nothing expands; of any other symbol,
+                    // a register's of several digits, TeX has the first here
+                    // and the next one after it, not what follows them)
                     if crate::defer::date_digit(self.cur.tok).is_none() {
-                        self.unjob_cur()?;
+                        self.unsym_cur()?;
                     }
                     let t = self.cur.tok;
                     self.get_token();
