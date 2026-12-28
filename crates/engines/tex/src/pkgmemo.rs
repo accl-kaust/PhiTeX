@@ -1527,8 +1527,10 @@ pub(crate) struct Memos {
     /// The loads with records, by node: whether the last run applied one
     /// (else none held).
     ended: std::sync::Mutex<phitex_defuse::FxHashMap<u64, bool>>,
-    /// (`PHITEX_MEMO_CHECK`) The loads run though a record held, with it.
-    checks: std::sync::Mutex<Vec<(u64, Arc<Memo>)>>,
+    /// (`PHITEX_MEMO_CHECK`) The loads whose last run was made though a record
+    /// held, with it. A load run again on another state, which refused it, has
+    /// none: its run is not the one the record stood for.
+    checks: std::sync::Mutex<std::collections::BTreeMap<u64, Arc<Memo>>>,
 }
 
 /// The format's bindings by field.
@@ -1706,10 +1708,11 @@ pub(crate) fn load(
             if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
                 eprintln!("pkgmemo: load {n} {key}: holds, run to be checked");
             }
-            l.memos.checks.locked().push((n, Arc::clone(m)));
+            l.memos.checks.locked().insert(n, Arc::clone(m));
             l.memos.runs(n);
         }
         Applied::No(f) => {
+            l.memos.checks.locked().remove(&n);
             // (the text asked to run again since)
             cx.wait_text_before()?;
             l.memos.end(cx.node().raw(), false);
