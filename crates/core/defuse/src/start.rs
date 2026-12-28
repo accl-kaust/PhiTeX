@@ -507,7 +507,10 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
 /// (Left to the front, each was refuted in its turn, and each time the text
 /// after it and the pages it stood on ran again: floats2col's routines up to
 /// 1723 times for 194 pages, over 213 in 133 builds of 160, mc 105528.)
-pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field) {
+///
+/// `all`: the guide has given up; every one it was answered for runs again, on
+/// no start.
+pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field, all: bool) {
     let on: Vec<NodeId> = eng.front.began.lock().clone();
     let mut memo = crate::read::FoldMemo::new();
     for n in on.into_iter().filter_map(|n| eng.placed_node(n)) {
@@ -522,7 +525,7 @@ pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field) {
                 (r.reads.iter()).any(|rd| {
                     rd.kind().field() == Some(f)
                         && s.answers(eng, n, &rd)
-                        && !crate::read::holds(eng, n, &rd, &mut memo)
+                        && (all || !crate::read::holds(eng, n, &rd, &mut memo))
                 })
             });
         if !moved {
@@ -534,8 +537,10 @@ pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field) {
                 continue;
             }
             *one = None;
-            n.start_again.store(true, Ordering::SeqCst);
-            n.start_asked.store(false, Ordering::SeqCst);
+            if !all {
+                n.start_again.store(true, Ordering::SeqCst);
+                n.start_asked.store(false, Ordering::SeqCst);
+            }
             n.on_start.store(false, Ordering::SeqCst);
             eng.front.asking.lock().push(n.id);
         }

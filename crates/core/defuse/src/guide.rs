@@ -187,6 +187,8 @@ pub(crate) struct Guide {
     pub(crate) placed: AtomicU64,
     /// Those asked for where it had said nothing.
     pub(crate) astray: AtomicU64,
+    /// It was wrong too often ([`wrong`]): it gives no more starts.
+    pub(crate) gave_up: AtomicBool,
     /// It ended with nothing said: the evaluation goes on as with none.
     pub(crate) silent: AtomicBool,
     /// When it began and ended, the evaluation's clock.
@@ -207,6 +209,7 @@ impl Guide {
             placed: AtomicU64::new(0),
             astray: AtomicU64::new(0),
             silent: AtomicBool::new(false),
+            gave_up: AtomicBool::new(false),
             began: AtomicU64::new(0),
             ended: AtomicU64::new(0),
         }
@@ -234,6 +237,7 @@ impl Guide {
     pub(crate) fn clear(&self) {
         self.state.store(NONE, Ordering::Release);
         self.silent.store(false, Ordering::Release);
+        self.gave_up.store(false, Ordering::Release);
         *self.run.write() = None;
         *self.trail.write() = None;
     }
@@ -401,6 +405,9 @@ pub(crate) fn start_for(eng: &Engine, n: NodeId) -> Option<Arc<Start>> {
 
 /// [`start_for`] of `n`, for `who` (itself, or one that reads where it does).
 fn start_of(eng: &Engine, n: NodeId, who: NodeId) -> Option<Arc<Start>> {
+    if eng.guide.gave_up.load(Ordering::SeqCst) {
+        return None;
+    }
     let t = eng.guide.trail.read().clone()?;
     let Some(&k) = t.at.get(&n) else {
         let key = match (t.key)(eng, n)? {
@@ -459,7 +466,8 @@ pub(crate) fn waits() -> bool {
 /// floats2col's `\@currbox`, in one of eight.
 pub(crate) fn wrong(eng: &Engine, w: Option<&Worker>, f: Field, by: Option<&str>) {
     let trail = eng.guide.trail.read();
-    if by.is_none() && !eng.settle_marked(f) {
+    let mut up = false;
+    if by.is_none() {
         let Some(t) = trail.as_ref() else { return };
         let n = {
             let mut m = t.wrong_of.lock();
@@ -468,7 +476,8 @@ pub(crate) fn wrong(eng: &Engine, w: Option<&Worker>, f: Field, by: Option<&str>
             *n
         };
         let checked = eng.front.stood.load(Ordering::Relaxed) + eng.front.refuted.load(Ordering::Relaxed);
-        if n < 3 || n * WRONG_SHARE < checked {
+        up = n >= 3 && n * WRONG_SHARE >= checked;
+        if !up && !eng.settle_marked(f) {
             return;
         }
     }
@@ -485,8 +494,18 @@ pub(crate) fn wrong(eng: &Engine, w: Option<&Worker>, f: Field, by: Option<&str>
     }
     // (the text rests on what a routine makes of it: those answered before,
     // too, not one by one as the front comes to each)
-    if by.is_none() && t.recalled.lock().insert(f) {
-        crate::start::recall(eng, w, f);
+    if up {
+        // (and no guide that leaves the routines out is of use to it: the
+        // text goes on as with none)
+        if !eng.guide.gave_up.swap(true, Ordering::SeqCst) {
+            eng.guide.enough();
+            if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
+                elog!("guide-gave-up: {}", eng.values.render(f.0));
+            }
+            crate::start::recall(eng, w, f, true);
+        }
+    } else if by.is_none() && t.recalled.lock().insert(f) {
+        crate::start::recall(eng, w, f, false);
     }
     // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
     if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
@@ -686,6 +705,7 @@ impl Engine {
             c.store(0, Ordering::Relaxed);
         }
         g.silent.store(false, Ordering::Release);
+        g.gave_up.store(false, Ordering::Release);
         g.base.store(base.raw() + 1, Ordering::Relaxed);
         g.state.store(WAITS, Ordering::Release);
         self.front.on.store(true, Ordering::Release);
