@@ -6696,6 +6696,9 @@ pub(crate) fn relocate(
     let mut first = true;
     let mut landed: Vec<Arc<Node>> = Vec::with_capacity(movers.len());
     for m in movers {
+        if let Some(h) = eng.move_hook.get() {
+            h("held", placer, m.id);
+        }
         // (what it holds, where it stands now: moved past a reader, each
         // is held before that reader or no more, `Node::held_before`)
         let held = held_by(eng, &m);
@@ -9539,6 +9542,76 @@ mod tests {
         let (_, inner) = super::own_write(&e, nn).expect("on the line");
         let got = inner.defs[&f].get(&nn.pos_hint()).expect("N's f").value;
         assert_eq!(v.as_int(got), Some(2), "N stands on the f D took along");
+    }
+
+    /// C after T0, before T1 to T5; moved after T2. `held`: what it claims before,
+    /// by its commit (`Some`) or by a run of it still going, which no record says;
+    /// `late`: by one that claims as the move is about to lift it.
+    fn a_claimer_moved(held: Option<i64>, going: usize, late: usize) {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let t0 = e.push(u, text, vec![v.int(0)]);
+        let c = e.push(u, claimer, vec![v.int(held.unwrap_or(0))]);
+        let ts: Vec<NodeId> = (1..6).map(|k| e.push(u, text, vec![v.int(k)])).collect();
+        e.evaluate(1).unwrap();
+        let cn = e.node(c);
+        if going > 0 {
+            super::apply_claim(&e, None, cn, going);
+        }
+        if late > 0 {
+            let (weak, once) = (Arc::downgrade(&e), AtomicBool::new(false));
+            e.set_move_hook(Box::new(move |at, _, n| {
+                if at == "held"
+                    && n == c
+                    && !once.swap(true, Ordering::SeqCst)
+                    && let Some(e) = weak.upgrade()
+                {
+                    super::apply_claim(&e, None, e.node(c), late);
+                }
+            }));
+        }
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(ts[1]);
+        assert!(super::relocate(&e, None, t0, cn, to, &Default::default(), &mut st));
+        let info = |t: NodeId| e.node_info(t).unwrap();
+        for &t in &ts[..2] {
+            assert!(info(t).claimer.is_none(), "{t:?} is before C, and held by it");
+        }
+        e.evaluate(1).unwrap();
+        // (what it claims is what follows it where it stands)
+        let n = usize::try_from(held.unwrap_or(0)).unwrap();
+        assert_eq!(e.claimed(c), ts[2..2 + n.min(3)].to_vec());
+        for &t in ts.iter().filter(|t| !e.claimed(c).contains(t)) {
+            assert!(
+                info(t).state == NodeState::Done && info(t).claimer.is_none(),
+                "{t:?} taken"
+            );
+        }
+        e.remove(c);
+        e.evaluate(1).unwrap();
+        assert!(ts.iter().all(|&t| info(t).state == NodeState::Done), "held by none");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+
+    #[test]
+    fn a_claimer_moved_into_what_it_holds_leaves_none_of_it_behind() {
+        a_claimer_moved(Some(4), 0, 0);
+    }
+
+    #[test]
+    fn a_claimer_moved_while_its_run_goes_on_leaves_none_of_what_that_claimed_behind() {
+        a_claimer_moved(None, 2, 0);
+        a_claimer_moved(None, 4, 0);
+    }
+
+    #[test]
+    fn a_run_that_claims_as_its_node_is_lifted_leaves_nothing_behind() {
+        a_claimer_moved(None, 0, 2);
+        a_claimer_moved(None, 0, 4);
     }
 
     #[test]
