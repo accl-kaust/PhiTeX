@@ -6682,15 +6682,6 @@ pub(crate) fn relocate(
     // during the sort)
     rest.sort_by_cached_key(|c| c.pos_hint());
     movers.extend(rest);
-    // (a claim holding a sibling it would stand after: given back)
-    for m in &movers {
-        let held_end = m.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw);
-        if m.run_record().is_some_and(|r| r.claim > 0)
-            && held_end.is_some_and(|h| eng.placed_node(h).is_some_and(|hn| hn.pos_hint() < lim))
-        {
-            apply_claim(eng, w, m, 0);
-        }
-    }
     let (lo, mut hi) = (k.pos_hint().min(lim), k.pos_hint().max(lim));
     let mut prev = end;
     let mut first = true;
@@ -6699,15 +6690,39 @@ pub(crate) fn relocate(
         if let Some(h) = eng.move_hook.get() {
             h("held", placer, m.id);
         }
-        // (what it holds, where it stands now: moved past a reader, each
-        // is held before that reader or no more, `Node::held_before`)
-        let held = held_by(eng, &m);
         if m.id != k.id
             && let Some(h) = eng.move_hook.get()
         {
             h("lift", placer, m.id);
         }
-        let Some(left) = lift(eng, &m, under_k.contains(&m.id).then_some(k.id)) else {
+        // (moved on, it gives back what it holds first: each walk of its claims
+        // begins where it stands, and would never come to a sibling left before
+        // it. Whatever its record says, for a run claims before it commits; and no
+        // run of it claims between this look and the lift, `Node::claim_mx`. A
+        // page's finisher, whose routine on a page still to change ended in a fatal
+        // error and claimed the rest of the text, was moved into that: what stood
+        // before it was held to the end, and after, by a node gone since. acm at
+        // -j16 on starts, 1 build in 16000, its text after a heading missing)
+        let claims = loop {
+            let walk = m.claim_mx.lock();
+            let on = || {
+                read::on_one_layout(eng, || {
+                    let to = before.filter(|_| first).unwrap_or(end);
+                    m.pos_hint() < eng.node(to).pos_hint()
+                })
+            };
+            if m.claim_end.load(Ordering::Acquire) == 0 || !on() {
+                break walk;
+            }
+            drop(walk);
+            apply_claim(eng, w, &m, 0);
+        };
+        // (what it holds, where it stands now: moved past a reader, each
+        // is held before that reader or no more, `Node::held_before`)
+        let held = held_by(eng, &m);
+        let left = lift(eng, &m, under_k.contains(&m.id).then_some(k.id));
+        drop(claims);
+        let Some(left) = left else {
             continue;
         };
         hi = hi.max(left.pos);
