@@ -2426,7 +2426,9 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     }
     match n.state() {
         State::Dirty => {
-            merge_woke(eng, n, &wake);
+            if !merge_woke(eng, n, &wake) {
+                return mark_dirty_now(eng, w, n, wake);
+            }
         }
         State::Running => {
             // (told before looking again: either its commit, which sets
@@ -2672,8 +2674,9 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
                 }
             }
             State::Dirty | State::RunningDirty => {
-                merge_woke(eng, n, &wake);
-                return false;
+                if merge_woke(eng, n, &wake) {
+                    return false;
+                }
             }
             State::Inert | State::RunningInert | State::Gone => return false,
         }
@@ -2686,6 +2689,11 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
 /// the start itself), never one dropped for the cause already there: a
 /// loop resuming from its state past a change behind it would keep a sum
 /// that change made stale.
+///
+/// False where `n`'s run has begun meanwhile: it may have looked already
+/// (`Ctx::new`), and what it goes on with was checked by nobody. It is asked as
+/// one at work is. (Told before looking again: still queued, its run begins after
+/// this and sees it.)
 fn merge_woke(eng: &Engine, n: &Node, wake: &Wake) -> bool {
     #[cfg(test)]
     if let Some(h) = eng.move_hook.get() {
@@ -2762,7 +2770,8 @@ pub(crate) fn wake_redundant(eng: &Engine, n: &Node, c: &Cause) -> bool {
     if redundant {
         n.woke_merged.store(true, Ordering::SeqCst);
     }
-    redundant
+    // (told before looking again, as `merge_woke`)
+    redundant && n.state() == State::Dirty
 }
 
 /// (`PHITEX_STALL_SECS=n`, profile) No run has ended for `n` seconds
