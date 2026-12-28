@@ -154,6 +154,7 @@ What made a record one document's own, and what was done:
 | whether that is the file's first byte: a comment above `\documentclass` refused the class's record of a document that begins with it | in the key only of a line that is not ASCII, which a byte order mark may begin (`pkgmemo::line_words`) |
 | how `\jobname` begins (`\@ifnextchar"` on it: hyperxmp, in acmart's class) | `\futurelet` to the name's symbol is its first character, which `\ifx` asks through a projection: itself, or that it is a letter or a digit (`Mean::JobFirst`, `Run::job_first_is`); used any other way, the name is read |
 | `\jobname` as an argument ended by a control sequence | the symbol whole: no character of a name is one (`Run::sym_arg`) |
+| the first token of the line after it, looked at for a date's `[` | in the key, a control word by its name alone: before any of `{ [ \ %` and a blank it is the same word, by the category codes the run read as it took the line (`Run::note_word_ends`), its record's reads like any other |
 | the date of `\jobname.log` (hyperxmp under XeTeX) | the job's clock, whatever the name |
 
 Nothing is translated or guessed: a record is applied where every read answers
@@ -216,6 +217,41 @@ document built after the others is served little: 5 of its 262 loads [58129].
 Two documents of one template gain; two of one class need not. So records
 shipped with the format or in Shelf would serve the class and little more,
 until a load's registers are the same whatever came before it.
+
+### Relative and nested records: the bound (2026-12-28, not built)
+
+What if a load's record said what it leaves relative to what it found, or each
+package inside a class had a record of its own? acmart's sample (sigconf), its
+first build at -j8, 12 runs against dev `dc50dc532` [59845]; the two nested
+rows are worked out from the shares below, not built:
+
+| | whole document | preamble alone |
+|---|---|---|
+| no record | 1.454 s | 0.606 s |
+| the whole class from its record | 1.113 s, 0.77x | 0.240 s, 0.40x |
+| the packages inside from records | 1.22 s, 0.84x | 0.36 s, 0.59x |
+| the same, applying them free | 1.17 s, 0.80x | 0.30 s, 0.50x |
+
+(Of the class's 417 ms, 287 are packages another corpus document loads too;
+applying a record costs 18 % of running the load [59865].)
+
+Over the research corpus, each document meeting the records of the others
+only (`bench/par106/relbound.py`, 254 loads [59865]): 5 are served, 80 have a
+record of the same command that is refused, 173 have none. Two upper bounds:
+
+- **Registers and appends serve 1 of the 80**, counting any list the load itself
+  changes as an append and leaving out differences in the text after it. A
+  refused record has 15 reads that differ in the middle case, and nearly all
+  have `\@classoptionslist` among them. With the class's options asked as
+  questions (is `draft` among them?) 14 to 17 more are served; about half need
+  some 30 further names, each a relation of its own.
+- **The 173 hold 916 packages (over 0.5 ms), 864 of them loaded by another
+  document too**, 5.2 of the 12.5 s they run. That is by the file's name alone:
+  a package's own record would be refused as the 80 are, so few would be
+  served before the class's options are questions.
+
+So: class options first, then nested records; registers and appends alone are
+worth nothing.
 
 ## What the work found besides
 

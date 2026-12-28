@@ -5,7 +5,7 @@
 //! asks for it ([`FormatEnv::value`]), each node then once per job
 //! ([`Made`]), a value two bindings share made once.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use phitex_defuse::{Field, FxHashMap, Value, ValueId, Values};
 
@@ -18,11 +18,34 @@ const NIL: u8 = 4;
 const LIST: u8 = 5;
 const SEQ: u8 = 6;
 
+/// A table's nodes as bytes: made here, or where they are in the bytes they
+/// were read with (a class's kept runs are 12 MB, not copied to be read).
+enum Nodes {
+    Made(Vec<u8>),
+    In(Arc<Vec<u8>>, std::ops::Range<usize>),
+}
+
+impl Default for Nodes {
+    fn default() -> Nodes {
+        Nodes::Made(Vec::new())
+    }
+}
+
+impl std::ops::Deref for Nodes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Nodes::Made(b) => b,
+            Nodes::In(b, at) => &b[at.clone()],
+        }
+    }
+}
+
 /// A format's bindings ([`crate::api`]'s prelude environment).
 #[derive(Default)]
 pub(crate) struct FormatEnv {
     /// The nodes, serialised in order: node `k` at `offs[k]`.
-    nodes: Vec<u8>,
+    nodes: Nodes,
     offs: Vec<u32>,
     /// By field (a hash of its name, [`name_key`], then the name: a
     /// field's id is its value store's), each field once: the key, its
@@ -60,6 +83,7 @@ impl FormatEnv {
     pub(crate) fn of(v: &Values, env: &[(String, ValueId)]) -> FormatEnv {
         let mut w = Writer {
             out: FormatEnv::default(),
+            nodes: Vec::new(),
             memo: FxHashMap::default(),
         };
         let mut binds: Vec<(u64, &str, u32, u32)> = env
@@ -77,7 +101,7 @@ impl FormatEnv {
         binds.reverse();
         binds.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         binds.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-        let mut out = w.out;
+        let mut out = w.done();
         out.binds = binds.into_iter().map(|(f, _, n, k)| (f, n, k)).collect();
         out
     }
@@ -216,11 +240,30 @@ impl FormatEnv {
     /// of `b`; `None` for anything else (a list's part not before it, a
     /// binding's node out of the table, bindings not by field).
     pub(crate) fn read(b: &[u8]) -> Option<(FormatEnv, &[u8])> {
+        FormatEnv::read_as(b, |at| Nodes::Made(b[at].to_vec()))
+    }
+
+    /// [`FormatEnv::read`] of `b[at]`, its nodes left where they are.
+    pub(crate) fn read_in(
+        b: &Arc<Vec<u8>>,
+        at: std::ops::Range<usize>,
+    ) -> Option<(FormatEnv, &[u8])> {
+        let from = at.start;
+        FormatEnv::read_as(b.get(at)?, |x| {
+            Nodes::In(Arc::clone(b), from + x.start..from + x.end)
+        })
+    }
+
+    fn read_as(
+        b: &[u8],
+        nodes: impl FnOnce(std::ops::Range<usize>) -> Nodes,
+    ) -> Option<(FormatEnv, &[u8])> {
         let count = usize::try_from(u64_at(b, 0)?).ok()?;
         let len = usize::try_from(u64_at(b, 8)?).ok()?;
-        let nodes = b.get(16..16 + len)?.to_vec();
-        let mut rest = b.get(16 + len..)?;
-        let mut offs = Vec::with_capacity(count);
+        let end = len.checked_add(16)?;
+        let mut rest = b.get(end..)?;
+        let nodes = nodes(16..end);
+        let mut offs = Vec::with_capacity(count.min(nodes.len()));
         let mut o = 0usize;
         while o < nodes.len() {
             let k = u32::try_from(offs.len()).ok()?;
@@ -287,12 +330,14 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
 #[derive(Default)]
 pub(crate) struct Writer {
     out: FormatEnv,
+    nodes: Vec<u8>,
     memo: FxHashMap<ValueId, u32>,
 }
 
 impl Writer {
     /// The table written.
-    pub(crate) fn done(self) -> FormatEnv {
+    pub(crate) fn done(mut self) -> FormatEnv {
+        self.out.nodes = Nodes::Made(self.nodes);
         self.out
     }
 
@@ -329,9 +374,9 @@ impl Writer {
         let k = u32::try_from(self.out.offs.len()).unwrap_or(u32::MAX);
         self.out
             .offs
-            .push(u32::try_from(self.out.nodes.len()).unwrap_or(u32::MAX));
-        self.out.nodes.push(tag);
-        self.out.nodes.extend_from_slice(&body);
+            .push(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
+        self.nodes.push(tag);
+        self.nodes.extend_from_slice(&body);
         self.memo.insert(x, k);
         k
     }

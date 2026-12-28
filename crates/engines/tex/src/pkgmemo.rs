@@ -54,7 +54,7 @@ const VARIANTS: usize = 4;
 /// latest (acmart's class is 12.7 MB, amsmath 0.3).
 const VARIANTS_BYTES: usize = 16 << 20;
 
-const MAGIC: &[u8; 8] = b"phipkm03";
+const MAGIC: &[u8; 8] = b"phipkm04";
 
 /// The contributions a load's record may hold: each is the engine's alone,
 /// or its client table's part is in the record.
@@ -117,6 +117,8 @@ pub(crate) struct Memo {
     text: u64,
     /// The run used where in its file its text is ([`text_digest`]).
     placed: bool,
+    /// What ends a control word after it is nothing to it ([`looked_key`]).
+    words_end: bool,
     claim: usize,
     effect: Effect,
     /// The rest it was cut before ([`make`]): its flags and its cut's
@@ -259,15 +261,20 @@ pub(crate) fn names<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> Vec<us
     names
 }
 
+/// The characters that may end a control word at the start of a text a load
+/// looks at, for it to be known by the word ([`looked_key`]).
+pub(crate) const ENDS: [u8; 5] = *b"{[ \\%";
+
 /// A sibling the run did not take, only looked at: its node and what was
 /// read of its text, its first token. A control word on the text's first
-/// line, by its name and the character that ends it, one that can only
-/// end it whatever the codes a load gave the others; else its whole text
+/// line, by its name and the character that ends it, one of [`ENDS`], or that
+/// one of them does, where the run read that each would (`words_end`:
+/// `\\usepackage[` is the token `\\usepackage{` is); else its whole text
 /// ([`sibling_key`]); a blank line is one too. (`\\documentclass` looks for a date after its
 /// class's name, `\\usepackage` too, and gives the line back,
 /// `Run::give_back_peeked`: the token is read, put back and found the
 /// same, the line at the same place after it, or the line is taken.)
-fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
+fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool, words_end: bool) -> u64 {
     let whole = || sibling_key(v, n, args, placed);
     let Some(first) = args
         .first()
@@ -306,7 +313,8 @@ fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
     }
     let end = match name.as_bytes().get(k) {
         None => 0,
-        Some(&c @ (b'{' | b'[' | b' ' | b'\\' | b'%')) => u64::from(c) + 1,
+        Some(c) if ENDS.contains(c) && words_end => 1,
+        Some(c) if ENDS.contains(c) => u64::from(*c) + 1,
         Some(_) => return whole(),
     };
     let mut words = vec![
@@ -377,6 +385,13 @@ pub(crate) fn make(
                 g == f && list_of(v, x).first().is_none_or(|&c| frames_left(v, c))
             })
         });
+    let words_end = t
+        .contribs
+        .iter()
+        .filter(|&&(f, _)| name(f) == "pkgrecs")
+        .flat_map(|&(_, x)| v.seq_to_vec(x))
+        .find(|&e| crate::pkgrec::entry_head(v, e).is_some_and(|(id, _)| id == n.raw()))
+        .is_some_and(|e| crate::pkgrec::entry_words_end(v, e));
     let text = sibling_key(v, n.raw(), &args, placed);
     let mut w = Writer::default();
     let alias = |x: ValueId| phitex_defuse::alias_of(v, x).is_some();
@@ -409,7 +424,7 @@ pub(crate) fn make(
                         Some(if i < t.claim {
                             sibling_key(v, id, &args, placed)
                         } else {
-                            looked_key(v, id, &args, placed)
+                            looked_key(v, id, &args, placed, words_end)
                         })
                     }
                 };
@@ -544,6 +559,7 @@ pub(crate) fn make(
         node: n.raw(),
         text,
         placed,
+        words_end,
         claim: t.claim,
         effect: t.effect,
         rest,
@@ -667,11 +683,44 @@ fn first_difference(v: &Values, x: ValueId, y: ValueId) -> Option<String> {
         .find_map(|(i, (x, y))| Some(format!("{i}.{}", first_difference(v, x, y)?)))
 }
 
-/// The records of one load from the bytes [`joined`] gave.
-pub(crate) fn read(b: &[u8]) -> Vec<Arc<Memo>> {
-    parts(b)
+/// A record as kept, decoded when it is first asked: the latest is the one
+/// nearly every build takes, and a large class's older ones are megabytes.
+pub(crate) struct Record {
+    bytes: Arc<Vec<u8>>,
+    at: std::ops::Range<usize>,
+    memo: OnceLock<Option<Arc<Memo>>>,
+}
+
+impl Record {
+    pub(crate) fn memo(&self) -> Option<&Arc<Memo>> {
+        self.memo
+            .get_or_init(|| {
+                let (table, rest) = FormatEnv::read_in(&self.bytes, self.at.clone())?;
+                Memo::read_with(table, rest).map(Arc::new)
+            })
+            .as_ref()
+    }
+}
+
+/// The records of one load from the bytes [`joined`] gave, the latest first.
+pub(crate) fn read(b: Vec<u8>) -> Vec<Arc<Record>> {
+    let start = b.as_ptr() as usize;
+    let ats: Vec<std::ops::Range<usize>> = parts(&b)
         .into_iter()
-        .filter_map(|p| Memo::read(p).map(Arc::new))
+        .map(|p| {
+            let a = p.as_ptr() as usize - start;
+            a..a + p.len()
+        })
+        .collect();
+    let bytes = Arc::new(b);
+    ats.into_iter()
+        .map(|at| {
+            Arc::new(Record {
+                bytes: Arc::clone(&bytes),
+                at,
+                memo: OnceLock::new(),
+            })
+        })
         .collect()
 }
 
@@ -696,13 +745,13 @@ pub(crate) enum Applied {
 pub(crate) fn apply(
     cx: &mut Ctx<'_>,
     o: &Ops,
-    base: &dyn Fn(&Values, Field) -> Option<ValueId>,
-    memos: &[Arc<Memo>],
+    base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
+    memos: &[Arc<Record>],
 ) -> Result<Applied, Stop> {
     let mut last = None;
     let texts = [false, true].map(|p| sibling_key(cx.values(), cx.node().raw(), cx.args(), p));
     let why = crate::exec::obs_flag!("PHITEX_MEMO_WHY");
-    for m in memos {
+    for m in memos.iter().filter_map(|m| m.memo()) {
         let text = texts[usize::from(m.placed)];
         if m.node != cx.node().raw() || m.text != text {
             // (observe: what else would refuse it here)
@@ -816,13 +865,44 @@ impl Memo {
         (self.text, xs)
     }
 
+    /// By read of `reads`, the format's value (`base`) of the field where that
+    /// was the answer, given to the environment too, whose provider asks the
+    /// format first: made on the run's threads.
+    fn formats(
+        &self,
+        reads: &[Read],
+        cx: &Ctx<'_>,
+        base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
+    ) -> Vec<Option<ValueId>> {
+        const PART: usize = 1024;
+        let v = cx.values();
+        let mut ex = crate::exec::Inner(cx.threads().min(crate::pkgrec::WARM_THREADS));
+        let parts = crate::exec::map_on(&mut ex, reads.len().div_ceil(PART), &|i| {
+            reads[i * PART..]
+                .iter()
+                .take(PART)
+                .map(|r| {
+                    let of = r.kind == FIELD && r.seen == Seen::Format;
+                    of.then(|| self.field(v, r.f)).map(|f| (f, base(v, f)))
+                })
+                .collect::<Vec<_>>()
+        });
+        let all = || parts.iter().flatten().copied();
+        let answers: Vec<(Field, ValueId)> = all()
+            .filter_map(|x| x.and_then(|(f, x)| Some((f, x?))))
+            .collect();
+        cx.provided(&answers);
+        all().map(|x| x.and_then(|x| x.1)).collect()
+    }
+
     /// Whether every read gives what it gave, each made as the load's;
     /// `Err`: the field of the first that does not.
+    #[allow(clippy::too_many_lines)]
     fn holds(
         &self,
         cx: &mut Ctx<'_>,
         o: &Ops,
-        base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+        base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
     ) -> Result<Result<(), Option<Field>>, Stop> {
         let v = cx.values();
         // (observe: every read that refuses the record, not the first alone)
@@ -835,15 +915,17 @@ impl Memo {
                 match cx.following(s.i) {
                     None => s.key.is_none(),
                     Some((op, args)) => {
-                        let key = if s.i < self.claim {
-                            sibling_key
-                        } else {
-                            looked_key
+                        let key = |n: u64| {
+                            if s.i < self.claim {
+                                sibling_key(v, n, &args, self.placed)
+                            } else {
+                                looked_key(v, n, &args, self.placed, self.words_end)
+                            }
                         };
                         op == o.exec
                             && cx
                                 .followed(s.i)
-                                .is_some_and(|n| s.key == Some(key(v, n.raw(), &args, self.placed)))
+                                .is_some_and(|n| s.key == Some(key(n.raw())))
                     }
                 }
             };
@@ -874,7 +956,16 @@ impl Memo {
             };
             ids.push(id);
         }
-        for r in &self.reads {
+        // (the format's values ahead of the reads, four times as many each
+        // time: a record its first reads refuse made few for nothing)
+        let (mut formats, mut room) = (Vec::new().into_iter(), 1024);
+        for (i, r) in self.reads.iter().enumerate() {
+            if formats.len() == 0 {
+                let n = (self.reads.len() - i).min(room);
+                formats = self.formats(&self.reads[i..i + n], cx, base).into_iter();
+                room *= 4;
+            }
+            let format = formats.next().flatten();
             let f = self.field(v, r.f);
             let (steps, p) = (&self.paths[r.path as usize], ids[r.path as usize]);
             let x = match r.kind {
@@ -893,7 +984,7 @@ impl Memo {
                 FIELD => {
                     let (whole, env, x) = cx.read_again(f, p)?;
                     if r.seen == Seen::Format {
-                        if !env || whole != base(v, f) {
+                        if !env || whole != format {
                             if why {
                                 why_not(cx, f, "the format's", whole);
                                 refused.get_or_insert(Some(f));
@@ -1096,7 +1187,7 @@ impl Memo {
         let mut e = Out(&mut o);
         e.u(self.node);
         e.u(self.text);
-        e.u(u64::from(self.placed));
+        e.u(u64::from(self.placed) | (u64::from(self.words_end) << 1));
         e.n(self.claim);
         let (k, b) = match self.effect {
             Effect::None | Effect::Pending => (0, phitex_defuse::Brackets::default()),
@@ -1212,13 +1303,18 @@ impl Memo {
         o
     }
 
-    #[allow(clippy::too_many_lines)]
     fn read(b: &[u8]) -> Option<Memo> {
         let (table, rest) = FormatEnv::read(b)?;
+        Memo::read_with(table, rest)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn read_with(table: FormatEnv, rest: &[u8]) -> Option<Memo> {
         let mut d = In(rest);
         let node = d.u()?;
         let text = d.u()?;
-        let placed = d.u()? != 0;
+        let flags = d.u()?;
+        let (placed, words_end) = (flags & 1 != 0, flags & 2 != 0);
         let claim = d.n()?;
         let k = d.u()?;
         let b = phitex_defuse::Brackets {
@@ -1340,6 +1436,7 @@ impl Memo {
             node,
             text,
             placed,
+            words_end,
             claim,
             effect,
             rest,
@@ -1459,7 +1556,7 @@ pub(crate) struct Memos {
 /// The format's bindings by field.
 pub(crate) type BaseEnv = Arc<dyn Fn(&Values, Field) -> Option<ValueId> + Send + Sync>;
 
-type Kept = Arc<OnceLock<Vec<Arc<Memo>>>>;
+type Kept = Arc<OnceLock<Vec<Arc<Record>>>>;
 
 impl Memos {
     /// The records of load `key`, asked of `source` the first time.
@@ -1467,20 +1564,20 @@ impl Memos {
         &self,
         key: &str,
         source: Option<&crate::api::PkgrecSource>,
-    ) -> Vec<Arc<Memo>> {
+    ) -> Vec<Arc<Record>> {
         let Some(source) = source else {
             return Vec::new();
         };
         let cell = Arc::clone(self.by_key.locked().entry(key.to_owned()).or_default());
         cell.get_or_init(|| {
             let t0 = std::time::Instant::now();
-            let b = source(key);
+            let b = source(key).unwrap_or_default();
             let t1 = t0.elapsed();
-            let ms = b.as_ref().map(|b| read(b)).unwrap_or_default();
-            crate::timeline::note(
-                &format!("a load's records, {} bytes: read", b.map_or(0, |b| b.len())),
-                t1,
-            );
+            crate::timeline::note(&format!("a load's records, {} bytes: read", b.len()), t1);
+            let ms = read(b);
+            // (the latest here: whoever reads the records ahead of the
+            // build, `LoadHints::read_ahead`, decodes it there)
+            let _ = ms.first().map(|m| m.memo());
             crate::timeline::note("a load's records: decoded", t0.elapsed().saturating_sub(t1));
             ms
         })
@@ -1521,7 +1618,7 @@ impl Memos {
     /// The values the records made, for a collection.
     pub(crate) fn roots(&self, keep: &mut dyn FnMut(ValueId)) {
         for ms in self.by_key.locked().values().filter_map(|c| c.get()) {
-            for m in ms {
+            for m in ms.iter().filter_map(|m| m.memo.get()?.as_ref()) {
                 m.roots(keep);
             }
         }
@@ -1557,11 +1654,12 @@ impl Memos {
 /// is made: a record of another place gives a guess as good.)
 pub(crate) fn predicted(
     v: &Values,
-    memos: &[Arc<Memo>],
+    memos: &[Arc<Record>],
     args: &[ValueId],
 ) -> Option<Vec<(Field, ValueId)>> {
     let m = memos
         .iter()
+        .filter_map(|m| m.memo())
         .find(|m| m.text == sibling_key(v, m.node, args, m.placed))?;
     let t0 = std::time::Instant::now();
     let ds = m.predicted(v);
@@ -1719,7 +1817,7 @@ mod tests {
         let v = eng.values();
         let key = |n: u64, text: &str| {
             let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
-            looked_key(v, n, &[v.list(vec![seg]), v.int(1)], true)
+            looked_key(v, n, &[v.list(vec![seg]), v.int(1)], true, false)
         };
         let k = key(3, "\\title{One}\n");
         assert_eq!(k, key(3, "\\title{Two, longer}\nmore\n"));
@@ -1732,6 +1830,29 @@ mod tests {
         ] {
             assert_ne!(k, key(n, other), "{n} {other}");
         }
+        // (what ends the word, where the run read that each of them does; no
+        // other character, nor the line's end)
+        let ended = |text: &str| {
+            let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
+            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], true, true)
+        };
+        let k = ended("\\title{One}\n");
+        for same in [
+            "\\title[One]\n",
+            "\\title %\n",
+            "\\title\\x\n",
+            "\\title%\n",
+        ] {
+            assert_eq!(k, ended(same), "{same}");
+        }
+        for other in [
+            "\\title",
+            "\\title@{One}\n",
+            "\\titlex{One}\n",
+            "\\title^^41\n",
+        ] {
+            assert_ne!(k, ended(other), "{other}");
+        }
         // (its place in the file, where the run did not use it)
         let line_at = |text: &str, at: i64, placed: bool| {
             let seg = v.list(vec![
@@ -1743,7 +1864,7 @@ mod tests {
                 v.str("f"),
                 v.int(at),
             ]);
-            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed)
+            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed, false)
         };
         let at = |n: i64, placed: bool| line_at("% c", n, placed);
         assert_eq!(at(10, false), at(20, false));

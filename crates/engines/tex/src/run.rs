@@ -1044,6 +1044,10 @@ pub(crate) struct Run<'c, 'a> {
     /// The run used where in its file a line of its text is, a byte of it
     /// ([`crate::input::Line::origin`]), in a diagnostic's place.
     pub at_used: std::cell::Cell<bool>,
+    /// At every sibling a load's run took text from, each of
+    /// [`crate::pkgmemo::ENDS`] ended a control word by its category code
+    /// then, which the run read ([`Run::note_word_ends`]).
+    pub words_end: bool,
     /// Per pulled sibling: whether a box of the run's own was open when
     /// it was pulled (a figure's float: one node, like a picture).
     pub pull_box: Vec<bool>,
@@ -1640,6 +1644,7 @@ impl<'c, 'a> Run<'c, 'a> {
             pull_orig: Vec::new(),
             peeked: None,
             at_used: std::cell::Cell::new(false),
+            words_end: true,
             pull_box: Vec::new(),
             pic_on: false,
             pic_stop: false,
@@ -8368,7 +8373,8 @@ impl<'c, 'a> Run<'c, 'a> {
         // presence)
         let flags = i64::from(self.effect == Effect::None)
             | (i64::from(self.pulled == 0) << 1)
-            | (i64::from(self.at_used.get()) << 2);
+            | (i64::from(self.at_used.get()) << 2)
+            | (i64::from(self.words_end) << 3);
         let node = self.cx.node().raw();
         // (the values published: a later build's prediction of this
         // load's outputs, `crate::pkgrec::LoadHints::prediction`)

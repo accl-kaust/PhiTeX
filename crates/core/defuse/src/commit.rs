@@ -408,17 +408,19 @@ fn children_end_skip(eng: &Engine, n: NodeId, skip: Option<&FxHashSet<NodeId>>) 
 
 /// One contribution per field: several to the same field combined.
 pub(crate) fn combine_dups(eng: &Engine, xs: Vec<(Field, ValueId)>) -> Vec<(Field, ValueId)> {
-    let mut out: Vec<(Field, ValueId)> = Vec::with_capacity(xs.len());
+    let mut out: Vec<(Field, Vec<ValueId>)> = Vec::new();
     for (f, x) in xs {
         match out.iter_mut().find(|(g, _)| *g == f) {
-            Some((_, acc)) => {
-                let m = eng.monoid(f);
-                *acc = m.combine(eng.values(), *acc, x);
-            }
-            None => out.push((f, x)),
+            Some((_, xs)) => xs.push(x),
+            None => out.push((f, vec![x])),
         }
     }
-    out
+    out.into_iter()
+        .map(|(f, xs)| match xs[..] {
+            [x] => (f, x),
+            _ => (f, eng.monoid(f).combine_all(eng.values(), &xs)),
+        })
+        .collect()
 }
 
 /// The last definition of each field at each locality wins.
