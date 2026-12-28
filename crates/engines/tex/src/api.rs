@@ -7618,7 +7618,9 @@ impl Build {
                 .collect(),
         );
         let (nodes, incr) = g.push_document(unit, &text, defs, doc);
-        if doc && guided(g.threads, started) {
+        // (one that begins no document has no guide: seen in its text, not in
+        // its nodes', 11 ms for para4000's)
+        if doc && guided(g.threads, started) && text.contains("\\begin{document}") {
             g.guide(&nodes);
         }
         // (the lines before each node's text: a run reads a line of a
