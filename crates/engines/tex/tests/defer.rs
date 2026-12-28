@@ -616,6 +616,40 @@ fn steps_after_candidates_reach_the_routine_as_values_do() {
     }
 }
 
+/// A page fired by a run's own penalty inside a conditional, its routine
+/// changing counters globally, the run going on with text after it: the routine asks what the
+/// run read across that penalty. A register the text now reads as well is
+/// no answer to that, so the routine stands.
+#[test]
+fn a_routine_stands_when_its_run_reads_something_else_after_it() {
+    let src = |last: &str| {
+        format!(
+            "\\output={{\\shipout\\box255\\global\\advance\\count0 1 \\global\\advance\\count200 1 }}\n\
+             \\def\\next#1{{\\ifnum1=1 \\par\\vfill\\penalty-10000 Text number #1, after the page.\\par\\fi}}\n\
+             One.\n\n\\next{{1}}\n\nTwo.\n\n\\next{{{last}}}\n\nThree.\n\n\\bye\n"
+        )
+    };
+    let (before, after) = (src("0"), src("\\the\\count250"));
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("defer-stands-{threads}"));
+        let opts = Options {
+            threads: Some(threads),
+            ..common::options("./d.tex", "d", "", &dir)
+        };
+        let mut b = common::build(opts, Some(&common::plain()), &before);
+        assert!(b.pages().len() >= 3, "{}", b.pages().len());
+        let want = b.output().0;
+        let r = common::rebuild(&mut b, &after);
+        assert_eq!(b.output().0, want, "-j{threads}: the same text");
+        let runs = r
+            .runs_by_op
+            .iter()
+            .find(|x| x.0 == "finish")
+            .map_or(0, |x| x.1);
+        assert_eq!(runs, 0, "-j{threads}: no routine runs: {r:?}");
+    }
+}
+
 /// Steps on both sides of candidates of a run that cannot be cut, a page's
 /// routine reading the counter at each: the run does not read the counter
 /// for them. Its value at a candidate is what reached the run plus the
