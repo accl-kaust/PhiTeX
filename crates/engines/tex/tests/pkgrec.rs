@@ -902,12 +902,15 @@ fn the_jobs_date_in_a_load_is_its_characters() {
         )],
     );
     let doc = |load: &str| {
-        let shows: String = ('a'..='t')
-            .map(|c| format!("\\show\\j{c}{}", if c == 'j' { "\n\n" } else { "" }))
-            .collect();
+        let shows = |cs: std::ops::RangeInclusive<char>| {
+            cs.map(|c| ["\\show\\j", &c.to_string()].concat())
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let (first, rest) = (shows('a'..='j'), shows('k'..='t'));
         format!(
             "\\def\\usepackage#1{{\\input #1.sty }}\\def\\readit#1{{\\input #1.sty }}\n\\{load}{{pd}}\n\n\
-             \\def\\show#1{{\\par\\tt\\string#1: #1.}}{shows}\n\n\
+             \\def\\show#1{{\\par\\tt\\string#1: #1.}}{first}\n\n{rest}\n\n\
              \\edef\\ka{{\\ja\\last}}\\show\\ka\\ \\ifx\\last\\three s\\else o\\fi\n\n\\meaning\\js \\par\\meaning\\ja\n\n\\bye\n"
         )
     };

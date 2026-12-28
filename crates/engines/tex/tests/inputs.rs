@@ -329,7 +329,7 @@ fn the_jobs_date_is_its_clock_in_its_zone() {
         .write(true)
         .open(&f)
         .and_then(|h| {
-            h.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_782_907_200))
+            h.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_hours(495_252))
         })
         .expect("the file's time set");
     let whole = f.display().to_string();
