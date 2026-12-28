@@ -1757,9 +1757,9 @@ fn watch_unfinished_build_keeps_the_viewers_pages() {
     let doc = |third: &str| {
         let mut t = "\\pdfoutput=1\n".to_string() + &plain();
         for k in 1..=15 {
-            let _ = write!(
+            let _ = writeln!(
                 t,
-                "Page {k}{}.\\vfill\\eject\n",
+                "Page {k}{}.\\vfill\\eject",
                 if k == 3 { third } else { "" }
             );
         }
