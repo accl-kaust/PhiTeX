@@ -2769,6 +2769,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                         json!({"severity": "error", "code": "engine", "message": first}),
                     ]),
                     parts: serde_json::Map::new(),
+                    unfinished: true,
                 };
                 if let Some(v) = &view {
                     v.built(&b);
@@ -2864,7 +2865,10 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
             // and the objects that changed, nothing read from disk; the
             // same: that PDF kept)
             phitex_tex::timeline::lap("watch: before the viewer's PDF");
-            if view.is_some() {
+            // (an engine failure's pages are a pass's on the way: the last
+            // build's shown still, `Built::unfinished`)
+            let unfinished = r.internal.is_some();
+            if view.is_some() && !unfinished {
                 let mut vf = view_file.borrow_mut();
                 match phitex_live::watch::viewer_pdf(s, &r, Some(&mut vf), || {
                     written.as_ref().and_then(|p| std::fs::read(p).ok())
@@ -2884,7 +2888,9 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                 .to_string();
             phitex_tex::timeline::lap("watch: the viewer's PDF");
             status.set("viewer");
-            last_hashes.clone_from(&r.out.page_hashes);
+            if !unfinished {
+                last_hashes.clone_from(&r.out.page_hashes);
+            }
             let mut b = Built {
                 pdf: last_pdf.clone(),
                 hashes: last_hashes.clone(),
@@ -2924,6 +2930,7 @@ fn session(t: &Target, o: &Options, ui: &Ui, kept: &mut Kept) -> (Target, Option
                     }
                     p
                 },
+                unfinished,
             };
             phitex_tex::timeline::lap("watch: the viewer's build (its diagnostics, parts)");
             if let Some(v) = &view {

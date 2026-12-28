@@ -217,7 +217,6 @@ impl Default for State {
 /// trailing point) removed, the exponent form `d.ddde±XX` when the
 /// exponent is below -4 or at least 6.
 pub fn sprint_g(b: &mut Buf, v: f64) {
-    const P: i32 = 6;
     if v.is_nan() {
         b.extend(if v.is_sign_negative() {
             b"-nan"
@@ -234,6 +233,65 @@ pub fn sprint_g(b: &mut Buf, v: f64) {
         b.extend(if v.is_sign_negative() { b"-0" } else { b"0" });
         return;
     }
+    if !g_by_digits(b, v) {
+        g_by_fmt(b, v);
+    }
+}
+
+/// [`sprint_g`] of a number from 1e-4 to 1e6 whose 6 digits one
+/// multiplication decides (a colour's component, a grey): its digits;
+/// nothing written and false of any other.
+///
+/// `v * 10^s` is off by half a unit in its last place at most (`10^s`,
+/// `s` at most 9, is exact), under 1e-9 for the 6 digits before the point:
+/// where the rest is further than that from a half, it rounds as the
+/// number itself does.
+fn g_by_digits(b: &mut Buf, v: f64) -> bool {
+    const UP: [f64; 10] = [1e-4, 1e-3, 1e-2, 1e-1, 1e0, 1e1, 1e2, 1e3, 1e4, 1e5];
+    let a = v.abs();
+    if !(1e-4..1e6).contains(&a) {
+        return false;
+    }
+    // (the exponent of its first digit, from -4 to 5)
+    let k = UP.iter().rposition(|&p| a >= p).unwrap_or(0);
+    let s = 9 - k;
+    let m = a * crate::fmt::pow10(s as i32);
+    let whole = libm::floor(m);
+    let rest = m - whole;
+    if (rest - 0.5).abs() < 1e-6 {
+        return false;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "from 1e5 to 1e6"
+    )]
+    let n = whole as u64 + u64::from(rest > 0.5);
+    // (rounded up to the next power of ten at the range's end: `1e+06`)
+    if n >= 1_000_000 && k == 9 {
+        return false;
+    }
+    if v < 0.0 {
+        b.push(b'-');
+    }
+    let ten = 10u64.pow(s as u32);
+    b.digits(n / ten);
+    let mut f = n % ten;
+    if f != 0 {
+        b.push(b'.');
+        let mut left = s;
+        while f.is_multiple_of(10) {
+            f /= 10;
+            left -= 1;
+        }
+        b.zero_digits(f, left);
+    }
+    true
+}
+
+/// [`sprint_g`] of a finite number other than zero, by its definition.
+fn g_by_fmt(b: &mut Buf, v: f64) {
+    const P: i32 = 6;
     // The exponent X of the %e conversion at precision P - 1.
     let e = format!("{:.*e}", (P - 1) as usize, v);
     let (mant, exp) = e.split_once('e').unwrap_or((e.as_str(), "0"));
@@ -1208,6 +1266,53 @@ mod tests {
         assert_eq!(g(1e100), "1e+100");
         assert_eq!(g(1.5e-300), "1.5e-300");
         assert_eq!(g(0.30000000000000004), "0.3");
+    }
+
+    /// The digits by hand are those of the definition: every thousandth,
+    /// numbers next to the powers of ten and to the halves, and many of
+    /// every size.
+    #[test]
+    fn percent_g_by_digits_is_by_its_definition() {
+        let same = |v: f64| {
+            let (mut a, mut b) = (Buf::new(), Buf::new());
+            let by_hand = g_by_digits(&mut a, v);
+            if by_hand {
+                g_by_fmt(&mut b, v);
+                assert_eq!(a.0, b.0, "{v:?}");
+            } else {
+                assert!(a.0.is_empty(), "{v:?}");
+            }
+            by_hand
+        };
+        let near = |v: f64| {
+            for d in -3i64..=3 {
+                same(f64::from_bits(v.to_bits().wrapping_add_signed(d)));
+                same(-f64::from_bits(v.to_bits().wrapping_add_signed(d)));
+            }
+        };
+        for i in 1..=2_000_000u32 {
+            assert!(i % 1000 != 0 || same(crate::fmt::round_acc(f64::from(i) / 1e6, 0.001)));
+            same(f64::from(i) / 1e6);
+        }
+        for k in -6..8 {
+            let p = crate::fmt::pow10(k);
+            near(p);
+            for n in [1.0, 100_000.5, 123_456.5, 999_999.5, 999_998.5, 250_000.5] {
+                near(p * n);
+                near(p * n / 1e5);
+            }
+        }
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut by_hand = 0;
+        for _ in 0..2_000_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // (of exponents -16 to 21, all of the range and past its ends)
+            let e = 1023 - 16 + (x >> 52) % 38;
+            by_hand += u32::from(same(f64::from_bits((x & ((1 << 52) - 1)) | e << 52)));
+        }
+        assert!(by_hand > 1_000_000, "{by_hand}");
     }
 
     #[test]

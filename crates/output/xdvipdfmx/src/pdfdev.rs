@@ -712,7 +712,7 @@ impl Dpx {
         } else {
             (1000.0 / extend * f64::from(delh) / f64::from(sptsize)) as Spt
         };
-        let mut b = Buf::new();
+        let mut b = Buf(Vec::with_capacity(16));
         if self.dev.pdev.motion_state != STRING_MODE {
             let rotate = self.dev.pdev.text_state.matrix.rotate;
             self.pdf_dev_string_mode(xpos, ypos, slant, extend, rotate)?;
@@ -728,8 +728,9 @@ impl Dpx {
             }
             b.push(if is_mb { b'<' } else { b'(' });
             self.dev_out(&b.0)?;
-            b = Buf::new();
+            b.0.clear();
         }
+        b.0.reserve(2 * s.len());
         if self.dev.pdev.text_state.is_mb {
             for &c in &s {
                 let first = (c >> 4) & 0x0f;

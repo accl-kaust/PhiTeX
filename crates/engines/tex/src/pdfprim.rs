@@ -1008,17 +1008,23 @@ fn rels_before(r: &mut Run<'_, '_>, at: u64) -> R<i64> {
     let v = r.v;
     let f = v.field(RT_RELS);
     let own = at == r.cx.node().raw();
+    let brk = if own {
+        r.fin.as_ref().and_then(|c| c.brk).filter(|b| b.2)
+    } else {
+        None
+    };
+    // (all of those before this run: how many, not which)
+    if own && brk.is_none() {
+        let len = r.cx.path(&[phitex_defuse::Step::Len]);
+        let n = r.cx.fold_path(f, None, None, len)?;
+        return Ok(n.map_or(0, |n| int_of(v, n)));
+    }
     let range = if own {
         r.cx.fold(f, None, None)?
     } else {
         r.cx.fold_through(f, None, phitex_defuse::NodeId::from_raw(at))?
     };
     let me = i64::from_ne_bytes(at.to_ne_bytes());
-    let brk = if own {
-        r.fin.as_ref().and_then(|c| c.brk).filter(|b| b.2)
-    } else {
-        None
-    };
     let n = v
         .seq_to_vec(range)
         .into_iter()

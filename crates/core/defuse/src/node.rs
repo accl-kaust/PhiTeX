@@ -283,7 +283,8 @@ pub(crate) struct Node {
     /// filing of its run: a value put right in place (a relation counted
     /// again from its input, `commit::settle_rel`, `commit::walk_here`),
     /// its brackets filed (`commit::file_brackets`, by its commit or a
-    /// claim's), its products taken back (`commit::retract_products`). A
+    /// claim's), its products taken back (`commit::retract_products`), itself
+    /// moved with them (`commit::lift`, `commit::land`). A
     /// re-ask for a change made before carried the older state
     /// (`sched::asked_before`).
     pub(crate) restated: AtomicU32,

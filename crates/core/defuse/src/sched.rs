@@ -2666,7 +2666,17 @@ fn keeps_woke(eng: &Engine, old: Option<&Wake>, c: &Cause) -> bool {
 /// `n`'s read moved (`commit::reask_range`): its run comes after the
 /// change, and goes back at least as far.
 pub(crate) fn wake_redundant(eng: &Engine, n: &Node, c: &Cause) -> bool {
-    n.state() == State::Dirty && !eng.op(n.op()).settles_at_quiet() && keeps_woke(eng, n.woke.lock().as_ref(), c)
+    if n.state() != State::Dirty || eng.op(n.op()).settles_at_quiet() {
+        return false;
+    }
+    // (two causes, one told, as [`merge_woke`]: the run, which takes its cause
+    // under this lock, checks what it keeps)
+    let woke = n.woke.lock();
+    let redundant = keeps_woke(eng, woke.as_ref(), c);
+    if redundant {
+        n.woke_merged.store(true, Ordering::SeqCst);
+    }
+    redundant
 }
 
 /// (`PHITEX_STALL_SECS=n`, profile) No run has ended for `n` seconds

@@ -312,6 +312,10 @@ pub(crate) struct Ops {
     /// expands whose body's head gobbles every group after it reads only
     /// the head and the groups' count ([`Run::skeleton_lookup`]).
     pub skel_proj: phitex_defuse::ProjId,
+    /// The counts of the pages' allocations
+    /// ([`crate::pdfout::allocs_projection`]): an object's number reads
+    /// how many were made before it.
+    pub allocs_proj: phitex_defuse::ProjId,
     /// The build's read-time PDF commands, kept for the link by serial
     /// (`crate::pdfout::command`).
     pub pdf_cmds: std::sync::Arc<crate::pdfout::CmdMemo>,
