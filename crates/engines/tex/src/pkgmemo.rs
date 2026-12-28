@@ -723,7 +723,7 @@ pub(crate) enum Applied {
 pub(crate) fn apply(
     cx: &mut Ctx<'_>,
     o: &Ops,
-    base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+    base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
     memos: &[Arc<Record>],
 ) -> Result<Applied, Stop> {
     let mut last = None;
@@ -843,13 +843,43 @@ impl Memo {
         (self.text, xs)
     }
 
+    /// By read of `reads`, the format's value (`base`) of the field where that
+    /// was the answer, given to the environment too, whose provider asks the
+    /// format first: made on the run's threads.
+    fn formats(
+        &self,
+        reads: &[Read],
+        cx: &Ctx<'_>,
+        base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
+    ) -> Vec<Option<ValueId>> {
+        const PART: usize = 1024;
+        let v = cx.values();
+        let mut ex = crate::exec::Inner(cx.threads().min(crate::pkgrec::WARM_THREADS));
+        let parts = crate::exec::map_on(&mut ex, reads.len().div_ceil(PART), &|i| {
+            reads[i * PART..]
+                .iter()
+                .take(PART)
+                .map(|r| {
+                    let of = r.kind == FIELD && r.seen == Seen::Format;
+                    of.then(|| self.field(v, r.f)).map(|f| (f, base(v, f)))
+                })
+                .collect::<Vec<_>>()
+        });
+        let all = || parts.iter().flatten().copied();
+        let answers: Vec<(Field, ValueId)> = all()
+            .filter_map(|x| x.and_then(|(f, x)| Some((f, x?))))
+            .collect();
+        cx.provided(&answers);
+        all().map(|x| x.and_then(|x| x.1)).collect()
+    }
+
     /// Whether every read gives what it gave, each made as the load's;
     /// `Err`: the field of the first that does not.
     fn holds(
         &self,
         cx: &mut Ctx<'_>,
         o: &Ops,
-        base: &dyn Fn(&Values, Field) -> Option<ValueId>,
+        base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
     ) -> Result<Result<(), Option<Field>>, Stop> {
         let v = cx.values();
         // (observe: every read that refuses the record, not the first alone)
@@ -901,7 +931,16 @@ impl Memo {
             };
             ids.push(id);
         }
-        for r in &self.reads {
+        // (the format's values ahead of the reads, four times as many each
+        // time: a record its first reads refuse made few for nothing)
+        let (mut formats, mut room) = (Vec::new().into_iter(), 1024);
+        for (i, r) in self.reads.iter().enumerate() {
+            if formats.len() == 0 {
+                let n = (self.reads.len() - i).min(room);
+                formats = self.formats(&self.reads[i..i + n], cx, base).into_iter();
+                room *= 4;
+            }
+            let format = formats.next().flatten();
             let f = self.field(v, r.f);
             let (steps, p) = (&self.paths[r.path as usize], ids[r.path as usize]);
             let x = match r.kind {
@@ -920,7 +959,7 @@ impl Memo {
                 FIELD => {
                     let (whole, env, x) = cx.read_again(f, p)?;
                     if r.seen == Seen::Format {
-                        if !env || whole != base(v, f) {
+                        if !env || whole != format {
                             if why {
                                 why_not(cx, f, "the format's", whole);
                                 refused.get_or_insert(Some(f));

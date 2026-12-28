@@ -32,7 +32,7 @@ use crate::val::{int_of, list_of, str_of};
 /// The most threads the values of the kept runs are made on
 /// ([`LoadHints::warm`]): they share the store's index, and more of them
 /// gain nothing.
-const WARM_THREADS: usize = 7;
+pub(crate) const WARM_THREADS: usize = 7;
 
 /// The commands whose slice is a package load.
 const LOADERS: [&str; 4] = ["documentclass", "usepackage", "RequirePackage", "LoadClass"];

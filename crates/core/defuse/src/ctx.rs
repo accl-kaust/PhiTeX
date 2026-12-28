@@ -1109,6 +1109,15 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// What the environment's provider answers for some fields, made ahead by
+    /// the client: my reads of them, and every run's, find it there. No read of
+    /// mine. An answer must be the one the provider gives
+    /// ([`Engine::set_env_provider`]); a field already answered, or set by the
+    /// client, keeps what it has.
+    pub fn provided(&self, answers: &[(Field, ValueId)]) {
+        read::env_provided(self.eng, answers);
+    }
+
     /// A read of a kept run ([`crate::TraceRead::Field`]) made again: `f`
     /// through `p` as it reaches me, recorded as [`Ctx::read_path`]
     /// records it (it waits where [`Ctx::read`] waits). What reaches me
