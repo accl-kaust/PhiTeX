@@ -6190,7 +6190,7 @@ fn mean_kind(m: &Mean) -> &'static str {
     match m {
         Mean::Prim(..) => "a primitive",
         Mean::Macro(_) => "a macro",
-        Mean::Char(..) => "a character",
+        Mean::Char(..) | Mean::JobFirst => "a character",
         Mean::Undefined => "undefined",
         Mean::Font(_) => "a font",
         Mean::CharDef(_) | Mean::MathCharDef(_) => "a chardef",

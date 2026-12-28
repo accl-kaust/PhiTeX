@@ -247,6 +247,11 @@ const K_CHARDEF: u8 = 13;
 const K_MATHCHARDEF: u8 = 14;
 const K_REG: u8 = 15;
 const K_NOTEXP: u8 = 16;
+/// The job name's first character ([`Mean::JobFirst`]): never [`CC`], so that
+/// who takes its modifier finds what it is ([`Run::set_cur_cs_slow`]).
+///
+/// [`Run::set_cur_cs_slow`]: crate::run::Run
+const K_JOBFIRST: u8 = 17;
 
 const LOADED: u8 = 1;
 const HAS_ID: u8 = 2;
@@ -1667,6 +1672,7 @@ impl State {
             K_MATHCHARDEF => Mean::MathCharDef(i64::from(e.chr)),
             K_REG => Mean::Reg(e.cmd, e.chr),
             K_NOTEXP => Mean::NotExpanded,
+            K_JOBFIRST => Mean::JobFirst,
             _ => Mean::Undefined,
         }
     }
@@ -1743,10 +1749,11 @@ impl State {
             Mean::MathCharDef(n) => (K_MATHCHARDEF, u32::from(n >= crate::xetex::U_MATH)),
             Mean::Reg(..) => (K_REG, 0),
             Mean::NotExpanded => (K_NOTEXP, 0),
+            Mean::JobFirst => (K_JOBFIRST, 0),
         };
         Entry {
             kind,
-            flags: CC,
+            flags: if kind == K_JOBFIRST { 0 } else { CC },
             cmd,
             chr,
             payload,
@@ -1875,7 +1882,7 @@ impl State {
             }
             K_RAW => {
                 let mut n = self.mean_entry(Mean::decode(v, e.id));
-                n.flags = e.flags | CC;
+                n.flags |= e.flags;
                 n.id = e.id;
                 *self.entry_mut(loc) = n;
             }
@@ -3259,7 +3266,7 @@ impl State {
     fn expands(&self, e: &Entry, v: &Values) -> bool {
         match e.kind {
             K_ABSENT | K_UNDEF => true,
-            K_FONT | K_CHAR | K_CHARDEF | K_MATHCHARDEF | K_REG => false,
+            K_FONT | K_CHAR | K_CHARDEF | K_MATHCHARDEF | K_REG | K_JOBFIRST => false,
             K_MACRO => self
                 .macros
                 .get(e.payload as usize)

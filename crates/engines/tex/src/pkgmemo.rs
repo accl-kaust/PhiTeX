@@ -146,8 +146,8 @@ struct Command {
 /// a definition added above a load, or a longer title, made its record one
 /// of another text. It is in the digest where the record's run used it
 /// (`placed`: [`crate::pkgrec::entry_placed`], [`frames_left`]); else only
-/// whether it is the file's first byte, where a line XeTeX reads may have a
-/// byte order mark.
+/// whether it is the file's first byte, of a line that may begin with a byte
+/// order mark there (XeTeX's, [`crate::xetex::decode_line`]).
 fn text_digest(v: &Values, fs: ValueId, placed: bool) -> u64 {
     if placed {
         return digest(v, fs);
@@ -174,12 +174,18 @@ fn is_line(v: &Values, xs: &[ValueId]) -> bool {
 }
 
 /// A line's frame's parts, its place in its file only as whether it is the
-/// first byte.
+/// first byte, where the line is not ASCII: any other line is read the same
+/// there. (Told of every line, a comment above `\\documentclass` refused the
+/// class's kept run of a document that begins with it.)
 fn line_words(v: &Values, xs: &[ValueId]) -> Vec<u64> {
+    let ascii = xs
+        .get(1)
+        .and_then(|&t| v.with_str(t, str::is_ascii))
+        .unwrap_or(false);
     xs.iter()
         .enumerate()
         .map(|(i, &x)| match i {
-            6 => u64::from(int_of(v, x) == 0),
+            6 => u64::from(!ascii && int_of(v, x) == 0),
             _ => digest(v, x),
         })
         .collect()
@@ -1444,8 +1450,10 @@ pub(crate) struct Memos {
     /// The loads with records, by node: whether the last run applied one
     /// (else none held).
     ended: std::sync::Mutex<phitex_defuse::FxHashMap<u64, bool>>,
-    /// (`PHITEX_MEMO_CHECK`) The loads run though a record held, with it.
-    checks: std::sync::Mutex<Vec<(u64, Arc<Memo>)>>,
+    /// (`PHITEX_MEMO_CHECK`) The loads whose last run was made though a record
+    /// held, with it. A load run again on another state, which refused it, has
+    /// none: its run is not the one the record stood for.
+    checks: std::sync::Mutex<std::collections::BTreeMap<u64, Arc<Memo>>>,
 }
 
 /// The format's bindings by field.
@@ -1619,10 +1627,14 @@ pub(crate) fn load(
             l.memos.end(cx.node().raw(), true);
         }
         Applied::Check(ref m) => {
-            l.memos.checks.locked().push((n, Arc::clone(m)));
+            if crate::exec::obs_flag!("PHITEX_PKG_TRACE") {
+                eprintln!("pkgmemo: load {n} {key}: holds, run to be checked");
+            }
+            l.memos.checks.locked().insert(n, Arc::clone(m));
             l.memos.runs(n);
         }
         Applied::No(f) => {
+            l.memos.checks.locked().remove(&n);
             // (the text asked to run again since)
             cx.wait_text_before()?;
             l.memos.end(cx.node().raw(), false);

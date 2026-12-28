@@ -670,6 +670,7 @@ enum MeanKey {
     MathCharDef(i64),
     Reg(u8, i32),
     NotExpanded,
+    JobFirst,
 }
 
 thread_local! {
@@ -1495,6 +1496,34 @@ pub(crate) enum Mean {
     Reg(u8, i32),
     /// The marker of `\noexpand` (§358).
     NotExpanded,
+    /// The first character of the job's name, `\futurelet` to it where it
+    /// stands as its symbol ([`crate::defer::job_symbol`]): category 12
+    /// (`\jobname` puts a name with a space between quotes), which one the
+    /// name says ([`Run::job_first`]).
+    ///
+    /// [`Run::job_first`]: crate::run::Run::job_first
+    JobFirst,
+}
+
+/// [`Mean::JobFirst`]'s modifier: no character's.
+pub(crate) const JOB_FIRST: i32 = -1;
+
+/// Of the job's name, the character `\jobname` begins with (§472): itself, but
+/// a letter or a digit as [`JOB_ALNUM`]: what a comparison with a quote or a
+/// bracket (`\@ifnextchar`) asks of it, the same for nearly every name.
+pub(crate) fn job_first_projection(x: ValueId, v: &Values) -> ValueId {
+    v.int(job_first_class(&str_of(v, x)))
+}
+
+pub(crate) const JOB_ALNUM: i64 = -1;
+
+/// [`job_first_projection`] of name `s` (none: 0).
+pub(crate) fn job_first_class(s: &str) -> i64 {
+    match crate::expand::print_file_name(s).chars().next() {
+        None => 0,
+        Some(c) if c.is_ascii_alphanumeric() => JOB_ALNUM,
+        Some(c) => i64::from(u32::from(c)),
+    }
 }
 
 /// A macro (§210, §473): flags (1 `\long`, 2 `\outer`), its parameter
@@ -1680,6 +1709,7 @@ impl Mean {
             ),
             Mean::MathCharDef(n) => (cmd::MATH_GIVEN, i32::try_from(*n).unwrap_or(0)),
             Mean::NotExpanded => (cmd::RELAX, NO_EXPAND_FLAG),
+            Mean::JobFirst => (cmd::OTHER_CHAR, JOB_FIRST),
         }
     }
 
@@ -1694,6 +1724,7 @@ impl Mean {
             Mean::MathCharDef(n) => MeanKey::MathCharDef(*n),
             Mean::Reg(c, h) => MeanKey::Reg(*c, *h),
             Mean::NotExpanded => MeanKey::NotExpanded,
+            Mean::JobFirst => MeanKey::JobFirst,
         };
         encoded(v, |c| &mut c.means, key, || self.encode_new(v))
     }
@@ -1719,6 +1750,7 @@ impl Mean {
                 v.list(vec![s(tag), i(i64::from(*h - base))])
             }
             Mean::NotExpanded => v.list(vec![s("notexpanded")]),
+            Mean::JobFirst => v.list(vec![s("jobfirst")]),
         }
     }
 
@@ -1785,6 +1817,7 @@ impl Mean {
                 TOKS_BASE + i32::try_from(n(1)).unwrap_or(0),
             ),
             "notexpanded" => Mean::NotExpanded,
+            "jobfirst" => Mean::JobFirst,
             _ => Mean::Undefined,
         }
     }
