@@ -32,7 +32,7 @@ use crate::val::{int_of, list_of, str_of};
 /// The most threads the values of the kept runs are made on
 /// ([`LoadHints::warm`]): they share the store's index, and more of them
 /// gain nothing.
-const WARM_THREADS: usize = 7;
+pub(crate) const WARM_THREADS: usize = 7;
 
 /// The commands whose slice is a package load.
 const LOADERS: [&str; 4] = ["documentclass", "usepackage", "RequirePackage", "LoadClass"];
@@ -315,7 +315,8 @@ const VALUE_MAX: usize = 64 << 10;
 /// The entry a recorded run contributes to `pkgrecs`: `[node, files,
 /// writes, reads, flags, values, key]`, files `[name, hash]` (hash 0:
 /// absent), flags 1 no scope, 2 no sibling taken, 4 the place of its text
-/// in the file used (`Run::at_used`), values `name, global,
+/// in the file used (`Run::at_used`), 8 a control word's end read by the
+/// category codes (`Run::words_end`), values `name, global,
 /// value` one after another, key its [`node_key`]. Names are fields'
 /// own values: a load defines thousands, on its build's wait.
 #[allow(clippy::too_many_arguments)]
@@ -356,6 +357,12 @@ pub(crate) fn entry_head(v: &Values, e: ValueId) -> Option<(u64, String)> {
 /// Whether the run of entry `e` used where in its file its text is.
 pub(crate) fn entry_placed(v: &Values, e: ValueId) -> bool {
     crate::val::int_at(v, e, 4) & 4 != 0
+}
+
+/// Whether each of [`crate::pkgmemo::ENDS`] ended a control word in the text
+/// after the load, by codes the run of entry `e` read.
+pub(crate) fn entry_words_end(v: &Values, e: ValueId) -> bool {
+    crate::val::int_at(v, e, 4) & 8 != 0
 }
 
 /// An entry decoded: its node, key and record (its values always:
@@ -505,7 +512,7 @@ impl LoadHints {
         let n = threads.min(WARM_THREADS);
         *self.warming.locked() = Some(crate::exec::thread(move || {
             for k in l.ahead.get().into_iter().flatten() {
-                if let Some(m) = l.memos(k).first() {
+                if let Some(m) = l.memos(k).first().and_then(|m| m.memo()) {
                     m.warm(eng.values(), n);
                 }
             }
@@ -547,7 +554,7 @@ impl LoadHints {
     }
 
     /// The runs kept of load `key` ([`crate::pkgmemo`]).
-    pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Memo>> {
+    pub(crate) fn memos(&self, key: &str) -> Vec<std::sync::Arc<crate::pkgmemo::Record>> {
         self.memos.of(key, self.memo_source.get())
     }
 

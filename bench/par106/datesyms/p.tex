@@ -1,0 +1,46 @@
+\documentclass{article}
+\usepackage{dkeep}
+\usepackage{pdfescape}
+\begin{document}
+\makeatletter
+\def\T#1{\immediate\write16{T: #1}}
+\T{whole \dk}
+\T{bq \number\expandafter`\dkya}
+\count@=\expandafter`\dkyd \T{bqa \the\count@}
+\count@=\dkya\dkyd\relax \T{num \the\count@}
+\T{expr \the\numexpr\dkya+\dkyd*2\relax}
+\T{\ifnum\dkya=2 two\else other\fi}
+\T{\ifnum\dkma\dkmb=12 dec\else other\fi}
+\T{\if\dkya2if2\else no\fi}
+\T{\ifcat\dkya1cat\else no\fi}
+\def\two{2}\T{\ifx\dkya\two same\else differ\fi}
+\edef\x{\expandafter\string\dkya}\T{str \x}
+\edef\x{\detokenize\expandafter{\dkya}}\T{detok \x \ifx\x\two same\else differ\fi}
+\def\z{\ifx\nx2\T{fl two}\else\T{fl no}\fi}\expandafter\futurelet\expandafter\nx\expandafter\z\dkya\par
+\T{meaning \meaning\dkya}
+\expandafter\let\expandafter\lt\dkya \T{let \meaning\lt}
+\expandafter\def\csname a\dkya b\endcsname{cs ok}\T{\csname a2b\endcsname}
+\lowercase\expandafter{\expandafter\def\expandafter\x\expandafter{\dkya}}\T{lc \x}
+\T{rn \romannumeral\dkya}
+\T{\ifcase\dkya zero\or one\or two\else more\fi}
+\def\cut#12#2\end{[#1|#2]}\T{del \expandafter\cut\dk\end}
+\EdefEscapeHex\x{\dk}\T{hex \x}
+\EdefEscapeName\x{\dk}\T{name \x}
+\EdefEscapeString\x{\dk}\T{string \x}
+\EdefUnescapeHex\x{3\dkya}\T{unhex \x}
+\T{job \number\expandafter`\dkjob}
+\EdefEscapeHex\x{\dkjob}\T{jobhex \x}
+\expandafter\@tfor\expandafter\c\expandafter:\expandafter=\dkya7\do{\T{tfor \c\ifx\c\two two\fi}}
+\dimen@=\dkya pt \T{dim \the\dimen@}
+\catcode\expandafter`\dkya=12 \T{cat \the\catcode`2}
+\sbox0{\dk}\T{wd \the\wd0}
+\sbox0{\char\expandafter`\dkya}\T{chr \the\wd0}
+\uccode`2=`7 \uppercase\expandafter{\expandafter\def\expandafter\x\expandafter{\dkya}}\T{uc \x}
+\newwrite\w\immediate\openout\w=\jobname.dat \immediate\write\w{\dk}\immediate\closeout\w
+\newread\rd\openin\rd=\jobname.dat \read\rd to\x\closein\rd
+\edef\x{\expandafter\zap@space\x \@empty}\edef\y{\dk}\T{read \ifx\x\y same\else differ\fi}
+\ifdefined\strcmp\else\let\strcmp\pdfstrcmp\fi
+\T{\ifnum\strcmp{\dk}{\x}=0 strsame\else strdiffer\fi}
+\expandafter\newcommand\csname opt\endcsname[1][\dkya]{\T{opt \number`#1}}\opt
+\dk, \dkya\dkyd\ \dkjob
+\end{document}

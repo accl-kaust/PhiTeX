@@ -481,6 +481,59 @@ fn memo() -> &'static Mutex<Option<Memo>> {
     M.get_or_init(|| Mutex::new(None))
 }
 
+/// The link's start being made ([`warm`]).
+fn warming() -> &'static Mutex<Option<crate::exec::Beside<()>>> {
+    static M: std::sync::OnceLock<Mutex<Option<crate::exec::Beside<()>>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+/// The state every link of the job starts from (its options, the config file
+/// and the font maps read: 30 ms, nothing of the document's) made now, on a
+/// thread of its own, as a link's that has linked no page: the first link
+/// takes it as it takes the last one's, where the head it finds is the one
+/// foretold here and every file the start read is what it was ([`still`]).
+/// None is made where a link of this process left its own.
+pub(crate) fn warm(p: &XdvPdf, inst: u64, mag: i32, comment: String) {
+    if memo().locked().is_some() {
+        return;
+    }
+    let p = p.clone();
+    let made = crate::exec::thread(move || {
+        let log = Log::default();
+        let files: Arc<dyn Files> = Arc::new(Logged {
+            files: (p.files)(),
+            log: log.clone(),
+        });
+        let dvi_mag = u32::try_from(mag).unwrap_or(0);
+        // (an error is the link's to say, when it meets it)
+        let Ok(mut s) = Session::direct(options(&p), files, deflate(), dvi_mag, comment.as_bytes())
+        else {
+            return;
+        };
+        s.set_batch_deflate(batch());
+        let mut slot = memo().locked();
+        if slot.is_none() {
+            *slot = Some(Memo {
+                head: Head {
+                    inst,
+                    mag,
+                    comment,
+                    name: p.name.clone(),
+                    date: p.date,
+                },
+                start: Arc::new(Mutex::new(s)),
+                log,
+                base: None,
+                last: None,
+            });
+        }
+    });
+    // (one not waited for before, a build that linked nothing, goes on alone:
+    // what it makes is checked as any)
+    *warming().locked() = Some(made);
+}
+
 /// The most states the link keeps (one before every page of a shorter
 /// document): a state holds the session's objects so far, so keeping one
 /// before each of many pages would cost the square of their number.
@@ -1772,6 +1825,11 @@ pub(crate) fn file(
     }
     let t_defs = t0.elapsed().saturating_sub(t_head);
     let files = (p.files)();
+    // (the start made ahead, waited for where it is being made)
+    let ahead = warming().locked().take();
+    if let Some(ahead) = ahead {
+        let _ = ahead.join();
+    }
     // (the last link's state, taken: a build linking meanwhile starts
     // its own; another head of the same session's start (a font loaded
     // since, another build's values): the start and its files' log kept,
