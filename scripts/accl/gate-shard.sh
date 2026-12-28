@@ -426,12 +426,12 @@ case $shard in
       ( CARGO_TARGET_DIR=$PWD/target-cli-rel cargo build -q --release -p phitex-cli > "$r/build-rel.txt" 2>&1; echo "EXIT $?" >> "$r/build-rel.txt" ) &
     fi
     if [[ $parts == *" tests "* ]]; then
-      # (every crate's integration tests and phitex-live's unit tests, as
+      # (every crate's integration tests, phitex-live's and phitex-tex's unit tests, as
       # `cargo test` builds them: no feature)
       W="cargo test --profile fastdev --no-run --message-format=json-render-diagnostics"
       # (and phitex-otf's otf-index, the XeTeX tests' font index made
       # from it in the tests shard)
-      ( { CARGO_TARGET_DIR=$PWD/target-wtests $W --workspace --test '*' && CARGO_TARGET_DIR=$PWD/target-wtests $W -p phitex-live --lib && CARGO_TARGET_DIR=$PWD/target-wtests cargo build -q --profile fastdev -p phitex-otf --example otf-index; } > "$r/build-wtests.json" 2> "$r/build-wtests.txt"; echo "EXIT $?" >> "$r/build-wtests.txt" ) &
+      ( { CARGO_TARGET_DIR=$PWD/target-wtests $W --workspace --test '*' && CARGO_TARGET_DIR=$PWD/target-wtests $W -p phitex-live -p phitex-tex --lib && CARGO_TARGET_DIR=$PWD/target-wtests cargo build -q --profile fastdev -p phitex-otf --example otf-index; } > "$r/build-wtests.json" 2> "$r/build-wtests.txt"; echo "EXIT $?" >> "$r/build-wtests.txt" ) &
     fi
     wait
     built

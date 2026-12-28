@@ -1733,10 +1733,10 @@ mod tests {
             assert_ne!(k, key(n, other), "{n} {other}");
         }
         // (its place in the file, where the run did not use it)
-        let at = |at: i64, placed: bool| {
+        let line_at = |text: &str, at: i64, placed: bool| {
             let seg = v.list(vec![
                 v.str("s"),
-                v.str("% c"),
+                v.str(text),
                 v.int(2),
                 v.int(-2),
                 v.int(3),
@@ -1745,9 +1745,15 @@ mod tests {
             ]);
             looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed)
         };
+        let at = |n: i64, placed: bool| line_at("% c", n, placed);
         assert_eq!(at(10, false), at(20, false));
         assert_ne!(at(10, true), at(20, true));
-        assert_ne!(at(0, false), at(20, false));
+        // (the file's first line is another only where it may begin with a
+        // byte order mark, which no line of ASCII does)
+        assert_eq!(at(0, false), at(20, false));
+        let bom = |n: i64| line_at("\u{feff}% c", n, false);
+        assert_ne!(bom(0), bom(20));
+        assert_eq!(bom(10), bom(20));
         assert_ne!(key(3, "\\a@b\n"), key(3, "\\a@c\n"));
         assert_ne!(key(3, "% one\n"), key(3, "% two\n"));
     }
