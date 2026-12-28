@@ -501,6 +501,48 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
     crate::sched::mark_stale_now(eng, w, n, wake(eng, eng.depth_field));
 }
 
+/// The nodes a start answered for `f`, a field the guide is wrong of, where the
+/// line says otherwise now: each runs again on what the guide says of all else
+/// and reads `f` of the line, waiting as any reader does for who defines it.
+/// (Left to the front, each was refuted in its turn, and each time the text
+/// after it and the pages it stood on ran again: floats2col's routines up to
+/// 1723 times for 194 pages, over 213 in 133 builds of 160, mc 105528.)
+pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field) {
+    let on: Vec<NodeId> = eng.front.began.lock().clone();
+    let mut memo = crate::read::FoldMemo::new();
+    for n in on.into_iter().filter_map(|n| eng.placed_node(n)) {
+        let Some(s) = of(n) else { continue };
+        if n.state() == State::Running {
+            // (it asks the line for what it has read, and goes on on it)
+            n.start_told.fetch_max(ASK, Ordering::SeqCst);
+            continue;
+        }
+        let moved = n.state() == State::Clean
+            && n.run_record().is_some_and(|r| {
+                (r.reads.iter()).any(|rd| {
+                    rd.kind().field() == Some(f)
+                        && s.answers(eng, n, &rd)
+                        && !crate::read::holds(eng, n, &rd, &mut memo)
+                })
+            });
+        if !moved {
+            continue;
+        }
+        {
+            let mut one = n.start.lock();
+            if !n.on_start.load(Ordering::SeqCst) || n.state() != State::Clean {
+                continue;
+            }
+            *one = None;
+            n.start_again.store(true, Ordering::SeqCst);
+            n.start_asked.store(false, Ordering::SeqCst);
+            n.on_start.store(false, Ordering::SeqCst);
+            eng.front.asking.lock().push(n.id);
+        }
+        crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
+    }
+}
+
 /// Whether the front stands past `n`.
 pub(crate) fn passed(eng: &Engine, n: &Node) -> bool {
     front_node(eng).is_some_and(|f| f.pos_hint() > n.pos_hint())
@@ -564,7 +606,7 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
     }
     if let Some(f) = bad {
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
-        crate::guide::wrong(eng, f, None);
+        crate::guide::wrong(eng, w, f, None);
         crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
     }
     true
@@ -763,7 +805,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
             });
         }
         let f = rd.kind().field().unwrap_or(eng.depth_field);
-        crate::guide::wrong(eng, f, None);
+        crate::guide::wrong(eng, Some(w), f, None);
         crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
         return Some(false);
     }

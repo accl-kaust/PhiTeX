@@ -77,6 +77,8 @@ pub(crate) struct Trail {
     /// still, or what they answered would be asked of the line no more.
     wrong: Lock<FxHashMap<Field, u32>>,
     wrong_n: AtomicU32,
+    /// Those of them whose readers were called back ([`crate::start::recall`]).
+    recalled: crate::lock::Mx<crate::values::FxHashSet<Field>>,
     /// How many starts it was wrong of a field in that no routine defines.
     wrong_of: crate::lock::Mx<FxHashMap<Field, u64>>,
 }
@@ -455,7 +457,7 @@ pub(crate) fn waits() -> bool {
 /// `\parindent` and `\leftskip`, wrong at one place), until it was wrong of it
 /// in one start of [`WRONG_SHARE`]: what the text makes of a routine's lists,
 /// floats2col's `\@currbox`, in one of eight.
-pub(crate) fn wrong(eng: &Engine, f: Field, by: Option<&str>) {
+pub(crate) fn wrong(eng: &Engine, w: Option<&Worker>, f: Field, by: Option<&str>) {
     let trail = eng.guide.trail.read();
     if by.is_none() && !eng.settle_marked(f) {
         let Some(t) = trail.as_ref() else { return };
@@ -474,11 +476,17 @@ pub(crate) fn wrong(eng: &Engine, f: Field, by: Option<&str>) {
     {
         let mut m = t.wrong.write();
         let n = t.wrong_n.load(Ordering::Relaxed);
-        if m.contains_key(&f) {
+        if let std::collections::hash_map::Entry::Vacant(e) = m.entry(f) {
+            e.insert(n);
+            t.wrong_n.store(n + 1, Ordering::Release);
+        } else if by.is_some() {
             return;
         }
-        m.insert(f, n);
-        t.wrong_n.store(n + 1, Ordering::Release);
+    }
+    // (the text rests on what a routine makes of it: those answered before,
+    // too, not one by one as the front comes to each)
+    if by.is_none() && t.recalled.lock().insert(f) {
+        crate::start::recall(eng, w, f);
     }
     // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
     if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
@@ -516,7 +524,7 @@ pub(crate) fn defined(
                 .any(|r| r.kind().field() == Some(d.f) && r.seen() == Some(d.value))
         };
         if t.has(eng, d.f, t.struck()) && (d.rel.is_some() || t.said(eng, d.f, k) != Some(Some(d.value)) && !kept()) {
-            wrong(eng, d.f, Some(eng.op(n.op()).name()));
+            wrong(eng, None, d.f, Some(eng.op(n.op()).name()));
         }
     }
 }
@@ -670,6 +678,7 @@ impl Engine {
             may,
             wrong: Lock::new(FxHashMap::default()),
             wrong_n: AtomicU32::new(0),
+            recalled: crate::lock::Mx::new(crate::values::FxHashSet::default()),
             wrong_of: crate::lock::Mx::new(FxHashMap::default()),
         }));
         *g.run.write() = Some(Arc::from(run));
