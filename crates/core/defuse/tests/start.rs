@@ -780,21 +780,25 @@ fn what_a_refuted_start_made_is_waited_for() {
             let v = t.eng.values();
             let u = t.eng.new_unit();
             let (f, g, o) = (v.field("f").0, v.field("g").0, v.field("o").0);
-            t.eng.push(u, t.id, vec![v.int(-1), v.int(3_000_000), f]);
+            // (a guide begins once the text before its first piece is made)
+            let z = t.eng.push(u, t.id, vec![v.int(-2), v.int(0), v.field("z").0]);
+            let slow = t.eng.push(u, t.id, vec![v.int(-1), v.int(20_000_000), f]);
             let a = t.eng.push(u, t.id, vec![v.int(1), v.int(10_000_000), g, f]);
             let b = t.eng.push(u, t.id, vec![v.int(2), v.int(0), o, g]);
             let op = t.op.clone();
             t.eng.set_guide(
-                &[a, b],
+                &[z, slow, a, b],
                 Box::new(move |_, x| x != Field(g)),
                 Box::new(|_, _| None),
                 // (`a`'s start, wrong; none for `b`, let go as the guide
                 // ends: with `a` at work again. Not for ever: `a` may have
                 // begun with the front at it, and run once)
                 Box::new(move |cx| {
-                    cx.piece(0, &[(Field(f), Some(cx.eng.values().int(5)))]);
+                    cx.piece(0, &[]);
+                    cx.piece(1, &[]);
+                    cx.piece(2, &[(Field(f), Some(cx.eng.values().int(5)))]);
                     let t0 = std::time::Instant::now();
-                    while op.runs.load(Ordering::SeqCst) < 3 && t0.elapsed().as_secs() < 1 {
+                    while op.runs.load(Ordering::SeqCst) < 4 && t0.elapsed().as_secs() < 1 {
                         std::thread::yield_now();
                     }
                 }),
