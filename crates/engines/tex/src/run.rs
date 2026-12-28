@@ -5775,6 +5775,11 @@ impl<'c, 'a> Run<'c, 'a> {
     }
 
     pub(crate) fn log(&mut self, kind: &str, text: &str) -> R<()> {
+        match kind {
+            "open" => crate::prof::files::open(text, false),
+            "close" => crate::prof::files::close(),
+            _ => {}
+        }
         self.log_help(kind, text, &[])
     }
 

@@ -325,3 +325,89 @@ pub(crate) mod pages {
         }
     }
 }
+
+/// (`profile`, `PHITEX_FILE_PROF=1`) The time a run spends in each file it
+/// inputs, the files that one inputs apart: a package load's nested loads,
+/// each by itself.
+pub(crate) mod files {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    struct Open {
+        name: String,
+        depth: usize,
+        own: f64,
+        whole: f64,
+    }
+
+    thread_local! {
+        static STACK: RefCell<(Vec<Open>, Option<Instant>)> = const { RefCell::new((Vec::new(), None)) };
+    }
+
+    pub(crate) fn on() -> bool {
+        crate::exec::prof_flag!("PHITEX_FILE_PROF")
+    }
+
+    fn tick(s: &mut (Vec<Open>, Option<Instant>)) {
+        let now = Instant::now();
+        if let (Some(o), Some(t)) = (s.0.last_mut(), s.1) {
+            o.own += (now - t).as_secs_f64() * 1e3;
+        }
+        s.1 = Some(now);
+    }
+
+    /// A run begins (`name` its node), or inputs file `name`.
+    pub(crate) fn open(name: &str, run: bool) {
+        if !on() {
+            return;
+        }
+        STACK.with_borrow_mut(|s| {
+            if run {
+                s.0.clear();
+                s.1 = None;
+            }
+            tick(s);
+            let depth = s.0.len();
+            s.0.push(Open {
+                name: name.to_owned(),
+                depth,
+                own: 0.0,
+                whole: 0.0,
+            });
+        });
+    }
+
+    /// The file read last ends.
+    pub(crate) fn close() {
+        if !on() {
+            return;
+        }
+        STACK.with_borrow_mut(|s| {
+            tick(s);
+            let Some(mut o) = s.0.pop() else { return };
+            o.whole += o.own;
+            if let Some(up) = s.0.last_mut() {
+                up.whole += o.whole;
+            }
+            if o.whole >= 0.5 {
+                crate::exec::later(format!(
+                    "fileprof: {:indent$}{} own {:.1} whole {:.1} ms",
+                    "",
+                    o.name.rsplit('/').next().unwrap_or(""),
+                    o.own,
+                    o.whole,
+                    indent = 2 * o.depth
+                ));
+            }
+        });
+    }
+
+    /// The run ends, whatever is open.
+    pub(crate) fn end() {
+        if on() {
+            while STACK.with_borrow(|s| !s.0.is_empty()) {
+                close();
+            }
+        }
+    }
+}

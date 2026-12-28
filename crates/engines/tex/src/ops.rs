@@ -605,6 +605,9 @@ impl Operation for Exec {
                 crate::pkgmemo::Applied::No(_) | crate::pkgmemo::Applied::Check(_) => {}
             }
         }
+        if load {
+            crate::prof::files::open(&format!("load {node}"), true);
+        }
         let res = run_node(cx, o, |r| {
             {
                 // (a load at the unit's top level only: there a global
@@ -672,6 +675,9 @@ impl Operation for Exec {
             }
             Ok(())
         });
+        if load {
+            crate::prof::files::end();
+        }
         if load && res.is_ok() {
             log.locked()
                 .push((node, t0, std::time::Instant::now(), spec));
