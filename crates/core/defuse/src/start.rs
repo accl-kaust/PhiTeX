@@ -259,6 +259,8 @@ pub(crate) struct Front {
     pub(crate) used: AtomicU64,
     pub(crate) stood: AtomicU64,
     pub(crate) refuted: AtomicU64,
+    /// The field the guide gave up over (raw value plus one).
+    redo: AtomicU64,
     /// The fields each node's runs read, by where, while noted
     /// ([`Engine::note_reads`]).
     pub(crate) wide: AtomicBool,
@@ -324,6 +326,7 @@ impl Front {
             used: AtomicU64::new(0),
             stood: AtomicU64::new(0),
             refuted: AtomicU64::new(0),
+            redo: AtomicU64::new(0),
             given: crate::lock::Lock::new(None),
             held: crate::lock::Lock::new(Vec::new()),
             finals: crate::lock::Lock::new(FxHashMap::default()),
@@ -521,10 +524,7 @@ pub(crate) fn check(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>) {
 /// (Left to the front, each was refuted in its turn, and each time the text
 /// after it and the pages it stood on ran again: floats2col's routines up to
 /// 1723 times for 194 pages, over 213 in 133 builds of 160, mc 105528.)
-///
-/// `all`: the guide has given up; every one it was answered for runs again, on
-/// no start.
-pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field, all: bool) {
+pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field) {
     let on: Vec<NodeId> = eng.front.began.lock().clone();
     let mut memo = crate::read::FoldMemo::new();
     for n in on.into_iter().filter_map(|n| eng.placed_node(n)) {
@@ -534,32 +534,70 @@ pub(crate) fn recall(eng: &Engine, w: Option<&Worker>, f: Field, all: bool) {
             n.start_told.fetch_max(ASK, Ordering::SeqCst);
             continue;
         }
-        let moved = n.state() == State::Clean
-            && n.run_record().is_some_and(|r| {
-                (r.reads.iter()).any(|rd| {
-                    rd.kind().field() == Some(f)
-                        && s.answers(eng, n, &rd)
-                        && (all || !crate::read::holds(eng, n, &rd, &mut memo))
-                })
-            });
-        if !moved {
+        let moved = n.run_record().is_some_and(|r| {
+            (r.reads.iter()).any(|rd| {
+                rd.kind().field() == Some(f) && s.answers(eng, n, &rd) && !crate::read::holds(eng, n, &rd, &mut memo)
+            })
+        });
+        if moved {
+            take_back(eng, w, n, f, true);
+        }
+    }
+}
+
+/// The guide has given up over `f`: every node a start answered for it, or for
+/// any field a routine defines, runs again on no start, those at work too. It
+/// waits then for the routine before it as with no guide, a hole the page loop
+/// stops at; left as it is, its wrong lines were on the pages made till the
+/// text came to it, and those pages' routines ran again.
+pub(crate) fn recall_all(eng: &Engine, w: Option<&Worker>, f: Field) {
+    eng.front.redo.store(f.0.raw() + 1, Ordering::SeqCst);
+    let on: Vec<NodeId> = eng.front.began.lock().clone();
+    for n in on.into_iter().filter_map(|n| eng.placed_node(n)) {
+        if !n.on_start.load(Ordering::SeqCst) {
             continue;
         }
-        {
-            let mut one = n.start.lock();
-            if !n.on_start.load(Ordering::SeqCst) || n.state() != State::Clean {
+        if n.state() == State::Running {
+            n.start_told.store(REDO, Ordering::SeqCst);
+            if n.state() == State::Running {
+                // (its commit looks, `committed`)
                 continue;
             }
-            *one = None;
-            if !all {
-                n.start_again.store(true, Ordering::SeqCst);
-                n.start_asked.store(false, Ordering::SeqCst);
-            }
-            n.on_start.store(false, Ordering::SeqCst);
-            eng.front.asking.lock().push(n.id);
+            n.start_told.store(0, Ordering::SeqCst);
         }
-        crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
+        redo(eng, w, n, f);
     }
+}
+
+/// `n`, on its start, taken back ([`recall_all`]) where that answered it for
+/// `f` or a routine's field.
+fn redo(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, f: Field) {
+    let Some(s) = of(n) else { return };
+    if (n.run_record()).is_some_and(|r| r.reads.iter().any(|rd| routines(eng, f, &rd) && s.answers(eng, n, &rd))) {
+        take_back(eng, w, n, f, false);
+    }
+}
+
+fn routines(eng: &Engine, f: Field, rd: &ReadRec) -> bool {
+    rd.kind().field().is_some_and(|g| g == f || eng.settle_marked(g))
+}
+
+/// Committed `n` off its start to run again, on a new one (`again`) or none.
+fn take_back(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, f: Field, again: bool) {
+    {
+        let mut one = n.start.lock();
+        if !n.on_start.load(Ordering::SeqCst) || n.state() != State::Clean {
+            return;
+        }
+        *one = None;
+        if again {
+            n.start_again.store(true, Ordering::SeqCst);
+            n.start_asked.store(false, Ordering::SeqCst);
+        }
+        n.on_start.store(false, Ordering::SeqCst);
+        eng.front.asking.lock().push(n.id);
+    }
+    crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
 }
 
 /// Whether the front stands past `n`.
@@ -586,12 +624,17 @@ pub(crate) fn wake(eng: &Engine, field: Field) -> Wake {
 pub(crate) const ASK: u8 = 1;
 /// The run asks the line for what it has read, and reads the line from there.
 pub(crate) const HAND_OVER: u8 = 2;
+/// The guide has given up ([`recall_all`]): the run ends, to be made again on
+/// no start, where one answered it for what a routine defines.
+pub(crate) const REDO: u8 = 3;
 
 /// `n`, on its start, has committed: checked now where it was told at work
 /// and ended before it looked.
 pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
-    if n.start_told.swap(0, Ordering::SeqCst) == HAND_OVER {
-        check(eng, Some(w), n);
+    match n.start_told.swap(0, Ordering::SeqCst) {
+        HAND_OVER => check(eng, Some(w), n),
+        REDO => redo(eng, Some(w), n, given_up_over(eng)),
+        _ => {}
     }
 }
 
@@ -601,6 +644,20 @@ pub(crate) fn committed(eng: &Engine, w: &Worker, n: &Arc<Node>) {
 pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads: &mut [ReadRec], told: u8) -> bool {
     let Some(s) = of(n) else { return true };
     let mut memo = crate::read::FoldMemo::new();
+    if told == REDO {
+        let f = given_up_over(eng);
+        if !reads.iter().any(|rd| routines(eng, f, rd) && s.answers(eng, n, rd)) {
+            return false;
+        }
+        {
+            let mut one = n.start.lock();
+            *one = None;
+            n.on_start.store(false, Ordering::SeqCst);
+            eng.front.asking.lock().push(n.id);
+        }
+        crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
+        return true;
+    }
     let mut bad = None;
     for rd in reads.iter_mut().filter(|rd| s.answers(eng, n, rd)) {
         let Some(f) = rd.kind().field() else { continue };
@@ -629,6 +686,11 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
         crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
     }
     true
+}
+
+/// The field the guide gave up over ([`recall_all`]).
+fn given_up_over(eng: &Engine) -> Field {
+    (eng.front.redo.load(Ordering::SeqCst).checked_sub(1)).map_or(eng.depth_field, |x| Field(ValueId::from_raw(x)))
 }
 
 /// Nothing but runs on their starts is at work (`at_work`, raw ids plus one)

@@ -502,10 +502,10 @@ pub(crate) fn wrong(eng: &Engine, w: Option<&Worker>, f: Field, by: Option<&str>
             if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
                 elog!("guide-gave-up: {}", eng.values.render(f.0));
             }
-            crate::start::recall(eng, w, f, true);
+            crate::start::recall_all(eng, w, f);
         }
     } else if by.is_none() && t.recalled.lock().insert(f) {
-        crate::start::recall(eng, w, f, false);
+        crate::start::recall(eng, w, f);
     }
     // (`PHITEX_STANDS_TRACE`, profile: the fields it answers no more)
     if crate::obs::enabled() && std::env::var_os("PHITEX_STANDS_TRACE").is_some() {
