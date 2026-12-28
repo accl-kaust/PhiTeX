@@ -9,6 +9,7 @@
 # A build whose report of its starts is not found is said, its log kept.
 # KEEP=n: the log of a build of more than n runs is kept (DOC-many-I.gz).
 # OUTJ=n: the starts are those a build at -j n leaves (8).
+# TAIL=n: the last n lines of a failed build's log.
 # LOGS=1: a profile build (add PHITEX_RUN_LOG=1 PHITEX_RUNS_PER_NODE=n to ENVS).
 set -u
 R=$PWD; S=$r/summary.txt; mkdir -p "$r"; N=${N:-100} DOCS=${DOCS:-amsldoc} J=${J:-8} ENVS=${ENVS:--}
@@ -44,7 +45,7 @@ for de in $(for d in $DOCS; do for k in $(echo ${EDIT:--} | tr , " "); do echo $
         echo "$i $e ${m5:-none} ${n:--} $c" >> "$w0/res.txt"
         [ -n "$n" ] || { gzip -c "$w/wd/err.txt" > "$r/$d-${EDIT:-none}-j$J-noreport-$i.gz"; say "no report: $d j$J build $i exit $e md5 $m5"; }
         if [ $e != 0 ] || [ "$m5" != "$want" ] || [ "$c" != 0 ]; then
-          x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-${EDIT:+$EDIT-}j$J-${x1:0:40}-$i; mkdir -p "$k"; gzip -c "$w/wd/err.txt" > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
+          x1=${v//[^A-Za-z0-9]/_}; k=$r/$d-${EDIT:+$EDIT-}j$J-${x1:0:40}-$i; mkdir -p "$k"; tail -n ${TAIL:-1000000} "$w/wd/err.txt" | gzip -c > "$k/err.gz"; cp "$w/wd/${m%.tex}.pdf" "$k/" 2>/dev/null; cp -r "$w/cc/reports" "$k/" 2>/dev/null; gzip -c "$w/line.txt" > "$k/line.gz"
           say "BAD $d${EDIT:+ $EDIT} j$J [$v] build $i exit $e md5 $m5 end-check $c: $(grep -am2 '^end-check' "$w/wd/err.txt" | cut -c1-300 | tr '\n' '|')"
         elif [ -n "${KEEP:-}" ] && [ "${n:-0}" -gt "$KEEP" ]; then gzip -c "$w/wd/err.txt" > "$r/$d${EDIT:+-$EDIT}-many-$i.gz"
         elif mkdir "$w0/first-$d-${EDIT:-none}" 2>/dev/null; then gzip -c "$w/wd/err.txt" > "$r/$d${EDIT:+-$EDIT}-err.gz"; gzip -c "$w/line.txt" > "$r/$d${EDIT:+-$EDIT}-line.gz"
