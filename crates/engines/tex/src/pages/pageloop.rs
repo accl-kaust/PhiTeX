@@ -59,17 +59,17 @@ pub(crate) const FIRE_USED: &str = "pages:used";
 /// The lists of [`FIRE_USED`]'s first part.
 pub(crate) const FIRE_USED_BUCKETS: usize = 256;
 
-/// The list of [`FIRE_USED`]'s first part that holds the field of this name
-/// (`Values::name`): so that a graph loaded, a package load's kept run and a
+/// The list of [`FIRE_USED`]'s first part that holds the field of this name's
+/// top (`Values::name_top`): so that a graph loaded, a package load's kept run and a
 /// start hold the lists this build's runs make. By its id, one build's field
 /// was looked for in another's list and not found.
-pub(crate) fn fire_used_bucket(name: u64) -> usize {
-    usize::try_from(name >> 56).unwrap_or(0)
+pub(crate) fn fire_used_bucket(top: u32) -> usize {
+    usize::try_from(top >> 24).unwrap_or(0)
 }
 
 /// The path of the list that holds field `f`'s stretches in [`FIRE_USED`].
 pub(crate) fn fire_used_path(cx: &Ctx<'_>, f: ValueId) -> phitex_defuse::PathId {
-    let b = u32::try_from(fire_used_bucket(cx.values().name(f))).unwrap_or(0);
+    let b = u32::try_from(fire_used_bucket(cx.values().name_top(f))).unwrap_or(0);
     cx.path(&[phitex_defuse::Step::Index(0), phitex_defuse::Step::Index(b)])
 }
 

@@ -570,13 +570,23 @@ impl Run<'_, '_> {
         let int = |k: u32| v.int(i64::from(k));
         let mut buckets = vec![Vec::new(); super::FIRE_USED_BUCKETS];
         for (f, a, b) in ranges {
-            let name = v.name(f);
-            buckets[super::fire_used_bucket(name)].push((name, [f, int(a), int(b)]));
+            let top = v.name_top(f);
+            buckets[super::fire_used_bucket(top)].push((top, [f, int(a), int(b)]));
         }
         // (each list by its fields' names, not by their ids, whose order is
         // the store's: the value is what the run did, whatever build made it)
         let buckets = buckets.into_iter().map(|mut ys| {
-            ys.sort_by_key(|y| y.0);
+            ys.sort_by(|x, y| {
+                let names = || {
+                    let (x, y) = (x.1[0], y.1[0]);
+                    if x == y {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        v.name(x).cmp(&v.name(y))
+                    }
+                };
+                x.0.cmp(&y.0).then_with(names)
+            });
             v.list(ys.into_iter().flat_map(|y| y.1).collect())
         });
         let buckets = buckets.collect();

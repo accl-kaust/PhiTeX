@@ -169,20 +169,38 @@ pub struct Collected {
 }
 
 /// A plain value's slot: its `Arc` as a raw pointer, null once collected
-/// (a list's only), and whether it holds a list, set before the slot is
-/// published.
+/// (a list's only), and what is known of it without a look at it, set before
+/// the slot is published: whether it holds a list ([`LIST`]) and, of a string,
+/// the top of its name ([`Values::name_top`]).
 struct Slot {
     ptr: AtomicPtr<Value>,
-    list: bool,
+    what: u32,
+}
+
+/// In `Slot::what`: a list.
+const LIST: u32 = 1;
+
+/// The top of a name, but for the bit that says [`LIST`] in a slot.
+const fn top(name: u64) -> u32 {
+    (name >> 32) as u32 & !LIST
 }
 
 impl Slot {
-    fn new(v: Value) -> Slot {
-        let list = matches!(v, Value::List(_));
+    /// `h`: its [`plain_hash`], a string's name.
+    fn new(v: Value, h: u64) -> Slot {
+        let what = match v {
+            Value::List(_) => LIST,
+            Value::Str(_) => top(h),
+            _ => 0,
+        };
         Slot {
             ptr: AtomicPtr::new(Arc::into_raw(Arc::new(v)).cast_mut()),
-            list,
+            what,
         }
+    }
+
+    fn is_list(&self) -> bool {
+        self.what & LIST != 0
     }
 }
 
@@ -407,7 +425,7 @@ impl Values {
     #[allow(unsafe_code)]
     fn at<R>(&self, i: usize, f: impl FnOnce(Option<&Value>) -> R) -> R {
         let Some(slot) = self.plain.get(i) else { return f(None) };
-        if !slot.list || TASK_OF.with(Cell::get) == self.instance {
+        if !slot.is_list() || TASK_OF.with(Cell::get) == self.instance {
             // SAFETY: a string's or big integer's slot is never emptied
             // (`Values::collect` empties lists only), and a list's is not
             // emptied while a task of this store runs (`TaskGuard`): the
@@ -492,7 +510,8 @@ impl Values {
     /// A string, list or big integer by content hash; a hash held by
     /// another value probes on with a salted hash.
     fn intern_plain(&self, v: Value, tag: u64) -> ValueId {
-        let mut h = plain_hash(&v);
+        let of_v = plain_hash(&v);
+        let mut h = of_v;
         loop {
             let shard = &self.plain_ix[shard_of(h)].0;
             let hit = shard.read().get(&h).copied();
@@ -517,7 +536,7 @@ impl Values {
                     .0
                     .fetch_add(Self::weight(&v), Ordering::Relaxed);
             }
-            let i = self.plain.push_own(self.instance, Slot::new(v));
+            let i = self.plain.push_own(self.instance, Slot::new(v, of_v));
             let id = ValueId::make(tag, self.base + i as u64);
             w.insert(h, id);
             return id;
@@ -590,7 +609,7 @@ impl Values {
         }
         for i in 0..n {
             let Some(slot) = self.plain.get(i) else { continue };
-            if slot.list && plain_mark[i / 64] & (1 << (i % 64)) == 0 {
+            if slot.is_list() && plain_mark[i / 64] & (1 << (i % 64)) == 0 {
                 let p = slot.ptr.swap(std::ptr::null_mut(), Ordering::SeqCst);
                 if !p.is_null() {
                     // SAFETY: the slot's count of its `Arc`, taken with
@@ -766,6 +785,19 @@ impl Values {
     /// starts was no other build's.
     pub fn name(&self, id: ValueId) -> u64 {
         self.digest(id)
+    }
+
+    /// The top 31 bits of a value's name ([`Values::name`]), at the top of the
+    /// number: a string's read off its slot, its text not looked at. (A piece
+    /// orders every field it read by their names where a page can end; each name
+    /// made of its text again was 0.8% of amsldoc's build.)
+    pub fn name_top(&self, id: ValueId) -> u32 {
+        if id.tag() == T_STR
+            && let Some(slot) = self.plain.get(self.plain_index(id))
+        {
+            return slot.what & !LIST;
+        }
+        top(self.name(id))
     }
 
     /// A number distinct per store, for caches keyed by ids.
@@ -1123,7 +1155,8 @@ impl Values {
                 Err(format!("value place {at} holds another value"))
             };
         }
-        let mut h = plain_hash(&v);
+        let of_v = plain_hash(&v);
+        let mut h = of_v;
         loop {
             let shard = &self.plain_ix[shard_of(h)].0;
             let mut w = shard.write();
@@ -1141,7 +1174,7 @@ impl Values {
                             .0
                             .fetch_add(Self::weight(&v), Ordering::Relaxed);
                     }
-                    self.plain.place(i, Slot::new(v));
+                    self.plain.place(i, Slot::new(v, of_v));
                     w.insert(h, id);
                     return Ok(id);
                 }
@@ -1539,6 +1572,18 @@ mod tests {
 
     /// The division-free product is the remainder's, over the inputs'
     /// edges and a spread of others.
+    /// The top of a name read off a value's slot is its name's: of a string made
+    /// or put in its place, and of what is no string.
+    #[test]
+    fn the_top_of_a_name_is_its_names() {
+        let v = super::Values::new();
+        let mut xs: Vec<_> = (0..500).map(|i| v.str(&format!("f{i}"))).collect();
+        xs.extend([v.int(3), v.int(i64::MAX), v.list(vec![xs[0], xs[1]]), v.str("")]);
+        for x in xs {
+            assert_eq!(u64::from(v.name_top(x)), v.name(x) >> 33 << 1);
+        }
+    }
+
     #[test]
     fn mulmod_is_the_remainder() {
         let p = u128::from(super::P);
