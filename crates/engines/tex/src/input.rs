@@ -989,23 +989,25 @@ impl Input {
             return false;
         };
         let xs = &self.arena.toks[l.a as usize..l.b.max(l.a) as usize];
-        let mut ended = false;
-        let n = xs.iter().position(|&t| {
-            if ended {
-                return true;
-            }
-            match t.as_char() {
-                None => return t.is_frozen_cs() || Some(t) == stop,
-                Some(c) if c >> 21 == 1 => *depth += 1,
-                Some(c) if c >> 21 == 2 => {
-                    *depth -= 1;
-                    ended = *depth == 0;
+        let (mut n, mut d, mut ended) = (xs.len(), *depth, false);
+        for (i, &t) in xs.iter().enumerate() {
+            if t.is_cs() {
+                if t.is_frozen_cs() || Some(t) == stop {
+                    n = i;
+                    break;
                 }
-                Some(_) => {}
+            } else if t.raw() >> 21 == 1 {
+                d += 1;
+            } else if t.raw() >> 21 == 2 {
+                d -= 1;
+                if d == 0 {
+                    (n, ended) = (i + 1, true);
+                    break;
+                }
             }
-            false
-        });
-        let xs = &xs[..n.unwrap_or(xs.len())];
+        }
+        *depth = d;
+        let xs = &xs[..n];
         self.arena.scratch.extend_from_slice(xs);
         l.a += u32::try_from(xs.len()).unwrap_or(0);
         ended
