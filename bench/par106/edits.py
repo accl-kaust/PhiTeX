@@ -78,7 +78,8 @@ def sentence(ls):
 
 
 def paragraph(ls):
-    i = body(ls, 0.4, lambda i: ls[i].strip() == "" and plain(ls[i + 1]))
+    # (EDITS_AT: another place in the text)
+    i = body(ls, float(os.environ.get("EDITS_AT") or 0.4), lambda i: ls[i].strip() == "" and plain(ls[i + 1]))
     ls[i + 1 : i + 1] = ["A paragraph was added here with a few sentences of its own. " * 4, ""]
 
 
