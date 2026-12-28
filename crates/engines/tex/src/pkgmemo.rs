@@ -146,8 +146,8 @@ struct Command {
 /// a definition added above a load, or a longer title, made its record one
 /// of another text. It is in the digest where the record's run used it
 /// (`placed`: [`crate::pkgrec::entry_placed`], [`frames_left`]); else only
-/// whether it is the file's first byte, where a line XeTeX reads may have a
-/// byte order mark.
+/// whether it is the file's first byte, of a line that may begin with a byte
+/// order mark there (XeTeX's, [`crate::xetex::decode_line`]).
 fn text_digest(v: &Values, fs: ValueId, placed: bool) -> u64 {
     if placed {
         return digest(v, fs);
@@ -174,12 +174,18 @@ fn is_line(v: &Values, xs: &[ValueId]) -> bool {
 }
 
 /// A line's frame's parts, its place in its file only as whether it is the
-/// first byte.
+/// first byte, where the line is not ASCII: any other line is read the same
+/// there. (Told of every line, a comment above `\\documentclass` refused the
+/// class's kept run of a document that begins with it.)
 fn line_words(v: &Values, xs: &[ValueId]) -> Vec<u64> {
+    let ascii = xs
+        .get(1)
+        .and_then(|&t| v.with_str(t, str::is_ascii))
+        .unwrap_or(false);
     xs.iter()
         .enumerate()
         .map(|(i, &x)| match i {
-            6 => u64::from(int_of(v, x) == 0),
+            6 => u64::from(!ascii && int_of(v, x) == 0),
             _ => digest(v, x),
         })
         .collect()
