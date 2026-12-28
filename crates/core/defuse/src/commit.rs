@@ -5986,8 +5986,37 @@ pub(crate) fn check_pullers(eng: &Engine, w: Option<&Worker>, s: &Node, except: 
             note_skipped(eng, x, serial, s.id);
             continue;
         }
+        // (its reads answer as they did, but its claim holds it no more: another
+        // took it over and gave it back before the run was asked for either. Left
+        // so, the text was the claimer's and ran as its own too; amsldoc at -j16,
+        // 1 build in 800, one the end check said it of. It runs, and claims, again)
+        if x.state() == State::Clean && claim_lost(eng, x, s) {
+            mark_stale(
+                eng,
+                w,
+                x,
+                Wake {
+                    by: Some(s.id),
+                    cause: Cause::Structure,
+                    at_ns: eng.now_ns(),
+                },
+            );
+            continue;
+        }
         check_puller(eng, w, x, s.id);
     }
+}
+
+/// Whether sibling `s` stands within what `x` claims, and is not held by it.
+fn claim_lost(eng: &Engine, x: &Node, s: &Node) -> bool {
+    let Some(end) = x.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) else {
+        return false;
+    };
+    s.claimer() != Some(x.id)
+        && read::on_one_layout(eng, || {
+            let at = |n: NodeId| read::pos_of(eng, n);
+            matches!((at(x.id), at(s.id), at(end)), (Some(x), Some(s), Some(end)) if x < s && s <= end)
+        })
 }
 
 /// `x`, a run that read its siblings, asked again if it is not clean (its
