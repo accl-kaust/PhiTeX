@@ -1035,6 +1035,23 @@ impl Input {
         xs.len()
     }
 
+    /// The letters, others and spaces that come next in the list on top, up to
+    /// the first token that is none, their characters into `name`: §372's
+    /// loop, which only adds each to the name (nothing expands them, and no
+    /// scanner looks at them).
+    pub(crate) fn take_chars(&mut self, name: &mut String, code: impl Fn(u32) -> u32) {
+        let Some(l) = self.levels.last_mut().filter(|l| l.kind == kind::TOKS) else {
+            return;
+        };
+        for &t in &self.arena.toks[l.a as usize..l.b.max(l.a) as usize] {
+            let Some(c) = t.as_char().filter(|c| matches!(c >> 21, 10..=12)) else {
+                break;
+            };
+            crate::print::push_code(name, code(c & 0x1F_FFFF));
+            l.a += 1;
+        }
+    }
+
     /// `back_input` (§325): the token goes on top as a backed-up list,
     /// or, when it is the token just read from the list on top, that
     /// list steps back (no allocation).
@@ -1300,6 +1317,30 @@ mod tests {
         inp.back(Tok::c(7));
         assert_eq!(inp.depth(), 1);
         assert_eq!(inp.next_of_top(), Some(Tok::c(7)));
+    }
+
+    /// A name's characters taken from a list at once: up to the first token
+    /// that is no letter, other or space, which is left.
+    #[test]
+    fn a_name_is_taken_from_a_list_at_once() {
+        let (a, sp, one) = (Tok::ch(11, 97), Tok::ch(10, 32), Tok::ch(12, 49));
+        for end in [
+            Tok::cs("endcsname"),
+            Tok::ch(1, 123),
+            Tok::ch(4, 38),
+            Tok::ch(13, 126),
+        ] {
+            let mut inp = Input::new();
+            let r = inp.arena.alloc(&[a, sp, one, Tok::ch(11, 0x141), end, a]);
+            inp.push_toks(r, ty::MACRO);
+            let mut name = String::from("x");
+            inp.take_chars(&mut name, |c| c & 0xFF);
+            assert_eq!(name, "xa 1A");
+            assert_eq!(inp.next_of_top(), Some(end));
+            inp.take_chars(&mut name, |c| c);
+            assert_eq!(name, "xa 1Aa");
+            assert_eq!(inp.next_of_top(), None);
+        }
     }
 
     /// A macro's argument taken from a list at once is what it is taken token
