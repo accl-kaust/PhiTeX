@@ -2148,16 +2148,8 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // before it, went on the page of before the edit, six routines
             // at once in Grail's, and each again on its own)
             {
-                let mut going: crate::values::FxHashSet<NodeId> = rel.iter().chain(&read_backs).copied().collect();
                 let mut m = pool.shared.waiting.lock();
-                let mut from: Vec<NodeId> = going.iter().copied().collect();
-                while let Some(on) = from.pop() {
-                    for &n in m.get(&on).into_iter().flatten() {
-                        if going.insert(n) {
-                            from.push(n);
-                        }
-                    }
-                }
+                let going = commits_to_come(&m, rel.iter().chain(&read_backs).copied());
                 // (none waits on a stale run's definitions past here: the
                 // quiet point walked them all above, `Ctx::wait_for_settling`)
                 debug_assert!(
@@ -3315,6 +3307,27 @@ fn to_try(eng: &Engine, sh: &Shared, node: &Node, on: NodeId) {
     }
     sh.tries.lock().push(node.id);
     sh.wake_one();
+}
+
+/// The nodes whose commit is to come once `going` go: those, and all that
+/// wait (`waiting`: by the node waited for) for one of them, or for one that
+/// does. A ring of waits reaches none of `going`, so none of it is there,
+/// nor what waits for it: the quiet point lets those go, or none of them
+/// ever would. Each wait is looked at once.
+fn commits_to_come(
+    waiting: &FxHashMap<NodeId, Vec<NodeId>>,
+    going: impl Iterator<Item = NodeId>,
+) -> crate::values::FxHashSet<NodeId> {
+    let mut all: crate::values::FxHashSet<NodeId> = going.collect();
+    let mut from: Vec<NodeId> = all.iter().copied().collect();
+    while let Some(on) = from.pop() {
+        for &n in waiting.get(&on).into_iter().flatten() {
+            if all.insert(n) {
+                from.push(n);
+            }
+        }
+    }
+    all
 }
 
 /// Whether `node`, taken to run, waits for its trial under way instead,
@@ -5088,6 +5101,40 @@ mod trial_tests {
         assert_eq!(node.state(), State::Clean);
         assert!(matches!(*node.trial.lock(), Trial::Running(false)));
         assert_eq!(sh.outstanding.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    /// The nodes kept waiting of `waits` (who, for whom) as `going` go.
+    fn kept(waits: &[(u64, u64)], going: &[u64]) -> Vec<u64> {
+        let id = NodeId::from_raw;
+        let mut m: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        for &(n, on) in waits {
+            m.entry(id(on)).or_default().push(id(n));
+        }
+        let come = commits_to_come(&m, going.iter().map(|&n| id(n)));
+        let mut out: Vec<u64> = waits.iter().filter(|w| come.contains(&id(w.1))).map(|w| w.0).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// One that waits for a node let go waits on, and one that waits for
+    /// that one, however far; the rest are let go.
+    #[test]
+    fn a_chain_waits_on_to_its_end() {
+        assert_eq!(kept(&[(2, 1), (3, 2), (4, 3), (6, 5), (7, 6)], &[1]), [2, 3, 4]);
+        assert_eq!(kept(&[(2, 1), (3, 2)], &[]), [0; 0]);
+    }
+
+    /// A ring is let go whole, and what waits for it, beside a chain that
+    /// is kept.
+    #[test]
+    fn a_ring_is_let_go() {
+        assert_eq!(kept(&[(1, 2), (2, 3), (3, 1), (4, 3), (5, 4), (7, 6)], &[6]), [7]);
+        assert_eq!(kept(&[(1, 1)], &[]), [0; 0]);
     }
 }
 
