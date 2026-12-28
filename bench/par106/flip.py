@@ -52,6 +52,17 @@ DOCS = {
 }
 
 
+def edits_of(t):
+    """The edits: a word before; the flip taken out, and put back; one more
+    section before (all pages and the contents move)."""
+    return {
+        "first": t,
+        "word": t.replace("number 3,", "number three,"),
+        "more": t.replace("\\section{Section 12}", "\\section{A new one}\n" + PAR % (500, 1) * 9 + "\\section{Section 12}"),
+        "cut": t.replace("\\gdef\\string\\was{", "\\gdef\\string\\other{"),
+    }
+
+
 def run(cmd, d, env, limit=120):
     try:
         p = subprocess.run(cmd, cwd=d, env=dict(os.environ, **env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
@@ -78,12 +89,7 @@ def main():
     binary, work, out, cores, n, js = sys.argv[1:7]
     bad = 0
     for name, t in DOCS.items():
-        # the edits: a word before; the flip taken out, and put back
-        cut = t.replace("\\gdef\\string\\was{", "\\gdef\\string\\other{")
-        word = t.replace("number 3,", "number three,")
-        # (one more section before: all pages and the contents move)
-        more = t.replace("\\section{Section 12}", "\\section{A new one}\n" + PAR % (500, 1) * 9 + "\\section{Section 12}")
-        texts = {"first": t, "word": word, "more": more, "cut": cut}
+        texts = edits_of(t)
         want = {k: latexmk(work, name, x) for k, x in texts.items()}
         for k, w in want.items():
             print(f"{name} {k}: latexmk exit {w[0]}, pdf {w[1]} aux {w[2]}, {w[3]} runs", flush=True)
@@ -141,4 +147,5 @@ def main():
     sys.exit(bad != 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
