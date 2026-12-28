@@ -228,6 +228,10 @@ pub(crate) struct Node {
     /// Its last run stopped until the frontier passes it, whatever else
     /// there is to run (`Ctx::wait_settled`): no pass lets it go.
     pub(crate) held_settled: AtomicBool,
+    /// It waits at the frontier for what the settling layer makes for it
+    /// (`Operation::waits_for_input`): until the frontier comes to the node
+    /// it was placed after, not until it passes it itself.
+    pub(crate) held_input: AtomicBool,
     /// The fields a commit of a run re-asked while it ran changed but did
     /// not walk (`commit::commit`): the node runs again at once, and its
     /// next commit, of whatever kind, or its removal walks them
@@ -444,6 +448,7 @@ impl Node {
             ahead_pass: AtomicU64::new(0),
             guess_missed: AtomicU64::new(0),
             held_settled: AtomicBool::new(false),
+            held_input: AtomicBool::new(false),
             unwalked: Mx::new(Vec::new()),
             widened: Mx::new(Vec::new()),
             walking: Mx::new(Vec::new()),

@@ -1726,6 +1726,42 @@ fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> boo
     None
 }
 
+/// The last node before `me` in its unit that has something left to commit
+/// in this pass ([`unsettled_before`], which gives the first), but for its
+/// placer and that one's: any of them may be waiting, or come to wait, for
+/// what `me` makes (`Ctx::wait_for_placed`), and each would wait for the
+/// other. Looked for from `me` back: where many wait, each in its turn, the
+/// one before is the first looked at.
+pub(crate) fn last_unsettled_before(eng: &Engine, me: &Node) -> Option<NodeId> {
+    let to = pos_of(eng, me.id)?;
+    let from = unit_start(eng, me);
+    let placers: Vec<NodeId> = std::iter::successors(me.parent, |&p| eng.placed_node(p)?.parent).collect();
+    let mut cur = eng.seg_for_pos(to).map(|s| s.id);
+    while let Some(sid) = cur {
+        let seg = eng.seg(sid);
+        if seg.unit == me.unit {
+            let inner = seg.inner.read();
+            for (_, id) in inner.nodes.range((Excluded(from), Excluded(to))).rev() {
+                let n = eng.node(*id);
+                if *id != me.id
+                    && n.unit == me.unit
+                    && matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                    && !eng.op(n.op()).final_only()
+                    && !n.held_panic.load(Ordering::Acquire)
+                    && !placers.contains(id)
+                {
+                    return Some(*id);
+                }
+            }
+        }
+        if seg.lo <= from {
+            return None;
+        }
+        cur = eng.order.prev(sid, seg.lo);
+    }
+    None
+}
+
 /// The first node after position `at` in unit `u` that is to run again
 /// (dirty or at work) and that those after it may wait for
 /// (`sched::hold_for`: not the page loop's nor a quiet point's, and not

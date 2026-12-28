@@ -219,6 +219,11 @@ impl Operation for Finish {
         true
     }
 
+    /// Its page.
+    fn waits_for_input(&self) -> bool {
+        true
+    }
+
     /// 1. `args` = [`FinishArgs::decode`]; the page =
     ///    `read_at(PAGE_OF:<piece>:<nth>, At::End(unit))` decoded as
     ///    [`Page`]. Unset: the loop has not fired this page (the

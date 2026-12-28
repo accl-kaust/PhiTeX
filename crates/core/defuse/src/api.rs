@@ -434,6 +434,17 @@ pub trait Operation: Send + Sync {
         false
     }
 
+    /// Whether its nodes read a value the settling layer makes for each of
+    /// them of the text before it (default no): a page's routine reads its
+    /// page. In an edit one runs again only once that is made: each node
+    /// before it is through, and the layer's frontier has come to where it
+    /// was placed (`sched::input_open`). Asked again sooner, for the marks
+    /// of the page before, it ran on the page of before the edit, and once
+    /// more on its own. The order of the runs only.
+    fn waits_for_input(&self) -> bool {
+        false
+    }
+
     /// Whether its nodes define alike (default yes): a relation one of
     /// them makes (`Ctx::define_rel`) is then predicted for the others
     /// that have not run (`commit::learn_shape`). An operation whose nodes
