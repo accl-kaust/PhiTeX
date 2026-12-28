@@ -1120,6 +1120,7 @@ impl Dpx {
             return Ok(-1);
         };
 
+        let file = fp.data.clone();
         let Some(mut sfont) = Sfnt::sfnt_open(fp)? else {
             warn!("Failed to read font data: {:?}", filename);
             return Ok(-1);
@@ -1177,6 +1178,74 @@ impl Dpx {
         }
         let used_chars = used_chars_rc.to_vec();
 
+        // (the subset of these glyphs of this file's font made before,
+        // `Files::kept`, as in [`Dpx::CIDFont_type0_dofont`])
+        let mut what = b"cidtype0 t1c ".to_vec();
+        what.extend_from_slice(&index.to_le_bytes());
+        let n = (usize::from(last_cid) / 8 + 1).min(used_chars.len());
+        let mut variant = Vec::with_capacity(fontname.len() + n + 6);
+        variant.extend_from_slice(&u32::try_from(fontname.len()).unwrap_or(0).to_le_bytes());
+        variant.extend_from_slice(&fontname);
+        variant.extend_from_slice(&last_cid.to_le_bytes());
+        variant.extend_from_slice(&used_chars[..n]);
+        if let Some(cff) = self.files.0.kept(&file, &what, &variant) {
+            self.put_fontfile(font_id, &cff)?;
+        } else {
+            let Some(cff) = self.t1c_subset(
+                &mut cffont,
+                font_id,
+                (&filename, &fontname),
+                &used_chars,
+                (num_glyphs, last_cid),
+                (default_width, nominal_width),
+            )?
+            else {
+                return Ok(-1);
+            };
+            self.files.0.keep(&file, &what, &variant, Arc::from(cff));
+        }
+
+        // DW, W, DW2 and W2: Those values are obtained from OpenType table
+        // (not TFM).
+        {
+            let mut cid_to_gid_map = vec![0u8; 2 * (usize::from(last_cid) + 1)];
+            for cid in 0..=usize::from(last_cid) {
+                if is_used_char2(&used_chars, cid as u32) {
+                    cid_to_gid_map[2 * cid] = ((cid >> 8) & 0xff) as u8;
+                    cid_to_gid_map[2 * cid + 1] = (cid & 0xff) as u8;
+                }
+            }
+            self.add_CIDMetrics(
+                &mut sfont,
+                resource,
+                Some(&cid_to_gid_map),
+                last_cid,
+                i32::from(need_vmetrics != 0),
+            )?;
+        }
+
+        cffont.cff_close();
+        sfont.sfnt_close();
+
+        if self.o.check_version(2, 0) < 0 {
+            self.CIDFont_type0_add_CIDSet(font_id, &used_chars, last_cid)?;
+        }
+
+        Ok(0)
+    }
+
+    /// [`Dpx::CIDFont_type0_t1cdofont`]'s subset of a CFF font that is no
+    /// CID font, as one of the glyphs `used_chars`: written, and its bytes;
+    /// `None` where the font has no such glyphs' programs.
+    fn t1c_subset(
+        &mut self,
+        cffont: &mut CffFont,
+        font_id: i32,
+        (filename, fontname): (&[u8], &[u8]),
+        used_chars: &[u8],
+        (num_glyphs, last_cid): (u16, u16),
+        (default_width, nominal_width): (f64, f64),
+    ) -> Result<Option<Vec<u8>>> {
         cffont.fdselect = Some(CffFdselect {
             format: 3,
             num_entries: 1,
@@ -1194,7 +1263,7 @@ impl Dpx {
 
             let mut gid: u16 = 0;
             for cid in 0..=u32::from(last_cid) {
-                if is_used_char2(&used_chars, cid) {
+                if is_used_char2(used_chars, cid) {
                     if gid > 0 {
                         charset.glyphs[gid as usize - 1] = cid as u16;
                     }
@@ -1249,7 +1318,7 @@ impl Dpx {
 
         if idx.count < 2 {
             warn!("No valid charstring data found: {:?}", filename);
-            return Ok(-1);
+            return Ok(None);
         }
 
         // New CharStrings INDEX
@@ -1261,14 +1330,14 @@ impl Dpx {
         let mut gid: u16 = 0;
         let mut data = vec![0u8; CS_STR_LEN_MAX as usize];
         for cid in 0..=usize::from(last_cid) {
-            if !is_used_char2(&used_chars, cid as u32) {
+            if !is_used_char2(used_chars, cid as u32) {
                 continue;
             }
 
             let size = idx.offset[cid + 1].wrapping_sub(idx.offset[cid]) as i32;
             if size > CS_STR_LEN_MAX {
                 warn!("Charstring too long:{:?} (gid={})", filename, cid);
-                return Ok(-1);
+                return Ok(None);
             }
             if charstring_len + CS_STR_LEN_MAX >= max_len {
                 max_len = charstring_len + 2 * CS_STR_LEN_MAX;
@@ -1291,7 +1360,7 @@ impl Dpx {
         }
         if gid != num_glyphs {
             warn!("Unexpeced error: {:?}", filename);
-            return Ok(-1);
+            return Ok(None);
         }
         drop(data);
         drop(idx);
@@ -1315,11 +1384,11 @@ impl Dpx {
         cffont.cff_add_string(b"Identity", 1);
 
         let mut td = cffont.topdict.take().unwrap();
-        cff_dict_update(&mut td, &mut cffont);
+        cff_dict_update(&mut td, cffont);
         cffont.topdict = Some(td);
 
         if let Some(Some(mut p)) = cffont.private.get_mut(0).map(Option::take) {
-            cff_dict_update(&mut p, &mut cffont);
+            cff_dict_update(&mut p, cffont);
             cffont.private[0] = Some(p);
         }
 
@@ -1336,35 +1405,7 @@ impl Dpx {
             td.cff_dict_set(b"ROS", 2, 0.0)?;
         }
 
-        let _destlen = self.write_fontfile(font_id, &mut cffont)?;
-
-        // DW, W, DW2 and W2: Those values are obtained from OpenType table
-        // (not TFM).
-        {
-            let mut cid_to_gid_map = vec![0u8; 2 * (usize::from(last_cid) + 1)];
-            for cid in 0..=usize::from(last_cid) {
-                if is_used_char2(&used_chars, cid as u32) {
-                    cid_to_gid_map[2 * cid] = ((cid >> 8) & 0xff) as u8;
-                    cid_to_gid_map[2 * cid + 1] = (cid & 0xff) as u8;
-                }
-            }
-            self.add_CIDMetrics(
-                &mut sfont,
-                resource,
-                Some(&cid_to_gid_map),
-                last_cid,
-                i32::from(need_vmetrics != 0),
-            )?;
-        }
-
-        cffont.cff_close();
-        sfont.sfnt_close();
-
-        if self.o.check_version(2, 0) < 0 {
-            self.CIDFont_type0_add_CIDSet(font_id, &used_chars, last_cid)?;
-        }
-
-        Ok(0)
+        self.write_fontfile(font_id, cffont).map(Some)
     }
 
     /// `load_base_CMap` (static): the Unicode to CID CMap built from the
