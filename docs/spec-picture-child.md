@@ -543,6 +543,13 @@ are first read; they are read before its first child, which is handed them.
 Its registers are no symbols and its appends no relations, in the child as
 in the routine: its publication is the page loop's, which has none.
 
+A call past the point where a file the job writes is read back, in the run
+that reads it, is taken as well (`CallChild::point`): each definition its
+child made is noted with the value it had before (`pic_note_pre`), as the
+run's own are, so a line written after the call reads as at the point. A
+file read back a field at a time still refuses the call: those reads go
+through that child.
+
 ### 9.1 What building it found
 
 - An append the child made, taken into a routine that had set the list,
@@ -598,3 +605,19 @@ runs at less than half its speed for 10 to 20 ms (measured by a fixed
 loop, `bench/par106/clock.sh` and `PHITEX_INTERMED_LOG`'s `ck`). So an
 edit's evaluation moves a run only where it stands 2 ms or longer, and a
 worker stays awake for 10 ms after its last run.
+
+## 12. What a time decides, and what a number reads (par106-edits4, 2026-12-28)
+
+- **A run's time** (`Node::long_ns`). A node whose runs take 100 ms waits for
+  every node before it (`sched::LONG_RUN_NS`). It was its longest run ever,
+  saved with the graph: sample-sigconf's last page took 89 to 118 ms in a
+  clean build and 10 to 18 in an edit, so the first build decided for every
+  later session whether a sentence's edit took 63 or 100 ms (each graph
+  took the other's time with the other's saved times,
+  `bench/par106/timeswap.sh`). Now an edit's longest run counts whole in the
+  next evaluation the node runs in, a clean build's half, and older ones by
+  halves. The order of the runs only.
+- **An object's number** (`pdfout::allocs_projection`) is a read of how many
+  objects the pages before it made, not of which: a page edited before it
+  that makes as many leaves it standing. A command that names fonts or
+  destinations itself still reads which there are.
