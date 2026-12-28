@@ -3077,6 +3077,16 @@ impl<'c, 'a> Run<'c, 'a> {
         out.join(" < ")
     }
 
+    /// (observe) The line of the innermost file being read, `name:line`.
+    pub(crate) fn trace_line(&self) -> String {
+        let l = self.input.levels.iter().rev();
+        l.filter(|l| l.kind == crate::input::kind::FILE)
+            .map(|l| self.input.file(*l))
+            .map(|f| format!("{}:{}", str_of(self.v, f.name), f.line))
+            .next()
+            .unwrap_or_default()
+    }
+
     /// (observe) Where a run is, for a trace: the token lists it is
     /// reading, innermost first, and the engine's frames.
     pub(crate) fn trace_context(&self) -> String {
