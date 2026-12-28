@@ -5204,6 +5204,35 @@ mod asked_as_it_ends {
         assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
 
+    /// A reader at work, to run again already, is asked for a second change: its
+    /// next run is told that there were two (`Node::woke_merged`), and checks what
+    /// it kept. Told of the first alone, a run that goes on from its state checks
+    /// only what that moved.
+    #[test]
+    fn a_reader_to_run_again_already_is_told_of_a_second_change() {
+        let e = Engine::new();
+        let def = e.register(Arc::new(Def));
+        let reads = e.register(Arc::new(Reads));
+        let v = e.values();
+        let (g, t) = (v.field("g"), v.field("t"));
+        let u = e.new_unit();
+        let a = e.push(u, def, vec![g.0, v.int(1)]);
+        let r = e.push(u, reads, vec![g.0, t.0]);
+        e.evaluate(1).unwrap();
+        let wake = |field| super::Wake {
+            by: Some(a),
+            cause: crate::api::Cause::Changed { field, site: Some(a) },
+            at_ns: 0,
+        };
+        let n = e.node(r);
+        assert!(n.cas_state(State::Clean, State::Running));
+        super::mark_dirty_now(&e, None, n, wake(g));
+        assert_eq!(n.state(), State::RunningDirty);
+        n.woke_merged.store(false, Ordering::SeqCst);
+        super::mark_stale_now(&e, None, n, wake(t));
+        assert!(n.woke_merged.load(Ordering::SeqCst), "told of the second");
+    }
+
     #[test]
     fn a_reader_that_ends_its_run_as_it_is_asked_runs_again() {
         asked("seen");
