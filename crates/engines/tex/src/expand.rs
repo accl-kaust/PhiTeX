@@ -1756,8 +1756,9 @@ impl Run<'_, '_> {
         // serves no document of another)
         if self.rec_load && crate::exec::obs_flag!("PHITEX_MEMO_WHY") {
             eprintln!(
-                "memo-why: load {} looks at the job's name in {}",
+                "memo-why: load {} looks at the job's name at {} in {}",
                 self.cx.node().raw(),
+                self.trace_line(),
                 self.trace_macros()
             );
         }
