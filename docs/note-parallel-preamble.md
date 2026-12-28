@@ -218,6 +218,41 @@ Two documents of one template gain; two of one class need not. So records
 shipped with the format or in Shelf would serve the class and little more,
 until a load's registers are the same whatever came before it.
 
+### Relative and nested records: the bound (2026-12-28, not built)
+
+What if a load's record said what it leaves relative to what it found, or each
+package inside a class had a record of its own? acmart's sample (sigconf), its
+first build at -j8, 12 runs against dev `dc50dc532` [59845]; the two nested
+rows are worked out from the shares below, not built:
+
+| | whole document | preamble alone |
+|---|---|---|
+| no record | 1.454 s | 0.606 s |
+| the whole class from its record | 1.113 s, 0.77x | 0.240 s, 0.40x |
+| the packages inside from records | 1.22 s, 0.84x | 0.36 s, 0.59x |
+| the same, applying them free | 1.17 s, 0.80x | 0.30 s, 0.50x |
+
+(Of the class's 417 ms, 287 are packages another corpus document loads too;
+applying a record costs 18 % of running the load [59865].)
+
+Over the research corpus, each document meeting the records of the others
+only (`bench/par106/relbound.py`, 254 loads [59865]): 5 are served, 80 have a
+record of the same command that is refused, 173 have none. Two upper bounds:
+
+- **Registers and appends serve 1 of the 80**, counting any list the load itself
+  changes as an append and leaving out differences in the text after it. A
+  refused record has 15 reads that differ in the middle case, and nearly all
+  have `\@classoptionslist` among them. With the class's options asked as
+  questions (is `draft` among them?) 14 to 17 more are served; about half need
+  some 30 further names, each a relation of its own.
+- **The 173 hold 916 packages (over 0.5 ms), 864 of them loaded by another
+  document too**, 5.2 of the 12.5 s they run. That is by the file's name alone:
+  a package's own record would be refused as the 80 are, so few would be
+  served before the class's options are questions.
+
+So: class options first, then nested records; registers and appends alone are
+worth nothing.
+
 ## What the work found besides
 
 - **A PDF left stale (fixed, `f302d68c0`; the same code is in v1.0.4, v1.0.5,
