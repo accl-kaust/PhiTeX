@@ -9609,9 +9609,9 @@ mod tests {
         let r = e.push(u, first, vec![f.0]);
         let d = e.push(u, takes, vec![f.0, v.int(1)]);
         let b = e.push(u, gives, vec![f.0, v.int(2)]);
-        ASKED.store(0, Ordering::SeqCst);
         e.evaluate(1).unwrap();
         assert_eq!(e.output(r), Some(v.int(1)));
+        ASKED.store(0, Ordering::SeqCst);
         let weak = Arc::downgrade(&e);
         e.set_move_hook(Box::new(move |at, _, n| {
             if at == "filing"
