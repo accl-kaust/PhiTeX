@@ -821,7 +821,7 @@ fn the_jobs_name_in_a_load_is_its_characters() {
         "jobname",
         &[(
             "pj.sty",
-            r"\edef\ja{\jobname}\edef\jb{<\jobname.\jobname>}\edef\jc{{x}{\jobname}{y}}
+            r#"\edef\ja{\jobname}\edef\jb{<\jobname.\jobname>}\edef\jc{{x}{\jobname}{y}}
 \def\three#1#2#3{\def\jd{#2}\def\je{#1#3}}\expandafter\three\jc
 \def\first#1#2\end{[#1|#2]}\edef\jf{\expandafter\first\jobname\end}
 \edef\jg{\expandafter\first\ja\end}
@@ -838,7 +838,13 @@ fn the_jobs_name_in_a_load_is_its_characters() {
 \toks0=\expandafter{\ja}\edef\jr{\the\toks0}
 \def\til#1o#2\end{(#1)(#2)}\edef\js{\expandafter\til\ja oo\end}
 \expandafter\afterassignment\ja\count30=5
-",
+\def\ask{\edef\jt{\ifx\nexta"q\fi\ifx\nexta dd\fi\ifx\nexta Nn\fi\ifx\nexta11\fi\ifx"\nexta Q\fi\ifx\nexta\bgroup b\fi\ifx\nexta\nexta s\fi}}
+\expandafter\futurelet\expandafter\nexta\expandafter\ask\ja
+\let\nextb=\nexta \edef\ju{\meaning\nexta}\edef\jv{\ifx\nexta\nextb s\else o\fi\if\nextb dd\else o\fi\ifcat\nextb1c\else o\fi}
+\def\rel#1\relax{\def\jx{#1}}\expandafter\rel\ja\relax
+\def\rel#1#2\relax{\def\jy{#1/#2}}\expandafter\rel\ja\relax
+\def\rel#1o\relax{\def\jz{#1}}\expandafter\rel\ja oo\relax\relax
+"#,
         )],
     );
     let doc = |load: &str| {
@@ -846,6 +852,7 @@ fn the_jobs_name_in_a_load_is_its_characters() {
             "\\def\\usepackage#1{{\\input #1.sty }}\\def\\readit#1{{\\input #1.sty }}\n\\{load}{{pj}}\n\n\\catcode`\\^=12 \\catcode`\\_=12 \
              \\def\\show#1{{\\par\\tt\\string#1: #1.}}\\show\\ja\\show\\jb\\show\\jd\\show\\je\\show\\jf\\show\\jg\\show\\jh\\show\\ji\\show\\jj\\show\\jk\
              \\show\\jl\\show\\jm\\show\\jn\\show\\jo\\show\\jp\\show\\jq\\show\\jr\\show\\js\n\n\
+             \\show\\jt\\show\\ju\\show\\jv\\show\\jx\\show\\jy\\show\\jz \\par\\nexta\\nextb\\meaning\\nextb \\ifx\\nextb\\nexta s\\fi \\if\\nexta\\nextb s\\fi\n\n\
              \\lowercase\\expandafter{{\\expandafter\\def\\expandafter\\ka\\expandafter{{\\ja}}}}\\show\\ka\n\n\
              \\expandafter\\til\\jd oo\\end \\csname n\\ja\\endcsname\\ \\meaning\\jc\n\n\\bye\n"
         )
@@ -910,6 +917,87 @@ fn a_kept_load_serves_another_document() {
         "\\def\\za{1}\n\\def\\zb{22}\n\n\\usepackage{pn}",
     );
     assert_eq!(go("third", &above), 1);
+}
+
+/// A document that begins with a load, its kept run serving one with comments
+/// above it.
+#[test]
+fn a_kept_load_at_the_files_first_byte_serves_a_document_with_a_header() {
+    let d = dir("header", &[("ph.sty", "\\def\\hh{H}\n")]);
+    let format = format!("{}{DEF}", common::plain());
+    let kept = Kept::default();
+    let go = |above: &str| {
+        let text = format!("{above}\\usepackage{{ph}}\n\nWords \\hh.\n\n\\bye\n");
+        let k = kept.clone();
+        let o = Options {
+            pkgmemo_source: Some(std::sync::Arc::new(move |key: &str| {
+                k.lock().unwrap().get(key).cloned()
+            })),
+            ..opts(&d, Speculation::Predicted, Vec::new())
+        };
+        let b = common::build(o, Some(&format), &text);
+        let fresh = b.fresh_pkgmemos();
+        kept.lock().unwrap().extend(fresh);
+        let o = opts(&d, Speculation::Off, Vec::new());
+        let want = common::build(o, Some(&format), &text).output().0;
+        same(above, &b.output().0, &want);
+        b.stats.pkg_applied
+    };
+    assert_eq!(go(""), 0);
+    assert_eq!(go("% a header\n%\n"), 1);
+    assert_eq!(go(""), 1);
+}
+
+/// A load that asks how the job's name begins (`\@ifnextchar"`: hyperxmp, in
+/// acmart's class) serves every document whose name answers the same.
+#[test]
+fn a_kept_load_that_asks_how_the_jobs_name_begins_serves_another_document() {
+    let d = dir(
+        "asks",
+        &[(
+            "pq.sty",
+            r##"\def\quoted"#1"\relax{\xdef\nm{#1}\def\how{q}}\def\plainly#1\relax{\xdef\nm{#1}\def\how{p}}
+\def\setjob#1\relax{\def\pick{\ifx\next"\let\go\quoted\else\let\go\plainly\fi\go}\futurelet\next\pick#1\relax}
+\expandafter\setjob\jobname\relax
+\edef\when{\pdffilemoddate{\nm.log}}
+"##,
+        )],
+    );
+    let doc =
+        format!("{DEF}\\usepackage{{pq}}\n\\how: \\nm. (\\when) \\next\\meaning\\next\n\n\\bye\n");
+    let kept = Kept::default();
+    let go = |job: &str| {
+        let k = kept.clone();
+        let o = Options {
+            jobname: job.to_owned(),
+            pkgmemo_source: Some(std::sync::Arc::new(move |key: &str| {
+                k.lock().unwrap().get(key).cloned()
+            })),
+            ..opts(&d, Speculation::Predicted, Vec::new())
+        };
+        let b = common::build(o, Some(&common::plain()), &doc);
+        let o = Options {
+            jobname: job.to_owned(),
+            threads: Some(1),
+            ..opts(&d, Speculation::Off, Vec::new())
+        };
+        let want = common::build(o, Some(&common::plain()), &doc);
+        same(job, &b.output().0, &want.output().0);
+        b
+    };
+    let first = go("paper");
+    assert_eq!(first.stats.pkg_applied, 0);
+    let fresh = first.fresh_pkgmemos();
+    kept.lock().unwrap().extend(fresh);
+    for (job, applied) in [
+        ("notes", 1),
+        ("7th", 1),
+        ("my job", 0),
+        ("_x", 0),
+        ("paper", 1),
+    ] {
+        assert_eq!(go(job).stats.pkg_applied, applied, "{job}");
+    }
 }
 
 /// A load that gives an error on its own line in the document names the

@@ -150,6 +150,10 @@ What made a record one document's own, and what was done:
 | the list of files the job writes | asked only whether the file opened is in it |
 | the load's node number, in what it leaves | nodes are named by load, not by line: the k-th load has the same id in every document (`Engine::push_named`, `pkgmemo::names`) |
 | the byte its text starts at | in the key only if the run used it (`Run::at_used`) |
+| whether that is the file's first byte: a comment above `\documentclass` refused the class's record of a document that begins with it | in the key only of a line that is not ASCII, which a byte order mark may begin (`pkgmemo::line_words`) |
+| how `\jobname` begins (`\@ifnextchar"` on it: hyperxmp, in acmart's class) | `\futurelet` to the name's symbol is its first character, which `\ifx` asks through a projection: itself, or that it is a letter or a digit (`Mean::JobFirst`, `Run::job_first_is`); used any other way, the name is read |
+| `\jobname` as an argument ended by a control sequence | the symbol whole: no character of a name is one (`Run::sym_arg`) |
+| the date of `\jobname.log` (hyperxmp under XeTeX) | the job's clock, whatever the name |
 
 Nothing is translated or guessed: a record is applied where every read answers
 the same, as before.
@@ -192,12 +196,19 @@ What refuses the others:
   (`\count10` to `\count21`), another `\@filelist` and other hooks: hyperref
   after another package has some 100 such reads. Only the class's record holds
   then, which is much of the work in beamer and memoir and little in article.
-- acmart: hyperxmp takes `\jobname` apart as the class loads. elsarticle:
-  `\@filelist` after the class. revtex4-2's class looks at `\jobname` too.
+- elsarticle: `\@filelist` after the class (its rest reads `\jobname.spl`).
+  revtex4-2's class makes the name of `\jobname.rty`, looked for, character by
+  character (LaTeX's `\set@curr@file`). acmart did too, till 2026-12-28 (the
+  table above); the pair's first builds, before and after: 0.968 to 0.478 s at
+  -j1, 0.942 to 0.429 at -j8 [59696].
 - LaTeX's scratch macros: `\reserved@c` as the last `\newcommand` left it.
 - A comment or a blank line in the load's own slice, or taken after it. The
   slice's text is in the key, as a run leaves its line's number in it in the
-  log and the line counts. One comment line above every load refuses all.
+  log and the line counts. A blank line after the load is what its
+  `\@ifnextchar` leaves in a scratch macro (`\par`, not the next command):
+  another state, not only another text.
+- The class line is the key, its options in it: two documents of a class with
+  other options share no record of it.
 
 In the research corpus, whose documents differ in more than one thing, a
 document built after the others is served little: 5 of its 262 loads [58129].

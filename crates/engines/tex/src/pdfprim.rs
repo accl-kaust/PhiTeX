@@ -399,10 +399,20 @@ pub(crate) fn if_pdf_primitive(r: &mut Run<'_, '_>) -> R<bool> {
 /// The token list of a `{...}` argument, expanded (`scan_pdf_ext_toks`),
 /// as a string (`tokens_to_string`).
 fn ext_string(r: &mut Run<'_, '_>) -> R<String> {
+    let body = ext_toks(r)?;
+    string_of(r, &body)
+}
+
+/// A `{...}` operand expanded, its tokens.
+fn ext_toks(r: &mut Run<'_, '_>) -> R<Vec<Tok>> {
     let (_, body) = r.scan_toks(false, true);
     r.ck()?;
+    Ok(body)
+}
+
+fn string_of(r: &mut Run<'_, '_>, body: &[Tok]) -> R<String> {
     let mut s = String::new();
-    r.show_toks_into(&mut s, &body)?;
+    r.show_toks_into(&mut s, body)?;
     Ok(s)
 }
 
@@ -688,7 +698,23 @@ pub(crate) fn convert(r: &mut Run<'_, '_>, c: i32) -> R<()> {
             // `\filemoddate` of an `\openout` file taken apart
             // character by character ended the document in 199 errors,
             // probe-xelatex-filemoddate)
-            let name = ext_string(r)?;
+            let toks = ext_toks(r)?;
+            // (`\\jobname.log`, the name as its symbol: the job's log
+            // whichever name it is, but for one `\\jobname` puts between
+            // quotes)
+            if let [j, rest @ ..] = &toks[..]
+                && crate::defer::is_job(*j)
+                && rest
+                    .iter()
+                    .map(|t| t.as_char().map(|c| c & 0x1F_FFFF))
+                    .eq(".log".chars().map(|c| Some(u32::from(c))))
+                && !r.job_first_is(i32::from(b'"'))?
+            {
+                let d = creation_date(r)?;
+                r.push_toks(str_toks(&d));
+                return Ok(());
+            }
+            let name = string_of(r, &toks)?;
             let job = r
                 .get_loc(crate::fields::cell::JOBNAME)?
                 .map_or_else(|| "texput".to_owned(), |x| str_of(r.v, x));

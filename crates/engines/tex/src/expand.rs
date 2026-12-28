@@ -952,6 +952,11 @@ impl Run<'_, '_> {
             }
             return Some(Some(tok));
         }
+        // (a control sequence is none of the name's characters: they are all
+        // the argument's)
+        if crate::defer::is_job(tok) && delim.is_some_and(|d| d.as_cs().is_some()) {
+            return Some(Some(tok));
+        }
         match size_of(tok) {
             Some((Part::Head, _)) if undelimited => Some(Some(tok)),
             Some((Part::All, key)) if undelimited => {
@@ -1262,7 +1267,12 @@ impl Run<'_, '_> {
             return Ok(false);
         }
         if c2 < cmd::CALL {
-            return Ok(h2 == h1);
+            let job = |h: i32| c2 == cmd::OTHER_CHAR && h == crate::val::JOB_FIRST;
+            return match (job(h1), job(h2)) {
+                (true, false) => self.job_first_is(h2),
+                (false, true) => self.job_first_is(h1),
+                _ => Ok(h2 == h1),
+            };
         }
         let fast = if let (IfxMacro::At(a), IfxMacro::At(b)) = (&m1, &m2) {
             self.st.same_macro(*a, *b)
@@ -1316,9 +1326,9 @@ impl Run<'_, '_> {
     /// `\\ifx`'s operand fetched: a derived name's symbol kept
     /// ([`Run::d_ok`]), its meaning read through the derived read.
     fn ifx_next(&mut self) -> R<bool> {
-        self.d_ok = true;
+        (self.d_ok, self.job_ok) = (true, true);
         let b = self.get_next();
-        self.d_ok = false;
+        (self.d_ok, self.job_ok) = (false, false);
         self.ck()?;
         Ok(b)
     }
@@ -1730,14 +1740,44 @@ impl Run<'_, '_> {
         // serves no document of another)
         if self.rec_load && crate::exec::obs_flag!("PHITEX_MEMO_WHY") {
             eprintln!(
-                "memo-why: load {} looks at the job's name in {}",
+                "memo-why: load {} looks at the job's name at {} in {}",
                 self.cx.node().raw(),
+                self.trace_line(),
                 self.trace_macros()
             );
         }
         let j = self.get_loc(crate::fields::cell::JOBNAME)?;
         let j = j.map_or_else(|| "texput".to_owned(), |x| str_of(self.v, x));
         Ok(print_file_name(&j))
+    }
+
+    /// The first character of `\jobname`'s (§472).
+    pub(crate) fn job_first(&mut self) -> R<u32> {
+        Ok(self.job_name()?.chars().next().map_or(0, u32::from))
+    }
+
+    /// Whether `\jobname`'s first character is `c`: asked of what that
+    /// character is ([`crate::val::job_first_projection`]) where it can tell.
+    pub(crate) fn job_first_is(&mut self, c: i32) -> R<bool> {
+        use crate::val::{JOB_ALNUM, job_first_class};
+        let l = crate::fields::cell::JOBNAME;
+        let is = if self.st.is_loaded(l) || self.lazy_pre(l) {
+            None
+        } else {
+            let f = self.loc_field(l);
+            let p = phitex_defuse::PathId::of_proj(self.ops.job_first_proj);
+            let x = self.cx.read_path(f, p)?;
+            let is = x.map_or_else(|| job_first_class("texput"), |x| int_of(self.v, x));
+            let alnum = u8::try_from(c).is_ok_and(|c| c.is_ascii_alphanumeric());
+            match is {
+                JOB_ALNUM => (!alnum).then_some(false),
+                x => Some(x == i64::from(c)),
+            }
+        };
+        match is {
+            Some(is) => Ok(is),
+            None => Ok(self.job_first()? == c.cast_unsigned()),
+        }
     }
 
     /// The job name's symbol as the current token where TeX takes one
@@ -1844,6 +1884,10 @@ impl Run<'_, '_> {
                 self.show_macro(s, mac, esc)?;
             }
             Mean::Undefined => s.push_str("undefined"),
+            Mean::JobFirst => {
+                let m = Mean::Char(cmd::OTHER_CHAR, self.job_first()?);
+                self.print_meaning(s, &m, c, h)?;
+            }
             Mean::Char(cat, ch) => {
                 if let Some(n) = print::chr_cmd_name(*cat) {
                     s.push_str(n);

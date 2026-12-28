@@ -10,7 +10,9 @@ document, in a cache of its own: with no record (the reference), with its
 own at -j1 and -j8, then both again with PHITEX_MEMO_CHECK (every load whose
 record holds is run all the same, and what it left compared). Then, an
 engine's documents one after another in one cache (`shared`): each meets the
-runs the documents before it left.
+runs the documents before it left; in the list's order and in the other, so
+that each meets those of every other document, and each order again with
+PHITEX_MEMO_CHECK, a document's own records never there.
 """
 import collections
 import concurrent.futures as cf
@@ -85,13 +87,13 @@ def one(c):
     return r
 
 
-def shared(engine, docs):
-    cache = W / f"shared-{engine}"
+def shared(engine, docs, tag, check):
+    cache = W / f"shared-{engine}-{tag}"
     shutil.copytree(W / f"f-{engine}", cache)
     out = []
     for c in docs:
-        a = build(c, cache, 8, "shared", False)
-        out.append((c["id"], a))
+        a = build(c, cache, 8, tag, check)
+        out.append((tag, c["id"], a))
     return out
 
 
@@ -111,7 +113,8 @@ def main():
     refs, all_ = {}, {}
     why = collections.Counter()
     with cf.ThreadPoolExecutor(int(PAR)) as ex:
-        sh = [ex.submit(shared, e, [c for c in docs if c["engine"] == e]) for e in engines]
+        orders = [("shared", 1, False), ("reversed", -1, False), ("shared-check", 1, True), ("reversed-check", -1, True)]
+        sh = [ex.submit(shared, e, [c for c in docs if c["engine"] == e][::k], tag, check) for tag, k, check in orders for e in engines]
         for r in cf.as_completed([ex.submit(one, c) for c in docs]):
             r = r.result()
             all_[r["id"]] = r
@@ -125,11 +128,15 @@ def main():
             print(f"{r['id']:24s} loads {ref['loads']:3d} applied j1 {r['j1']['applied']:3d} (missed {r['j1']['not']}) j8 {r['j8']['applied']:3d} (missed {r['j8']['not']}), checked same {r['check1']['same']}+{r['check8']['same']}, "
                   f"{'PDF ' + str(ref['md5']) if not wrong else 'WRONG PDF ' + str([(k, r[k]['md5'], r[k]['exit'], r[k]['tail'][-120:]) for k in wrong])}"
                   f"{'  DIFFERS ' + str(diff[:3]) if diff else ''}{'  not kept: ' + '; '.join(k[:50] + ': ' + x[:80] for k, x in ref['kept_not'][:6]) if ref['kept_not'] else ''}", flush=True)
+        sums = collections.defaultdict(collections.Counter)
         for f in sh:
-            for i, a in f.result():
-                ok = a["md5"] == refs[i]
-                bad += not ok
-                print(f"shared {i:24s} loads {a['loads']} applied {a['applied']} missed {a['not']} {'ok' if ok else 'WRONG PDF ' + str(a['md5'])} {a['miss'][:4]}", flush=True)
+            for tag, i, a in f.result():
+                ok = a["md5"] == refs[i] and a["exit"] == all_[i]["ref"]["exit"]
+                bad += not ok or bool(a["differs"])
+                sums[tag].update({"documents": 1, "wrong PDFs": int(not ok), "loads": a["loads"], "applied": a["applied"], "missed": a["not"], "compared the same": a["same"], "differ": len(a["differs"])})
+                print(f"{tag} {i:24s} loads {a['loads']} applied {a['applied']} missed {a['not']} same {a['same']} {'ok' if ok else 'WRONG PDF ' + str(a['md5'])} {'DIFFERS ' + str(a['differs'][:3]) if a['differs'] else ''} {a['miss'][:4]}", flush=True)
+        for tag, n in sums.items():
+            print(f"{tag}: " + ", ".join(f"{k} {x}" for k, x in n.items()))
     json.dump(all_, open(OUT / "memosweep.json", "w"), indent=1)
     print("not kept, by reason:")
     for k, n in why.most_common(30):

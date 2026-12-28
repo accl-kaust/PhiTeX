@@ -307,6 +307,9 @@ pub(crate) struct Ops {
     /// Whether a meaning can be appended to without being read
     /// ([`crate::val::append_projection`], [`Run::append_def`]).
     pub append_proj: phitex_defuse::ProjId,
+    /// The projection of the job's name to what its first character is
+    /// ([`crate::val::job_first_projection`], [`Run::job_first_is`]).
+    pub job_first_proj: phitex_defuse::ProjId,
     /// The gobbled-call projection of meanings
     /// ([`crate::val::skeleton_projection`]): a macro the command loop
     /// expands whose body's head gobbles every group after it reads only
@@ -1137,6 +1140,10 @@ pub(crate) struct Run<'c, 'a> {
     /// meaning's, read through the derived name) or `\ifx`'s operands.
     /// Anywhere else it is made concrete as it is fetched.
     pub(crate) d_ok: bool,
+    /// `\\ifx` fetches an operand: the job name's first character is left as
+    /// that ([`crate::val::Mean::JobFirst`]), compared by what is asked of it
+    /// ([`Run::job_first_is`]).
+    pub(crate) job_ok: bool,
     /// `\numexpr` scanned as a deferring scan's one quantity
     /// ([`Run::defer_ok`]): its value may be a register's symbol plus a
     /// constant ([`Run::defer_sym`]).
@@ -1662,6 +1669,7 @@ impl<'c, 'a> Run<'c, 'a> {
             size_stop: None,
             reg_stop: None,
             d_ok: false,
+            job_ok: false,
             expr_defer: false,
             defer_sym: None,
             derived_own: crate::FxHashMap::default(),
@@ -3067,6 +3075,16 @@ impl<'c, 'a> Run<'c, 'a> {
             }
         }
         out.join(" < ")
+    }
+
+    /// (observe) The line of the innermost file being read, `name:line`.
+    pub(crate) fn trace_line(&self) -> String {
+        let l = self.input.levels.iter().rev();
+        l.filter(|l| l.kind == crate::input::kind::FILE)
+            .map(|l| self.input.file(*l))
+            .map(|f| format!("{}:{}", str_of(self.v, f.name), f.line))
+            .next()
+            .unwrap_or_default()
     }
 
     /// (observe) Where a run is, for a trace: the token lists it is
@@ -6200,7 +6218,10 @@ impl<'c, 'a> Run<'c, 'a> {
                 if !self.st.is_loaded(l) {
                     self.load_slow(l)?;
                 }
-                Ok(self.st.mean_of(l, self.v))
+                match self.st.mean_of(l, self.v) {
+                    Mean::JobFirst => Ok(Mean::Char(cmd::OTHER_CHAR, self.job_first()?)),
+                    m => Ok(m),
+                }
             }
             None => Ok(Mean::Char(t.cat().unwrap_or(0), t.chr())),
         }
@@ -6976,7 +6997,16 @@ impl<'c, 'a> Run<'c, 'a> {
                 if !self.st.is_loaded(l) {
                     self.load_slow(l)?;
                 }
-                self.st.cmd_chr_of(l, self.v)
+                match self.st.cmd_chr_of(l, self.v) {
+                    // (`\ifx` asks what it needs of it; a skipped branch
+                    // looks at its command alone)
+                    (c, crate::val::JOB_FIRST)
+                        if c == cmd::OTHER_CHAR && !self.job_ok && !self.in_skip =>
+                    {
+                        (c, i32::try_from(self.job_first()?).unwrap_or(0))
+                    }
+                    x => x,
+                }
             }
             None => (
                 tok.cat().unwrap_or(0),
