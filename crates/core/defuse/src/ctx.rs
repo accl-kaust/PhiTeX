@@ -141,6 +141,24 @@ impl<'a> Ctx<'a> {
         // (after the cause is taken: one merged into it says so under the lock it
         // is taken under, and is not missed)
         cx.woke_merged = me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst);
+        // (the last run ended undone (`Node::answered`), asked for another cause than its own: this one
+        // answers both, going back as far as either asks. The first forgotten, a page
+        // went on from where it had parked with the guess it had kept of what the
+        // routine gives back, acm at -j16 with waits, 1 build in some thousands)
+        let mut woke = me.woke.lock();
+        if let Some(before) = me.woke_before.lock().take() {
+            cx.woke_merged = true;
+            if woke
+                .as_ref()
+                .is_none_or(|w| crate::sched::keeps_woke(eng, Some(&before), &w.cause))
+            {
+                *woke = Some(before);
+            }
+            cx.woke = woke.as_ref().map(|w| w.cause.clone());
+        }
+        drop(woke);
+        let ordering = std::sync::atomic::Ordering::AcqRel;
+        cx.woke_merged |= me.merged_before.fetch_or(cx.woke_merged, ordering);
         cx
     }
 

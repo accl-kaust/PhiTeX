@@ -9753,6 +9753,101 @@ mod tests {
         assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
 
+    /// `[f, x]`: defines f as x.
+    struct Defines;
+
+    impl Operation for Defines {
+        fn name(&self) -> &'static str {
+            "defines"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            cx.define(crate::values::Field(cx.args()[0]), cx.args()[1]);
+            Ok(cx.args()[1])
+        }
+    }
+
+    /// `[s, t]`: reads `t`, and going on from its last run's state has what that one
+    /// read; then the first contribution to `s`, which it parks on. Calls what it
+    /// holds as it begins.
+    struct KeepsRead(Box<dyn Fn() + Send + Sync>);
+
+    impl Operation for KeepsRead {
+        fn name(&self) -> &'static str {
+            "keeps_read"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            (self.0)();
+            let [s, t] = [0, 1].map(|i| crate::values::Field(cx.args()[i]));
+            let had = match cx.resumed() {
+                Some(x) => x,
+                None => cx.read(t)?.unwrap_or(ValueId::UNIT),
+            };
+            let first = cx.next_contribution(s, None)?;
+            cx.park(had);
+            cx.parked_on(s);
+            Ok(cx.values().list(vec![first.map_or(ValueId::UNIT, |x| x.1), had]))
+        }
+    }
+
+    /// R has read t, and is asked as that is another; it is asked for s as well, which
+    /// it parked on, and its run ends undone for it: before it has looked why it was
+    /// asked, after. The next one answers both.
+    fn undone(way: &'static str) {
+        let line = [0, 1, 2].map(NodeId::from_raw);
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let v = e.values();
+        let (s, t) = (v.field("s"), v.field("t"));
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // (asks the third node of the text for s, once it is on)
+        let asks = |at: &'static str| {
+            let (weak, on) = (Arc::downgrade(&e), on.clone());
+            move || {
+                if at == way
+                    && on.swap(false, Ordering::SeqCst)
+                    && let Some(e) = weak.upgrade()
+                {
+                    let filled = crate::node::Wake {
+                        by: Some(line[0]),
+                        cause: crate::Cause::Range { field: s, by: line[0] },
+                        at_ns: 0,
+                    };
+                    assert!(crate::sched::mark_dirty_now(&e, None, e.node(line[2]), filled));
+                }
+            }
+        };
+        let gives = e.register(Arc::new(Gives));
+        let defines = e.register(Arc::new(Defines));
+        let keeps = e.register(Arc::new(KeepsRead(Box::new(asks("looked")))));
+        let u = e.new_unit();
+        let b = e.push(u, gives, vec![s.0, v.int(1)]);
+        let c = e.push(u, defines, vec![t.0, v.int(2)]);
+        let r = e.push(u, keeps, vec![s.0, t.0]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(v.list(vec![v.int(1), v.int(2)])));
+        let ask = asks("begins");
+        e.set_move_hook(Box::new(move |at, _, n| {
+            if at == "begins" && n == r {
+                ask();
+            }
+        }));
+        assert_eq!([b, c, r], line);
+        on.store(true, Ordering::SeqCst);
+        e.replace(c, defines, vec![t.0, v.int(20)]);
+        e.evaluate(1).unwrap();
+        assert!(!on.load(Ordering::SeqCst), "asked, {way}");
+        assert_eq!(e.unheld(), Vec::<String>::new(), "{way}");
+        assert_eq!(e.output(r), Some(v.list(vec![v.int(1), v.int(20)])), "{way}");
+    }
+
+    #[test]
+    fn a_run_that_ends_undone_leaves_the_next_one_its_cause() {
+        undone("begins");
+        undone("looked");
+    }
+
     #[test]
     fn a_queued_reader_is_told_that_what_it_kept_moved_too() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

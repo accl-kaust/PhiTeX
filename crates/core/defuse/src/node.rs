@@ -136,6 +136,13 @@ pub(crate) struct Node {
     /// takes it (`Ctx::new`): woken by the answer it parked on, it is not
     /// woken by that answer alone, and its commit checks the reads it kept.
     pub(crate) woke_merged: AtomicBool,
+    /// The cause of a run that was asked for another while at work
+    /// (`sched::cas_woken`), and whether it had more than one: of the last run
+    /// begun until a commit answers them ([`Node::answered`]). A run that ends
+    /// undone, stopped, waiting or in a panic, has answered nothing, and the next
+    /// begins with them (`Ctx::new`): none of those ends has to say so.
+    pub(crate) woke_before: Mx<Option<Wake>>,
+    pub(crate) merged_before: AtomicBool,
     /// Fields whose walks stopped at it while it had not committed
     /// (`commit::first_hole`), each with the scope depth of the definition
     /// walked from: walked on from it when it commits, is taken or is
@@ -420,6 +427,13 @@ pub(crate) fn unpack_effect(x: u32) -> (Brackets, bool) {
 }
 
 impl Node {
+    /// The run at work has committed: what it was asked for is answered. (What it was
+    /// asked since it began is the next run's cause, `Node::woke`.)
+    pub(crate) fn answered(&self) {
+        self.woke_before.lock().take();
+        self.merged_before.store(false, Ordering::Release);
+    }
+
     pub(crate) fn new(
         id: NodeId,
         unit: UnitId,
@@ -514,6 +528,8 @@ impl Node {
             owed_ask: AtomicBool::new(false),
             commit_seq: AtomicU32::new(0),
             woke_merged: AtomicBool::new(false),
+            woke_before: Mx::new(None),
+            merged_before: AtomicBool::new(false),
             stale: AtomicBool::new(false),
             stopped: Mx::new(Stopped::default()),
             waiters: Mx::new(Vec::new()),
