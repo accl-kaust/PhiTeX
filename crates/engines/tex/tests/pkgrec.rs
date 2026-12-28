@@ -873,6 +873,46 @@ fn the_jobs_name_in_a_load_is_its_characters() {
     }
 }
 
+/// A load that looks at the token after it (`\usepackage` at a date's `[`)
+/// keeps a run that serves a document whose next line is `\usepackage[`
+/// where it was `\usepackage{`: the same token, by the category codes the run
+/// read. Not one where `[` is a letter, and the word another.
+#[test]
+fn a_kept_load_before_another_words_end_is_applied() {
+    let d = dir(
+        "wordend",
+        &[("pw.sty", "\\def\\nn{N}\n"), ("px.sty", "\\def\\xx{X}\n")],
+    );
+    let doc = |before: &str, next: &str| {
+        format!(
+            "\\def\\:{{\\let\\spa= }}\\:  \\def\\:{{\\skipone}}\\expandafter\\def\\: {{\\look}}\
+             \\def\\look{{\\futurelet\\next\\chk}}\\def\\chk{{\\ifx\\next\\spa\\expandafter\\skipone\\fi}}\
+             \\def\\take[#1]#2{{\\input #2.sty \\def\\opt{{#1}}}}\
+             \\def\\usepackage{{\\futurelet\\next\\up}}\\def\\up{{\\ifx\\next[\\expandafter\\take\\else\\expandafter\\upn\\fi}}\
+             \\def\\upn#1{{\\input #1.sty \\look}}\\def\\opt{{}}\n\
+             \\def\\show#1{{<#1>}}\\expandafter\\def\\csname show[a]\\endcsname#1{{(#1)}}{before}\n\
+             \\usepackage{{pw}}\n{next}\n\\hskip 1pt \\nn\\opt\\meaning\\next\n\n\\bye\n"
+        )
+    };
+    let kept = Kept::default();
+    let go = |text: &str| {
+        let b = build_kept(&d, text, &kept, 1, Speculation::Predicted);
+        same(text, &b.output().0, &sequential(&d, text));
+        b.stats.pkg_applied
+    };
+    assert_eq!(go(&doc("", "\\show{b}")), 0);
+    assert_eq!(go(&doc("", "\\show {b}")), 1);
+    assert_eq!(go(&doc("", "\\show[c]")), 1);
+    assert_eq!(
+        go(&doc("", "\\shown{b}").replace("\\def\\show#1", "\\def\\shown#1{}\\def\\show#1")),
+        0
+    );
+    // (`[` and `]` letters: the word is `\show[a]`)
+    let letters = "\\catcode`\\[=11 \\catcode`\\]=11 ";
+    assert_eq!(go(&doc(letters, "\\show[a]{b}")), 0);
+    assert_eq!(go(&doc("", "\\show[a]{b}")), 1);
+}
+
 /// The clocks the tests of a load's date take: `Options::epoch` and its zone.
 const CLOCKS: [(i64, i32); 3] = [
     (1_700_000_000, 0),

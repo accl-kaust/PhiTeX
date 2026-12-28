@@ -54,7 +54,7 @@ const VARIANTS: usize = 4;
 /// latest (acmart's class is 12.7 MB, amsmath 0.3).
 const VARIANTS_BYTES: usize = 16 << 20;
 
-const MAGIC: &[u8; 8] = b"phipkm03";
+const MAGIC: &[u8; 8] = b"phipkm04";
 
 /// The contributions a load's record may hold: each is the engine's alone,
 /// or its client table's part is in the record.
@@ -117,6 +117,8 @@ pub(crate) struct Memo {
     text: u64,
     /// The run used where in its file its text is ([`text_digest`]).
     placed: bool,
+    /// What ends a control word after it is nothing to it ([`looked_key`]).
+    words_end: bool,
     claim: usize,
     effect: Effect,
     /// The rest it was cut before ([`make`]): its flags and its cut's
@@ -259,15 +261,20 @@ pub(crate) fn names<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> Vec<us
     names
 }
 
+/// The characters that may end a control word at the start of a text a load
+/// looks at, for it to be known by the word ([`looked_key`]).
+pub(crate) const ENDS: [u8; 5] = *b"{[ \\%";
+
 /// A sibling the run did not take, only looked at: its node and what was
 /// read of its text, its first token. A control word on the text's first
-/// line, by its name and the character that ends it, one that can only
-/// end it whatever the codes a load gave the others; else its whole text
+/// line, by its name and the character that ends it, one of [`ENDS`], or that
+/// one of them does, where the run read that each would (`words_end`:
+/// `\\usepackage[` is the token `\\usepackage{` is); else its whole text
 /// ([`sibling_key`]); a blank line is one too. (`\\documentclass` looks for a date after its
 /// class's name, `\\usepackage` too, and gives the line back,
 /// `Run::give_back_peeked`: the token is read, put back and found the
 /// same, the line at the same place after it, or the line is taken.)
-fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
+fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool, words_end: bool) -> u64 {
     let whole = || sibling_key(v, n, args, placed);
     let Some(first) = args
         .first()
@@ -306,7 +313,8 @@ fn looked_key(v: &Values, n: u64, args: &[ValueId], placed: bool) -> u64 {
     }
     let end = match name.as_bytes().get(k) {
         None => 0,
-        Some(&c @ (b'{' | b'[' | b' ' | b'\\' | b'%')) => u64::from(c) + 1,
+        Some(c) if ENDS.contains(c) && words_end => 1,
+        Some(c) if ENDS.contains(c) => u64::from(*c) + 1,
         Some(_) => return whole(),
     };
     let mut words = vec![
@@ -377,6 +385,13 @@ pub(crate) fn make(
                 g == f && list_of(v, x).first().is_none_or(|&c| frames_left(v, c))
             })
         });
+    let words_end = t
+        .contribs
+        .iter()
+        .filter(|&&(f, _)| name(f) == "pkgrecs")
+        .flat_map(|&(_, x)| v.seq_to_vec(x))
+        .find(|&e| crate::pkgrec::entry_head(v, e).is_some_and(|(id, _)| id == n.raw()))
+        .is_some_and(|e| crate::pkgrec::entry_words_end(v, e));
     let text = sibling_key(v, n.raw(), &args, placed);
     let mut w = Writer::default();
     let alias = |x: ValueId| phitex_defuse::alias_of(v, x).is_some();
@@ -409,7 +424,7 @@ pub(crate) fn make(
                         Some(if i < t.claim {
                             sibling_key(v, id, &args, placed)
                         } else {
-                            looked_key(v, id, &args, placed)
+                            looked_key(v, id, &args, placed, words_end)
                         })
                     }
                 };
@@ -544,6 +559,7 @@ pub(crate) fn make(
         node: n.raw(),
         text,
         placed,
+        words_end,
         claim: t.claim,
         effect: t.effect,
         rest,
@@ -899,15 +915,17 @@ impl Memo {
                 match cx.following(s.i) {
                     None => s.key.is_none(),
                     Some((op, args)) => {
-                        let key = if s.i < self.claim {
-                            sibling_key
-                        } else {
-                            looked_key
+                        let key = |n: u64| {
+                            if s.i < self.claim {
+                                sibling_key(v, n, &args, self.placed)
+                            } else {
+                                looked_key(v, n, &args, self.placed, self.words_end)
+                            }
                         };
                         op == o.exec
                             && cx
                                 .followed(s.i)
-                                .is_some_and(|n| s.key == Some(key(v, n.raw(), &args, self.placed)))
+                                .is_some_and(|n| s.key == Some(key(n.raw())))
                     }
                 }
             };
@@ -1169,7 +1187,7 @@ impl Memo {
         let mut e = Out(&mut o);
         e.u(self.node);
         e.u(self.text);
-        e.u(u64::from(self.placed));
+        e.u(u64::from(self.placed) | (u64::from(self.words_end) << 1));
         e.n(self.claim);
         let (k, b) = match self.effect {
             Effect::None | Effect::Pending => (0, phitex_defuse::Brackets::default()),
@@ -1295,7 +1313,8 @@ impl Memo {
         let mut d = In(rest);
         let node = d.u()?;
         let text = d.u()?;
-        let placed = d.u()? != 0;
+        let flags = d.u()?;
+        let (placed, words_end) = (flags & 1 != 0, flags & 2 != 0);
         let claim = d.n()?;
         let k = d.u()?;
         let b = phitex_defuse::Brackets {
@@ -1417,6 +1436,7 @@ impl Memo {
             node,
             text,
             placed,
+            words_end,
             claim,
             effect,
             rest,
@@ -1797,7 +1817,7 @@ mod tests {
         let v = eng.values();
         let key = |n: u64, text: &str| {
             let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
-            looked_key(v, n, &[v.list(vec![seg]), v.int(1)], true)
+            looked_key(v, n, &[v.list(vec![seg]), v.int(1)], true, false)
         };
         let k = key(3, "\\title{One}\n");
         assert_eq!(k, key(3, "\\title{Two, longer}\nmore\n"));
@@ -1810,6 +1830,29 @@ mod tests {
         ] {
             assert_ne!(k, key(n, other), "{n} {other}");
         }
+        // (what ends the word, where the run read that each of them does; no
+        // other character, nor the line's end)
+        let ended = |text: &str| {
+            let seg = v.list(vec![v.str("s"), v.str(text), v.int(7)]);
+            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], true, true)
+        };
+        let k = ended("\\title{One}\n");
+        for same in [
+            "\\title[One]\n",
+            "\\title %\n",
+            "\\title\\x\n",
+            "\\title%\n",
+        ] {
+            assert_eq!(k, ended(same), "{same}");
+        }
+        for other in [
+            "\\title",
+            "\\title@{One}\n",
+            "\\titlex{One}\n",
+            "\\title^^41\n",
+        ] {
+            assert_ne!(k, ended(other), "{other}");
+        }
         // (its place in the file, where the run did not use it)
         let line_at = |text: &str, at: i64, placed: bool| {
             let seg = v.list(vec![
@@ -1821,7 +1864,7 @@ mod tests {
                 v.str("f"),
                 v.int(at),
             ]);
-            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed)
+            looked_key(v, 3, &[v.list(vec![seg]), v.int(1)], placed, false)
         };
         let at = |n: i64, placed: bool| line_at("% c", n, placed);
         assert_eq!(at(10, false), at(20, false));

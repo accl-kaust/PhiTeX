@@ -154,6 +154,7 @@ What made a record one document's own, and what was done:
 | whether that is the file's first byte: a comment above `\documentclass` refused the class's record of a document that begins with it | in the key only of a line that is not ASCII, which a byte order mark may begin (`pkgmemo::line_words`) |
 | how `\jobname` begins (`\@ifnextchar"` on it: hyperxmp, in acmart's class) | `\futurelet` to the name's symbol is its first character, which `\ifx` asks through a projection: itself, or that it is a letter or a digit (`Mean::JobFirst`, `Run::job_first_is`); used any other way, the name is read |
 | `\jobname` as an argument ended by a control sequence | the symbol whole: no character of a name is one (`Run::sym_arg`) |
+| the first token of the line after it, looked at for a date's `[` | in the key, a control word by its name alone: before any of `{ [ \ %` and a blank it is the same word, by the category codes the run read as it took the line (`Run::note_word_ends`), its record's reads like any other |
 | the date of `\jobname.log` (hyperxmp under XeTeX) | the job's clock, whatever the name |
 
 Nothing is translated or guessed: a record is applied where every read answers

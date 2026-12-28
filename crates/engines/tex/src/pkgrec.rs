@@ -315,7 +315,8 @@ const VALUE_MAX: usize = 64 << 10;
 /// The entry a recorded run contributes to `pkgrecs`: `[node, files,
 /// writes, reads, flags, values, key]`, files `[name, hash]` (hash 0:
 /// absent), flags 1 no scope, 2 no sibling taken, 4 the place of its text
-/// in the file used (`Run::at_used`), values `name, global,
+/// in the file used (`Run::at_used`), 8 a control word's end read by the
+/// category codes (`Run::words_end`), values `name, global,
 /// value` one after another, key its [`node_key`]. Names are fields'
 /// own values: a load defines thousands, on its build's wait.
 #[allow(clippy::too_many_arguments)]
@@ -356,6 +357,12 @@ pub(crate) fn entry_head(v: &Values, e: ValueId) -> Option<(u64, String)> {
 /// Whether the run of entry `e` used where in its file its text is.
 pub(crate) fn entry_placed(v: &Values, e: ValueId) -> bool {
     crate::val::int_at(v, e, 4) & 4 != 0
+}
+
+/// Whether each of [`crate::pkgmemo::ENDS`] ended a control word in the text
+/// after the load, by codes the run of entry `e` read.
+pub(crate) fn entry_words_end(v: &Values, e: ValueId) -> bool {
+    crate::val::int_at(v, e, 4) & 8 != 0
 }
 
 /// An entry decoded: its node, key and record (its values always:

@@ -978,6 +978,22 @@ impl Run<'_, '_> {
         }
     }
 
+    /// A load about to read text after it reads the codes of the characters
+    /// that may stand after a control word there ([`crate::pkgmemo::ENDS`]):
+    /// where none is a letter's (§354) or may begin `^^` (§352), the word is
+    /// the same before any of them, and its kept run serves a document with
+    /// another ([`Run::words_end`]).
+    fn note_word_ends(&mut self) -> R<()> {
+        if self.rec_load && self.words_end {
+            let mut end = true;
+            for c in crate::pkgmemo::ENDS {
+                end &= !matches!(self.cat(u32::from(c))?, 7 | 11);
+            }
+            self.words_end = end;
+        }
+        Ok(())
+    }
+
     /// Claims the next sibling's text (its frames go to the back of the
     /// text).
     pub(crate) fn pull(&mut self) -> R<bool> {
@@ -1052,6 +1068,7 @@ impl Run<'_, '_> {
                             .collect::<String>()
                     );
                 }
+                self.note_word_ends()?;
                 self.muts += 1;
                 self.pulled += 1;
                 self.ops
