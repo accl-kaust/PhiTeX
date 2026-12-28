@@ -1872,6 +1872,14 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         lap.lap("placements");
         // reads anchored here
         node.commits.fetch_add(1, Ordering::AcqRel);
+        // (the run has looked at it, `RunProduct::on_park`. Before it says that it
+        // commits: one that asks it before then sets `asked`, and its check below
+        // sees that; one after has it run again, and says this again after,
+        // `wake_reader`. Cleared at that check, what was said between went: a page
+        // loop that had parked at a piece running again went on past it with the
+        // lines the piece had taken back, acm at -j16 on starts, 1 build in 24 000,
+        // a wrong page)
+        node.kept_moved.store(false, Ordering::SeqCst);
         node.committing.store(true, Ordering::SeqCst);
         file_here_reads(eng, seg, &mut inner, node.id, &mut plan.here, &mut plan.other, &mut ix);
         lap.lap("readers");
@@ -2387,9 +2395,6 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // the run, `Node::asked`, and they are checked with the rest; so too
     // for a run not woken by the answer it parked on, which a change
     // before it ran may have merged into its wake)
-    // (the run has looked at it, `RunProduct::on_park`: cleared before `asked`,
-    // `wake_reader`)
-    node.kept_moved.store(false, Ordering::SeqCst);
     let asked = node.asked.swap(false, Ordering::SeqCst);
     // (its reads of its siblings filed with the nodes they passed, then
     // the line's structure count read, `Engine::struct_gen`: moved since
