@@ -567,14 +567,13 @@ pub(crate) fn assert_siblings_hold(eng: &Engine) {
     }
 }
 
-/// (debug, observe) The claims at a settled evaluation's end: each
+/// (debug, observe; `PHITEX_END_CHECK`) The claims at a settled evaluation's end: each
 /// taken node held by a live claimer whose walk reaches it, each claimer's
 /// walk from itself to its last taken sibling holding every sibling it
 /// takes there, and no taken node's definitions or contributions filed at
 /// its place. A line per breach: a unit held twice, or by none, is a
 /// claim race (the `TikZ` manual at -j16 typeset a table's first row
 /// twice, its unit in a rest's claim and on the line on its own).
-#[cfg(any(debug_assertions, feature = "observe"))]
 pub(crate) fn claims_breaches(eng: &Engine) -> Vec<String> {
     let mut out = Vec::new();
     let mut walked: FxHashSet<(NodeId, NodeId)> = FxHashSet::default();
