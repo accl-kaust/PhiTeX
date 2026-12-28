@@ -53,7 +53,8 @@ use crate::exec::LockWait as _;
 use crate::val::{int_of, str_of};
 
 /// The job's binding of its date, in seconds (`SOURCE_DATE_EPOCH`, else
-/// the time the job began): the PDF's dates and `/ID` seed.
+/// the time the job began), and its zone, in minutes: the PDF's dates and
+/// `/ID` seed.
 pub(crate) const EPOCH: &str = "epoch";
 
 /// [`crate::XeTeX::pdf`]: the PDF made from the pages, as `xelatex` has
@@ -63,8 +64,10 @@ pub struct XdvPdf {
     /// The PDF's name as xdvipdfmx is given it (`-o`): the font subsets'
     /// tags and `/ID` hash it.
     pub name: String,
-    /// `SOURCE_DATE_EPOCH`: the PDF's dates and the seed of `/ID`.
-    pub date: i64,
+    /// The job's clock ([`crate::Options::epoch`]) and its zone
+    /// ([`crate::Options::epoch_zone`]): the PDF's dates and the seed of
+    /// `/ID`.
+    pub date: (i64, i32),
     /// dvipdfmx's files, a fresh view for each link (the document's
     /// pictures read as they are now).
     pub files: Arc<dyn Fn() -> Arc<dyn Files> + Send + Sync>,
@@ -87,7 +90,7 @@ struct Head {
     mag: i32,
     comment: String,
     name: String,
-    date: i64,
+    date: (i64, i32),
 }
 
 /// A question xdvipdfmx asked the host's files.
@@ -540,8 +543,10 @@ const SNAPS: usize = 32;
 fn options(p: &XdvPdf) -> DpxOptions {
     DpxOptions {
         pdf_filename: Some(p.name.as_bytes().to_vec()),
-        source_date_epoch: Some(p.date),
-        now: p.date,
+        // (in UTC, as with `SOURCE_DATE_EPOCH`; else the time and its zone)
+        source_date_epoch: (p.date.1 == 0).then_some(p.date.0),
+        now: p.date.0 - 60 * i64::from(p.date.1),
+        utc_offset_min: p.date.1,
         ..DpxOptions::default()
     }
 }
@@ -1583,7 +1588,10 @@ fn inputs(cx: &mut Ctx<'_>, p: &XdvPdf) -> Result<(XdvPdf, Head), Stop> {
     // (a graph loaded in a later process with no `SOURCE_DATE_EPOCH`,
     // docs/spec-persisted-graph.md §3.3) links again, not only one whose
     // `\time` moved)
-    let date = crate::assemble::field(cx, EPOCH)?.map_or(p.date, |x| int_of(v, x));
+    let date = crate::assemble::field(cx, EPOCH)?.map_or(p.date, |x| {
+        let n = |i| crate::val::int_at(v, x, i);
+        (n(0), i32::try_from(n(1)).unwrap_or(0))
+    });
     let p = XdvPdf { date, ..p.clone() };
     let comment = crate::assemble::field(cx, "dvicomment")?
         .map(|x| str_of(v, x))
@@ -2397,7 +2405,7 @@ pub(crate) struct XdvPage {
 /// pages' files so far used of each font (`Session::widen_used`).
 pub(crate) type AloneStart = Mutex<
     Option<(
-        (u64, i32, String, String, i64),
+        (u64, i32, String, String, (i64, i32)),
         Arc<Mutex<Session>>,
         Arc<Mutex<UsedSeen>>,
     )>,

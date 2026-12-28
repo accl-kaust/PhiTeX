@@ -873,6 +873,137 @@ fn the_jobs_name_in_a_load_is_its_characters() {
     }
 }
 
+/// The clocks the tests of a load's date take: `Options::epoch` and its zone.
+const CLOCKS: [(i64, i32); 3] = [
+    (1_700_000_000, 0),
+    (1_798_461_153, 180),
+    (946_684_799, -210),
+];
+
+/// `\pdfcreationdate` in a package load is `D:`, a symbol for each digit and
+/// its zone (`crate::defer::date_symbols`): the same text as where it is read
+/// as its characters (the same file read by a macro that is no loader),
+/// whatever looks at it, in the load and after it.
+#[test]
+fn the_jobs_date_in_a_load_is_its_characters() {
+    let d = dir(
+        "jobdate",
+        &[(
+            "pd.sty",
+            r"\edef\ja{\pdfcreationdate}\edef\jb{\pdffilemoddate{\jobname.log}}
+\def\four#1:#2#3#4#5#6\end{\def\jc{#5#4#3#2}\def\jd{#6}\let\three=#3\def\asked{#4}\def\last{#5}}\expandafter\four\ja\end
+\edef\je{\expandafter\string\last}\edef\jf{\expandafter\noexpand\last}\edef\jg{\expandafter\meaning\last}
+\edef\jh{\ifx\three0z\else o\fi\expandafter\ifx\last-m\else n\fi\expandafter\ifx\last7s\else o\fi\expandafter\ifx\last\last s\else o\fi}
+\def\two#1#2\end{\edef\ji{\ifx#1#1s\fi\ifx#1#2s\else o\fi\ifx#2#1s\else o\fi\ifx-#1m\else n\fi\ifx0#1z\else n\fi\ifx#1\bgroup b\else n\fi}}
+\edef\pair{\asked\last}\expandafter\two\pair\end
+\lowercase\expandafter{\expandafter\def\expandafter\jj\expandafter{\ja}}
+\edef\jk{\expandafter\if\last7y\else n\fi\ifcat\last1y\else n\fi\ifnum\last<5 l\else g\fi}
+\count30=1\last \edef\jl{\the\count30}
+\def\peek{\edef\jm{\meaning\next}}\expandafter\futurelet\expandafter\next\expandafter\peek\last
+\expandafter\def\csname y\last\endcsname{named}\edef\jn{\csname y\last\endcsname}
+\def\til#1:#2\end{(#1)(#2)}\edef\jo{\expandafter\til\ja\end}\def\til#1Q{(#1)}\edef\jp{\expandafter\til\last Q}
+\def\at#1#2\end{\def\til##1#1##2\end{(##1/##2)}\edef\jq{\til20#1\end}}\at0\end \edef\jr{\expandafter\til\last0\end}
+\edef\js{\detokenize\expandafter{\ja}}\toks0=\expandafter{\ja}\edef\jt{\the\toks0}
+\expandafter\afterassignment\last\count31=5
+",
+        )],
+    );
+    let doc = |load: &str| {
+        let shows = |cs: std::ops::RangeInclusive<char>| {
+            cs.map(|c| ["\\show\\j", &c.to_string()].concat())
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let (first, rest) = (shows('a'..='j'), shows('k'..='t'));
+        format!(
+            "\\def\\usepackage#1{{\\input #1.sty }}\\def\\readit#1{{\\input #1.sty }}\n\\{load}{{pd}}\n\n\
+             \\def\\show#1{{\\par\\tt\\string#1: #1.}}{first}\n\n{rest}\n\n\
+             \\edef\\ka{{\\ja\\last}}\\show\\ka\\ \\ifx\\last\\three s\\else o\\fi\n\n\\meaning\\js \\par\\meaning\\ja\n\n\\bye\n"
+        )
+    };
+    for (epoch, epoch_zone) in CLOCKS {
+        for spec in [Speculation::Off, Speculation::All] {
+            let o = || Options {
+                epoch: Some(epoch),
+                epoch_zone,
+                ..opts(&d, spec, Vec::new())
+            };
+            let a = common::build(o(), Some(&common::plain()), &doc("usepackage"));
+            let b = common::build(o(), Some(&common::plain()), &doc("readit"));
+            assert_eq!(a.stats.pkg_loads, 1);
+            assert_eq!(b.stats.pkg_loads, 0);
+            assert!(b.output().0.len() > 500);
+            same(&format!("{epoch}, {spec:?}"), &a.output().0, &b.output().0);
+        }
+    }
+}
+
+/// A load that puts the date together in another form, as hyperxmp's
+/// macros do, keeps a run that serves a build at another time, each build
+/// with its own date; not one in another zone, whose sign it looks at, nor
+/// is a run kept past the date where it looks at a digit.
+#[test]
+fn a_kept_load_that_passes_the_date_on_serves_another_time() {
+    let form = r"\def\pdfxmp#1:#2#3#4#5#6#7#8#9{#2#3#4#5-#6#7-#8#9\ptime}
+\def\ptime#1#2#3#4#5#6{T#1#2:#3#4:#5#6\pzone}
+\def\pzone#1{#1\ifx#1-\expandafter\ptz\else\ifx#1+\expandafter\ptz\fi\fi}
+\def\ptz#1'#2'{#1:#2}
+\def\ident#1#2#3#4#5#6{#1#2#3#4\ifx#5-\expandafter\identm\expandafter#6\fi}
+\def\identm#1#2#3#4{/#1#2\ifx#3-\expandafter\identd\expandafter#4\fi}
+\def\identd#1#2#3#4{/#1#2\ifx#3T\expandafter\skipto\expandafter#4\fi}
+\def\skipto#1\relax{ #1}
+\edef\today{\expandafter\pdfxmp\pdfcreationdate}
+\edef\again{\expandafter\ident\today\relax}
+";
+    let digit = format!(
+        "{form}\\def\\y#1:#2#3#4#5#6\\end{{\\ifnum#5>4 \\def\\late{{late}}\\else\\def\\late{{early}}\\fi}}\\expandafter\\y\\pdfcreationdate\\end\n"
+    );
+    let d = dir("dated", &[("pq.sty", form), ("pr.sty", &digit)]);
+    let go = |kept: &Kept, sty: &str, show: &str, (epoch, epoch_zone): (i64, i32)| {
+        let doc =
+            format!("{DEF}\\usepackage{{{sty}}}\n\\hskip 1pt [\\today] [\\again]{show}\n\n\\bye\n");
+        let k = kept.clone();
+        let o = Options {
+            epoch: Some(epoch),
+            epoch_zone,
+            pkgmemo_source: Some(std::sync::Arc::new(move |key: &str| {
+                k.lock().unwrap().get(key).cloned()
+            })),
+            ..opts(&d, Speculation::Predicted, Vec::new())
+        };
+        let b = common::build(o, Some(&common::plain()), &doc);
+        let fresh = b.fresh_pkgmemos();
+        kept.lock().unwrap().extend(fresh);
+        // (the same text with the form's macros defined by the document)
+        let own = std::fs::read_to_string(d.join(format!("{sty}.sty"))).unwrap();
+        let o = Options {
+            epoch: Some(epoch),
+            epoch_zone,
+            threads: Some(1),
+            ..opts(&d, Speculation::Off, Vec::new())
+        };
+        let want = common::build(
+            o,
+            Some(&common::plain()),
+            &doc.replace(&format!("\\usepackage{{{sty}}}\n"), &own),
+        );
+        same(
+            &format!("{sty} at {epoch}"),
+            &b.output().0,
+            &want.output().0,
+        );
+        b.stats.pkg_applied
+    };
+    let kept = Kept::default();
+    assert_eq!(go(&kept, "pq", "", (1_798_461_153, 180)), 0);
+    assert_eq!(go(&kept, "pq", "", (1_798_547_999, 180)), 1);
+    assert_eq!(go(&kept, "pq", "", (946_684_799, 180)), 1);
+    assert_eq!(go(&kept, "pq", "", (1_798_461_153, -210)), 0);
+    let kept = Kept::default();
+    assert_eq!(go(&kept, "pr", "\\late", (1_798_461_153, 180)), 0);
+    assert_eq!(go(&kept, "pr", "\\late", (946_684_799, 180)), 0);
+}
+
 /// A load's kept run serves a document of another name and text after it,
 /// where nothing looked at the name.
 #[test]

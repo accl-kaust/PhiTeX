@@ -468,7 +468,7 @@ fn file_text(r: &mut Run<'_, '_>, name: &str) -> R<Option<ValueId>> {
 /// The modification time (seconds since the epoch) of the file on disk
 /// that TeX's file `key` ([`Run::tex_key`]) was found at, where it was found
 /// on one.
-fn file_mtime(r: &mut Run<'_, '_>, key: &str) -> R<Option<i64>> {
+fn file_date(r: &mut Run<'_, '_>, key: &str) -> R<Option<String>> {
     let Some(x) = r.read_file_lazy(key)? else {
         return Ok(None);
     };
@@ -482,7 +482,7 @@ fn file_mtime(r: &mut Run<'_, '_>, key: &str) -> R<Option<i64>> {
     // from the disk here, it was no read of the run's: a touched file
     // kept a watch's, or a loaded graph's, old date)
     let f = v.field(&format!("{}{}", crate::api::FILE_DATE, str_of(v, p)));
-    Ok(r.cx.env(f)?.map(|t| int_of(v, t)))
+    Ok(r.cx.env(f)?.map(|d| str_of(v, d)))
 }
 
 /// A file's size in bytes, as [`file_bytes`] finds it. A document file
@@ -685,7 +685,11 @@ pub(crate) fn convert(r: &mut Run<'_, '_>, c: i32) -> R<()> {
             o.extend(first);
             string(&o)
         }
-        cv::CREATION_DATE => creation_date(r)?,
+        cv::CREATION_DATE => {
+            let d = creation_date(r)?;
+            r.push_toks(d);
+            return Ok(());
+        }
         cv::FILE_MOD_DATE => {
             // PDF-BACKEND-GAP: the files the client supplies carry no
             // modification time; pdfTeX prints nothing for a file it
@@ -711,7 +715,7 @@ pub(crate) fn convert(r: &mut Run<'_, '_>, c: i32) -> R<()> {
                 && !r.job_first_is(i32::from(b'"'))?
             {
                 let d = creation_date(r)?;
-                r.push_toks(str_toks(&d));
+                r.push_toks(d);
                 return Ok(());
             }
             let name = string_of(r, &toks)?;
@@ -719,21 +723,20 @@ pub(crate) fn convert(r: &mut Run<'_, '_>, c: i32) -> R<()> {
                 .get_loc(crate::fields::cell::JOBNAME)?
                 .map_or_else(|| "texput".to_owned(), |x| str_of(r.v, x));
             let key = r.tex_key(&name)?;
-            // (a file found: its own time, in UTC under FORCE_SOURCE_DATE,
-            // which pins no file's date (utils.c `getfilemoddate`:
-            // `makepdftime(st_mtime, buf, use_utc)`; a tagged document
-            // embeds its `.css` with it: texlive-vpat's `/ModDate`); the
+            // (a file found: its own time, [`crate::Options::file_zone`]; the
             // build's clock for one with no time on a disk here)
-            if name == format!("{job}.log") || r.get(&format!("wopen:{key}"))?.is_some() {
+            let d = if name == format!("{job}.log") || r.get(&format!("wopen:{key}"))?.is_some() {
                 creation_date(r)?
             } else if file_size(r, &name)?.is_some() {
-                match file_mtime(r, &key)? {
-                    Some(t) => pdf_date(t),
+                match file_date(r, &key)? {
+                    Some(d) => str_toks(&d),
                     None => creation_date(r)?,
                 }
             } else {
-                String::new()
-            }
+                Vec::new()
+            };
+            r.push_toks(d);
+            return Ok(());
         }
         cv::FILE_SIZE => {
             let name = ext_string(r)?;
@@ -882,14 +885,20 @@ pub(crate) fn convert(r: &mut Run<'_, '_>, c: i32) -> R<()> {
     Ok(())
 }
 
-/// `\pdfcreationdate` (`getcreationdate`): `SOURCE_DATE_EPOCH` when the
-/// environment gives it (F15: an environment input), as UTC.
-fn creation_date(r: &mut Run<'_, '_>) -> R<String> {
-    let t = match r.get("env:SOURCE_DATE_EPOCH")? {
-        Some(x) => int_of(r.v, x),
-        None => source_date_epoch(),
-    };
-    Ok(pdf_date(t))
+/// `\pdfcreationdate` (`getcreationdate`, utils.c): the job's date, as the
+/// PDF's own `/CreationDate`.
+fn creation_date(r: &mut Run<'_, '_>) -> R<Vec<Tok>> {
+    if let Some(ts) = crate::defer::date_symbols(r)? {
+        return Ok(ts);
+    }
+    job_date(r).map(|d| str_toks(&d))
+}
+
+/// The job's date, the job's binding of its clock (`pdfdate`,
+/// [`crate::Options::epoch`]), which `\time` and `\year` are of too.
+pub(crate) fn job_date(r: &mut Run<'_, '_>) -> R<String> {
+    let x = r.get_loc(crate::fields::cell::PDFDATE)?;
+    Ok(x.map_or_else(|| phitex_pdf::pdf_date(0), |x| str_of(r.v, x)))
 }
 
 /// `SOURCE_DATE_EPOCH` as the process was started with it (0 unset),
@@ -902,29 +911,6 @@ pub(crate) fn source_date_epoch() -> i64 {
             .and_then(|s| s.trim().parse::<i64>().ok())
             .unwrap_or(0)
     })
-}
-
-/// `D:YYYYMMDDHHmmSSZ` for UTC seconds `t`.
-fn pdf_date(t: i64) -> String {
-    let days = t.div_euclid(86400);
-    let secs = t.rem_euclid(86400);
-    // civil from days (Howard Hinnant's algorithm)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!(
-        "D:{y:04}{m:02}{d:02}{:02}{:02}{:02}Z",
-        secs / 3600,
-        (secs / 60) % 60,
-        secs % 60
-    )
 }
 
 /// A font's resource number and object number (`pdf_init_font`),

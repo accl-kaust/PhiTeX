@@ -966,6 +966,8 @@ mod tests {
             recorder: false,
             shell_escape: false,
             pdf_date: 0,
+            pdf_zone: 0,
+            file_zone: None,
             fixpoint: false,
             cache_limit: None,
             edit_diagnostics: true,
