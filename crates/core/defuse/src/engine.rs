@@ -1569,10 +1569,8 @@ impl Engine {
     /// barrier waits for the workers alone. What `f` makes is where a collection
     /// finds it (`Operation::roots`, `Starts::roots`) as it ends. Not one within
     /// another: a collection that waits between the two is waited for by both.
-    /// (A string made as a collection made the store's index anew was in none,
-    /// and was made again, with another id, by who asked for it next: `amsldoc`
-    /// on starts, its first page's keys defined under the one name and looked for
-    /// under the other, the page dropped as nobody's, and no PDF written after.)
+    /// (A string made as a collection makes the store's index anew would be in
+    /// none, and be made again with another id by who asks for it next.)
     pub fn beside<R>(&self, f: impl FnOnce() -> R) -> R {
         let _none_collects = self.beside.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         f()
