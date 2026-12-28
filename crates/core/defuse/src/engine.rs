@@ -2182,6 +2182,8 @@ impl Engine {
             | Step::Eq(x)
             | Step::Cmp(x)
             | Step::Within(x)
+            | Step::Holds(x)
+            | Step::Covers(x)
             | Step::Derived(x)
             | Step::Names(x)
             | Step::Indices(x)

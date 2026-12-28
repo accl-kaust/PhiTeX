@@ -650,6 +650,16 @@ pub(crate) fn step(eng: &Engine, v: Option<ValueId>, s: Step) -> Option<ValueId>
             vals.with_list(v?, |xs| xs.iter().all(|x| ks.contains(x)))
                 .map(|b| vals.bool(b))
         }
+        Step::Holds(x) => vals.with_list(v?, |xs| xs.contains(&x)).map(|b| vals.bool(b)),
+        Step::Covers(spec) => {
+            let (k, n) = vals.with_list(spec, |s| Some((*s.first()?, vals.as_int(*s.get(1)?)?)))??;
+            vals.with_list(v?, |xs| {
+                xs.as_chunks::<3>().0.iter().any(|&[g, a, b]| {
+                    g == k && vals.as_int(a).is_some_and(|a| a <= n) && vals.as_int(b).is_some_and(|b| n <= b)
+                })
+            })
+            .map(|b| vals.bool(b))
+        }
         Step::Cmp(k) => {
             let a = vals.as_int(v?)?;
             let b = vals.as_int(k)?;

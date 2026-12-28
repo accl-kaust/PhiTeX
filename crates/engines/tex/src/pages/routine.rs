@@ -1083,30 +1083,45 @@ impl Run<'_, '_> {
         if changes.is_empty() && rtn_after.is_none() && boxes.is_empty() {
             return Ok(());
         }
-        let Some(used) = self.cx.read(fire_used_field(v, at))? else {
+        // (what this routine asks of it alone: whether the run read each
+        // field it changed across this candidate. Read whole, the list
+        // moved with whatever else the piece read or how many candidates it
+        // passed, and the first page's routine ran twice for each paragraph
+        // inserted after it)
+        let used = fire_used_field(v, at);
+        let len = self.cx.path(&[phitex_defuse::Step::Len]);
+        let Some(len) = self.cx.read_path(used, len)? else {
             return Ok(());
         };
-        let used = list_of(v, used);
-        let (buckets, load) = (list_of(v, used[0]), used.len() > 2);
+        let load = int_of(v, len) > 2;
         // (the run read `f` across this candidate)
-        let used_here = |f: ValueId| {
-            let k = i64::from(k);
-            list_of(v, buckets[super::fire_used_bucket(v, f, load)])
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .any(|&[g, a, b]| g == f && int_of(v, a) <= k && k <= int_of(v, b))
+        let mut used_here = |f: ValueId| -> R<bool> {
+            let bucket = u32::try_from(super::fire_used_bucket(v, f, load)).unwrap_or(0);
+            let p = self.cx.path(&[
+                phitex_defuse::Step::Index(0),
+                phitex_defuse::Step::Index(bucket),
+                phitex_defuse::Step::Covers(v.list(vec![f, v.int(i64::from(k))])),
+            ]);
+            Ok(self.cx.read_path(used, p)? == Some(v.bool(true)))
         };
-        let changes: Vec<_> = changes
-            .into_iter()
-            .filter(|d| {
-                v.with_str(d.0.0, |s| {
-                    s.starts_with("pages:") || PAGE_FIELDS.contains(&s) || s == MAIN_PREVGRAF
-                }) == Some(false)
-                    && used_here(d.0.0)
-            })
-            .collect();
-        let boxes: Vec<_> = boxes.into_iter().filter(|b| used_here(b.0.0)).collect();
+        let mut read_there = Vec::new();
+        for d in changes {
+            if v.with_str(d.0.0, |s| {
+                s.starts_with("pages:") || PAGE_FIELDS.contains(&s) || s == MAIN_PREVGRAF
+            }) == Some(false)
+                && used_here(d.0.0)?
+            {
+                read_there.push(d);
+            }
+        }
+        let changes = read_there;
+        let mut read_there = Vec::new();
+        for b in boxes {
+            if used_here(b.0.0)? {
+                read_there.push(b);
+            }
+        }
+        let boxes = read_there;
         // (what the run did not read across the candidate is not looked
         // at, nor the finisher's run made to depend on what reaches it, nor
         // the run asked again when it moves. Read on another way the
@@ -1156,7 +1171,7 @@ impl Run<'_, '_> {
         }
         if crate::exec::obs_flag!("PHITEX_FIRE_TRACE") {
             eprintln!(
-                "fire-conflict: finisher {} piece {} candidate {k}: boxes {} changed [{}] of them used [{}]",
+                "fire-conflict: finisher {} piece {} candidate {k}: boxes {} changed of those used [{}]",
                 self.cx.node().raw(),
                 at.raw(),
                 boxes
@@ -1166,12 +1181,6 @@ impl Run<'_, '_> {
                     .join(" "),
                 moved
                     .iter()
-                    .map(|&f| crate::val::field_name(v, Field(f)))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                moved
-                    .iter()
-                    .filter(|&&f| used_here(f))
                     .map(|&f| crate::val::field_name(v, Field(f)))
                     .collect::<Vec<_>>()
                     .join(" "),
@@ -1246,15 +1255,17 @@ impl Run<'_, '_> {
         else {
             return Ok(false);
         };
-        let used = self.cx.read(fire_used_field(v, at))?;
-        let passed =
-            used.is_some_and(|u| list_of(v, list_of(v, u)[1]).contains(&v.int(i64::from(k))));
+        // (this candidate alone, not the others the piece passed)
+        let p = self.cx.path(&[
+            phitex_defuse::Step::Index(1),
+            phitex_defuse::Step::Holds(v.int(i64::from(k))),
+        ]);
+        let passed = self.cx.read_path(fire_used_field(v, at), p)? == Some(v.bool(true));
         if crate::exec::obs_flag!("PHITEX_FIRE_TRACE") {
             eprintln!(
-                "fire-after: finisher {} piece {} candidate {k}: used {} passed {passed}",
+                "fire-after: finisher {} piece {} candidate {k}: passed {passed}",
                 self.cx.node().raw(),
                 at.raw(),
-                used.map_or_else(|| "-".to_owned(), |u| v.render(list_of(v, u)[1])),
             );
         }
         Ok(passed)
