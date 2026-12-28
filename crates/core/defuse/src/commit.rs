@@ -9555,7 +9555,8 @@ mod tests {
         }
     }
 
-    /// `[f, x]`: contributes nothing, once the reader's commit is under way.
+    /// `[f, x]`: contributes x to f; where x is the unit nothing, once the reader's
+    /// commit is under way.
     struct TakesBack;
 
     impl Operation for TakesBack {
@@ -9567,9 +9568,14 @@ mod tests {
             args[0] == f.0
         }
 
-        fn run(&self, _: &mut Ctx<'_>) -> Result<ValueId, Stop> {
-            until(|| ASKED.load(Ordering::SeqCst) >= 1);
-            Ok(ValueId::UNIT)
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let x = cx.args()[1];
+            if x == ValueId::UNIT {
+                until(|| ASKED.load(Ordering::SeqCst) >= 1);
+            } else {
+                cx.contribute(crate::values::Field(cx.args()[0]), x);
+            }
+            Ok(x)
         }
     }
 
@@ -9587,7 +9593,7 @@ mod tests {
         let f = v.field("f");
         let u = e.new_unit();
         let r = e.push(u, first, vec![f.0]);
-        let d = e.push(u, gives, vec![f.0, v.int(1)]);
+        let d = e.push(u, takes, vec![f.0, v.int(1)]);
         let b = e.push(u, gives, vec![f.0, v.int(2)]);
         ASKED.store(0, Ordering::SeqCst);
         e.evaluate(1).unwrap();
@@ -9599,10 +9605,13 @@ mod tests {
                 && ASKED.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok()
                 && let Some(e) = weak.upgrade()
             {
-                until(|| e.node(r).state() == crate::node::State::RunningDirty);
+                let asked = || e.node(r).state() == crate::node::State::RunningDirty;
+                until(asked);
                 // (D's walk done with it: it says so again after)
                 std::thread::sleep(Duration::from_millis(20));
-                ASKED.store(2, Ordering::SeqCst);
+                if asked() {
+                    ASKED.store(2, Ordering::SeqCst);
+                }
             }
         }));
         let more = crate::node::Wake {
@@ -9611,7 +9620,7 @@ mod tests {
             at_ns: 0,
         };
         assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), more));
-        e.replace(d, takes, vec![f.0, v.int(1)]);
+        e.replace(d, takes, vec![f.0, ValueId::UNIT]);
         e.evaluate(2).unwrap();
         assert_eq!(ASKED.load(Ordering::SeqCst), 2, "asked as it committed");
         assert_eq!(e.output(r), Some(v.int(2)));
