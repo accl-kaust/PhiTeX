@@ -1,8 +1,13 @@
 #!/bin/bash
-# endcheck.sh DOC...: editend.sh (RUN: another script of bench/par106) of the end check's branch (CHECK_REV, not to
-# merge) on this tree: its changes since it left this branch applied to the
-# job's own copy, then every read asked again at the end of every evaluation.
+# endcheck.sh DOC...: edits.py's kinds in one watch session per -j (JS), REPS
+# times each, every read asked again at the end of every evaluation.
 set -u
-c=${CHECK_REV:-25c9a79c2}
-git diff "$(git merge-base HEAD $c)" $c > "$r/endcheck.patch" && git apply --3way "$r/endcheck.patch" || { echo "the end check does not apply" | tee "$r/summary.txt"; exit 1; }
-exec bash bench/par106/${RUN:-editend.sh} "$@"
+S=$r/summary.txt; O=$r/log; mkdir -p "$O" "$w/b/rel"
+CARGO_TARGET_DIR=$w/t cargo build -q --release -p phitex-cli > "$r/build.txt" 2>&1 && cp "$w/t/release/phitex" "$w/b/rel/phitex" || { tail -30 "$r/build.txt" | tee "$S"; exit 1; }
+. bench/par106/common.sh
+export EDITS_NOPROF=1 PHITEX_END_CHECK=1
+for d in "$@"; do doc $d
+  python3 -I bench/par106/edits.py "$w/b/rel/phitex" - "$D/$d" "$(main_of $d)" "$O" "$cores" "${JS:-1 8 16}" "${REPS:-20}" --exact-pdf 2>&1 | tee -a "$S"
+  for e in "$O"/*.err; do say "$(basename "$e"): evaluations checked $(grep -ac '^end-checked' "$e"), reads that do not hold $(grep -ac '^end-check:' "$e")"; grep -a '^end-check:' "$e" | head -5 | cut -c1-300 | tee -a "$S"; done
+done
+gzip -f "$O"/*.err

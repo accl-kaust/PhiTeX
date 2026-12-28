@@ -1890,6 +1890,8 @@ impl Engine {
             for l in self.unheld().into_iter().chain(self.misplaced()).chain(claims) {
                 eprintln!("end-check: {l}");
             }
+            // (said where nothing is found too: a check not made is none)
+            eprintln!("end-checked");
         }
         // (debug: settled, every clean node's reads of its siblings hold)
         #[cfg(debug_assertions)]
