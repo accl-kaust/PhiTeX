@@ -807,6 +807,13 @@ fn what_a_refuted_start_made_is_waited_for() {
             assert!(t.eng.check_invariants().is_empty(), "-j{n}");
             let ran = t.op.ran.lock().expect("no run panics").clone();
             let runs = |x| ran.iter().filter(|&&y| y == x).count();
+            eprintln!(
+                "order -j{n}: z {} slow {} a {} b {}: {ran:?}",
+                z.raw(),
+                slow.raw(),
+                a.raw(),
+                b.raw()
+            );
             if runs(a) == 2 {
                 met += 1;
                 assert_eq!(runs(b), 1, "-j{n}: {ran:?}");
