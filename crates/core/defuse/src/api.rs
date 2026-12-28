@@ -497,6 +497,14 @@ use crate::ctx::Ctx;
 pub trait Monoid: Send + Sync {
     fn empty(&self, values: &Values) -> ValueId;
     fn combine(&self, values: &Values, a: ValueId, b: ValueId) -> ValueId;
+    /// `xs` in order, combined: the value [`Monoid::combine`] gives one after
+    /// another.
+    fn combine_all(&self, values: &Values, xs: &[ValueId]) -> ValueId {
+        xs.iter()
+            .copied()
+            .reduce(|a, b| self.combine(values, a, b))
+            .unwrap_or_else(|| self.empty(values))
+    }
 }
 
 /// Sequence concatenation: the default fold.
@@ -509,6 +517,20 @@ impl Monoid for SeqMonoid {
 
     fn combine(&self, v: &Values, a: ValueId, b: ValueId) -> ValueId {
         v.seq_concat(a, b)
+    }
+
+    /// (by halves: a sequence's id is its elements', whatever joins made it,
+    /// and an element after another walked the whole rope's side each time, a
+    /// package load's log events some 40 M instructions)
+    fn combine_all(&self, v: &Values, xs: &[ValueId]) -> ValueId {
+        match xs {
+            [] => ValueId::NIL,
+            [x] => *x,
+            _ => {
+                let (a, b) = xs.split_at(xs.len() / 2);
+                v.seq_concat(self.combine_all(v, a), self.combine_all(v, b))
+            }
+        }
     }
 }
 
