@@ -3514,6 +3514,47 @@ impl State {
 mod tests {
     use super::*;
 
+    /// A list grown an element at a time ([`State::push_list`]): each entry
+    /// stands for the list as it was when it was made, whatever was added to
+    /// it since, after a rollback too, and the value is that of the list
+    /// built whole.
+    #[test]
+    fn a_grown_list_is_as_each_entry_had_it() {
+        let v = Values::new();
+        let mut st = State::new();
+        let xs: Vec<ValueId> = (0..6).map(|i| v.int(i)).collect();
+        st.load_read(&v, 7, Some(v.list(xs[..1].to_vec())));
+        let e2 = st.push_list(7, xs[1], &v);
+        st.set(7, e2, true, None);
+        let e3 = st.push_list(7, xs[2], &v);
+        st.set(7, e3, true, None);
+        let e4 = st.push_list(7, xs[3], &v);
+        for (e, n) in [(e2, 2), (e3, 3), (e4, 4)] {
+            assert_eq!(st.encode(&e, &v), Some(v.list(xs[..n].to_vec())));
+        }
+        // (gone on from an entry its list has gone past: a list of its own)
+        st.set(7, e2, true, None);
+        let other = st.push_list(7, xs[5], &v);
+        assert_eq!(
+            st.encode(&other, &v),
+            Some(v.list(vec![xs[0], xs[1], xs[5]]))
+        );
+        assert_eq!(st.encode(&e4, &v), Some(v.list(xs[..4].to_vec())));
+        // (one asked for goes on growing)
+        st.set(7, e4, true, None);
+        assert_eq!(st.id_of(7, &v), Some(v.list(xs[..4].to_vec())));
+        assert!(st.checkpoint());
+        let e5 = st.push_list(7, xs[4], &v);
+        st.set(7, e5, true, None);
+        assert_eq!(st.id_of(7, &v), Some(v.list(xs[..5].to_vec())));
+        st.rollback();
+        let e5 = st.push_list(7, xs[5], &v);
+        assert_eq!(
+            st.encode(&e5, &v),
+            Some(v.list([&xs[..4], &xs[5..]].concat()))
+        );
+    }
+
     /// The reads a run reports come in the run's own order, whatever the
     /// locations' numbers.
     #[test]
