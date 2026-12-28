@@ -201,15 +201,7 @@ impl Drop for Slot {
 /// The reader pins' shards ([`Values::pins`]).
 const PIN_SHARDS: usize = 16;
 
-/// How many names a thread remembers ([`Values::name`]), a power of two.
-const NAMES: usize = 1 << 11;
-
-/// A name remembered: the store's instance (`u64::MAX`: none), the string, its name.
-type Named = Cell<(u64, u64, u64)>;
-
 thread_local! {
-    /// The names of the strings asked for last, each at its id's place.
-    static NAMED: Box<[Named]> = (0..NAMES).map(|_| Cell::new((u64::MAX, 0, 0))).collect();
     /// The store whose evaluation's task this thread runs ([`TaskGuard`]),
     /// 0 for none.
     static TASK_OF: Cell<u64> = const { Cell::new(0) };
@@ -772,24 +764,8 @@ impl Values {
     /// order its runs make values, what holds the name was another value in
     /// the next build: its starts were wrong, and a graph saved by a build on
     /// starts was no other build's.
-    ///
-    /// A piece names every field it read where a page can end, the same ones
-    /// piece after piece: a string's is remembered (it is never freed, and its
-    /// id is no other's in its store).
     pub fn name(&self, id: ValueId) -> u64 {
-        if id.tag() != T_STR {
-            return self.digest(id);
-        }
-        NAMED.with(|t| {
-            let slot = &t[usize::try_from(id.payload()).unwrap_or(0) & (NAMES - 1)];
-            let (of, x, name) = slot.get();
-            if (of, x) == (self.instance, id.0) {
-                return name;
-            }
-            let name = self.digest(id);
-            slot.set((self.instance, id.0, name));
-            name
-        })
+        self.digest(id)
     }
 
     /// A number distinct per store, for caches keyed by ids.
@@ -1563,26 +1539,6 @@ mod tests {
 
     /// The division-free product is the remainder's, over the inputs'
     /// edges and a spread of others.
-    /// A name remembered is the string's own: past as many others as a thread
-    /// remembers, and in another store with other strings at the same places.
-    #[test]
-    fn a_name_is_its_strings_whatever_was_named_before() {
-        use super::{NAMES, Values};
-        let (a, b) = (Values::new(), Values::new());
-        let _ = b.str("one more, first");
-        for v in [&a, &b, &a] {
-            let xs: Vec<_> = (0..3 * NAMES).map(|i| v.str(&format!("f{i}"))).collect();
-            for _ in 0..2 {
-                for &x in &xs {
-                    assert_eq!(v.name(x), v.digest(x));
-                    assert_eq!(v.name(x), v.name(x));
-                }
-            }
-        }
-        let l = a.list(vec![a.str("x"), a.int(3)]);
-        assert_eq!(a.name(l), b.name(b.list(vec![b.str("x"), b.int(3)])));
-    }
-
     #[test]
     fn mulmod_is_the_remainder() {
         let p = u128::from(super::P);
