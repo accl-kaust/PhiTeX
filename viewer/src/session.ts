@@ -733,6 +733,7 @@ export class PreviewSession {
     this.pkg.failed = [];
     this.texError = undefined;
     this.hashes = [];
+    this.stood = [];
     this.fresh = true;
     return this.reopen();
   }
@@ -1045,6 +1046,14 @@ export class PreviewSession {
   /** The pages' hashes, as the core has them now. */
   private hashes: string[] = [];
 
+  /**
+   * The pages the view was last given. A build that ships none leaves them
+   * shown (`hashes` empty), and the next one's pages come over them: laid
+   * out alone, its first two made a document of 15 pages one of 2 until it
+   * was in.
+   */
+  private stood: string[] = [];
+
   /** Tell the view which pages there are (by hash). */
   /** `given`: the hashes a reply carried (the open's), else asked for. */
   /** The pages streamed not exact, by hash (`{"event":"page","exact":false}`, the pages answer's `inexact`). */
@@ -1069,7 +1078,7 @@ export class PreviewSession {
     // build made before the tab sends no origins event to say so)
     if (!had && this.hashes.length) this.sink.origins?.();
     // (no page shipped: the view keeps what it shows, as it is; see the sink)
-    if (this.hashes.length) this.sink.layout(this.hashes, this.previews);
+    if (this.hashes.length) this.sink.layout((this.stood = this.hashes), this.previews);
     // (the collaborators on the new pages)
     this.drawPeers();
     void this.peerPages();
@@ -1889,7 +1898,7 @@ export class PreviewSession {
         // (a page shipped while the build runs: shown before the build is in,
         // the PDF's page replacing it when it settles. Busy is the `building`
         // event's alone: a page or a progress record says nothing of it)
-        const hs = [...this.hashes];
+        const hs = [...(this.hashes.length ? this.hashes : this.stood)];
         while (hs.length < Math.max(e.k + 1, e.pages ?? 0)) hs.push("");
         hs[e.k] = e.hash;
         this.hashes = hs;
@@ -1898,7 +1907,7 @@ export class PreviewSession {
         if (e.exact === false) this.previews.add(e.hash);
         else this.previews.delete(e.hash);
         this.setPages(hs.length);
-        this.sink.layout?.(hs, this.previews);
+        this.sink.layout?.((this.stood = hs), this.previews);
         this.drawPeers();
         void this.peerPages();
         return;

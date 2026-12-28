@@ -445,6 +445,42 @@ test("a streamed page withdrawn: the view shows the watch's pages again, the pag
   assert.deepEqual(w.hashes, ["b0", "b1"]);
 });
 
+// A build that shipped no page (an error at its start) leaves the last one's
+// on the view, and the next one's are streamed over them: its first pages
+// were laid out as all there are, 15 pages cut to 2 until it was in.
+test("pages streamed after a build with none come over the pages still shown", async () => {
+  const host: EditorHost = { loadProject: async () => ({}), onOpen: () => undefined, onChanges: () => undefined };
+  let emit!: (e: unknown) => void;
+  const doc = Array.from({ length: 15 }, (_, k) => `b${k}`);
+  let shown: string[] = doc;
+  const core = {
+    request: async (r: { op: string }) => (r.op === "pages" ? { ok: true, json: { pages: shown, inexact: [] } } : { ok: false }),
+    onEvent: (cb: (e: unknown) => void) => (emit = cb),
+  };
+  const laid: string[][] = [];
+  const sink = new Proxy(
+    { layout: (hs: string[]) => laid.push([...hs]) },
+    { get: (t, p) => (t as Record<string | symbol, unknown>)[p] ?? (() => undefined) },
+  );
+  const s = new PreviewSession(host, core as never, sink as never, { schedule: () => undefined, remote: { source: () => undefined } });
+  const w = s as unknown as { opened: boolean; chain: Promise<unknown> };
+  w.opened = true;
+  emit({ event: "settled", ms: 10 });
+  await w.chain;
+  assert.equal(laid.at(-1)!.length, 15);
+  shown = [];
+  emit({ event: "settled", ms: 10 });
+  await w.chain;
+  emit({ event: "page", k: 0, hash: "s0", pages: 1, exact: true });
+  emit({ event: "page", k: 1, hash: "s1", pages: 2, exact: true });
+  assert.deepEqual(laid.at(-1), ["s0", "s1", ...doc.slice(2)]);
+  // (the build in: as many as it has)
+  shown = ["n0", "n1"];
+  emit({ event: "settled", ms: 10 });
+  await w.chain;
+  assert.deepEqual(laid.at(-1), ["n0", "n1"]);
+});
+
 // `phitex watch`'s status: busy from the `building` event to its end, and
 // only so. A progress record or a page after the build was in (a fetch's, a
 // worker's last page, Compare's diff built in the background, which says no

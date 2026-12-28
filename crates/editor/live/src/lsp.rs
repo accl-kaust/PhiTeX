@@ -2042,6 +2042,7 @@ mod tests {
             origins: None,
             changed: None,
             parts: serde_json::Map::new(),
+            unfinished: false,
         }
     }
 
