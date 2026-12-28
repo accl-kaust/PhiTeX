@@ -136,6 +136,9 @@ pub(crate) struct Node {
     /// takes it (`Ctx::new`): woken by the answer it parked on, it is not
     /// woken by that answer alone, and its commit checks the reads it kept.
     pub(crate) woke_merged: AtomicBool,
+    /// The cause of a run that was asked for another while at work, until its
+    /// commit: one that ends undone leaves it to the next (`sched::cas_woken`).
+    pub(crate) woke_before: Mx<Option<Wake>>,
     /// Fields whose walks stopped at it while it had not committed
     /// (`commit::first_hole`), each with the scope depth of the definition
     /// walked from: walked on from it when it commits, is taken or is
@@ -510,6 +513,7 @@ impl Node {
             owed_ask: AtomicBool::new(false),
             commit_seq: AtomicU32::new(0),
             woke_merged: AtomicBool::new(false),
+            woke_before: Mx::new(None),
             stale: AtomicBool::new(false),
             stopped: Mx::new(Stopped::default()),
             waiters: Mx::new(Vec::new()),

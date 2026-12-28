@@ -2415,7 +2415,7 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     if n.committing.load(Ordering::Acquire) {
         return mark_dirty_now(eng, w, n, wake);
     }
-    if n.state() == State::Clean && n.cas_state(State::Clean, State::Dirty) {
+    if n.state() == State::Clean && cas_woken(eng, n, State::Clean, State::Dirty, &wake) {
         log_wake(eng, w, n, &wake);
         enqueue(eng, w, n, wake);
         return true;
@@ -2652,6 +2652,30 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
     }
 }
 
+/// `n`'s state from `from` to `to`, asked by `wake`: the two as one to a run that
+/// begins (`Ctx::new` takes the cause under the same lock). The cause of a run at
+/// work is put by (`Node::woke_before`): ended undone, it has not answered it.
+fn cas_woken(eng: &Engine, n: &Node, from: State, to: State, wake: &Wake) -> bool {
+    let mut woke = n.woke.lock();
+    let ok = n.cas_state(from, to);
+    if ok {
+        let old = woke.replace(Wake {
+            by: wake.by,
+            cause: wake.cause.clone(),
+            at_ns: wake.at_ns,
+        });
+        if from == State::Running
+            && let Some(old) = old
+        {
+            let mut before = n.woke_before.lock();
+            if !keeps_woke(eng, before.as_ref(), &old.cause) {
+                *before = Some(old);
+            }
+        }
+    }
+    ok
+}
+
 /// `mark_dirty` with no wake held.
 pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
     note_move(eng, wake.by, n, &wake.cause);
@@ -2659,17 +2683,16 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
     loop {
         match n.state() {
             State::Clean => {
-                if n.cas_state(State::Clean, State::Dirty) {
+                if cas_woken(eng, n, State::Clean, State::Dirty, &wake) {
                     log_wake(eng, w, n, &wake);
                     enqueue(eng, w, n, wake);
                     return true;
                 }
             }
             State::Running => {
-                if n.cas_state(State::Running, State::RunningDirty) {
+                if cas_woken(eng, n, State::Running, State::RunningDirty, &wake) {
                     im_wake(eng, n, &wake, "rdirty");
                     log_wake(eng, w, n, &wake);
-                    *n.woke.lock() = Some(wake);
                     return true;
                 }
             }
@@ -2735,7 +2758,7 @@ fn wake_site(c: &Cause) -> Option<NodeId> {
 /// Whether a dirty node's wake `old` stands over a new one for `c`
 /// ([`merge_woke`]): an edit's or a creation's, or one whose site is no
 /// later.
-fn keeps_woke(eng: &Engine, old: Option<&Wake>, c: &Cause) -> bool {
+pub(crate) fn keeps_woke(eng: &Engine, old: Option<&Wake>, c: &Cause) -> bool {
     match (old, c) {
         (_, Cause::Edited) | (None, _) => false,
         (Some(o), _) if matches!(o.cause, Cause::Edited | Cause::Created { .. }) => true,
@@ -3732,6 +3755,10 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             Worker::add(&w.refuted_nodes, 1);
         }
     }
+    // (a run that commits nothing leaves it to the next to check what is kept)
+    if cx.woke_merged() && !matches!(r, Ok(Ok(_))) {
+        node.woke_merged.store(true, Ordering::SeqCst);
+    }
     // (a re-ask kept for this run's checks is its commit's now)
     if node.stale.swap(false, Ordering::AcqRel) {
         node.stale_wake.lock().take();
@@ -3930,6 +3957,8 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             }
             w.last_commit.store(n.raw(), Ordering::Relaxed);
             w.last_done.store(done, Ordering::Relaxed);
+            // (its own cause is answered)
+            node.woke_before.lock().take();
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);
             }
@@ -4585,13 +4614,18 @@ pub(crate) fn release_waiting(eng: &Engine, w: Option<&Worker>, n: NodeId) {
             // still asks, an edit or a creation above all, which
             // `Ctx::last_run_stands` must not take for a read's)
             let chained = x.held.swap(false, Ordering::AcqRel);
-            let kept = x.woke.lock().take();
+            // (looked at, not taken out: one merged meanwhile finds that there is
+            // another, `merge_woke`)
+            let kept = x.woke.lock().as_ref().map(|w| Wake {
+                by: w.by,
+                cause: w.cause.clone(),
+                at_ns: w.at_ns,
+            });
             // (the one a chain goes on with, this worker's next: another
             // woken for it takes it from here with nothing in its caches.
             // book5's deleted paragraph at -j8, a chain of text nodes held
             // and let go: 204 ms to 273 ms, the same runs, accl 23994)
             if chained && kept.is_some() && alone && !defer(eng, &w.shared, x.id) {
-                *x.woke.lock() = kept;
                 w.shared.outstanding.fetch_add(1, Ordering::SeqCst);
                 w.ready().push(eng, x);
                 continue;
