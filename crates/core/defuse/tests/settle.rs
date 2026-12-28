@@ -705,6 +705,100 @@ fn a_withdrawn_definition_asks_its_reader_once_the_layer_has_passed() {
     }
 }
 
+/// `[c, d, s]`: a piece of text, its lines (in s) by what a page after it
+/// tells it, c and d defined or not: the next of four states in a ring (c:
+/// 2, d: 1; 0, 1, 3, 2).
+struct Lines;
+
+impl Operation for Lines {
+    fn name(&self) -> &'static str {
+        "lines"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let mut told = 0;
+        for &f in &a[..2] {
+            let is = cx.read_at(Field(f), phitex_defuse::At::End(cx.unit()))?;
+            told = 2 * told + usize::from(matches!(is, phitex_defuse::FieldAt::Def(..)));
+        }
+        cx.contribute(Field(a[2]), cx.values().int([1, 3, 0, 2][told]));
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[c, d, s, on, at]`: the page of the text before it: its frontier at
+/// node `at`, past that text, and with `on` 1 it defines c and d as s says.
+struct Tells;
+
+impl Operation for Tells {
+    fn name(&self) -> &'static str {
+        "tells"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let int = |x| cx.values().as_int(x).unwrap_or(0);
+        let (on, at) = (int(a[3]) == 1, int(a[4]).unsigned_abs());
+        let one = cx.values().int(1);
+        let lines = cx.fold(Field(a[2]), None, None)?;
+        let says = cx.values().as_int(lines).unwrap_or(0);
+        cx.set_frontier(Some(phitex_defuse::NodeId::from_raw(at)));
+        for (f, bit) in [(a[0], 2), (a[1], 1)] {
+            if on && says & bit != 0 {
+                cx.define(Field(f), one);
+            }
+        }
+        Ok(lines)
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+
+    fn settles_now(&self, _: Field, _: &Values) -> bool {
+        true
+    }
+}
+
+/// A piece of text and its page that never agree, the page telling the piece
+/// two things in turn and taking them back in turn: the quiet points count
+/// the turns, and the evaluation ends with an error. (A withdrawal fired
+/// early each time, no turn needed a quiet point. Of two states alone the
+/// nodes' runs before the last stand, `Ctx::last_run_stands`, and move no
+/// frontier.)
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a debug build stops at the count")]
+fn a_page_that_never_settles_ends_the_evaluation() {
+    for threads in [1, 4] {
+        let e = Engine::new();
+        let v = e.values();
+        e.set_limits(phitex_defuse::Limits {
+            time: Some(std::time::Duration::from_secs(10)),
+            ..phitex_defuse::Limits::default()
+        });
+        let def = e.register(Arc::new(Def {
+            runs: AtomicU64::new(0),
+        }));
+        let (lines, tells) = (e.register(Arc::new(Lines)), e.register(Arc::new(Tells)));
+        let [a, c, d, s] = ["a", "c", "d", "s"].map(|n| v.field(n));
+        e.declare_accumulator(s, Arc::new(phitex_defuse::SumMonoid));
+        let u = e.new_unit();
+        e.push(u, lines, vec![c.0, d.0, s.0]);
+        let at = e.push(u, def, vec![a.0, v.int(1)]);
+        let at = v.int(i64::try_from(at.raw()).expect("an id"));
+        let p = e.push(u, tells, vec![c.0, d.0, s.0, v.int(0), at]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(int(&e, p), Some(1));
+        e.replace(p, tells, vec![c.0, d.0, s.0, v.int(1), at]);
+        let r = e.evaluate(threads);
+        assert!(
+            matches!(r, Err(phitex_defuse::EvalError::Unsettled { .. })),
+            "-j{threads}: {r:?}"
+        );
+    }
+}
+
 /// `[f]`: f's value, 0 for none; notes when it ran.
 struct Noted(Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
 

@@ -2059,10 +2059,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     // seen once, and a first form that checked the first
                     // wake's field let a stale read of the second stand, an
                     // amsldoc -j16 build wrong by one /PageLabels entry)
-                    let moved = node
-                        .record()
-                        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, &mut memo)));
-                    if !moved {
+                    if !a_read_moved(eng, node, &mut memo) {
                         continue;
                     }
                     // (`PHITEX_HELD_TRACE`: each pass's re-asked readers and
@@ -2656,6 +2653,13 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
     }
 }
 
+/// Whether `node`, clean, a wake of which was held, has a read that no
+/// longer holds: every read is asked, not the woken field's alone.
+fn a_read_moved(eng: &Engine, node: &Node, memo: &mut crate::read::FoldMemo) -> bool {
+    node.record()
+        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, memo)))
+}
+
 /// The wakes held for a definition its node withdrew (`held_edge`'s
 /// first case) whose readers the settling layer's frontier has passed, fired:
 /// the layer has come by, and what would have defined it again there has
@@ -2665,6 +2669,12 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
 /// point, the text ran last and alone wherever no other wait made the line
 /// quiet before: a paragraph added to sample-sigconf, one page's piece 100 ms
 /// after the routine that no longer fires in it.
+///
+/// Once an evaluation for each reader, its later ones left to the quiet
+/// point: the reader stands before the routine, whose page is made of its
+/// lines, so the two can go round, the routine defining what the reader does
+/// without and withdrawing what it does with. The quiet points count such
+/// turns (`Limits::settle_passes`); fired here each time, nothing would.
 pub(crate) fn release_withdrawn(eng: &Engine, w: Option<&Worker>) {
     let fr = eng.frontier.load(Ordering::Acquire);
     let end = match fr.checked_sub(1).map(|x| eng.placed_node(NodeId::from_raw(x))) {
@@ -2672,6 +2682,7 @@ pub(crate) fn release_withdrawn(eng: &Engine, w: Option<&Worker>) {
         Some(Some(x)) if x.state() != State::Gone => Some(x.pos_hint()),
         Some(_) => return,
     };
+    let epoch = eng.epoch.load(Ordering::Acquire);
     let passed = |n: NodeId, wake: &Wake| {
         let Cause::Changed { field, .. } = wake.cause else {
             return false;
@@ -2679,7 +2690,9 @@ pub(crate) fn release_withdrawn(eng: &Engine, w: Option<&Worker>) {
         wake.by
             .and_then(|b| eng.placed_node(b))
             .is_some_and(|b| eng.op(b.op()).settles_now(field, eng.values()))
-            && eng.placed_node(n).is_some_and(|x| end.is_none_or(|e| x.pos_hint() < e))
+            && eng.placed_node(n).is_some_and(|x| {
+                end.is_none_or(|e| x.pos_hint() < e) && x.early_epoch.swap(epoch, Ordering::AcqRel) != epoch
+            })
     };
     let go: Vec<(NodeId, Wake)> = {
         let mut held = eng.held.lock();
@@ -2697,11 +2710,7 @@ pub(crate) fn release_withdrawn(eng: &Engine, w: Option<&Worker>) {
     let mut memo = crate::read::FoldMemo::new();
     for (n, wake) in go {
         let Some(node) = eng.placed_node(n) else { continue };
-        let stands = node.state() == State::Clean
-            && node
-                .record()
-                .is_some_and(|r| r.reads.iter().all(|rd| crate::read::holds(eng, node, &rd, &mut memo)));
-        if !stands {
+        if node.state() != State::Clean || a_read_moved(eng, node, &mut memo) {
             mark_stale_now(eng, w, node, wake);
         }
     }

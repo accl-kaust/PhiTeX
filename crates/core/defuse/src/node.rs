@@ -200,6 +200,9 @@ pub(crate) struct Node {
     /// so it waits for the frontier first (`sched::work`). Only when it
     /// runs: what it makes is what it would make anyway.
     pub(crate) held_frontier: AtomicBool,
+    /// The evaluation (`Engine::epoch`) a withdrawn definition asked it in
+    /// before the quiet point (`sched::release_withdrawn`): once in each.
+    pub(crate) early_epoch: AtomicU64,
     /// Its last run's distance past the frontier where it read, in places
     /// plus one (0: not past it): a refutation of that run halves the
     /// speculation window (docs/spec-window.md).
@@ -437,6 +440,7 @@ impl Node {
             claim_end: AtomicU64::new(0),
             claim_mx: Mx::new(false),
             held_frontier: AtomicBool::new(false),
+            early_epoch: AtomicU64::new(0),
             ahead: std::sync::atomic::AtomicU64::new(0),
             held_window: AtomicBool::new(false),
             window_pass: AtomicBool::new(false),
