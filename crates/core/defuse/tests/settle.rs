@@ -635,6 +635,92 @@ fn runs_held_at_the_frontier_are_let_go_the_earliest_first() {
     }
 }
 
+/// `[x, f]`: a page's routine: f := x, asked for at once by the text that
+/// reads it; nothing where x is 0.
+struct Conflict;
+
+impl Operation for Conflict {
+    fn name(&self) -> &'static str {
+        "conflict"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        if cx.values().as_int(a[0]) != Some(0) {
+            cx.define(Field(a[1]), a[0]);
+        }
+        Ok(a[0])
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+
+    fn settles_now(&self, _: Field, _: &Values) -> bool {
+        true
+    }
+}
+
+/// A definition a routine withdraws asks the text that read it once the
+/// layer's frontier has passed that text, not when the line is next quiet:
+/// line R (the routine), T (reads f), A, F (the layer: after 30 ms the
+/// frontier at `at`), S (text, 400 ms). With the frontier past T, T has run
+/// before S is through; with it at T itself, whose page is still being made,
+/// T waits for the quiet point.
+#[test]
+fn a_withdrawn_definition_asks_its_reader_once_the_layer_has_passed() {
+    for passed in [true, false] {
+        let o = setup();
+        let (e, v) = (&o.e, o.e.values());
+        let conflict = e.register(Arc::new(Conflict));
+        let front = e.register(Arc::new(FrontPage));
+        let slow = e.register(Arc::new(Slow(Arc::default())));
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let noted = e.register(Arc::new(Noted(order.clone())));
+        let u = e.new_unit();
+        let [f, a, pn, y] = ["f", "a", "pn", "y"].map(|n| v.field(n));
+        let r = e.push(u, conflict, vec![v.int(1), f.0]);
+        let t = e.push(u, noted, vec![f.0]);
+        let an = e.push(u, o.def_op, vec![a.0, v.int(1)]);
+        let l = e.push(u, front, vec![v.int(-1), v.int(0), pn.0, v.int(1)]);
+        let s = e.push(u, slow, vec![v.int(0), y.0]);
+        e.evaluate(4).unwrap();
+        assert_eq!(int(e, t), Some(1));
+        order.lock().unwrap().clear();
+        let at = i64::try_from(if passed { an } else { t }.raw()).expect("an id");
+        let t0 = std::time::Instant::now();
+        e.replace(r, conflict, vec![v.int(0), f.0]);
+        e.replace(l, front, vec![v.int(at), v.int(30), pn.0, v.int(2)]);
+        e.replace(s, slow, vec![v.int(400), y.0]);
+        let rep = e.evaluate(4).unwrap();
+        assert_eq!(int(e, t), Some(0), "{rep:?}");
+        let ran: Vec<bool> = order
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|x: &std::time::Instant| x.duration_since(t0).as_millis() < 300)
+            .collect();
+        assert_eq!(ran, [passed], "one run, before the text after it is through: {rep:?}");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}
+
+/// `[f]`: f's value, 0 for none; notes when it ran.
+struct Noted(Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
+
+impl Operation for Noted {
+    fn name(&self) -> &'static str {
+        "noted"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let f = Field(cx.args()[0]);
+        let n = cx.read(f)?.and_then(|x| cx.values().as_int(x)).unwrap_or(0);
+        self.0.lock().unwrap().push(std::time::Instant::now());
+        Ok(cx.values().int(n))
+    }
+}
+
 /// The same with one more after them, T3 (reads pn and what T2 defines of
 /// x): it waits for T2, which waits for T1, which the quiet point lets go.
 /// T3 waits on too: let go there, for T2 was not itself let go, it ran on

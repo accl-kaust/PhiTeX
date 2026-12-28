@@ -2652,6 +2652,57 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
     }
 }
 
+/// The wakes held for a definition its node withdrew (`held_edge`'s
+/// first case) whose readers the settling layer's frontier has passed, fired:
+/// the layer has come by, and what would have defined it again there has
+/// run. (A reader at the frontier itself is not passed: a page that fires in
+/// it is still being made.) Each reader's reads are checked first, as at the
+/// quiet point: one defined again as it was asks nothing. Kept for that
+/// point, the text ran last and alone wherever no other wait made the line
+/// quiet before: a paragraph added to sample-sigconf, one page's piece 100 ms
+/// after the routine that no longer fires in it.
+pub(crate) fn release_withdrawn(eng: &Engine, w: Option<&Worker>) {
+    let fr = eng.frontier.load(Ordering::Acquire);
+    let end = match fr.checked_sub(1).map(|x| eng.placed_node(NodeId::from_raw(x))) {
+        None => None,
+        Some(Some(x)) if x.state() != State::Gone => Some(x.pos_hint()),
+        Some(_) => return,
+    };
+    let passed = |n: NodeId, wake: &Wake| {
+        let Cause::Changed { field, .. } = wake.cause else {
+            return false;
+        };
+        wake.by
+            .and_then(|b| eng.placed_node(b))
+            .is_some_and(|b| eng.op(b.op()).settles_now(field, eng.values()))
+            && eng.placed_node(n).is_some_and(|x| end.is_none_or(|e| x.pos_hint() < e))
+    };
+    let go: Vec<(NodeId, Wake)> = {
+        let mut held = eng.held.lock();
+        if held.is_empty() {
+            return;
+        }
+        let (go, keep) = std::mem::take(&mut *held)
+            .into_iter()
+            .partition(|(n, wake)| passed(*n, wake));
+        *held = keep;
+        go
+    };
+    // (off the list, checked after it: a commit that moves one of these
+    // reads from here on asks its readers itself)
+    let mut memo = crate::read::FoldMemo::new();
+    for (n, wake) in go {
+        let Some(node) = eng.placed_node(n) else { continue };
+        let stands = node.state() == State::Clean
+            && node
+                .record()
+                .is_some_and(|r| r.reads.iter().all(|rd| crate::read::holds(eng, node, &rd, &mut memo)));
+        if !stands {
+            mark_stale_now(eng, w, node, wake);
+        }
+    }
+}
+
 /// `mark_dirty` with no wake held.
 pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
     note_move(eng, wake.by, n, &wake.cause);

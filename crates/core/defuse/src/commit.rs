@@ -2349,6 +2349,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // them)
     if frontier.is_some() {
         crate::sched::release_frontier(eng, ww);
+        crate::sched::release_withdrawn(eng, ww);
     }
     // (a run ahead of the frontier in: the speculation window grows by a
     // place, and the runs it held within the width now are let go)
