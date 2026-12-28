@@ -2400,19 +2400,26 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
         State::Running => {
             // (told before looking again: either its commit, which sets
             // `committing` and then reads `asked`, sees this, or this
-            // sees `committing`. Its filed reads rest on it)
+            // sees `committing`, or that the run has ended since. Its filed
+            // reads rest on it. A run whose last one stands has asked its
+            // reads before it commits: ended between the two looks, no longer
+            // committing, it was only noted as told, and the node kept a read
+            // that had moved)
             #[cfg(test)]
             if let Some(h) = eng.move_hook.get() {
                 h("running", n.id, n.id);
             }
             n.asked.store(true, Ordering::SeqCst);
-            if n.committing.load(Ordering::SeqCst) {
+            if n.committing.load(Ordering::SeqCst) || n.state() != State::Running {
                 return mark_dirty_now(eng, w, n, wake);
             }
             im_wake(eng, n, &wake, "note");
             note_stale(n, wake);
         }
-        _ => {}
+        // (its run has ended since the look above; or it runs again already, and
+        // is told that there were two changes)
+        State::Clean | State::RunningDirty => return mark_dirty_now(eng, w, n, wake),
+        State::Inert | State::RunningInert | State::Gone => {}
     }
     false
 }
