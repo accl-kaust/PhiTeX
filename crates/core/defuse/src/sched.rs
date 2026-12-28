@@ -385,11 +385,6 @@ impl Worker {
         &self.shared.ready[self.ix]
     }
 
-    /// Whether another worker rests, or one is not started yet.
-    pub(crate) fn others_idle(&self) -> bool {
-        self.shared.idle.load(Ordering::Relaxed) > 0 || self.shared.spawned.load(Ordering::Relaxed) < self.shared.n
-    }
-
     pub(crate) fn add(c: &AtomicU64, x: u64) {
         c.fetch_add(x, Ordering::Relaxed);
     }
