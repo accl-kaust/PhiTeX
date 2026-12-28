@@ -3755,10 +3755,6 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             Worker::add(&w.refuted_nodes, 1);
         }
     }
-    // (a run that commits nothing leaves it to the next to check what is kept)
-    if cx.woke_merged() && !matches!(r, Ok(Ok(_))) {
-        node.woke_merged.store(true, Ordering::SeqCst);
-    }
     // (a re-ask kept for this run's checks is its commit's now)
     if node.stale.swap(false, Ordering::AcqRel) {
         node.stale_wake.lock().take();
@@ -3957,8 +3953,7 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
             }
             w.last_commit.store(n.raw(), Ordering::Relaxed);
             w.last_done.store(done, Ordering::Relaxed);
-            // (its own cause is answered)
-            node.woke_before.lock().take();
+            node.answered();
             if end_run(eng, pool, w, node, State::Clean) {
                 eng.note_settled(node, out, version);
             }

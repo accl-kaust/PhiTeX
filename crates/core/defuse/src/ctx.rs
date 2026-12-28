@@ -141,7 +141,7 @@ impl<'a> Ctx<'a> {
         // (after the cause is taken: one merged into it says so under the lock it
         // is taken under, and is not missed)
         cx.woke_merged = me.woke_merged.swap(false, std::sync::atomic::Ordering::SeqCst);
-        // (the last run ended undone, asked for another cause than its own: this one
+        // (the last run ended undone (`Node::answered`), asked for another cause than its own: this one
         // answers both, going back as far as either asks. The first forgotten, a page
         // went on from where it had parked with the guess it had kept of what the
         // routine gives back, acm at -j16 with waits, 1 build in some thousands)
@@ -157,12 +157,9 @@ impl<'a> Ctx<'a> {
             cx.woke = woke.as_ref().map(|w| w.cause.clone());
         }
         drop(woke);
+        let ordering = std::sync::atomic::Ordering::AcqRel;
+        cx.woke_merged |= me.merged_before.fetch_or(cx.woke_merged, ordering);
         cx
-    }
-
-    /// Whether my wake was more than one cause.
-    pub(crate) fn woke_merged(&self) -> bool {
-        self.woke_merged
     }
 
     /// A context that is no run's (`Operation::ahead`): what it reads is
