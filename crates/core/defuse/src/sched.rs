@@ -1060,6 +1060,7 @@ impl Pool {
         workers.extend(rest);
         match self.failed.lock().take() {
             Some(e) => {
+                crate::obs::log_flush();
                 self.leave_queued(eng, &workers);
                 Err(e)
             }
