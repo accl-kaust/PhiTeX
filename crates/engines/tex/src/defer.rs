@@ -741,6 +741,10 @@ pub(crate) fn digits_str(r: &mut Run<'_, '_>, t: Tok) -> crate::run::R<Option<St
     if is_job(t) {
         return r.job_name().map(Some);
     }
+    if let Some(k) = date_digit(t) {
+        let d = crate::pdfprim::job_date(r)?;
+        return Ok(Some(d.chars().skip(k).take(1).collect()));
+    }
     let Some(s) = sym_of(r.ops, t) else {
         return Ok(None);
     };
@@ -790,6 +794,61 @@ pub(crate) fn is_job(t: Tok) -> bool {
             .is_some_and(|c| c.name().strip_prefix(SYM_PREFIX) == Some(JOB_TAG))
 }
 
+// ------------------------------------------------------ the job's date
+
+/// The tag of a digit of the job's date, past [`SYM_PREFIX`]: its place in
+/// [`crate::pdfprim::job_date`] after it.
+const DATE_TAG: &str = "date\u{2}";
+
+/// The job's date (`\pdfcreationdate`) in a package load
+/// ([`Run::rec_load`]): `D:`, a symbol for each of its 14 digits, and its
+/// zone (`Z`, `+03'00'`) as it is, read alone. A build has a date of its
+/// own, and a class that only puts the date together in another form
+/// (hyperxmp's, which every acmart document loads) looks at what stands
+/// between the digits, never at one: with the digits there, its kept run
+/// (`crate::pkgmemo`) served no other build. A digit's symbol is a digit
+/// where TeX compares it with something else ([`Run::if_x`], a macro's
+/// delimiter), read where it matters which ([`digits_str`]). None where the
+/// date is read as before.
+pub(crate) fn date_symbols(r: &mut Run<'_, '_>) -> crate::run::R<Option<Vec<Tok>>> {
+    if !r.rec_load || r.interp.is_some() || crate::exec::obs_flag!("PHITEX_NO_DEFER") {
+        return Ok(None);
+    }
+    let l = crate::fields::cell::PDFDATE;
+    let f = r.loc_field(l);
+    let p = phitex_defuse::PathId::of_proj(r.ops.date_zone_proj);
+    let Some(zone) = r.cx.read_path(f, p)? else {
+        return Ok(None);
+    };
+    let zone = crate::val::str_of(r.v, zone);
+    let mut out = crate::expand::str_toks("D:");
+    out.extend((2..DATE_ZONE).map(|k| Tok::cs(&format!("{SYM_PREFIX}{DATE_TAG}{k}"))));
+    out.extend(crate::expand::str_toks(&zone));
+    Ok(Some(out))
+}
+
+/// Where a date's zone begins, after `D:YYYYmmddHHMMSS`.
+const DATE_ZONE: usize = 16;
+
+/// Of a date, its zone.
+pub(crate) fn date_zone_projection(x: ValueId, v: &phitex_defuse::Values) -> ValueId {
+    let s = crate::val::str_of(v, x);
+    v.str(s.get(DATE_ZONE..).unwrap_or(""))
+}
+
+/// The place of the date's digit `t` is, where it is one.
+#[inline]
+pub(crate) fn date_digit(t: Tok) -> Option<usize> {
+    if !t.is_internal_cs() {
+        return None;
+    }
+    let n = t.as_cs()?.name();
+    n.strip_prefix(SYM_PREFIX)?
+        .strip_prefix(DATE_TAG)?
+        .parse()
+        .ok()
+}
+
 /// Whether lists `a` and `b` differ whatever their symbols stand for (each
 /// some tokens, or none): their tokens up to the first symbol do, or those
 /// after the last, or one, holding no symbol, has fewer tokens than the
@@ -808,18 +867,19 @@ pub(crate) fn never_equal(a: &[Tok], b: &[Tok]) -> bool {
 }
 
 /// Whether `\detokenize` keeps `t` as it is: a file size's symbol, the job
-/// name's.
+/// name's, a digit of its date.
 #[inline]
 pub(crate) fn is_text(t: Tok) -> bool {
-    is_size(t) || is_job(t)
+    is_size(t) || is_job(t) || date_digit(t).is_some()
 }
 
 /// Whether string `s`, one a value holds, names a symbol by its number in
-/// this build ([`SymTable`]) (a size's and the job name's name themselves).
+/// this build ([`SymTable`]) (a size's, the job name's and its date's name
+/// themselves).
 pub(crate) fn is_numbered(s: &str) -> bool {
     s.split(SYM_PREFIX)
         .skip(1)
-        .any(|x| !x.starts_with(SIZE_TAG) && x != JOB_TAG)
+        .any(|x| !x.starts_with(SIZE_TAG) && x != JOB_TAG && !x.starts_with(DATE_TAG))
 }
 
 // ------------------------------------------------------- derived names

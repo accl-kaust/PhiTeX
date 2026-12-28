@@ -10961,3 +10961,121 @@ fn build_names_the_labels_to_check() {
         "{said}"
     );
 }
+
+/// Without `SOURCE_DATE_EPOCH` the job's date is the time of the run in the
+/// local zone, with its offset, whatever tells it (as TeX Live's engines:
+/// `D:20261228123033+03'00'`; issue #91: 1970, and in the PDF the local time
+/// followed by `Z`); a build after an edit shows its own time (one with
+/// nothing changed leaves its PDF as it is, docs/spec-persisted-graph.md
+/// §4.2).
+#[test]
+fn the_date_with_no_epoch_is_the_run_in_the_local_zone() {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time after 1970")
+            .as_secs()
+    };
+    let doc = "\\documentclass{article}\n\\newwrite\\w\\immediate\\openout\\w=dates.txt\n\
+               \\immediate\\write\\w{\\ifdefined\\pdfcreationdate\\pdfcreationdate\\else\\creationdate\\fi}\n\
+               \\immediate\\write\\w{\\ifdefined\\pdffilemoddate\\pdffilemoddate{\\jobname.log}\\else\\filemoddate{\\jobname.log}\\fi}\n\
+               \\immediate\\closeout\\w\n\\begin{document}\nx\n\\end{document}\n";
+    for engine in ["pdflatex", "xelatex"] {
+        let dir = scratch(&format!("real-date-{engine}"));
+        for body in ["x", "y"] {
+            std::fs::write(
+                dir.join("doc.tex"),
+                doc.replace("\nx\n", &format!("\n{body}\n")),
+            )
+            .expect("the document");
+            let from = now();
+            let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+                .args(["build", "--no-synctex", "--engine", engine, "doc.tex"])
+                .env_remove("SOURCE_DATE_EPOCH")
+                .env_remove("FORCE_SOURCE_DATE")
+                .env("TZ", "Asia/Kolkata")
+                .output()
+                .expect("phitex build runs");
+            let to = now();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{engine}: {err}");
+            let dates = std::fs::read_to_string(dir.join("dates.txt")).expect("dates.txt");
+            let dates: Vec<&str> = dates.lines().collect();
+            assert_eq!(dates.len(), 2, "{engine}: {dates:?}");
+            assert_eq!(dates[0], dates[1], "{engine}");
+            // (its seconds in the run, 5 h 30 min east of UTC)
+            let could: Vec<String> = (from..=to)
+                .map(|t| phitex_pdf::pdf_date_at(i64::try_from(t).expect("a time") + 19_800, 330))
+                .collect();
+            assert!(
+                could.iter().any(|d| d == dates[0]),
+                "{engine}: {dates:?}, not in {could:?}"
+            );
+            if engine == "pdflatex" {
+                let pdf = chars(&std::fs::read(dir.join("doc.pdf")).expect("the PDF"));
+                assert!(
+                    pdf.contains(&format!("/CreationDate ({})", dates[0])),
+                    "{engine}: the PDF's date is not {}",
+                    dates[0]
+                );
+            }
+        }
+    }
+}
+
+/// The job's date passed out of a package and taken apart after it, one
+/// character at a time: a constant of each (§442), pdfescape's hex digits of
+/// it (macros under XeTeX, which has no `\pdfescapehex`), plain and in a
+/// `\csname`, a comparison, a count. The strings are TeX Live 2026's own
+/// pdflatex's and xelatex's (`SOURCE_DATE_EPOCH=1700000000
+/// FORCE_SOURCE_DATE=1`). A digit's symbol after a backquote was an improper
+/// constant and broke the `\csname`; no document of the corpus does this
+/// (those of XeLaTeX's that use hyperxmp pin their dates).
+#[test]
+fn a_date_passed_out_of_a_package_is_taken_apart() {
+    let sty = "\\def\\taken#1:#2\\end{#2}\n\
+               \\ifdefined\\pdfcreationdate\\let\\jobdate\\pdfcreationdate\\else\\let\\jobdate\\creationdate\\fi\n\
+               \\edef\\digits{\\expandafter\\taken\\jobdate\\end}\n";
+    let doc = r"\documentclass{article}
+\newwrite\w\immediate\openout\w=said.txt
+\def\say#1{\immediate\write\w{#1}}
+\usepackage{pdfescape}
+\usepackage{passes}
+\makeatletter
+\begin{document}
+\def\one#1#2\end{\say{\number`#1 \number\expandafter`\digits.}\ifx#12\say{two}\fi\ifnum#1<3 \say{less}\fi}
+\expandafter\one\digits\end
+\def\hexd#1{\expandafter\string\ifcase#1 0\or1\or2\or3\or4\or5\or6\or7\or8\or9\or A\or B\or C\or D\or E\or F\fi}
+\def\hexc#1{\ifx\relax#1\else\hexd{\numexpr\dimexpr.0625\dimexpr`#1sp\relax\relax\relax}%
+\hexd{\numexpr`#1-16*\dimexpr.0625\dimexpr`#1sp\relax\relax\relax}\expandafter\hexc\fi}
+\say{\expandafter\hexc\digits\relax}
+\expandafter\def\csname n\expandafter\hexc\digits\relax\endcsname{named}
+\say{\csname n\expandafter\hexc\digits\relax\endcsname}
+\let\z\digits \EdefEscapeHex\z{\digits}\say{\z}
+x
+\end{document}
+";
+    let hex = "32303233313131343232313332305A";
+    // (`\number` takes the blank after its constant, and each `\ifcase` the
+    // one before its first digit's text)
+    let want =
+        format!("50500231114221320Z.\ntwo\nless\n323 032333131313432323133323 05A\nnamed\n{hex}\n");
+    for engine in ["pdflatex", "xelatex"] {
+        let dir = scratch(&format!("date-apart-{engine}"));
+        std::fs::write(dir.join("passes.sty"), sty).expect("the package");
+        std::fs::write(dir.join("doc.tex"), doc).expect("the document");
+        // (the second from the loads' records of the first)
+        for k in 0..2 {
+            let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+                .args(["build", "--no-synctex", "--engine", engine, "doc.tex"])
+                .env("SOURCE_DATE_EPOCH", "1700000000")
+                .env("PHITEX_GRAPH", "0")
+                .output()
+                .expect("phitex build runs");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{engine}, build {k}: {err}");
+            let said = std::fs::read_to_string(dir.join("said.txt")).expect("said.txt");
+            assert_eq!(said, want, "{engine}, build {k}");
+        }
+    }
+}

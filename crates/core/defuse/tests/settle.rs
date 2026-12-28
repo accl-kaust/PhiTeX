@@ -531,6 +531,32 @@ impl Operation for Slow {
     }
 }
 
+/// [`Slow`], its time spent as a long run's is, checking as it goes: what
+/// waits behind it is offered to the workers with nothing to do.
+struct Checks(Slow);
+
+impl Operation for Checks {
+    fn name(&self) -> &'static str {
+        "checks"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let v = cx.values();
+        let a = cx.args().to_vec();
+        let mut sum = 1;
+        for &f in &a[2..] {
+            sum += cx.read(Field(f))?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        }
+        self.0.0.lock().unwrap().push(sum);
+        for _ in 0..v.as_int(a[0]).unwrap_or(0) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            cx.tick(1)?;
+        }
+        cx.define(Field(a[1]), v.int(sum));
+        Ok(v.int(sum))
+    }
+}
+
 /// `[at, ms, f, x]`: sleeps `ms` milliseconds, then in one commit stands
 /// the frontier at node `at` (-1: none) and defines f := x, a page value.
 struct FrontPage;
@@ -604,6 +630,56 @@ fn runs_held_at_the_frontier_are_let_go_the_earliest_first() {
         assert!(
             !seen.contains(&(1 + 2 + 2)),
             "T2 went on with the new pn and T1's old x: it read {seen:?}: {rep:?}"
+        );
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}
+
+/// The same with one more after them, T3 (reads pn and what T2 defines of
+/// x): it waits for T2, which waits for T1, which the quiet point lets go.
+/// T3 waits on too: let go there, for T2 was not itself let go, it ran on
+/// the new pn and T2's old value.
+#[test]
+fn a_run_waiting_for_one_that_waits_on_waits_on() {
+    for _ in 0..6 {
+        let o = setup();
+        let (e, v) = (&o.e, o.e.values());
+        let front = e.register(Arc::new(FrontPage));
+        let n = || Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cs, c1, c2, c3) = (n(), n(), n(), n());
+        let (s_op, t1_op, t2_op, t3_op) = (
+            e.register(Arc::new(Slow(cs.clone()))),
+            e.register(Arc::new(Checks(Slow(c1.clone())))),
+            e.register(Arc::new(Slow(c2.clone()))),
+            e.register(Arc::new(Slow(c3.clone()))),
+        );
+        let u = e.new_unit();
+        let [pn, a, x, y, z] = ["pn", "a", "x", "y", "z"].map(|n| v.field(n));
+        let f = e.push(u, front, vec![v.int(-1), v.int(0), pn.0, v.int(1)]);
+        let an = e.push(u, o.def_op, vec![a.0, v.int(1)]);
+        let s = e.push(u, s_op, vec![v.int(0), y.0]);
+        e.push(u, t1_op, vec![v.int(150), x.0, pn.0]);
+        e.push(u, t2_op, vec![v.int(0), z.0, pn.0, x.0]);
+        let t3 = e.push(u, t3_op, vec![v.int(0), ValueId::UNIT, pn.0, z.0]);
+        e.evaluate(4).unwrap();
+        // (an edit of pn alone: T2 moves what T3 has read, which waits for
+        // it from then on)
+        e.replace(f, front, vec![v.int(-1), v.int(0), pn.0, v.int(2)]);
+        e.evaluate(4).unwrap();
+        let was = int(e, t3).unwrap();
+        let old = c3.lock().unwrap().last().copied().unwrap();
+        c3.lock().unwrap().clear();
+        let at = i64::try_from(an.raw()).expect("an id");
+        e.replace(f, front, vec![v.int(at), v.int(30), pn.0, v.int(3)]);
+        e.replace(s, s_op, vec![v.int(400), y.0]);
+        let rep = e.evaluate(4).unwrap();
+        let (now, seen) = (int(e, t3).unwrap(), c3.lock().unwrap().clone());
+        assert_eq!(seen.last(), Some(&now), "{rep:?}");
+        assert_ne!((was, old), (now, now));
+        // (pn moved by one: the new one beside T2's old value)
+        assert!(
+            !seen.contains(&(old + 1)),
+            "T3 went on with the new pn and T2's old value: it read {seen:?}, {old} before: {rep:?}"
         );
         assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
     }

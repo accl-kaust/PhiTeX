@@ -194,6 +194,13 @@ fn golden(name: &str, compress_level: i32, src: &Src, pages: &[BoxNode]) {
 fn dates() {
     assert_eq!(phitex_pdf::pdf_date(1), "D:19700101000001Z");
     assert_eq!(phitex_pdf::pdf_date(1_700_000_000), "D:20231114221320Z");
+    // (as pdftex's with no SOURCE_DATE_EPOCH, TZ=Asia/Riyadh, UTC and
+    // America/St_Johns; C's `%+03d` of -0 hours has no minus)
+    let at = |off: i32| phitex_pdf::pdf_date_at(1_700_000_000, off);
+    assert_eq!(at(180), "D:20231114221320+03'00'");
+    assert_eq!(at(0), "D:20231114221320Z");
+    assert_eq!(at(-210), "D:20231114221320-03'30'");
+    assert_eq!(at(-30), "D:20231114221320+00'30'");
 }
 
 fn hi(src: &Src) -> BoxNode {
