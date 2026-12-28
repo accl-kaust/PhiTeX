@@ -6151,10 +6151,10 @@ pub(crate) fn check_inserted(eng: &Engine, w: Option<&Worker>, n: &Node) {
 
 /// `s`, or what holds it, has been moved: where it does not stand after its
 /// claimer, up to that claim's end, no walk of the claimer's comes to it again, and
-/// it is given back here. The claimer runs again in any case: what follows it is
-/// other nodes now, which its reads do not say where they have the same text (two
-/// blank lines).
-fn give_back_unreached(eng: &Engine, w: Option<&Worker>, s: &Arc<Node>, st: &mut CommitStats) {
+/// it is given back here. Where `s` was moved, the claimer runs again: what follows
+/// it is other nodes now, which its reads do not say where they have the same text
+/// (two blank lines). Moved itself, it does so in any case.
+fn give_back_unreached(eng: &Engine, w: Option<&Worker>, moved: NodeId, s: &Arc<Node>, st: &mut CommitStats) {
     let Some(c) = s.claimer() else {
         return;
     };
@@ -6204,7 +6204,7 @@ fn give_back_unreached(eng: &Engine, w: Option<&Worker>, s: &Arc<Node>, st: &mut
             enqueue(eng, w, s, wake);
         }
     }
-    if cn.state() != State::Gone {
+    if c != moved && cn.state() != State::Gone {
         let wake = Wake {
             by: Some(s.id),
             cause: Cause::Structure,
@@ -6910,7 +6910,7 @@ pub(crate) fn relocate(
         // Where it was to land is where the node it goes after stands, and that
         // one may be on the move itself as the look above is made)
         for h in held.iter().chain([&m]) {
-            give_back_unreached(eng, w, h, st);
+            give_back_unreached(eng, w, m.id, h, st);
         }
         // (the runs that read their siblings over it where it stood, and
         // over where it stands now)
@@ -9784,6 +9784,76 @@ mod tests {
             cx.follow(text, vec![v.int(8)]);
             Ok(ValueId::UNIT)
         }
+    }
+
+    /// C, which holds T after it, is moved after E while E is on the move itself: off
+    /// the line as C's move looks whether it goes past what it holds, which then lands
+    /// further on. T is left before C: held no more, it runs.
+    #[test]
+    fn a_claimer_moved_after_a_node_on_the_move_leaves_none_of_it_behind() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let first = e.push(u, text, vec![v.int(0)]);
+        let c = e.push(u, claimer, vec![v.int(1)]);
+        let ts: Vec<NodeId> = (1..6).map(|k| e.push(u, text, vec![v.int(k)])).collect();
+        let (t, at) = (ts[0], ts[1]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.claimed(c), vec![t]);
+        // (1: C's move is about to look, 2: E is lifted, 3: C is)
+        let step = Arc::new(AtomicU64::new(0));
+        let wait = |step: &AtomicU64, k: u64| {
+            let t = std::time::Instant::now();
+            while step.load(Ordering::SeqCst) < k && t.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+        };
+        let step2 = Arc::clone(&step);
+        e.set_move_hook(Box::new(move |w, _, n| {
+            let to = |k| {
+                step2
+                    .compare_exchange(k, k + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            };
+            if w == "held" && n == c && to(0) {
+                wait(&step2, 2);
+            } else if w == "land" && n == at && to(1) {
+                wait(&step2, 3);
+            } else if w == "land" && n == c {
+                to(2);
+            }
+        }));
+        let other = {
+            let (e, step, last) = (Arc::clone(&e), Arc::clone(&step), ts[3]);
+            std::thread::spawn(move || {
+                wait(&step, 1);
+                let mut st = super::CommitStats::default();
+                let to = super::Target::After(last);
+                super::relocate(&e, None, first, e.node(at), to, &Default::default(), &mut st)
+            })
+        };
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(at);
+        assert!(super::relocate(
+            &e,
+            None,
+            first,
+            e.node(c),
+            to,
+            &Default::default(),
+            &mut st
+        ));
+        assert!(other.join().unwrap());
+        assert_eq!(step.load(Ordering::SeqCst), 3, "the two moves met");
+        assert!(e.before(t, c) && e.before(ts[3], c));
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.node_info(t).unwrap().claimer, None, "T before C");
+        assert_eq!(e.claimed(c), vec![ts[4]]);
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
 
     /// T, one of those of one text that C before it holds (the first of `n`, or the
