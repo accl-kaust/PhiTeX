@@ -9709,6 +9709,54 @@ mod tests {
         }
     }
 
+    /// T, one of those of one text that C before it holds (the first of `n`, or the
+    /// last), is moved to before C: C holds it no more, T runs, and C holds the one
+    /// that follows now, though its reads say the same.
+    fn a_held_node_moved(n: usize, last: bool) {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let first = e.push(u, text, vec![v.int(0)]);
+        let c = e.push(u, claimer, vec![v.int(i64::try_from(n).unwrap())]);
+        let ts: Vec<NodeId> = (0..5).map(|_| e.push(u, text, vec![v.int(7)])).collect();
+        e.evaluate(1).unwrap();
+        assert_eq!(e.claimed(c), ts[..n].to_vec());
+        let t = ts[if last { n - 1 } else { 0 }];
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(first);
+        assert!(super::relocate(
+            &e,
+            None,
+            first,
+            e.node(t),
+            to,
+            &Default::default(),
+            &mut st
+        ));
+        assert!(e.before(t, c));
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.node_info(t).unwrap().claimer, None, "T before C");
+        let left: Vec<NodeId> = ts.iter().copied().filter(|&x| x != t).take(n).collect();
+        assert_eq!(e.claimed(c), left);
+        assert!(left.iter().all(|&x| e.node_info(x).unwrap().claimer == Some(c)));
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
+        // (and gives all back as it goes)
+        e.remove(c);
+        e.evaluate(1).unwrap();
+        assert!(ts.iter().all(|&x| e.node_info(x).unwrap().state == NodeState::Done));
+    }
+
+    #[test]
+    fn a_held_node_moved_before_its_claimer_is_held_no_more() {
+        a_held_node_moved(1, true);
+        a_held_node_moved(3, false);
+        a_held_node_moved(3, true);
+    }
+
     /// T, held by C before it, is moved to before C: C holds it no more, and T runs.
     #[test]
     fn a_node_moved_before_what_holds_it_is_held_no_more() {
