@@ -919,6 +919,35 @@ fn a_kept_load_serves_another_document() {
     assert_eq!(go("third", &above), 1);
 }
 
+/// A document that begins with a load, its kept run serving one with comments
+/// above it.
+#[test]
+fn a_kept_load_at_the_files_first_byte_serves_a_document_with_a_header() {
+    let d = dir("header", &[("ph.sty", "\\def\\hh{H}\n")]);
+    let format = format!("{}{DEF}", common::plain());
+    let kept = Kept::default();
+    let go = |above: &str| {
+        let text = format!("{above}\\usepackage{{ph}}\n\nWords \\hh.\n\n\\bye\n");
+        let k = kept.clone();
+        let o = Options {
+            pkgmemo_source: Some(std::sync::Arc::new(move |key: &str| {
+                k.lock().unwrap().get(key).cloned()
+            })),
+            ..opts(&d, Speculation::Predicted, Vec::new())
+        };
+        let b = common::build(o, Some(&format), &text);
+        let fresh = b.fresh_pkgmemos();
+        kept.lock().unwrap().extend(fresh);
+        let o = opts(&d, Speculation::Off, Vec::new());
+        let want = common::build(o, Some(&format), &text).output().0;
+        same(above, &b.output().0, &want);
+        b.stats.pkg_applied
+    };
+    assert_eq!(go(""), 0);
+    assert_eq!(go("% a header\n%\n"), 1);
+    assert_eq!(go(""), 1);
+}
+
 /// A load that asks how the job's name begins (`\@ifnextchar"`: hyperxmp, in
 /// acmart's class) serves every document whose name answers the same.
 #[test]
