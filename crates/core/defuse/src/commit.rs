@@ -9850,6 +9850,58 @@ mod tests {
         assert_eq!(e.unheld(), Vec::<String>::new());
     }
 
+    /// `[s, t]`: folds `t`, and going on from its last run's state has what that
+    /// one folded; then reads the first contribution to `s`, which it parks on.
+    struct Keeps;
+
+    impl Operation for Keeps {
+        fn name(&self) -> &'static str {
+            "keeps"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [s, t] = [0, 1].map(|i| crate::values::Field(cx.args()[i]));
+            let sum = match cx.resumed() {
+                Some(x) => x,
+                None => cx.fold(t, None, None)?,
+            };
+            let first = cx.next_contribution(s, None)?;
+            cx.park(sum);
+            cx.parked_on(s);
+            Ok(cx.values().list(vec![first.map_or(ValueId::UNIT, |x| x.1), sum]))
+        }
+    }
+
+    #[test]
+    fn a_queued_reader_is_told_that_what_it_kept_moved_too() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // R, parked at the hole B was, is queued as that fills. Before it has run
+        // C, further on, gives t another value: R goes back far enough for that
+        // already and is not asked again, but goes on from its state with what it
+        // had folded of t.
+        let e = Engine::new();
+        let gives = e.register(Arc::new(Gives));
+        let keeps = e.register(Arc::new(Keeps));
+        let v = e.values();
+        let (s, t) = (v.field("s"), v.field("t"));
+        let u = e.new_unit();
+        let b = e.push(u, gives, vec![s.0, v.int(1)]);
+        let c = e.push(u, gives, vec![t.0, v.int(2)]);
+        let r = e.push(u, keeps, vec![s.0, t.0]);
+        e.evaluate(1).unwrap();
+        let had = e.output(r);
+        let filled = crate::node::Wake {
+            by: Some(b),
+            cause: crate::Cause::Range { field: s, by: b },
+            at_ns: 0,
+        };
+        assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), filled));
+        e.replace(c, gives, vec![t.0, v.int(20)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.unheld(), Vec::<String>::new());
+        assert_ne!(e.output(r), had);
+    }
+
     #[test]
     fn a_nodes_old_place_is_told_by_a_neighbour_that_stayed() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
