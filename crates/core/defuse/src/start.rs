@@ -370,6 +370,7 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     // its pictures, 23% of its build)
     if node.record().is_none()
         && eng.guide.gave_up.load(Ordering::SeqCst)
+        && std::env::var_os("PHITEX_X4").is_none()
         && eng.op(node.op()).settles_at_quiet()
         && !eng.op(node.op()).works_at_frontier()
         && !eng.op(node.op()).final_only()
@@ -593,7 +594,19 @@ fn take_back(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, f: Field, again: b
         n.on_start.store(false, Ordering::SeqCst);
         eng.front.asking.lock().push(n.id);
     }
+    unknown(eng, n);
     crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
+}
+
+/// What `n` made on its start is not to be had: it stands on the line till its
+/// next run commits, and who reads there waits for that as for an edited
+/// node's (`sched::hold_for`). (Read as it stood, floats2col's routines ran on
+/// the boxes a piece took from the wrong list while it ran again beside them,
+/// up to 45 ms, and ran again after it.)
+fn unknown(eng: &Engine, n: &Node) {
+    if std::env::var_os("PHITEX_X3").is_none() {
+        crate::sched::mark_edited(eng, n);
+    }
 }
 
 /// Whether the front stands past `n`.
@@ -651,6 +664,7 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
             n.on_start.store(false, Ordering::SeqCst);
             eng.front.asking.lock().push(n.id);
         }
+        unknown(eng, n);
         crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
         return true;
     }
@@ -678,6 +692,7 @@ pub(crate) fn ask_at_work(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, reads
     }
     if let Some(f) = bad {
         eng.front.refuted.fetch_add(1, Ordering::Relaxed);
+        unknown(eng, n);
         crate::guide::wrong(eng, w, f, None);
         crate::sched::mark_stale_now(eng, w, n, wake(eng, f));
     }
@@ -882,6 +897,7 @@ fn verify_reads(eng: &Engine, w: &Worker, n: &Arc<Node>) -> Option<bool> {
             });
         }
         let f = rd.kind().field().unwrap_or(eng.depth_field);
+        unknown(eng, n);
         crate::guide::wrong(eng, Some(w), f, None);
         crate::sched::mark_stale_now(eng, Some(w), n, wake(eng, f));
         return Some(false);
