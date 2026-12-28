@@ -3679,6 +3679,7 @@ impl Graph {
         let set_proj = eng.register_projection(Arc::new(crate::val::set_projection));
         eng.set_append(Arc::new(crate::val::append_items));
         let skel_proj = eng.register_projection(Arc::new(crate::val::skeleton_projection));
+        let allocs_proj = eng.register_projection(Arc::new(crate::pdfout::allocs_projection));
         let ops = Ops {
             exec,
             put,
@@ -3750,6 +3751,7 @@ impl Graph {
             append_proj,
             set_proj,
             skel_proj,
+            allocs_proj,
         };
         let _ = shared.set(ops.clone());
         declare_fields(&eng);

@@ -16,6 +16,7 @@ mod expand_depth;
 mod fatal;
 mod handles;
 mod ini;
+mod objnums;
 mod pages2;
 mod pkgrec;
 mod probe;

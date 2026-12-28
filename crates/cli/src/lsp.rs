@@ -1106,6 +1106,7 @@ fn attached(watch: &Arc<Watch>, first: &Value, mut input: impl BufRead, out: std
             origins: None,
             changed: None,
             parts: serde_json::Map::new(),
+            unfinished: false,
         }),
         None => server.diagnostics(&diags),
     }

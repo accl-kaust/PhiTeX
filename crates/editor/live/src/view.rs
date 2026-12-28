@@ -106,6 +106,12 @@ pub struct Built {
     /// The build's parts for a timing popover, merged into the `settled`
     /// event (`Built::parts_of`; empty: none, a failed build).
     pub parts: serde_json::Map<String, Value>,
+    /// The engine did not finish it (a layout that never settles, a
+    /// panic, the time limit: [`crate::session::Report::internal`]): its
+    /// pages are those of a pass on the way, no document's. The last
+    /// build's stay, their PDF and hashes, as its files do on disk
+    /// (`pdf` and `hashes` are not read).
+    pub unfinished: bool,
 }
 
 impl Built {
@@ -317,6 +323,10 @@ struct Diff {
 struct Pages {
     pdf: Option<Arc<[u8]>>,
     hashes: Vec<u64>,
+    /// The last build's that had pages: what the viewers go on showing
+    /// after one that shipped none, and what the next one's pages are
+    /// streamed over ([`Pages::stand`]).
+    last: Vec<u64>,
     history: i32,
     ms: f64,
     /// The pages' origins made so far for this build, each when asked
@@ -333,6 +343,20 @@ struct Pages {
     /// The outline made from the `.toc` for this build, when asked
     /// ([`Ask::Outline`]).
     outline: Option<Value>,
+}
+
+impl Pages {
+    /// The pages the viewers show while the next build streams its own.
+    /// (After a build that shipped none they keep the ones before it: the
+    /// next build's first page streamed alone made a document of 15 pages
+    /// one of 1, then 2, until it was in.)
+    fn stand(&self) -> &[u64] {
+        if self.hashes.is_empty() {
+            &self.last
+        } else {
+            &self.hashes
+        }
+    }
 }
 
 /// A viewer's state and its requests' answers.
@@ -838,6 +862,11 @@ impl Viewer {
         lock(&self.pages).pdf.clone()
     }
 
+    /// The last build's pages, by hash (the document's, whatever is shown).
+    pub fn page_hashes(&self) -> Vec<u64> {
+        lock(&self.pages).hashes.clone()
+    }
+
     /// The document's job name (`thesis` of `thesis.tex`, `--jobname`'s):
     /// its downloads' name where its PDF has no title.
     pub fn set_job(&self, job: &str) {
@@ -1317,7 +1346,7 @@ impl Viewer {
     /// Told only while the document's pages are the ones shown, as
     /// [`Viewer::stream_page`]'s.
     pub fn withdraw_page(&self, k: usize) {
-        let settled = lock(&self.pages).hashes.len();
+        let settled = lock(&self.pages).stand().len();
         let told = lock(&self.streamed).withdraw(k, settled);
         if let Some(e) = told.filter(|_| !lock(&self.diff).shown) {
             self.emit(&e);
@@ -1503,31 +1532,37 @@ impl Viewer {
         *lock(&self.streamed) = Streamed::default();
         *lock(&self.stream_reads) = StreamReads::default();
         let mut pages = lock(&self.pages);
-        let changed: Vec<usize> = b
-            .hashes
-            .iter()
-            .enumerate()
-            .filter(|&(k, h)| pages.hashes.get(k) != Some(h))
-            .map(|(k, _)| k + 1)
-            .collect();
-        // (pages the build has no more: a change too, as one it drew again)
-        let gone = pages.hashes.len().saturating_sub(b.hashes.len());
-        pages.pdf.clone_from(&b.pdf);
-        // (a build's origins: none made, each page's when it is asked,
-        // the `origins` op; never on the typing path)
-        pages.origins.clone_from(&b.origins);
-        pages.placed.clear();
-        pages.cites.clear();
-        pages.outline = None;
-        pages.made = b
-            .origins
-            .as_ref()
-            .map(|o| (0..o.pages.len()).collect())
-            .unwrap_or_default();
+        let (mut changed, mut gone) = (Vec::new(), 0);
+        if !b.unfinished {
+            changed = b
+                .hashes
+                .iter()
+                .enumerate()
+                .filter(|&(k, h)| pages.hashes.get(k) != Some(h))
+                .map(|(k, _)| k + 1)
+                .collect();
+            // (pages the build has no more: a change too, as one it drew again)
+            gone = pages.hashes.len().saturating_sub(b.hashes.len());
+            pages.pdf.clone_from(&b.pdf);
+            // (a build's origins: none made, each page's when it is asked,
+            // the `origins` op; never on the typing path)
+            pages.origins.clone_from(&b.origins);
+            pages.placed.clear();
+            pages.cites.clear();
+            pages.outline = None;
+            pages.made = b
+                .origins
+                .as_ref()
+                .map(|o| (0..o.pages.len()).collect())
+                .unwrap_or_default();
+            pages.hashes.clone_from(&b.hashes);
+            if !b.hashes.is_empty() {
+                pages.last.clone_from(&b.hashes);
+            }
+        }
         pages.history = b.history;
         pages.ms = b.ms;
-        let n = b.hashes.len();
-        pages.hashes.clone_from(&b.hashes);
+        let n = pages.hashes.len();
         drop(pages);
         if let Some(d) = &b.diagnostics {
             self.set_diagnostics(d);
@@ -1700,7 +1735,12 @@ impl Viewer {
             let (hashes, inexact) = if d.shown {
                 d.streamed.over(d.hashes.clone())
             } else {
-                lock(&s.streamed).over(p.hashes.clone())
+                let st = lock(&s.streamed);
+                st.over(if st.hashes.is_empty() {
+                    p.hashes.clone()
+                } else {
+                    p.stand().to_vec()
+                })
             };
             (hashes, p.history, p.ms, inexact)
         };
@@ -2357,6 +2397,66 @@ mod tests {
         assert_eq!(take().last().unwrap()["event"], "page");
     }
 
+    /// A build the engine did not finish leaves the last one's pages, and
+    /// one that shipped none does not make the next one's first pages all
+    /// there are: a document of 15 pages was shown as one of 2, for good
+    /// after a layout that never settled, until the build was in after an
+    /// error with no page.
+    #[test]
+    fn the_last_builds_pages_stand_where_a_build_has_none_of_its_own() {
+        let v = Viewer::default();
+        let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+        {
+            let got = got.clone();
+            v.on_emit(Box::new(move |t: &str| {
+                lock(&got).push(serde_json::from_str(t).unwrap());
+            }));
+        }
+        let pages = |v: &Viewer| -> usize {
+            serde_json::from_str::<Value>(&v.answer(&json!({"id": 1, "op": "pages"}))).unwrap()
+                ["json"]["pages"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let build = |pdf: Option<&[u8]>, hashes: Vec<u64>, unfinished: bool| Built {
+            pdf: pdf.map(Arc::from),
+            hashes,
+            history: 2,
+            ms: 0.0,
+            diagnostics: None,
+            since_ms: None,
+            origins: None,
+            changed: None,
+            parts: serde_json::Map::new(),
+            unfinished,
+        };
+        let doc: Vec<u64> = (1..=15).collect();
+        v.built(&build(Some(b"15 pages"), doc.clone(), false));
+        // (a pass on the way had two)
+        v.stream_page(1, 0x77, vec![5; 10], 2, true);
+        assert_eq!(pages(&v), 15);
+        assert_eq!(v.built(&build(None, vec![1, 0x77], true)), (Vec::new(), 15));
+        assert_eq!(pages(&v), 15);
+        assert_eq!(v.pdf().as_deref(), Some(&b"15 pages"[..]));
+        // (one that shipped none says so, and the next streams over the
+        // pages still shown)
+        v.built(&build(None, Vec::new(), false));
+        assert_eq!(pages(&v), 0);
+        v.stream_page(0, 0x78, vec![6; 10], 1, true);
+        v.stream_page(1, 0x79, vec![6; 10], 2, true);
+        assert_eq!(pages(&v), 15);
+        lock(&got).clear();
+        v.withdraw_page(1);
+        assert_eq!(
+            *lock(&got),
+            [json!({"event": "withdrawn", "k": 1, "pages": 15})]
+        );
+        // (a shorter document is one, once its build is in)
+        v.built(&build(Some(b"2 pages"), vec![0x78, 0x79], false));
+        assert_eq!(pages(&v), 2);
+    }
+
     #[test]
     fn a_page_streamed_after_its_build_is_in_takes_nothing_over() {
         let v = Viewer::default();
@@ -2383,6 +2483,7 @@ mod tests {
             origins: None,
             changed: None,
             parts: serde_json::Map::new(),
+            unfinished: false,
         });
         take();
         // (page 2's file, made beside the evaluation, after its build came
@@ -2428,6 +2529,7 @@ mod tests {
             origins: None,
             changed: None,
             parts: serde_json::Map::new(),
+            unfinished: false,
         });
         take();
         v.stream_page(1, 0x23, vec![6; 10], 2, true);
@@ -2501,6 +2603,7 @@ mod tests {
             origins: None,
             changed: None,
             parts: serde_json::Map::new(),
+            unfinished: false,
         });
         assert_eq!(ask(3)["json"]["pending"], true);
     }

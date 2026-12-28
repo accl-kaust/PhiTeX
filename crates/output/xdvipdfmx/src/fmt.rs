@@ -21,15 +21,43 @@ impl Buf {
     }
     /// `%d`.
     pub fn int(&mut self, v: i32) {
-        let _ = write!(self, "{v}");
+        self.long(i64::from(v));
     }
     /// `%ld` and the like.
     pub fn long(&mut self, v: i64) {
-        let _ = write!(self, "{v}");
+        if v < 0 {
+            self.push(b'-');
+        }
+        self.digits(v.unsigned_abs());
     }
     /// `%u`.
     pub fn uint(&mut self, v: u32) {
-        let _ = write!(self, "{v}");
+        self.digits(u64::from(v));
+    }
+    /// The decimal digits of `v`. (By hand: a page's content is mostly
+    /// numbers, and `core::fmt` was a third of what folding a page of
+    /// Grail's into its file cost.)
+    pub fn digits(&mut self, mut v: u64) {
+        let mut d = [0u8; 20];
+        let mut i = d.len();
+        loop {
+            i -= 1;
+            d[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        self.0.extend_from_slice(&d[i..]);
+    }
+    /// The `width` last decimal digits of `v`, zeros before them.
+    pub fn zero_digits(&mut self, mut v: u64, width: usize) {
+        let at = self.0.len();
+        self.0.resize(at + width, b'0');
+        for c in self.0[at..].iter_mut().rev() {
+            *c = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
     }
     /// `%0Nu`.
     pub fn zero_padded(&mut self, v: u64, width: usize) {
@@ -114,7 +142,17 @@ pub fn p_dtoa(b: &mut Buf, value: f64, prec: usize) {
     } else if i.is_infinite() {
         b.extend(b"inf");
     } else if i != 0.0 {
-        let _ = write!(b, "{i:.0}");
+        // (whole: its digits)
+        if i < 9_007_199_254_740_992.0 {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a whole number from 1 to 2^53"
+            )]
+            b.digits(i as u64);
+        } else {
+            let _ = write!(b, "{i:.0}");
+        }
     } else if g == 0 {
         b.0.truncate(start);
         b.push(b'0');
@@ -375,6 +413,33 @@ mod tests {
         let mut b = Buf::new();
         p_dtoa(&mut b, v, 3);
         b.0
+    }
+
+    /// The digits written by hand are `core::fmt`'s.
+    #[test]
+    fn digits_as_fmt() {
+        let mut b = Buf::new();
+        let mut want = alloc::string::String::new();
+        for v in [0, 1, 9, 10, 99, 100, 12_345, i64::MAX, i64::MIN, -1, -10] {
+            b.long(v);
+            let _ = write!(want, "{v}");
+        }
+        for v in [i32::MIN, i32::MAX, 0, -7] {
+            b.int(v);
+            let _ = write!(want, "{v}");
+        }
+        for v in [u32::MAX, 0, 1_000_000] {
+            b.uint(v);
+            let _ = write!(want, "{v}");
+        }
+        assert_eq!(b.0, want.as_bytes());
+        for v in [1.0, 7.5, 1e15, 9_007_199_254_740_991.0, 9e15, 1e16, 1e300] {
+            let mut b = Buf::new();
+            p_dtoa(&mut b, v, 0);
+            // (a half rounds away: `(int)(f + 0.5)`)
+            let whole = if v == 7.5 { 8.0 } else { v };
+            assert_eq!(b.0, alloc::format!("{whole:.0}").as_bytes(), "{v}");
+        }
     }
 
     #[test]

@@ -25542,6 +25542,7 @@ var PreviewSession = class {
     this.pkg.failed = [];
     this.texError = void 0;
     this.hashes = [];
+    this.stood = [];
     this.fresh = true;
     return this.reopen();
   }
@@ -25810,6 +25811,13 @@ var PreviewSession = class {
   }
   /** The pages' hashes, as the core has them now. */
   hashes = [];
+  /**
+   * The pages the view was last given. A build that ships none leaves them
+   * shown (`hashes` empty), and the next one's pages come over them: laid
+   * out alone, its first two made a document of 15 pages one of 2 until it
+   * was in.
+   */
+  stood = [];
   /** Tell the view which pages there are (by hash). */
   /** `given`: the hashes a reply carried (the open's), else asked for. */
   /** The pages streamed not exact, by hash (`{"event":"page","exact":false}`, the pages answer's `inexact`). */
@@ -25828,7 +25836,7 @@ var PreviewSession = class {
     this.tr("layout", { pages: this.hashes.length });
     this.setPages(this.hashes.length);
     if (!had && this.hashes.length) this.sink.origins?.();
-    if (this.hashes.length) this.sink.layout(this.hashes, this.previews);
+    if (this.hashes.length) this.sink.layout(this.stood = this.hashes, this.previews);
     this.drawPeers();
     void this.peerPages();
     if (this.sink.goto && !this.noOriginsPrefetch) this.glyphsAll();
@@ -26533,14 +26541,14 @@ var PreviewSession = class {
   onWatch(e) {
     switch (e.event) {
       case "page": {
-        const hs = [...this.hashes];
+        const hs = [...this.hashes.length ? this.hashes : this.stood];
         while (hs.length < Math.max(e.k + 1, e.pages ?? 0)) hs.push("");
         hs[e.k] = e.hash;
         this.hashes = hs;
         if (e.exact === false) this.previews.add(e.hash);
         else this.previews.delete(e.hash);
         this.setPages(hs.length);
-        this.sink.layout?.(hs, this.previews);
+        this.sink.layout?.(this.stood = hs, this.previews);
         this.drawPeers();
         void this.peerPages();
         return;

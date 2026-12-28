@@ -1746,6 +1746,77 @@ fn watch_cold_build_under_no_time_limit_finishes() {
     );
 }
 
+/// A build the engine does not finish (here past its time limit, a long
+/// text put on the third page) leaves the viewer the last one's pages, as it leaves the
+/// PDF file: of 15 pages it showed the few the stopped build had reached,
+/// and no PDF to draw them from. The fix's build is shown as any other.
+#[test]
+fn watch_unfinished_build_keeps_the_viewers_pages() {
+    use serde_json::json;
+    let _one = one();
+    let doc = |third: &str| {
+        let mut t = "\\pdfoutput=1\n".to_string() + &plain();
+        for k in 1..=15 {
+            let _ = writeln!(
+                t,
+                "Page {k}{}.\\vfill\\eject",
+                if k == 3 { third } else { "" }
+            );
+        }
+        t + "\\end\n"
+    };
+    let dir = scratch("watch-unfinished");
+    std::fs::write(dir.join("doc.tex"), doc("")).expect("the document");
+    let mut child = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+        .args([
+            "watch", "--write", "--json", "--ini", "--etex", "-j", "1", "doc.tex",
+        ])
+        .env("PHITEX_TIME_LIMIT_SECS", "2")
+        .env("XDG_RUNTIME_DIR", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("phitex watch runs");
+    let stdout = child.stdout.take().expect("its output");
+    let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+    let mut seen = Vec::new();
+    let url = until(&mut lines, "event", &"viewer".into(), &mut seen)["url"]
+        .as_str()
+        .expect("the viewer's url")
+        .to_owned();
+    let first = until(&mut lines, "build", &1.into(), &mut seen);
+    assert_eq!(first["ok"], true, "{first}");
+    let mut viewer = Viewer::connect(&url);
+    let pages = |v: &mut Viewer| {
+        v.ask(&json!({"id": 1, "op": "pages"}))["json"]["pages"]
+            .as_array()
+            .cloned()
+            .expect("the pages")
+    };
+    let had = pages(&mut viewer);
+    assert_eq!(had.len(), 15);
+    let long = "\n\nA paragraph of some words that takes more than one line of the page it stands on, so that it is broken into lines and set. ".repeat(100_000);
+    std::fs::write(dir.join("doc.tex"), doc(&long)).expect("the edit");
+    let stopped = until(&mut lines, "build", &2.into(), &mut seen);
+    assert_ne!(stopped["ok"], true, "{stopped}");
+    let why = stopped.to_string();
+    assert!(why.contains("time limit"), "not past its limit: {why}");
+    assert_eq!(pages(&mut viewer), had, "after {stopped}");
+    let last = viewer.ask(&json!({"id": 2, "op": "frame", "page": 14, "scale": 1.0}));
+    assert_eq!(last["ok"], true, "the last page's frame: {last}");
+    std::fs::write(dir.join("doc.tex"), doc(" again")).expect("the fix");
+    let fixed = until(&mut lines, "build", &3.into(), &mut seen);
+    assert_eq!(fixed["ok"], true, "{fixed}");
+    let now = pages(&mut viewer);
+    assert_eq!(now.len(), 15);
+    assert_ne!(now[2], had[2], "the page the fix changed");
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(b"q\n");
+    }
+    let _ = child.wait();
+}
+
 /// Two copies of the binary (other paths, other times) share the format
 /// cache: a format is cached under the build's identity (a hash of its
 /// sources, `tex::build_id`), not the executable's path, size or time.
