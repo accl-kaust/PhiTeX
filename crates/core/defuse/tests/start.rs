@@ -785,41 +785,40 @@ fn what_a_refuted_start_made_is_waited_for() {
             let slow = t.eng.push(u, t.id, vec![v.int(-1), v.int(20_000_000), f]);
             let a = t.eng.push(u, t.id, vec![v.int(1), v.int(10_000_000), g, f]);
             let b = t.eng.push(u, t.id, vec![v.int(2), v.int(0), o, g]);
-            let op = t.op.clone();
+            let runs = |op: &Mix, x: NodeId| op.ran.lock().expect("none panics").iter().filter(|&&y| y == x).count();
+            let (op, again) = (t.op.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            let seen = again.clone();
             t.eng.set_guide(
                 &[z, slow, a, b],
                 Box::new(move |_, x| x != Field(g)),
                 Box::new(|_, _| None),
                 // (`a`'s start, wrong; none for `b`, let go as the guide
-                // ends: with `a` at work again. Not for ever: `a` may have
-                // begun with the front at it, and run once)
+                // ends: with `a` at work once more since what it read was
+                // made. Not for ever, a run of it may have come before)
                 Box::new(move |cx| {
                     cx.piece(0, &[]);
                     cx.piece(1, &[]);
                     cx.piece(2, &[(Field(f), Some(cx.eng.values().int(5)))]);
                     let t0 = std::time::Instant::now();
-                    while op.runs.load(Ordering::SeqCst) < 4 && t0.elapsed().as_secs() < 1 {
+                    let late = || t0.elapsed().as_secs() >= 1;
+                    while cx.eng.output(slow).is_none() && !late() {
                         std::thread::yield_now();
                     }
+                    let k = runs(&op, a);
+                    while runs(&op, a) == k && !late() {
+                        std::thread::yield_now();
+                    }
+                    seen.store(!late() && runs(&op, b) == 0, Ordering::SeqCst);
                 }),
             );
             t.eng.evaluate(n).expect("evaluates");
             assert!(t.eng.check_invariants().is_empty(), "-j{n}");
-            let ran = t.op.ran.lock().expect("no run panics").clone();
-            let runs = |x| ran.iter().filter(|&&y| y == x).count();
-            eprintln!(
-                "order -j{n}: z {} slow {} a {} b {}: {ran:?}",
-                z.raw(),
-                slow.raw(),
-                a.raw(),
-                b.raw()
-            );
-            if runs(a) == 2 {
+            if again.load(Ordering::SeqCst) {
                 met += 1;
-                assert_eq!(runs(b), 1, "-j{n}: {ran:?}");
+                assert_eq!(runs(&t.op, b), 1, "-j{n}: {:?}", t.op.ran.lock().expect("none panics"));
             }
         }
-        assert!(met > 0, "-j{n}: no start refuted");
+        assert!(met > 0, "-j{n}: no start refuted with the other still to run");
     }
 }
 
