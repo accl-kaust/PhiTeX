@@ -84,14 +84,6 @@ pub(crate) const MAX_RESIDUE: usize = 20_000;
 /// The commands a run does before it may be cut, by default.
 pub(crate) const CUT_MIN: u64 = 3000;
 
-/// The bytes from which a file read in a package load is one the load is cut
-/// at ([`Run::load_cut`]): none yet but as told (observe, `PHITEX_LOAD_CUT`).
-pub(crate) fn load_cut_min() -> usize {
-    crate::exec::obs_str!("PHITEX_LOAD_CUT")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(usize::MAX)
-}
-
 impl Run<'_, '_> {
     /// At the end of the run's text with something of its own open
     /// ([`Run::open_span`]), where the run would read on into the next
@@ -228,59 +220,6 @@ impl Run<'_, '_> {
             .group_cuts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(true)
-    }
-
-    /// At the end of a command of a package load, after the start or the end
-    /// of a large file it reads: it ends here, its rest a continuation
-    /// (true), where the state is nameable; else at the next command where it
-    /// is. Where that is is the load's text's alone.
-    pub(crate) fn load_cut(&mut self) -> R<bool> {
-        let why = self.load_cut_refusal()?;
-        if crate::exec::obs_flag!("PHITEX_CUT_TRACE") {
-            eprintln!(
-                "cut: node {} ({}), a load, after {} commands: {}, conds {}, input levels {} | {}",
-                self.cx.node().raw(),
-                self.op_name(),
-                self.cmds,
-                why.unwrap_or("cut"),
-                self.conds.len(),
-                self.input.levels.len(),
-                self.trace_macros()
-            );
-        }
-        if why.is_some() {
-            return Ok(false);
-        }
-        self.rd.load_cut = false;
-        self.muts += 1;
-        self.cut = Some(self.cand);
-        self.text_cut = true;
-        Ok(true)
-    }
-
-    fn load_cut_refusal(&mut self) -> R<Option<&'static str>> {
-        if !self.nest.is_empty() {
-            return Ok(Some("a group or a list of its own"));
-        }
-        if self.cut.is_some() || self.close_cont.is_some() || self.tool_cut.is_some() {
-            return Ok(Some("cut already"));
-        }
-        if !self.ins_pending.is_empty() || !self.kids.is_empty() {
-            return Ok(Some("insertions or children"));
-        }
-        if let Some(why) = self.open_state_refusal() {
-            return Ok(Some(why));
-        }
-        if self.main_items_since(self.cand_marks.last().map_or(0, |m| m.contribs)) {
-            return Ok(Some("items pending for the page"));
-        }
-        if !self.csname_defer.is_empty() {
-            return Ok(Some("a look-up put off"));
-        }
-        if self.rest_blank()? {
-            return Ok(Some("blank input left"));
-        }
-        Ok(None)
     }
 
     /// Why the run may not end at the group's close it is at with a

@@ -887,9 +887,6 @@ pub(crate) struct Reading {
     /// ([`Run::pop_level`]): at its end the run may be cut there
     /// ([`Run::group_cut`]).
     pub(crate) group_closed: bool,
-    /// A package load came to where a large file of its own begins or ends:
-    /// it is cut at the next command it can be ([`Run::load_cut`]).
-    pub(crate) load_cut: bool,
     /// XeTeX's `prev_class` and `space_class`: the class of the last
     /// character of the run of characters just made (`char_class_boundary`
     /// where none is), for `\XeTeXinterchartoks` (`crate::xetex`).
@@ -924,7 +921,6 @@ impl Reading {
             chars_live: None,
             chars_eff: crate::build::SF_UNREAD,
             group_closed: false,
-            load_cut: false,
             ic_prev: crate::xetex::CLASS_BOUNDARY,
             ic_space: 0,
             xenc: Vec::new(),
@@ -7467,9 +7463,6 @@ impl<'c, 'a> Run<'c, 'a> {
                 // (a group of its own closed: the run may end here, its
                 // rest a continuation, `crate::cut`)
                 if self.rd.group_closed && self.group_cut()? {
-                    return Ok(());
-                }
-                if self.rd.load_cut && self.load_cut()? {
                     return Ok(());
                 }
             }

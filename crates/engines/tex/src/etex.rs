@@ -1132,8 +1132,6 @@ pub(crate) fn the_toks(r: &mut Run<'_, '_>) -> R<Vec<Tok>> {
 
 /// The end-of-file marker of a pseudo file.
 const EOF_PSEUDO: &str = "\u{10FFFE}eofp";
-/// The end of a file a package load is cut at ([`Run::load_cut`]).
-pub(crate) const EOF_LARGE: &str = "\u{10FFFE}eofL";
 
 /// `\scantokens` (`pseudo_start`, pdfTeX §1766–§1771): the token list
 /// shown as a string, cut into lines at `\newlinechar`, read as a file.
@@ -1202,7 +1200,6 @@ pub(crate) fn end_of_file(r: &mut Run<'_, '_>, marker: &str) -> R<()> {
     if !pseudo {
         r.log("close", ")")?;
     }
-    r.rd.load_cut |= base == EOF_LARGE;
     // §362: `end_file_reading; check_outer_validity`
     r.file_ended()?;
     Ok(())
