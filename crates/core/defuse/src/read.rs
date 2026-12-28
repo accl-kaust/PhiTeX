@@ -666,6 +666,16 @@ pub(crate) fn step(eng: &Engine, v: Option<ValueId>, s: Step) -> Option<ValueId>
             vals.with_list(v?, |xs| xs.iter().all(|x| ks.contains(x)))
                 .map(|b| vals.bool(b))
         }
+        Step::Holds(x) => vals.with_list(v?, |xs| xs.contains(&x)).map(|b| vals.bool(b)),
+        Step::Covers(spec) => {
+            let (k, n) = vals.with_list(spec, |s| Some((*s.first()?, vals.as_int(*s.get(1)?)?)))??;
+            vals.with_list(v?, |xs| {
+                xs.as_chunks::<3>().0.iter().any(|&[g, a, b]| {
+                    g == k && vals.as_int(a).is_some_and(|a| a <= n) && vals.as_int(b).is_some_and(|b| n <= b)
+                })
+            })
+            .map(|b| vals.bool(b))
+        }
         Step::Cmp(k) => {
             let a = vals.as_int(v?)?;
             let b = vals.as_int(k)?;
@@ -1738,6 +1748,53 @@ fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> boo
             }
         }
         cur = eng.order.next(sid, seg.lo);
+    }
+    None
+}
+
+/// The last node before `me` in its unit, back to the one of its own
+/// operation before it, that has something left to commit in this pass
+/// ([`unsettled_before`]): the text of its own page, for a page's routine.
+/// Not its placer nor that one's: any of them may be waiting, or come to
+/// wait, for what `me` makes (`Ctx::wait_for_placed`), and each would wait
+/// for the other.
+pub(crate) fn unsettled_since_last_alike(eng: &Engine, me: &Node) -> Option<NodeId> {
+    let to = pos_of(eng, me.id)?;
+    let from = unit_start(eng, me);
+    let placers: Vec<NodeId> = std::iter::successors(me.parent, |&p| eng.placed_node(p)?.parent).collect();
+    // (several of its operation side by side, two pages fired at one place:
+    // the text before the first of them is all of theirs)
+    let mut beside = true;
+    let mut cur = eng.seg_for_pos(to).map(|s| s.id);
+    while let Some(sid) = cur {
+        let seg = eng.seg(sid);
+        if seg.unit == me.unit {
+            let inner = seg.inner.read();
+            for (_, id) in inner.nodes.range((Excluded(from), Excluded(to))).rev() {
+                let n = eng.node(*id);
+                if n.unit != me.unit {
+                    continue;
+                }
+                if n.op() == me.op() {
+                    if beside {
+                        continue;
+                    }
+                    return None;
+                }
+                beside = false;
+                if matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                    && !eng.op(n.op()).final_only()
+                    && !n.held_panic.load(Ordering::Acquire)
+                    && !placers.contains(id)
+                {
+                    return Some(*id);
+                }
+            }
+        }
+        if seg.lo <= from {
+            return None;
+        }
+        cur = eng.order.prev(sid, seg.lo);
     }
     None
 }

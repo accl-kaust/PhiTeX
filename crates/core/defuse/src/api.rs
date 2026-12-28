@@ -218,6 +218,14 @@ pub enum Step {
     /// as not expanding) is not asked again when an earlier first use of
     /// a name moves later.
     Within(ValueId),
+    /// Whether a list has element `x`.
+    Holds(ValueId),
+    /// Whether a flat list of `key, first, last` in turn (the last two
+    /// integers) has one of key `k` with `n` from first to last, `spec`
+    /// the list `[k, n]`. A reader that asks whether something was used at
+    /// one place of many stands while the stretches grow or shrink
+    /// elsewhere.
+    Covers(ValueId),
     /// A derived read (docs/spec-relative-counters.md §3), `spec` the
     /// list `[base, prefix, j, suffix]`: the value of the field named
     /// `prefix`, the decimal digits of `v + j`, `suffix`, where `v` is the
@@ -431,6 +439,17 @@ pub trait Operation: Send + Sync {
     /// last commit moved a read (`Node::moves`), not only for those it read
     /// from (`sched::work`). The order of the runs only.
     fn chains(&self) -> bool {
+        false
+    }
+
+    /// Whether its nodes read a value the settling layer makes for each of
+    /// them of the text before it (default no): a page's routine reads its
+    /// page. In an edit one runs again only once that is made: the text since
+    /// the one before it is through, and the layer's node that placed it has
+    /// nothing to run (`sched::input_open`). Asked again sooner, for the marks
+    /// of the page before, it ran on the page of before the edit, and once
+    /// more on its own. The order of the runs only.
+    fn waits_for_input(&self) -> bool {
         false
     }
 

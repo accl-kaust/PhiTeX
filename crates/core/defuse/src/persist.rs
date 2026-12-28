@@ -535,6 +535,8 @@ fn put_step(out: &mut Vec<u8>, t: &mut ValueTable<'_>, s: &Step) {
         Step::Ranks(x) => (16, t.put(x)),
         Step::Distinct => (17, 0),
         Step::Names(x) => (18, t.put(x)),
+        Step::Holds(x) => (19, t.put(x)),
+        Step::Covers(x) => (20, t.put(x)),
     };
     out.push(tag);
     put(out, x);
@@ -586,6 +588,8 @@ fn get_step(c: &mut Cur<'_>, vals: &Vals, n_paths: usize, n_projs: usize) -> R<S
             Step::Distinct
         }
         18 => Step::Names(val(c)?),
+        19 => Step::Holds(val(c)?),
+        20 => Step::Covers(val(c)?),
         k => return Err(bad(format!("a step of unknown kind {k}"))),
     })
 }

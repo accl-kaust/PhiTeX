@@ -124,6 +124,8 @@ impl Engine {
                     Step::Rank(x) => (13, 0, Some(x)),
                     Step::Ranks(x) => (14, 0, Some(x)),
                     Step::Distinct => (15, 0, None),
+                    Step::Holds(x) => (16, 0, Some(x)),
+                    Step::Covers(x) => (17, 0, Some(x)),
                     Step::Names(_) | Step::Each(_) => return None,
                 })
             })
@@ -155,6 +157,8 @@ impl Engine {
                     (13, Some(x)) => Step::Rank(x),
                     (14, Some(x)) => Step::Ranks(x),
                     (15, _) => Step::Distinct,
+                    (16, Some(x)) => Step::Holds(x),
+                    (17, Some(x)) => Step::Covers(x),
                     _ => return None,
                 })
             })

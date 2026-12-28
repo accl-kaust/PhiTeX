@@ -2059,10 +2059,7 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
                     // seen once, and a first form that checked the first
                     // wake's field let a stale read of the second stand, an
                     // amsldoc -j16 build wrong by one /PageLabels entry)
-                    let moved = node
-                        .record()
-                        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, &mut memo)));
-                    if !moved {
+                    if !a_read_moved(eng, node, &mut memo) {
                         continue;
                     }
                     // (`PHITEX_HELD_TRACE`: each pass's re-asked readers and
@@ -2142,10 +2139,14 @@ fn work_loop(eng: &Engine, pool: &Pool, w: &Worker, mut src: Option<&mut dyn Edi
             // go (`release_waiting`); let go with
             // it, one read what it had yet to define and ran again once it
             // had: `settle::runs_held_at_the_frontier_are_let_go_the_
-            // earliest_first`, red on every try with T2 waiting for T1)
+            // earliest_first`, red on every try with T2 waiting for T1. Nor
+            // those waiting for one that so waits on, however many between:
+            // a page's routine that waited for its text, held for a routine
+            // before it, went on the page of before the edit, six routines
+            // at once in Grail's, and each again on its own)
             {
-                let going: crate::values::FxHashSet<NodeId> = rel.iter().chain(&read_backs).copied().collect();
                 let mut m = pool.shared.waiting.lock();
+                let going = commits_to_come(&m, rel.iter().chain(&read_backs).copied());
                 // (none waits on a stale run's definitions past here: the
                 // quiet point walked them all above, `Ctx::wait_for_settling`)
                 debug_assert!(
@@ -2425,7 +2426,11 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
         h("seen", n.id, n.id);
     }
     match n.state() {
-        State::Dirty => merge_woke(eng, n, wake),
+        State::Dirty => {
+            if !merge_woke(eng, n, &wake) {
+                return mark_dirty_now(eng, w, n, wake);
+            }
+        }
         State::Running => {
             // (told before looking again: either its commit, which sets
             // `committing` and then reads `asked`, sees this, or this
@@ -2648,6 +2653,69 @@ pub(crate) fn hold_wake(eng: &Engine, w: Option<&Worker>, n: NodeId, wake: Wake)
     }
 }
 
+/// Whether `node`, clean, a wake of which was held, has a read that no
+/// longer holds: every read is asked, not the woken field's alone.
+fn a_read_moved(eng: &Engine, node: &Node, memo: &mut crate::read::FoldMemo) -> bool {
+    node.record()
+        .is_some_and(|r| r.reads.iter().any(|rd| !crate::read::holds(eng, node, &rd, memo)))
+}
+
+/// The wakes held for a definition its node withdrew (`held_edge`'s
+/// first case) whose readers the settling layer's frontier has passed, fired:
+/// the layer has come by, and what would have defined it again there has
+/// run. (A reader at the frontier itself is not passed: a page that fires in
+/// it is still being made.) Each reader's reads are checked first, as at the
+/// quiet point: one defined again as it was asks nothing. Kept for that
+/// point, the text ran last and alone wherever no other wait made the line
+/// quiet before: a paragraph added to sample-sigconf, one page's piece 100 ms
+/// after the routine that no longer fires in it.
+///
+/// Once an evaluation for each reader, its later ones left to the quiet
+/// point: the reader stands before the routine, whose page is made of its
+/// lines, so the two can go round, the routine defining what the reader does
+/// without and withdrawing what it does with. The quiet points count such
+/// turns (`Limits::settle_passes`); fired here each time, nothing would.
+pub(crate) fn release_withdrawn(eng: &Engine, w: Option<&Worker>) {
+    let fr = eng.frontier.load(Ordering::Acquire);
+    let end = match fr.checked_sub(1).map(|x| eng.placed_node(NodeId::from_raw(x))) {
+        None => None,
+        Some(Some(x)) if x.state() != State::Gone => Some(x.pos_hint()),
+        Some(_) => return,
+    };
+    let epoch = eng.epoch.load(Ordering::Acquire);
+    let passed = |n: NodeId, wake: &Wake| {
+        let Cause::Changed { field, .. } = wake.cause else {
+            return false;
+        };
+        wake.by
+            .and_then(|b| eng.placed_node(b))
+            .is_some_and(|b| eng.op(b.op()).settles_now(field, eng.values()))
+            && eng.placed_node(n).is_some_and(|x| {
+                end.is_none_or(|e| x.pos_hint() < e) && x.early_epoch.swap(epoch, Ordering::AcqRel) != epoch
+            })
+    };
+    let go: Vec<(NodeId, Wake)> = {
+        let mut held = eng.held.lock();
+        if held.is_empty() {
+            return;
+        }
+        let (go, keep) = std::mem::take(&mut *held)
+            .into_iter()
+            .partition(|(n, wake)| passed(*n, wake));
+        *held = keep;
+        go
+    };
+    // (off the list, checked after it: a commit that moves one of these
+    // reads from here on asks its readers itself)
+    let mut memo = crate::read::FoldMemo::new();
+    for (n, wake) in go {
+        let Some(node) = eng.placed_node(n) else { continue };
+        if node.state() != State::Clean || a_read_moved(eng, node, &mut memo) {
+            mark_stale_now(eng, w, node, wake);
+        }
+    }
+}
+
 /// `mark_dirty` with no wake held.
 pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wake: Wake) -> bool {
     note_move(eng, wake.by, n, &wake.cause);
@@ -2670,8 +2738,9 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
                 }
             }
             State::Dirty | State::RunningDirty => {
-                merge_woke(eng, n, wake);
-                return false;
+                if merge_woke(eng, n, &wake) {
+                    return false;
+                }
             }
             State::Inert | State::RunningInert | State::Gone => return false,
         }
@@ -2684,7 +2753,16 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
 /// the start itself), never one dropped for the cause already there: a
 /// loop resuming from its state past a change behind it would keep a sum
 /// that change made stale.
-fn merge_woke(eng: &Engine, n: &Node, wake: Wake) {
+///
+/// False where `n`'s run has begun meanwhile: it may have looked already
+/// (`Ctx::new`), and what it goes on with was checked by nobody. It is asked as
+/// one at work is. (Told before looking again: still queued, its run begins after
+/// this and sees it.)
+fn merge_woke(eng: &Engine, n: &Node, wake: &Wake) -> bool {
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("merging", n.id, n.id);
+    }
     let mut w = n.woke.lock();
     n.wakes.fetch_add(1, Ordering::SeqCst);
     // (two causes, one told: the run checks the reads it keeps, which the
@@ -2698,8 +2776,13 @@ fn merge_woke(eng: &Engine, n: &Node, wake: Wake) {
         n.woke_merged.store(true, Ordering::SeqCst);
     }
     if !keeps_woke(eng, w.as_ref(), &wake.cause) {
-        *w = Some(wake);
+        *w = Some(Wake {
+            by: wake.by,
+            cause: wake.cause.clone(),
+            at_ns: wake.at_ns,
+        });
     }
+    matches!(n.state(), State::Dirty | State::RunningDirty)
 }
 
 /// The site a wake's cause names, where its run goes back before.
@@ -2742,12 +2825,17 @@ pub(crate) fn wake_redundant(eng: &Engine, n: &Node, c: &Cause) -> bool {
     }
     // (two causes, one told, as [`merge_woke`]: the run, which takes its cause
     // under this lock, checks what it keeps)
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("merging", n.id, n.id);
+    }
     let woke = n.woke.lock();
     let redundant = keeps_woke(eng, woke.as_ref(), c);
     if redundant {
         n.woke_merged.store(true, Ordering::SeqCst);
     }
-    redundant
+    // (told before looking again, as `merge_woke`)
+    redundant && n.state() == State::Dirty
 }
 
 /// (`PHITEX_STALL_SECS=n`, profile) No run has ended for `n` seconds
@@ -3305,6 +3393,27 @@ fn to_try(eng: &Engine, sh: &Shared, node: &Node, on: NodeId) {
     sh.wake_one();
 }
 
+/// The nodes whose commit is to come once `going` go: those, and all that
+/// wait (`waiting`: by the node waited for) for one of them, or for one that
+/// does. A ring of waits reaches none of `going`, so none of it is there,
+/// nor what waits for it: the quiet point lets those go, or none of them
+/// ever would. Each wait is looked at once.
+fn commits_to_come(
+    waiting: &FxHashMap<NodeId, Vec<NodeId>>,
+    going: impl Iterator<Item = NodeId>,
+) -> crate::values::FxHashSet<NodeId> {
+    let mut all: crate::values::FxHashSet<NodeId> = going.collect();
+    let mut from: Vec<NodeId> = all.iter().copied().collect();
+    while let Some(on) = from.pop() {
+        for &n in waiting.get(&on).into_iter().flatten() {
+            if all.insert(n) {
+                from.push(n);
+            }
+        }
+    }
+    all
+}
+
 /// Whether `node`, taken to run, waits for its trial under way instead,
 /// which queues it when it ends, in this entry's place. One queued twice
 /// (each entry counted, `Shared::outstanding`) may be taken twice meanwhile:
@@ -3372,6 +3481,21 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         node.held.store(true, Ordering::Release);
         park_waiting(eng, pool, w, node, Some(x));
         to_try(eng, &pool.shared, node, x);
+        return Ok(());
+    }
+    // (what the settling layer makes for it is still being made)
+    if !quiet
+        && pool.shared.n > 1
+        && eng.holds_on.load(Ordering::Acquire)
+        && node.run_record().is_some()
+        && eng.op(node.op()).waits_for_input()
+        && let Some(x) = input_open(eng, node)
+    {
+        if run_log() {
+            elog!("input: node {} waits for {}", n.raw(), x.raw());
+        }
+        node.held.store(true, Ordering::Release);
+        park_waiting(eng, pool, w, node, Some(x));
         return Ok(());
     }
     // (not where its last run stands: nothing is run then. amsldoc's \section
@@ -4394,6 +4518,32 @@ pub(crate) fn past_frontier(eng: &Engine, node: &Node, fr: u64) -> bool {
             .is_some_and(|x| x.state() != State::Gone && node.pos_hint() > x.pos_hint())
 }
 
+/// What is left to do before the settling layer has made `node` what it
+/// reads (`Operation::waits_for_input`), if anything: the last node of the
+/// text it is made of, that since the node of its own operation before it,
+/// that has yet to commit; and, those through, the layer's node that placed
+/// it, where that one is to run. Not what stands before that text: it may
+/// yet move where the text is cut, and seldom does, and a page's routine
+/// that waited for every page before it ran beside nothing.
+///
+/// It cannot wait for ever. The text it waits for stands before it, waits
+/// for others before itself or for a child it placed, which stands before
+/// `node` too, and reads nothing that `node` sets: that is read by what
+/// stands after it. The layer's node parks on no node, a give-back it misses
+/// ends its run. Where a node before it does wait for it, the one that
+/// placed it and takes its output, it goes first: no node waits here for
+/// such a placer (`read::unsettled_since_last_alike`). And a quiet point,
+/// where nothing is left to run, lets every waiter go (`work_loop`).
+fn input_open(eng: &Engine, node: &Node) -> Option<NodeId> {
+    if let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_since_last_alike(eng, node)) {
+        return Some(x);
+    }
+    let maker = eng.placed_node(node.parent?)?;
+    (eng.op(maker.op()).works_at_frontier()
+        && matches!(maker.state(), State::Dirty | State::Running | State::RunningDirty))
+    .then_some(maker.id)
+}
+
 /// Whether `node`'s run waits at frontier `fr`: held by the window alone
 /// (`Node::held_window`), while past it and not let go by it
 /// (`Node::window_pass`); else while past the frontier. The one test of
@@ -5039,6 +5189,40 @@ mod trial_tests {
 }
 
 #[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    /// The nodes kept waiting of `waits` (who, for whom) as `going` go.
+    fn kept(waits: &[(u64, u64)], going: &[u64]) -> Vec<u64> {
+        let id = NodeId::from_raw;
+        let mut m: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        for &(n, on) in waits {
+            m.entry(id(on)).or_default().push(id(n));
+        }
+        let come = commits_to_come(&m, going.iter().map(|&n| id(n)));
+        let mut out: Vec<u64> = waits.iter().filter(|w| come.contains(&id(w.1))).map(|w| w.0).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// One that waits for a node let go waits on, and one that waits for
+    /// that one, however far; the rest are let go.
+    #[test]
+    fn a_chain_waits_on_to_its_end() {
+        assert_eq!(kept(&[(2, 1), (3, 2), (4, 3), (6, 5), (7, 6)], &[1]), [2, 3, 4]);
+        assert_eq!(kept(&[(2, 1), (3, 2)], &[]), [0; 0]);
+    }
+
+    /// A ring is let go whole, and what waits for it, beside a chain that
+    /// is kept.
+    #[test]
+    fn a_ring_is_let_go() {
+        assert_eq!(kept(&[(1, 2), (2, 3), (3, 1), (4, 3), (5, 4), (7, 6)], &[6]), [7]);
+        assert_eq!(kept(&[(1, 1)], &[]), [0; 0]);
+    }
+}
+
+#[cfg(test)]
 mod barrier_tests {
     //! A collection is made with every worker at its barrier, once for each
     //! time one is wanted ([`Pool::barrier`]).
@@ -5301,6 +5485,49 @@ mod asked_as_it_ends {
         n.woke_merged.store(false, Ordering::SeqCst);
         super::mark_stale_now(&e, None, n, wake(t));
         assert!(n.woke_merged.load(Ordering::SeqCst), "told of the second");
+    }
+
+    /// A queued reader's run begins as the reader is told that there were two changes,
+    /// and has looked already: it goes on with what it kept, unchecked. It is asked as
+    /// one at work is.
+    #[test]
+    fn a_reader_that_begins_its_run_as_it_is_told_of_a_second_change_is_asked() {
+        for way in ["dirty", "stale", "redundant"] {
+            let e = Arc::new(Engine::new());
+            let def = e.register(Arc::new(Def));
+            let reads = e.register(Arc::new(Reads));
+            let v = e.values();
+            let (g, t) = (v.field("g"), v.field("t"));
+            let u = e.new_unit();
+            let a = e.push(u, def, vec![g.0, v.int(1)]);
+            let r = e.push(u, reads, vec![g.0, t.0]);
+            e.evaluate(1).unwrap();
+            let cause = |field| crate::api::Cause::Changed { field, site: Some(a) };
+            let wake = |field| super::Wake {
+                by: Some(a),
+                cause: cause(field),
+                at_ns: 0,
+            };
+            let n = e.node(r);
+            super::mark_dirty_now(&e, None, n, wake(g));
+            assert_eq!(n.state(), State::Dirty);
+            let weak = Arc::downgrade(&e);
+            e.set_move_hook(Box::new(move |at, _, m| {
+                if at == "merging"
+                    && m == r
+                    && let Some(e) = weak.upgrade()
+                    && e.node(r).cas_state(State::Dirty, State::Running)
+                {
+                    // (as `Ctx::new`)
+                    e.node(r).woke_merged.store(false, Ordering::SeqCst);
+                }
+            }));
+            match way {
+                "dirty" => assert!(super::mark_dirty_now(&e, None, n, wake(t)), "to run again"),
+                "stale" => assert!(super::mark_stale_now(&e, None, n, wake(t)), "to run again"),
+                _ => assert!(!super::wake_redundant(&e, n, &cause(t)), "to be asked"),
+            }
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod derived;
 mod filed_reads;
 mod final_only;
 mod fixes;
+mod inputs;
 mod keep_longest;
 mod loopback;
 mod merged_wake;

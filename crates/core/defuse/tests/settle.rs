@@ -531,6 +531,32 @@ impl Operation for Slow {
     }
 }
 
+/// [`Slow`], its time spent as a long run's is, checking as it goes: what
+/// waits behind it is offered to the workers with nothing to do.
+struct Checks(Slow);
+
+impl Operation for Checks {
+    fn name(&self) -> &'static str {
+        "checks"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let v = cx.values();
+        let a = cx.args().to_vec();
+        let mut sum = 1;
+        for &f in &a[2..] {
+            sum += cx.read(Field(f))?.and_then(|x| v.as_int(x)).unwrap_or(0);
+        }
+        self.0.0.lock().unwrap().push(sum);
+        for _ in 0..v.as_int(a[0]).unwrap_or(0) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            cx.tick(1)?;
+        }
+        cx.define(Field(a[1]), v.int(sum));
+        Ok(v.int(sum))
+    }
+}
+
 /// `[at, ms, f, x]`: sleeps `ms` milliseconds, then in one commit stands
 /// the frontier at node `at` (-1: none) and defines f := x, a page value.
 struct FrontPage;
@@ -604,6 +630,236 @@ fn runs_held_at_the_frontier_are_let_go_the_earliest_first() {
         assert!(
             !seen.contains(&(1 + 2 + 2)),
             "T2 went on with the new pn and T1's old x: it read {seen:?}: {rep:?}"
+        );
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}
+
+/// `[x, f]`: a page's routine: f := x, asked for at once by the text that
+/// reads it; nothing where x is 0.
+struct Conflict;
+
+impl Operation for Conflict {
+    fn name(&self) -> &'static str {
+        "conflict"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        if cx.values().as_int(a[0]) != Some(0) {
+            cx.define(Field(a[1]), a[0]);
+        }
+        Ok(a[0])
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+
+    fn settles_now(&self, _: Field, _: &Values) -> bool {
+        true
+    }
+}
+
+/// A definition a routine withdraws asks the text that read it once the
+/// layer's frontier has passed that text, not when the line is next quiet:
+/// line R (the routine), T (reads f), A, F (the layer: after 30 ms the
+/// frontier at `at`), S (text, 400 ms). With the frontier past T, T has run
+/// before S is through; with it at T itself, whose page is still being made,
+/// T waits for the quiet point.
+#[test]
+fn a_withdrawn_definition_asks_its_reader_once_the_layer_has_passed() {
+    for passed in [true, false] {
+        let o = setup();
+        let (e, v) = (&o.e, o.e.values());
+        let conflict = e.register(Arc::new(Conflict));
+        let front = e.register(Arc::new(FrontPage));
+        let slow = e.register(Arc::new(Slow(Arc::default())));
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let noted = e.register(Arc::new(Noted(order.clone())));
+        let u = e.new_unit();
+        let [f, a, pn, y] = ["f", "a", "pn", "y"].map(|n| v.field(n));
+        let r = e.push(u, conflict, vec![v.int(1), f.0]);
+        let t = e.push(u, noted, vec![f.0]);
+        let an = e.push(u, o.def_op, vec![a.0, v.int(1)]);
+        let l = e.push(u, front, vec![v.int(-1), v.int(0), pn.0, v.int(1)]);
+        let s = e.push(u, slow, vec![v.int(0), y.0]);
+        e.evaluate(4).unwrap();
+        assert_eq!(int(e, t), Some(1));
+        order.lock().unwrap().clear();
+        let at = i64::try_from(if passed { an } else { t }.raw()).expect("an id");
+        let t0 = std::time::Instant::now();
+        e.replace(r, conflict, vec![v.int(0), f.0]);
+        e.replace(l, front, vec![v.int(at), v.int(30), pn.0, v.int(2)]);
+        e.replace(s, slow, vec![v.int(400), y.0]);
+        let rep = e.evaluate(4).unwrap();
+        assert_eq!(int(e, t), Some(0), "{rep:?}");
+        let ran: Vec<bool> = order
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|x: &std::time::Instant| x.duration_since(t0).as_millis() < 300)
+            .collect();
+        assert_eq!(ran, [passed], "one run, before the text after it is through: {rep:?}");
+        assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
+    }
+}
+
+/// `[c, d, s]`: a piece of text, its lines (in s) by what a page after it
+/// tells it, c and d defined or not: the next of four states in a ring (c:
+/// 2, d: 1; 0, 1, 3, 2).
+struct Lines;
+
+impl Operation for Lines {
+    fn name(&self) -> &'static str {
+        "lines"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let mut told = 0;
+        for &f in &a[..2] {
+            let is = cx.read_at(Field(f), phitex_defuse::At::End(cx.unit()))?;
+            told = 2 * told + usize::from(matches!(is, phitex_defuse::FieldAt::Def(..)));
+        }
+        cx.contribute(Field(a[2]), cx.values().int([1, 3, 0, 2][told]));
+        Ok(ValueId::UNIT)
+    }
+}
+
+/// `[c, d, s, on, at]`: the page of the text before it: its frontier at
+/// node `at`, past that text, and with `on` 1 it defines c and d as s says.
+struct Tells;
+
+impl Operation for Tells {
+    fn name(&self) -> &'static str {
+        "tells"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let a = cx.args().to_vec();
+        let int = |x| cx.values().as_int(x).unwrap_or(0);
+        let (on, at) = (int(a[3]) == 1, int(a[4]).unsigned_abs());
+        let one = cx.values().int(1);
+        let lines = cx.fold(Field(a[2]), None, None)?;
+        let says = cx.values().as_int(lines).unwrap_or(0);
+        cx.set_frontier(Some(phitex_defuse::NodeId::from_raw(at)));
+        for (f, bit) in [(a[0], 2), (a[1], 1)] {
+            if on && says & bit != 0 {
+                cx.define(Field(f), one);
+            }
+        }
+        Ok(lines)
+    }
+
+    fn settles_at_quiet(&self) -> bool {
+        true
+    }
+
+    fn settles_now(&self, _: Field, _: &Values) -> bool {
+        true
+    }
+}
+
+/// A piece of text and its page that never agree, the page telling the piece
+/// two things in turn and taking them back in turn: the quiet points count
+/// the turns, and the evaluation ends with an error. (A withdrawal fired
+/// early each time, no turn needed a quiet point. Of two states alone the
+/// nodes' runs before the last stand, `Ctx::last_run_stands`, and move no
+/// frontier.)
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a debug build stops at the count")]
+fn a_page_that_never_settles_ends_the_evaluation() {
+    for threads in [1, 4] {
+        let e = Engine::new();
+        let v = e.values();
+        e.set_limits(phitex_defuse::Limits {
+            time: Some(std::time::Duration::from_secs(10)),
+            ..phitex_defuse::Limits::default()
+        });
+        let def = e.register(Arc::new(Def {
+            runs: AtomicU64::new(0),
+        }));
+        let (lines, tells) = (e.register(Arc::new(Lines)), e.register(Arc::new(Tells)));
+        let [a, c, d, s] = ["a", "c", "d", "s"].map(|n| v.field(n));
+        e.declare_accumulator(s, Arc::new(phitex_defuse::SumMonoid));
+        let u = e.new_unit();
+        e.push(u, lines, vec![c.0, d.0, s.0]);
+        let at = e.push(u, def, vec![a.0, v.int(1)]);
+        let at = v.int(i64::try_from(at.raw()).expect("an id"));
+        let p = e.push(u, tells, vec![c.0, d.0, s.0, v.int(0), at]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(int(&e, p), Some(1));
+        e.replace(p, tells, vec![c.0, d.0, s.0, v.int(1), at]);
+        let r = e.evaluate(threads);
+        assert!(
+            matches!(r, Err(phitex_defuse::EvalError::Unsettled { .. })),
+            "-j{threads}: {r:?}"
+        );
+    }
+}
+
+/// `[f]`: f's value, 0 for none; notes when it ran.
+struct Noted(Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
+
+impl Operation for Noted {
+    fn name(&self) -> &'static str {
+        "noted"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        let f = Field(cx.args()[0]);
+        let n = cx.read(f)?.and_then(|x| cx.values().as_int(x)).unwrap_or(0);
+        self.0.lock().unwrap().push(std::time::Instant::now());
+        Ok(cx.values().int(n))
+    }
+}
+
+/// The same with one more after them, T3 (reads pn and what T2 defines of
+/// x): it waits for T2, which waits for T1, which the quiet point lets go.
+/// T3 waits on too: let go there, for T2 was not itself let go, it ran on
+/// the new pn and T2's old value.
+#[test]
+fn a_run_waiting_for_one_that_waits_on_waits_on() {
+    for _ in 0..6 {
+        let o = setup();
+        let (e, v) = (&o.e, o.e.values());
+        let front = e.register(Arc::new(FrontPage));
+        let n = || Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cs, c1, c2, c3) = (n(), n(), n(), n());
+        let (s_op, t1_op, t2_op, t3_op) = (
+            e.register(Arc::new(Slow(cs.clone()))),
+            e.register(Arc::new(Checks(Slow(c1.clone())))),
+            e.register(Arc::new(Slow(c2.clone()))),
+            e.register(Arc::new(Slow(c3.clone()))),
+        );
+        let u = e.new_unit();
+        let [pn, a, x, y, z] = ["pn", "a", "x", "y", "z"].map(|n| v.field(n));
+        let f = e.push(u, front, vec![v.int(-1), v.int(0), pn.0, v.int(1)]);
+        let an = e.push(u, o.def_op, vec![a.0, v.int(1)]);
+        let s = e.push(u, s_op, vec![v.int(0), y.0]);
+        e.push(u, t1_op, vec![v.int(150), x.0, pn.0]);
+        e.push(u, t2_op, vec![v.int(0), z.0, pn.0, x.0]);
+        let t3 = e.push(u, t3_op, vec![v.int(0), ValueId::UNIT, pn.0, z.0]);
+        e.evaluate(4).unwrap();
+        // (an edit of pn alone: T2 moves what T3 has read, which waits for
+        // it from then on)
+        e.replace(f, front, vec![v.int(-1), v.int(0), pn.0, v.int(2)]);
+        e.evaluate(4).unwrap();
+        let was = int(e, t3).unwrap();
+        let old = c3.lock().unwrap().last().copied().unwrap();
+        c3.lock().unwrap().clear();
+        let at = i64::try_from(an.raw()).expect("an id");
+        e.replace(f, front, vec![v.int(at), v.int(30), pn.0, v.int(3)]);
+        e.replace(s, s_op, vec![v.int(400), y.0]);
+        let rep = e.evaluate(4).unwrap();
+        let (now, seen) = (int(e, t3).unwrap(), c3.lock().unwrap().clone());
+        assert_eq!(seen.last(), Some(&now), "{rep:?}");
+        assert_ne!((was, old), (now, now));
+        // (pn moved by one: the new one beside T2's old value)
+        assert!(
+            !seen.contains(&(old + 1)),
+            "T3 went on with the new pn and T2's old value: it read {seen:?}, {old} before: {rep:?}"
         );
         assert!(e.check_invariants().is_empty(), "{:?}", e.check_invariants());
     }
