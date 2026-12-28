@@ -82,10 +82,10 @@ mod xetex;
 mod xpic;
 
 pub use api::{
-    AnalysisStore, Build, ContentKey, Diagnostic, EditSender, EnvReask, FAIL_END, FONT_KEY, Finder,
-    Hint, LoadStats, Mktex, Options, PageSettled, PkgrecSource, PreludeSource, RunReport as Report,
-    Save, Severity, Speculation, Stats, ToolFinder, ToolSearch, byte_ends, engine_id,
-    file_stat_key, font_name, terminal_banner,
+    AnalysisStore, Build, ContentKey, Diagnostic, EditSender, EnvReask, FAIL_END, FONT_KEY,
+    FileZone, Finder, Hint, LoadStats, Mktex, Options, PageSettled, PkgrecSource, PreludeSource,
+    RunReport as Report, Save, Severity, Speculation, Stats, ToolFinder, ToolSearch, byte_ends,
+    engine_id, file_stat_key, font_name, terminal_banner,
 };
 pub use exec::{
     Progress, SpawnWorker, StreamHook, StreamedPage, cpus as exec_cpus, end_threads,

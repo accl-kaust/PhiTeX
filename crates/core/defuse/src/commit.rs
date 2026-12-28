@@ -565,14 +565,13 @@ pub(crate) fn assert_siblings_hold(eng: &Engine) {
     }
 }
 
-/// (debug, observe) The claims at a settled evaluation's end: each
+/// (debug, observe; `PHITEX_END_CHECK`) The claims at a settled evaluation's end: each
 /// taken node held by a live claimer whose walk reaches it, each claimer's
 /// walk from itself to its last taken sibling holding every sibling it
 /// takes there, and no taken node's definitions or contributions filed at
 /// its place. A line per breach: a unit held twice, or by none, is a
 /// claim race (the `TikZ` manual at -j16 typeset a table's first row
 /// twice, its unit in a rest's claim and on the line on its own).
-#[cfg(any(debug_assertions, feature = "observe"))]
 pub(crate) fn claims_breaches(eng: &Engine) -> Vec<String> {
     let mut out = Vec::new();
     let mut walked: FxHashSet<(NodeId, NodeId)> = FxHashSet::default();
@@ -3304,6 +3303,10 @@ pub(crate) fn commit_stood(
 ) -> Option<CommitStats> {
     let t0 = Instant::now();
     let ww = Some(w);
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("stood", node.id, node.id);
+    }
     // (a `next` read is filed at the node its search stops at now, which
     // the record does not hold: a commit files it again, `file_ranges`)
     if node.moved.load(Ordering::Acquire)
@@ -5167,7 +5170,7 @@ pub(crate) fn learn_shape(eng: &Engine, w: Option<&Worker>, op: OpId, f: Field, 
     let v = eng.values();
     let plus = |carried: Option<ValueId>, c: i64| read::rel_add(v, carried, c);
     let mut carried: Option<ValueId> = read::env_value(eng, f);
-    let mut to_walk: Vec<(SegId, NodeId)> = Vec::new();
+    let mut to_walk: Vec<(SegId, NodeId, Rel)> = Vec::new();
     for sid in eng.order.all() {
         let s = eng.seg(sid);
         let mut inner = s.inner.write();
@@ -5230,7 +5233,15 @@ pub(crate) fn learn_shape(eng: &Engine, w: Option<&Worker>, op: OpId, f: Field, 
                     i += 1;
                 }
                 if let Some(cc) = d.rel {
-                    let nv = read::rel_plain(eng, cc, carried);
+                    // (an alias of the field itself is followed after the
+                    // lock, as in `walk_here`)
+                    let on_self = carried.is_some_and(|x| read::alias_of_self(v, f, x));
+                    let nv = if on_self {
+                        to_walk.push((sid, d.by, cc));
+                        d.value
+                    } else {
+                        read::rel_plain(eng, cc, carried)
+                    };
                     if nv != d.value {
                         if let Some(e) = m.get_mut(&dp) {
                             e.value = nv;
@@ -5238,7 +5249,7 @@ pub(crate) fn learn_shape(eng: &Engine, w: Option<&Worker>, op: OpId, f: Field, 
                         eng.node(d.by).restated.fetch_add(1, Ordering::AcqRel);
                         eng.bump(f);
                         st.relative_resolved += 1;
-                        to_walk.push((sid, d.by));
+                        to_walk.push((sid, d.by, cc));
                     }
                     carried = Some(nv);
                 } else {
@@ -5263,10 +5274,13 @@ pub(crate) fn learn_shape(eng: &Engine, w: Option<&Worker>, op: OpId, f: Field, 
             });
             *last = Some(Arc::new(RunRecord::provisional(defs)));
             st.shaped += 1;
-            to_walk.push((sid, n));
+            to_walk.push((sid, n, Rel::Add(c)));
         }
     }
-    for (sid, n) in to_walk {
+    // (in the line's order, each from the value its input gives now: one after
+    // an alias of the field itself was filed as that alias plus its constant)
+    for (sid, n, c) in to_walk {
+        settle_rel(eng, f, n, c);
         reask(eng, w, f, eng.node(n).pos_hint(), sid, n, st);
     }
 }

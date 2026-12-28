@@ -313,3 +313,69 @@ fn a_touched_files_date_is_read_again() {
     let log = b.output().1;
     assert!(log.contains("[D:20040110"), "the date read again: {log}");
 }
+
+/// `\pdfcreationdate` and the date of the job's own files are the job's
+/// clock, in its zone (`makepdftime`, texmfmp.c), as the PDF's
+/// `/CreationDate`; a file's own date is in its zone at that date.
+/// (`1970-01-01` where the process had no `SOURCE_DATE_EPOCH`, issue #91,
+/// and `Z` after a local time.)
+#[test]
+fn the_jobs_date_is_its_clock_in_its_zone() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("inputs-jobdate");
+    let _ = std::fs::create_dir_all(&dir);
+    let f = dir.join("aged.tex");
+    std::fs::write(&f, "\\relax\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&f)
+        .and_then(|h| {
+            h.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_hours(495_252))
+        })
+        .expect("the file's time set");
+    let whole = f.display().to_string();
+    let src = "\\pdfoutput=1 \\immediate\\openout3=mine.txt \
+               \\immediate\\write16{[\\pdfcreationdate]}\
+               \\immediate\\write16{[\\pdffilemoddate{\\jobname.log}]}\
+               \\immediate\\write16{[\\pdffilemoddate{mine.txt}]}\
+               \\immediate\\write16{[\\pdffilemoddate{aged.tex}]}\
+               \\shipout\\hbox{}\\end\n";
+    let go = |epoch_zone: i32, file_zone: Option<phitex_tex::FileZone>| {
+        let (inner, whole) = (common::finder(&dir), whole.clone());
+        let finder: phitex_tex::Finder = std::sync::Arc::new(move |key: &str| {
+            if key == "aged.tex" {
+                return Some((whole.clone(), std::fs::read(&whole).ok()?));
+            }
+            inner(key)
+        });
+        let o = phitex_tex::Options {
+            finder,
+            epoch: Some(1_798_461_153),
+            epoch_zone,
+            file_zone,
+            ..common::options("./clock.tex", "clock", "", &dir)
+        };
+        common::build(o, Some(&common::plain()), src).output()
+    };
+    // (Paris: an hour east in winter, two on 2026-07-01, the file's day)
+    let paris = |t: i64| if t < 1_792_000_000 { 120 } else { 60 };
+    for (zone, file, now, aged) in [
+        (0, None, "D:20261228123233Z", "D:20260701120000Z"),
+        (
+            60,
+            Some(std::sync::Arc::new(paris) as phitex_tex::FileZone),
+            "D:20261228123233+01'00'",
+            "D:20260701140000+02'00'",
+        ),
+        (-210, None, "D:20261228123233-03'30'", "D:20260701120000Z"),
+    ] {
+        let (pdf, log) = go(zone, file);
+        let said: Vec<&str> = log.lines().filter(|l| l.starts_with("[D:")).collect();
+        let want = [now, now, now, aged].map(|d| format!("[{d}]"));
+        assert_eq!(said, want, "{log}");
+        let info = format!("/CreationDate ({now})");
+        assert!(
+            pdf.windows(info.len()).any(|w| w == info.as_bytes()),
+            "no {info} in the PDF"
+        );
+    }
+}

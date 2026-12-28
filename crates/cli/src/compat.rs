@@ -228,6 +228,7 @@ pub fn main(progname: &str, args: &[String]) -> ! {
         std::process::exit(1);
     });
     let jobname = jobname.unwrap_or_else(|| job_of(&file));
+    let (pdf_date, pdf_zone) = session::pdf_date(&engine);
     let job = Job {
         engine,
         ini,
@@ -245,7 +246,9 @@ pub fn main(progname: &str, args: &[String]) -> ! {
         synctex,
         recorder,
         shell_escape,
-        pdf_date: session::pdf_date(&engine),
+        pdf_date,
+        pdf_zone,
+        file_zone: session::file_zone(),
         // (one run, as the program's)
         fixpoint: false,
         cache_limit: None,

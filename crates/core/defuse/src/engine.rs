@@ -1881,6 +1881,16 @@ impl Engine {
                 eprintln!("defuse stale-audit: {line}");
             }
         }
+        // (`PHITEX_END_CHECK=1`, a check of any build: every read and relation of
+        // every clean node asked again, where each node stands, and who holds those
+        // taken; a line for each that is not as it was left. A text whose files read
+        // back do not settle has some)
+        if std::env::var_os("PHITEX_END_CHECK").is_some() {
+            let claims = crate::commit::claims_breaches(self);
+            for l in self.unheld().into_iter().chain(self.misplaced()).chain(claims) {
+                eprintln!("end-check: {l}");
+            }
+        }
         // (debug: settled, every clean node's reads of its siblings hold)
         #[cfg(debug_assertions)]
         crate::commit::assert_siblings_hold(self);
@@ -2913,6 +2923,97 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// The reads of clean nodes that do not hold, a line each: none after an
+    /// evaluation.
+    #[must_use]
+    pub fn unheld(&self) -> Vec<String> {
+        let v = self.values();
+        let show = |x: Option<ValueId>| x.map_or_else(|| "-".to_owned(), |x| v.render(x).chars().take(120).collect());
+        let mut out = Vec::new();
+        for i in 0..self.nodes.len() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            let Some(r) = n.run_record().filter(|_| n.state() == State::Clean) else {
+                continue;
+            };
+            let mut memo = crate::read::FoldMemo::new();
+            for rd in r.reads.iter() {
+                if crate::read::holds(self, n, &rd, &mut memo) {
+                    continue;
+                }
+                out.push(format!(
+                    "node {} ({}) runs {}: {} {:?} seen {} now {}",
+                    n.id.raw(),
+                    self.op(n.op()).name(),
+                    n.runs.load(Ordering::Relaxed),
+                    rd.kind().field().map(|f| v.render(f.0)).unwrap_or_default(),
+                    *rd.kind(),
+                    show(rd.seen()),
+                    show(crate::read::answer(self, n, rd.kind(), rd.path())),
+                ));
+            }
+        }
+        // (and the relations: each is filed as the value its input gives,
+        // which the walk of a change before it puts right)
+        for sid in self.order.all() {
+            let rels: Vec<_> = {
+                let inner = self.seg(sid).inner.read();
+                (inner.defs.iter())
+                    .flat_map(|(&f, m)| m.iter().filter_map(move |(_, d)| Some((f, d.by, d.rel?, d.value))))
+                    .collect()
+            };
+            for (f, by, c, filed) in rels {
+                let now = crate::commit::rel_value_at(self, f, by, c);
+                if now != filed && self.node(by).state() == State::Clean {
+                    out.push(format!(
+                        "node {} ({}) runs {}: relation on {} filed {} now {}",
+                        by.raw(),
+                        self.op(self.node(by).op()).name(),
+                        self.node(by).runs.load(Ordering::Relaxed),
+                        v.render(f.0),
+                        show(Some(filed)),
+                        show(Some(now)),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// What is said of a live node that stands before its anchor.
+    ///
+    /// A node placed after another stands after it: a placement's anchor is the
+    /// node it was put after, `place_after`, and what moves the anchor moves
+    /// what stands under it.
+    fn before_its_anchor(&self, node: &Node) -> Option<String> {
+        let held = |n: &Node| matches!(n.state(), State::Gone | State::Inert);
+        let an = self.placed_node(node.anchor()?)?;
+        if held(node) || held(an) || an.pos_hint() < node.pos_hint() {
+            return None;
+        }
+        Some(format!(
+            "node {} ({}, parent {:?}, slot {}) stands at {} before its anchor {} ({}, parent {:?}) at {}",
+            node.id.raw(),
+            self.op(node.op()).name(),
+            node.parent.map(NodeId::raw),
+            node.slot(),
+            node.pos_hint().0,
+            an.id.raw(),
+            self.op(an.op()).name(),
+            an.parent.map(NodeId::raw),
+            an.pos_hint().0
+        ))
+    }
+
+    /// Every live node that stands before its anchor (`PHITEX_END_CHECK`): no
+    /// read says where a node was put.
+    pub(crate) fn misplaced(&self) -> Vec<String> {
+        (0..self.nodes.len())
+            .filter_map(|i| self.nodes.get(i))
+            .filter(|n| n.pos_hint() != Pos(0))
+            .filter_map(|n| self.before_its_anchor(n))
+            .collect()
     }
 
     /// Checks every recorded read against its current answer and every

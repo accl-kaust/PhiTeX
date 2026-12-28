@@ -1021,7 +1021,10 @@ impl Run<'_, '_> {
                 let (_, body) = self.scan_toks(false, false);
                 self.ck()?;
                 let table = usize::from(b != crate::val::LC_CODE_BASE);
-                let body = if body.iter().any(|&t| crate::defer::is_job(t)) {
+                let body = if body
+                    .iter()
+                    .any(|&t| crate::defer::is_job(t) || crate::defer::date_digit(t).is_some())
+                {
                     crate::defer::digits_of(self, &body)?.unwrap_or(body)
                 } else {
                     body

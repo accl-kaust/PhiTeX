@@ -253,12 +253,13 @@ pub(crate) fn set_index(tsv: &[u8], release: &[u8], table: &[u8], bundled: &str)
 }
 
 /// Opens a document: JSON `{main, text, engine?, threads?, ini?, shell?,
-/// date?}` (`text`: the main file's text, as an editor holds it;
+/// date?, dateZone?}` (`text`: the main file's text, as an editor holds it;
 /// `engine`: the program, pdflatex by default, latex, xelatex, pdftex,
 /// tex...; `ini`: the text is the whole job, no format; `shell`: the host
 /// runs `\write18`'s allowed commands, else they are refused; `date`: the
 /// job's local date and time as seconds whose UTC fields they are, 0 for
-/// TeX Live's `SOURCE_DATE_EPOCH=0`, else now in UTC). The project's
+/// TeX Live's `SOURCE_DATE_EPOCH=0`, else now in UTC; `dateZone`: its
+/// zone, in minutes east of UTC, 0 by default). The project's
 /// other files are given before (`ph_provide`). Answered at once (0; 1:
 /// not JSON; 2: no session thread; 3: an engine not known, why in the
 /// answer's bytes); the session thread builds and tells its events. A
@@ -331,7 +332,12 @@ pub(crate) fn open(req: &[u8]) -> i32 {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
     });
-    let mut job = job(&main, engine, ini, threads, date);
+    // (its zone, minutes east of UTC: the PDF's dates end with it)
+    let zone = req["dateZone"]
+        .as_i64()
+        .and_then(|z| i32::try_from(z).ok())
+        .unwrap_or(0);
+    let mut job = job(&main, engine, ini, threads, (date, zone));
     if let Some(on) = rc.synctex {
         job.synctex = on;
     }
@@ -554,7 +560,7 @@ fn job(
     engine: phitex_live::tex::Engine,
     ini: bool,
     threads: Option<usize>,
-    date: i64,
+    (date, zone): (i64, i32),
 ) -> Job {
     Job {
         engine,
@@ -579,6 +585,8 @@ fn job(
         recorder: false,
         shell_escape: false,
         pdf_date: date,
+        pdf_zone: zone,
+        file_zone: None,
         // (the files read back, .aux and .toc, to their fixpoint, as the
         // watch runs them)
         fixpoint: true,

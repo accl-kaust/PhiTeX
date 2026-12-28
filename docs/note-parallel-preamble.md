@@ -147,6 +147,7 @@ What made a record one document's own, and what was done:
 | 52 loads, most classes among them, ended at a cut (`\onecolumn` near a class's end) and were not kept | the rest a run places is in its record, and placed again (`Memo::rest`) |
 | a class cut there had taken the line after it, only looked at for an optional argument | that line is left to the rest, with what was read of it (`Run::leave_peeked`, `take_peeked`) |
 | `\jobname`, read by every load (expl3 keeps it on its stack of files) | in a load, one token until its characters are looked at (`defer::job_symbol`); a load that does look depends on it |
+| `\pdfcreationdate`, and the date of the job's own files (hyperxmp, in acmart's class): another in every build | in a load, `D:`, a symbol for each digit and the zone read alone (`defer::date_symbols`): a digit is read only where TeX compares it with a digit or counts with it; a load that passes the date on serves any time in the same zone offset |
 | the list of files the job writes | asked only whether the file opened is in it |
 | the load's node number, in what it leaves | nodes are named by load, not by line: the k-th load has the same id in every document (`Engine::push_named`, `pkgmemo::names`) |
 | the byte its text starts at | in the key only if the run used it (`Run::at_used`) |

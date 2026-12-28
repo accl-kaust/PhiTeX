@@ -319,6 +319,8 @@ pub(crate) struct Ops {
     /// ([`crate::pdfout::allocs_projection`]): an object's number reads
     /// how many were made before it.
     pub allocs_proj: phitex_defuse::ProjId,
+    /// Of the job's date, its zone ([`crate::defer::date_zone_projection`]).
+    pub date_zone_proj: phitex_defuse::ProjId,
     /// The build's read-time PDF commands, kept for the link by serial
     /// (`crate::pdfout::command`).
     pub pdf_cmds: std::sync::Arc<crate::pdfout::CmdMemo>,
