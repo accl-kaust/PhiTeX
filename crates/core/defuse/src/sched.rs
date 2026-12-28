@@ -2425,7 +2425,9 @@ pub(crate) fn mark_stale_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
         h("seen", n.id, n.id);
     }
     match n.state() {
-        State::Dirty => merge_woke(eng, n, wake),
+        State::Dirty => {
+            merge_woke(eng, n, &wake);
+        }
         State::Running => {
             // (told before looking again: either its commit, which sets
             // `committing` and then reads `asked`, sees this, or this
@@ -2670,7 +2672,7 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
                 }
             }
             State::Dirty | State::RunningDirty => {
-                merge_woke(eng, n, wake);
+                merge_woke(eng, n, &wake);
                 return false;
             }
             State::Inert | State::RunningInert | State::Gone => return false,
@@ -2684,7 +2686,11 @@ pub(crate) fn mark_dirty_now(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, wa
 /// the start itself), never one dropped for the cause already there: a
 /// loop resuming from its state past a change behind it would keep a sum
 /// that change made stale.
-fn merge_woke(eng: &Engine, n: &Node, wake: Wake) {
+fn merge_woke(eng: &Engine, n: &Node, wake: &Wake) -> bool {
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("merging", n.id, n.id);
+    }
     let mut w = n.woke.lock();
     n.wakes.fetch_add(1, Ordering::SeqCst);
     // (two causes, one told: the run checks the reads it keeps, which the
@@ -2698,8 +2704,13 @@ fn merge_woke(eng: &Engine, n: &Node, wake: Wake) {
         n.woke_merged.store(true, Ordering::SeqCst);
     }
     if !keeps_woke(eng, w.as_ref(), &wake.cause) {
-        *w = Some(wake);
+        *w = Some(Wake {
+            by: wake.by,
+            cause: wake.cause.clone(),
+            at_ns: wake.at_ns,
+        });
     }
+    matches!(n.state(), State::Dirty | State::RunningDirty)
 }
 
 /// The site a wake's cause names, where its run goes back before.
@@ -2742,6 +2753,10 @@ pub(crate) fn wake_redundant(eng: &Engine, n: &Node, c: &Cause) -> bool {
     }
     // (two causes, one told, as [`merge_woke`]: the run, which takes its cause
     // under this lock, checks what it keeps)
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("merging", n.id, n.id);
+    }
     let woke = n.woke.lock();
     let redundant = keeps_woke(eng, woke.as_ref(), c);
     if redundant {
@@ -5301,6 +5316,49 @@ mod asked_as_it_ends {
         n.woke_merged.store(false, Ordering::SeqCst);
         super::mark_stale_now(&e, None, n, wake(t));
         assert!(n.woke_merged.load(Ordering::SeqCst), "told of the second");
+    }
+
+    /// A queued reader's run begins as the reader is told that there were two changes,
+    /// and has looked already: it goes on with what it kept, unchecked. It is asked as
+    /// one at work is.
+    #[test]
+    fn a_reader_that_begins_its_run_as_it_is_told_of_a_second_change_is_asked() {
+        for way in ["dirty", "stale", "redundant"] {
+            let e = Arc::new(Engine::new());
+            let def = e.register(Arc::new(Def));
+            let reads = e.register(Arc::new(Reads));
+            let v = e.values();
+            let (g, t) = (v.field("g"), v.field("t"));
+            let u = e.new_unit();
+            let a = e.push(u, def, vec![g.0, v.int(1)]);
+            let r = e.push(u, reads, vec![g.0, t.0]);
+            e.evaluate(1).unwrap();
+            let cause = |field| crate::api::Cause::Changed { field, site: Some(a) };
+            let wake = |field| super::Wake {
+                by: Some(a),
+                cause: cause(field),
+                at_ns: 0,
+            };
+            let n = e.node(r);
+            super::mark_dirty_now(&e, None, n, wake(g));
+            assert_eq!(n.state(), State::Dirty);
+            let weak = Arc::downgrade(&e);
+            e.set_move_hook(Box::new(move |at, _, m| {
+                if at == "merging"
+                    && m == r
+                    && let Some(e) = weak.upgrade()
+                    && e.node(r).cas_state(State::Dirty, State::Running)
+                {
+                    // (as `Ctx::new`)
+                    e.node(r).woke_merged.store(false, Ordering::SeqCst);
+                }
+            }));
+            match way {
+                "dirty" => assert!(super::mark_dirty_now(&e, None, n, wake(t)), "to run again"),
+                "stale" => assert!(super::mark_stale_now(&e, None, n, wake(t)), "to run again"),
+                _ => assert!(!super::wake_redundant(&e, n, &cause(t)), "to be asked"),
+            }
+        }
     }
 
     #[test]
