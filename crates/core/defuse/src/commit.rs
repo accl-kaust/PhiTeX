@@ -9752,6 +9752,44 @@ mod tests {
         assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
 
+    /// R is asked for what it had folded of t, and its run begins. Before that has
+    /// looked why, R is asked for s as well, which it parked on: the run ends at once,
+    /// to begin again. The next one is told of both.
+    #[test]
+    fn a_run_that_ends_undone_leaves_the_next_one_its_cause() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let gives = e.register(Arc::new(Gives));
+        let keeps = e.register(Arc::new(Keeps));
+        let v = e.values();
+        let (s, t) = (v.field("s"), v.field("t"));
+        let u = e.new_unit();
+        let b = e.push(u, gives, vec![s.0, v.int(1)]);
+        let c = e.push(u, gives, vec![t.0, v.int(2)]);
+        let r = e.push(u, keeps, vec![s.0, t.0]);
+        e.evaluate(1).unwrap();
+        let had = e.output(r);
+        let (weak, asked) = (Arc::downgrade(&e), std::sync::atomic::AtomicBool::new(false));
+        e.set_move_hook(Box::new(move |at, _, n| {
+            if at == "begins"
+                && n == r
+                && !asked.swap(true, Ordering::SeqCst)
+                && let Some(e) = weak.upgrade()
+            {
+                let filled = crate::node::Wake {
+                    by: Some(b),
+                    cause: crate::Cause::Range { field: s, by: b },
+                    at_ns: 0,
+                };
+                assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), filled));
+            }
+        }));
+        e.replace(c, gives, vec![t.0, v.int(20)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.unheld(), Vec::<String>::new());
+        assert_ne!(e.output(r), had);
+    }
+
     #[test]
     fn a_queued_reader_is_told_that_what_it_kept_moved_too() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

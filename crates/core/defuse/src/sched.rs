@@ -3470,6 +3470,10 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
     };
     let version = eng.version.load(Ordering::Acquire);
     node.held_panic.store(false, Ordering::Release);
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("begins", node.id, node.id);
+    }
     let mut cx = Ctx::new(eng, Some(w), node);
     cx.frontier_pass = node.frontier_pass.swap(false, Ordering::AcqRel);
     node.held_settled.store(false, Ordering::Release);
