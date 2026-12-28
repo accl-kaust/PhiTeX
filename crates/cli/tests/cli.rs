@@ -10853,3 +10853,64 @@ fn build_names_the_labels_to_check() {
         "{said}"
     );
 }
+
+/// Without `SOURCE_DATE_EPOCH` the job's date is the time of the run in the
+/// local zone, with its offset, whatever tells it (as TeX Live's engines:
+/// `D:20261228123033+03'00'`; issue #91: 1970, and in the PDF the local time
+/// followed by `Z`); a build after an edit shows its own time (one with
+/// nothing changed leaves its PDF as it is, docs/spec-persisted-graph.md
+/// §4.2).
+#[test]
+fn the_date_with_no_epoch_is_the_run_in_the_local_zone() {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time after 1970")
+            .as_secs()
+    };
+    let doc = "\\documentclass{article}\n\\newwrite\\w\\immediate\\openout\\w=dates.txt\n\
+               \\immediate\\write\\w{\\ifdefined\\pdfcreationdate\\pdfcreationdate\\else\\creationdate\\fi}\n\
+               \\immediate\\write\\w{\\ifdefined\\pdffilemoddate\\pdffilemoddate{\\jobname.log}\\else\\filemoddate{\\jobname.log}\\fi}\n\
+               \\immediate\\closeout\\w\n\\begin{document}\nx\n\\end{document}\n";
+    for engine in ["pdflatex", "xelatex"] {
+        let dir = scratch(&format!("real-date-{engine}"));
+        for body in ["x", "y"] {
+            std::fs::write(
+                dir.join("doc.tex"),
+                doc.replace("\nx\n", &format!("\n{body}\n")),
+            )
+            .expect("the document");
+            let from = now();
+            let out = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
+                .args(["build", "--no-synctex", "--engine", engine, "doc.tex"])
+                .env_remove("SOURCE_DATE_EPOCH")
+                .env_remove("FORCE_SOURCE_DATE")
+                .env("TZ", "Asia/Kolkata")
+                .output()
+                .expect("phitex build runs");
+            let to = now();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{engine}: {err}");
+            let dates = std::fs::read_to_string(dir.join("dates.txt")).expect("dates.txt");
+            let dates: Vec<&str> = dates.lines().collect();
+            assert_eq!(dates.len(), 2, "{engine}: {dates:?}");
+            assert_eq!(dates[0], dates[1], "{engine}");
+            // (its seconds in the run, 5 h 30 min east of UTC)
+            let could: Vec<String> = (from..=to)
+                .map(|t| phitex_pdf::pdf_date_at(i64::try_from(t).expect("a time") + 19_800, 330))
+                .collect();
+            assert!(
+                could.iter().any(|d| d == dates[0]),
+                "{engine}: {dates:?}, not in {could:?}"
+            );
+            if engine == "pdflatex" {
+                let pdf = chars(&std::fs::read(dir.join("doc.pdf")).expect("the PDF"));
+                assert!(
+                    pdf.contains(&format!("/CreationDate ({})", dates[0])),
+                    "{engine}: the PDF's date is not {}",
+                    dates[0]
+                );
+            }
+        }
+    }
+}

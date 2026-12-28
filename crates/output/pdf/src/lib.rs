@@ -361,6 +361,24 @@ impl Default for PdfParams {
     }
 }
 
+/// `makepdftime(t, utc=false)` (`texmfmp.c`) in a zone `off` minutes east of
+/// UTC: `t` the local time, as seconds whose UTC fields are its own, then the
+/// offset, `+03'00'`, and `Z` where there is none.
+#[must_use]
+pub fn pdf_date_at(t: i64, off: i32) -> String {
+    let mut s = pdf_date(t);
+    if off != 0 {
+        s.pop();
+        // (C's `"%+03d'%02d'"` of the hours, cut towards 0, and the
+        // minutes left, without their sign: half an hour west is `+00'30'`)
+        let _ = core::fmt::Write::write_fmt(
+            &mut s,
+            format_args!("{:+03}'{:02}'", off / 60, (off % 60).abs()),
+        );
+    }
+    s
+}
+
 /// `makepdftime(t, utc=true)` (`texmfmp.c`), as with `SOURCE_DATE_EPOCH`:
 /// `D:YYYYMMDDHHMMSSZ` for `t` seconds since 1970.
 #[must_use]

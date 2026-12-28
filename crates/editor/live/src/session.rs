@@ -178,8 +178,13 @@ pub struct Job {
     pub recorder: bool,
     /// `-shell-escape`: `\write18` runs its commands.
     pub shell_escape: bool,
-    /// The PDF's date (`SOURCE_DATE_EPOCH`, else now).
+    /// The job's clock (`SOURCE_DATE_EPOCH`, else now), in seconds whose UTC
+    /// fields are its date and time: `\time`, `\year` and the PDF's date.
     pub pdf_date: i64,
+    /// Its zone ([`phitex_tex::Options::epoch_zone`]).
+    pub pdf_zone: i32,
+    /// The zone of files' dates ([`phitex_tex::Options::file_zone`]).
+    pub file_zone: Option<fn(i64) -> i32>,
     /// The files the job reads back (`.aux`, `.toc`) to their fixpoint, as
     /// `latexmk` runs LaTeX until they settle; else one run.
     pub fixpoint: bool,
@@ -2124,6 +2129,11 @@ impl Session {
             mktex: self.host.mktex(),
             analyses: self.host.analyses(),
             epoch: Some(self.job.pdf_date),
+            epoch_zone: self.job.pdf_zone,
+            file_zone: self
+                .job
+                .file_zone
+                .map(|z| Arc::new(z) as phitex_tex::FileZone),
             fixpoint: self.job.fixpoint,
             prelude_jobname: self.job.engine.name.to_owned(),
             program: self.job.engine.name.to_owned(),
@@ -3134,7 +3144,7 @@ impl Session {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         Some(phitex_tex::XdvPdf {
             name: format!("{}.pdf", self.job.jobname),
-            date: self.job.pdf_date,
+            date: (self.job.pdf_date, self.job.pdf_zone),
             files: crate::dvipdf::with_job_files(
                 self.host.xdv_files(&dir)?,
                 self.host.clone(),

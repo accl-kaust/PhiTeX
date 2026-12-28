@@ -46,9 +46,12 @@ pub type Finder = Arc<dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync>;
 /// encoding of ENCFONTS's: two lookups, two keys.
 pub const FONT_KEY: &str = "\u{1}font:";
 
-/// The environment's field of a file's modification time (seconds),
-/// by its path: `fdate:<path>` (`\pdffilemoddate`'s, [`Graph::provide`]).
+/// The environment's field of a file's modification time (as
+/// `\pdffilemoddate` prints it), by its path: `fdate:<path>` (`\pdffilemoddate`'s, [`Graph::provide`]).
 pub(crate) const FILE_DATE: &str = "fdate:";
+
+/// A zone's offset from UTC at a time ([`Options::file_zone`]).
+pub type FileZone = Arc<dyn Fn(i64) -> i32 + Send + Sync>;
 
 /// The modification time (seconds since the epoch) of the file at
 /// `path` on this machine's disk; none where it has none.
@@ -216,6 +219,15 @@ pub struct Options {
     /// `\time`, `\day`, `\month`, `\year` (§241) and the PDF file's
     /// date; `None` keeps the prelude's.
     pub epoch: Option<i64>,
+    /// The zone of [`Options::epoch`], in minutes east of UTC, whose UTC
+    /// fields are the local time: what `\pdfcreationdate` and the PDF's
+    /// dates end with, `+03'00'`; 0, `Z` (as with `SOURCE_DATE_EPOCH`).
+    pub epoch_zone: i32,
+    /// The zone at a time (seconds since 1970), in minutes east of UTC, that
+    /// a file's own date is printed in (`\pdffilemoddate`: `getfilemoddate`,
+    /// texmfmp.c); none: UTC (as with `SOURCE_DATE_EPOCH` and
+    /// `FORCE_SOURCE_DATE`).
+    pub file_zone: Option<FileZone>,
     /// Whether the files the job writes and reads back (`.aux`, `.toc`,
     /// ...) go round to their fixpoint (as `latexmk` runs LaTeX until
     /// they settle), or are absent before the job writes them (one run
@@ -1212,6 +1224,8 @@ impl Default for Options {
             prelude_finder: None,
             content_key: None,
             epoch: None,
+            epoch_zone: 0,
+            file_zone: None,
             fixpoint: false,
             wkeys: Vec::new(),
             written_init: Vec::new(),
@@ -3160,6 +3174,8 @@ struct Graph {
     no_fixpoint: Vec<String>,
     /// [`Options::tool_finder`].
     tool_finder: Option<ToolFinder>,
+    /// [`Options::file_zone`].
+    file_zone: Option<FileZone>,
     /// The files `\write18`'s commands made, as the last evaluation
     /// left them (`crate::shell`): name, text (TeX's characters), `None`
     /// for a name removed. With `fixpoint` (latexmk's runs), what the
@@ -3680,6 +3696,7 @@ impl Graph {
         eng.set_append(Arc::new(crate::val::append_items));
         let skel_proj = eng.register_projection(Arc::new(crate::val::skeleton_projection));
         let allocs_proj = eng.register_projection(Arc::new(crate::pdfout::allocs_projection));
+        let date_zone_proj = eng.register_projection(Arc::new(crate::defer::date_zone_projection));
         let ops = Ops {
             exec,
             put,
@@ -3752,6 +3769,7 @@ impl Graph {
             set_proj,
             skel_proj,
             allocs_proj,
+            date_zone_proj,
         };
         let _ = shared.set(ops.clone());
         declare_fields(&eng);
@@ -3791,6 +3809,7 @@ impl Graph {
             eval_warnings: Vec::new(),
             no_fixpoint: Vec::new(),
             tool_finder: None,
+            file_zone: None,
             shell_store: std::collections::BTreeMap::new(),
             shell_cap: LATEXMK_MAX_REPEAT as usize - 1,
             provided: Arc::default(),
@@ -3922,6 +3941,7 @@ impl Graph {
         let finder_u = Arc::clone(&finder);
         let finder_t = Arc::clone(&finder);
         let tools = self.tool_finder.clone();
+        let zone = self.file_zone.clone();
         let base = self.env_base.clone();
         self.eng.set_env_provider(Box::new(move |v, f| {
             if let Some(x) = base.as_ref().and_then(|b| b(v, f)) {
@@ -3980,10 +4000,13 @@ impl Graph {
                 }));
             }
             // (a file's time by its path, `\\pdffilemoddate`'s, [`FILE_DATE`]:
-            // its modification time in seconds, none where no disk here has
+            // its modification time in its zone, none where no disk here has
             // it)
             if let Some(path) = field.strip_prefix(FILE_DATE) {
-                return Some(file_date(path).map(|t| v.int(t)));
+                return Some(file_date(path).map(|t| {
+                    let off = zone.as_ref().map_or(0, |z| z(t));
+                    v.str(&phitex_pdf::pdf_date_at(t + 60 * i64::from(off), off))
+                }));
             }
             // (the lines before a piece of a cut file, [`DocFile::dlines`])
             if let Some(n) = field.strip_prefix("dline:") {
@@ -7342,6 +7365,7 @@ impl Build {
         }
         g.shell_cap = opts.shell_passes;
         g.tool_finder.clone_from(&opts.tool_finder);
+        g.file_zone.clone_from(&opts.file_zone);
         if let Some(p) = &opts.progress {
             g.watch = crate::exec::Watch::new(g.threads, Some(p.clone()));
         }
@@ -11754,7 +11778,10 @@ fn job_sets(v: &Values, base: &EnvBase, opts: &Options) -> Vec<(Field, ValueId)>
         (v.field("shellescape"), v.int(i64::from(opts.shell_escape))),
         (
             v.field("pdfdate"),
-            v.str(&phitex_pdf::pdf_date(opts.epoch.unwrap_or(0))),
+            v.str(&phitex_pdf::pdf_date_at(
+                opts.epoch.unwrap_or(0),
+                opts.epoch_zone,
+            )),
         ),
     ];
     // (TeX's `\parshape` starts empty, `par_shape_ptr = null` (§232), and
@@ -11781,7 +11808,10 @@ fn job_sets(v: &Values, base: &EnvBase, opts: &Options) -> Vec<(Field, ValueId)>
             sets.push((v.field(k), v.int(x)));
         }
         // (the date whole, for XeTeX's PDF, `crate::xdvpdf::file`)
-        sets.push((v.field(crate::xdvpdf::EPOCH), v.int(t)));
+        sets.push((
+            v.field(crate::xdvpdf::EPOCH),
+            v.list(vec![v.int(t), v.int(i64::from(opts.epoch_zone))]),
+        ));
     }
     sets
 }

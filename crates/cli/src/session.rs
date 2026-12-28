@@ -990,18 +990,38 @@ fn compact_held(g: &mut UpdateFile) -> Result<bool, String> {
 }
 
 /// The job's clock as engine `e` reads it, in seconds whose UTC fields are
-/// the job's date and time: `SOURCE_DATE_EPOCH` (TeX Live's engines but
-/// Knuth's `tex`, which ignores it), else the local time now.
-pub fn pdf_date(e: &tex::Engine) -> i64 {
+/// the job's date and time, and its zone in minutes east of UTC:
+/// `SOURCE_DATE_EPOCH` in UTC (TeX Live's engines but Knuth's `tex`, which
+/// ignores it), else the local time now.
+pub fn pdf_date(e: &tex::Engine) -> (i64, i32) {
     std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .filter(|_| e.name != "tex")
         .and_then(|s| s.trim().parse().ok())
-        .unwrap_or_else(|| {
-            let now = jiff::Timestamp::now();
-            let off = jiff::tz::TimeZone::system().to_offset(now);
-            now.as_second() + i64::from(off.seconds())
-        })
+        .map_or_else(
+            || {
+                let now = jiff::Timestamp::now().as_second();
+                let off = zone_at(now);
+                (now + 60 * i64::from(off), off)
+            },
+            |t| (t, 0),
+        )
+}
+
+/// The local zone's offset at `t`, in minutes east of UTC.
+fn zone_at(t: i64) -> i32 {
+    jiff::Timestamp::from_second(t).map_or(0, |t| {
+        jiff::tz::TimeZone::system().to_offset(t).seconds() / 60
+    })
+}
+
+/// The zone files' dates are printed in (`getfilemoddate`, texmfmp.c): the
+/// local one, or UTC (none) with `SOURCE_DATE_EPOCH` and
+/// `FORCE_SOURCE_DATE=1`.
+pub fn file_zone() -> Option<fn(i64) -> i32> {
+    let utc = std::env::var_os("SOURCE_DATE_EPOCH").is_some()
+        && std::env::var("FORCE_SOURCE_DATE").is_ok_and(|v| v == "1");
+    (!utc).then_some(zone_at as fn(i64) -> i32)
 }
 
 /// (measure) `PHITEX_SNAPSHOT_SECS=N`: every N seconds while the

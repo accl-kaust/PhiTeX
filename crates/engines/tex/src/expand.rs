@@ -110,11 +110,17 @@ impl Run<'_, '_> {
                     self.get_token();
                     self.outer_reads = false;
                     self.ck()?;
-                    self.unjob_cur()?;
+                    // (a digit of the job's date is one token, and a
+                    // character, which nothing expands)
+                    if crate::defer::date_digit(self.cur.tok).is_none() {
+                        self.unjob_cur()?;
+                    }
                     let t = self.cur.tok;
                     self.get_token();
                     self.ck()?;
-                    if self.cur.cmd > cmd::MAX_COMMAND {
+                    if self.cur.cmd > cmd::MAX_COMMAND
+                        && crate::defer::date_digit(self.cur.tok).is_none()
+                    {
                         self.expand();
                         self.ck()?;
                     } else {
@@ -952,6 +958,15 @@ impl Run<'_, '_> {
             }
             return Some(Some(tok));
         }
+        // (a digit of the job's date, one token, no other character)
+        if crate::defer::date_digit(tok).is_some()
+            && (undelimited
+                || !delim.is_some_and(|d| {
+                    d.cat() == Some(12) && (48..=57).contains(&d.chr()) || crate::defer::is_sym(d)
+                }))
+        {
+            return Some(Some(tok));
+        }
         match size_of(tok) {
             Some((Part::Head, _)) if undelimited => Some(Some(tok)),
             Some((Part::All, key)) if undelimited => {
@@ -1250,14 +1265,24 @@ impl Run<'_, '_> {
         if !self.ifx_next()? {
             return Ok(false);
         }
-        // (a deferred read's symbol: TeX compared its first digit)
-        self.unsym_cur()?;
-        let (p, h1, m1) = self.ifx_side()?;
+        let (d1, one) = self.ifx_operand()?;
         if !self.ifx_next()? {
             return Ok(false);
         }
-        self.unsym_cur()?;
-        let (c2, h2, m2) = self.ifx_side()?;
+        let (d2, two) = self.ifx_operand()?;
+        // (a digit of the job's date: read only against what may be one)
+        if d1.is_some() && d1 == d2 {
+            return Ok(true);
+        }
+        let other = |x: &Option<(u8, i32, IfxMacro)>| {
+            x.as_ref()
+                .is_some_and(|x| x.0 != cmd::OTHER_CHAR || (x.1 >= 0 && !(48..=57).contains(&x.1)))
+        };
+        if (d1.is_some() && other(&two)) || (d2.is_some() && other(&one)) {
+            return Ok(false);
+        }
+        let (p, h1, m1) = self.ifx_known(d1, one)?;
+        let (c2, h2, m2) = self.ifx_known(d2, two)?;
         if c2 != p {
             return Ok(false);
         }
@@ -1321,6 +1346,36 @@ impl Run<'_, '_> {
         self.d_ok = false;
         self.ck()?;
         Ok(b)
+    }
+
+    /// `\\ifx`'s operand just fetched: a digit of the job's date by its
+    /// token, unread, else its side. (Any other deferred read's symbol: TeX
+    /// compared its first digit.)
+    #[allow(clippy::type_complexity)]
+    fn ifx_operand(&mut self) -> R<(Option<Tok>, Option<(u8, i32, IfxMacro)>)> {
+        let t = self.cur.tok;
+        if self.cur.cmd == cmd::SYM && crate::defer::date_digit(t).is_some() {
+            return Ok((Some(t), None));
+        }
+        self.unsym_cur()?;
+        Ok((None, Some(self.ifx_side()?)))
+    }
+
+    /// The side of an operand of [`Run::ifx_operand`], a digit read.
+    fn ifx_known(
+        &mut self,
+        t: Option<Tok>,
+        x: Option<(u8, i32, IfxMacro)>,
+    ) -> R<(u8, i32, IfxMacro)> {
+        if let Some(x) = x {
+            return Ok(x);
+        }
+        let d = match t {
+            Some(t) => crate::defer::digits_str(self, t)?.unwrap_or_default(),
+            None => String::new(),
+        };
+        let c = d.bytes().next().map_or(48, i32::from);
+        Ok((cmd::OTHER_CHAR, c, IfxMacro::No))
     }
 
     fn ifx_side(&mut self) -> R<(u8, i32, IfxMacro)> {
@@ -1740,12 +1795,15 @@ impl Run<'_, '_> {
         Ok(print_file_name(&j))
     }
 
-    /// The job name's symbol as the current token where TeX takes one
-    /// token, not a list ([`crate::defer::job_symbol`]): its first
-    /// character instead, the rest on the input.
+    /// The job name's symbol, or its date's digit's, as the current token
+    /// where TeX takes one token, not a list ([`crate::defer::job_symbol`]):
+    /// its first character instead, the rest on the input.
     #[inline]
     pub(crate) fn unjob_cur(&mut self) -> R<()> {
-        if self.cur.cmd == cmd::SYM && crate::defer::is_job(self.cur.tok) {
+        if self.cur.cmd == cmd::SYM
+            && (crate::defer::is_job(self.cur.tok)
+                || crate::defer::date_digit(self.cur.tok).is_some())
+        {
             self.unsym_cur()?;
         }
         Ok(())

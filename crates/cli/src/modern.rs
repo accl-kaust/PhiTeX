@@ -1458,6 +1458,7 @@ fn copy_dir(c: &config::CopyPdf, cwd: &Path, base: &Path) -> Option<PathBuf> {
 /// The session job for target `t`.
 pub fn job(t: &Target, o: &Options) -> Result<Job, String> {
     let path = crate::compat::find_main(&t.file).ok_or_else(|| format!("can't find {}", t.file))?;
+    let (pdf_date, pdf_zone) = session::pdf_date(&t.engine);
     Ok(Job {
         engine: t.engine,
         ini: o.ini,
@@ -1477,7 +1478,9 @@ pub fn job(t: &Target, o: &Options) -> Result<Job, String> {
         synctex: t.synctex,
         recorder: false,
         shell_escape: t.shell_escape,
-        pdf_date: session::pdf_date(&t.engine),
+        pdf_date,
+        pdf_zone,
+        file_zone: session::file_zone(),
         // (the files the job reads back, .aux and .toc, to their fixpoint)
         fixpoint: true,
         cache_limit: t.cache_limit,
