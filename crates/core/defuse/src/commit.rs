@@ -9685,6 +9685,65 @@ mod tests {
         }
     }
 
+    /// `[claimer, text]`: no sibling; places a claimer of one after it, a text after
+    /// that and another.
+    struct Three;
+
+    impl Operation for Three {
+        fn name(&self) -> &'static str {
+            "three"
+        }
+
+        fn sibling(&self) -> bool {
+            false
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let v = cx.values();
+            let op = |i: usize| crate::api::OpId(u32::try_from(v.as_int(cx.args()[i]).unwrap()).unwrap());
+            let (claimer, text) = (op(0), op(1));
+            cx.follow(claimer, vec![v.int(1)]);
+            cx.follow(text, vec![v.int(7)]);
+            cx.follow(text, vec![v.int(8)]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// T, held by C before it, is moved to before C: C holds it no more, and T runs.
+    #[test]
+    fn a_node_moved_before_what_holds_it_is_held_no_more() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let claimer = e.register(Arc::new(Claimer));
+        let text = e.register(Arc::new(Text));
+        let three = e.register(Arc::new(Three));
+        let v = e.values();
+        let u = e.new_unit();
+        let first = e.push(u, text, vec![v.int(0)]);
+        let p = e.push(u, three, vec![v.int(i64::from(claimer.0)), v.int(i64::from(text.0))]);
+        e.evaluate(1).unwrap();
+        let [c, t, x] = e.placed_by(p)[..] else {
+            panic!("three placed")
+        };
+        assert_eq!(e.claimed(c), vec![t]);
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(first);
+        assert!(super::relocate(
+            &e,
+            None,
+            first,
+            e.node(t),
+            to,
+            &Default::default(),
+            &mut st
+        ));
+        assert!(e.before(t, c));
+        e.evaluate(1).unwrap();
+        assert_eq!(super::claims_breaches(&e), Vec::<String>::new());
+        assert_eq!(e.node_info(t).unwrap().claimer, None, "T before C");
+        assert_eq!(e.claimed(c), vec![x]);
+    }
+
     /// D, a claimer on the line before C, takes over T, which C holds, and gives it
     /// back (moved, say) before C is asked for either: C's reads of what follows it
     /// answer as they did, and T is held by none. C holds it again.
