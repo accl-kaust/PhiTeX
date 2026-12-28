@@ -768,6 +768,42 @@ fn a_field_struck_off_is_asked_where_it_was_answered() {
     }
 }
 
+/// A node on a wrong start, refuted and at work again: one that runs for the
+/// first time meanwhile and reads what it defined waits for the new run (read
+/// as it stood, floats2col's routines ran on it, and again after it).
+#[test]
+fn what_a_refuted_start_made_is_waited_for() {
+    for n in [3, 4, 8, 16] {
+        let t = text(7, 0, 1, 0);
+        let v = t.eng.values();
+        let u = t.eng.new_unit();
+        let (f, g, o) = (v.field("f").0, v.field("g").0, v.field("o").0);
+        let first = t.eng.push(u, t.id, vec![v.int(-1), v.int(3_000_000), f]);
+        let a = t.eng.push(u, t.id, vec![v.int(1), v.int(10_000_000), g, f]);
+        let b = t.eng.push(u, t.id, vec![v.int(2), v.int(0), o, g]);
+        let op = t.op.clone();
+        t.eng.set_guide(
+            &[a, b],
+            Box::new(move |_, x| x != Field(g)),
+            Box::new(|_, _| None),
+            // (`a`'s start, wrong; none for `b`, let go as the guide ends:
+            // with `a` at work again)
+            Box::new(move |cx| {
+                cx.piece(0, &[(Field(f), Some(cx.eng.values().int(5)))]);
+                while op.runs.load(Ordering::SeqCst) < 3 && !cx.stop() {
+                    std::thread::yield_now();
+                }
+            }),
+        );
+        t.eng.evaluate(n).expect("evaluates");
+        let ran = t.op.ran.lock().expect("no run panics").clone();
+        assert_eq!(ran.iter().filter(|&&x| x == first).count(), 1, "-j{n}");
+        assert_eq!(ran.iter().filter(|&&x| x == a).count(), 2, "-j{n}: refuted once");
+        assert_eq!(ran.iter().filter(|&&x| x == b).count(), 1, "-j{n}: {ran:?}");
+        assert!(t.eng.check_invariants().is_empty(), "-j{n}");
+    }
+}
+
 /// A guide that ends with nothing said: the text held for it runs, each node
 /// as with none, and no guess is taken for starts being given.
 #[test]

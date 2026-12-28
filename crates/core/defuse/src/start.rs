@@ -363,21 +363,6 @@ pub(crate) fn begin(eng: &Engine, threads: usize, node: &Arc<Node>) -> bool {
     if at_front() || passed(eng, node) {
         return false;
     }
-    // (a page's routine, where the guide has given up: once all before it is
-    // asked, not on a page of pieces answered wrong and yet to be put right,
-    // each of which had it run again, floats2col's for one page in twelve.
-    // Held where the guide is right, Grail's pages waited for the text behind
-    // its pictures, 23% of its build)
-    if node.record().is_none()
-        && eng.guide.gave_up.load(Ordering::SeqCst)
-        && std::env::var_os("PHITEX_X4").is_none()
-        && eng.op(node.op()).settles_at_quiet()
-        && !eng.op(node.op()).works_at_frontier()
-        && !eng.op(node.op()).final_only()
-    {
-        node.start_asked.store(false, Ordering::Release);
-        return true;
-    }
     if node.start.lock().is_none() {
         let guided = (node.start_again.swap(false, Ordering::SeqCst) || node.record().is_none())
             .then(|| crate::guide::start_for(eng, node.id))
@@ -604,9 +589,7 @@ fn take_back(eng: &Engine, w: Option<&Worker>, n: &Arc<Node>, f: Field, again: b
 /// the boxes a piece took from the wrong list while it ran again beside them,
 /// up to 45 ms, and ran again after it.)
 fn unknown(eng: &Engine, n: &Node) {
-    if std::env::var_os("PHITEX_X3").is_none() {
-        crate::sched::mark_edited(eng, n);
-    }
+    crate::sched::mark_edited(eng, n);
 }
 
 /// Whether the front stands past `n`.
