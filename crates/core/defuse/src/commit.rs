@@ -6959,6 +6959,12 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     });
     let beside = Beside::of(eng, &inner, pos, true);
     m.lifts.fetch_add(1, Ordering::AcqRel);
+    // (it may be committing now: a reader that commit asked, and that has run
+    // since, is asked again by this move for what it gave there,
+    // `sched::asked_before`. Taken for the commit's own second re-ask, the
+    // text before which a page's finisher stood for a moment kept the
+    // definitions of its routine: acm at -j16 on starts, 1 build in 22000)
+    m.restated.fetch_add(1, Ordering::AcqRel);
     let moves = seg.moved.load(Ordering::Acquire);
     inner.nodes.remove(&pos);
     eng.structure_changed();
@@ -7182,6 +7188,8 @@ fn land(
             }
             eng.bump(d.f);
         }
+        // (as where it was lifted: what it gives, it gives here now)
+        m.restated.fetch_add(1, Ordering::AcqRel);
         log_placed(eng, m, "moved after", after);
         return Some((p, seg.id, defs, b));
     }
