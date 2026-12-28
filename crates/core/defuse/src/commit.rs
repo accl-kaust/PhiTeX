@@ -1872,6 +1872,14 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         lap.lap("placements");
         // reads anchored here
         node.commits.fetch_add(1, Ordering::AcqRel);
+        // (the run has looked at it, `RunProduct::on_park`. Before it says that it
+        // commits: one that asks it before then sets `asked`, and its check below
+        // sees that; one after has it run again, and says this again after,
+        // `wake_reader`. Cleared at that check, what was said between went: a page
+        // loop that had parked at a piece running again went on past it with the
+        // lines the piece had taken back, acm at -j16 on starts, 1 build in 24 000,
+        // a wrong page)
+        node.kept_moved.store(false, Ordering::SeqCst);
         node.committing.store(true, Ordering::SeqCst);
         file_here_reads(eng, seg, &mut inner, node.id, &mut plan.here, &mut plan.other, &mut ix);
         lap.lap("readers");
@@ -2109,6 +2117,10 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         drop(old);
         break (seg.id, seg.lo, old_output, rec, pos, removed);
     };
+    #[cfg(test)]
+    if let Some(h) = eng.move_hook.get() {
+        h("filing", node.id, node.id);
+    }
     // 2. reads anchored elsewhere
     // (a node read at that is gone by now: a read that found a value there
     // finds none, and no removal will ask it again)
@@ -2383,9 +2395,6 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
     // the run, `Node::asked`, and they are checked with the rest; so too
     // for a run not woken by the answer it parked on, which a change
     // before it ran may have merged into its wake)
-    // (the run has looked at it, `RunProduct::on_park`: cleared before `asked`,
-    // `wake_reader`)
-    node.kept_moved.store(false, Ordering::SeqCst);
     let asked = node.asked.swap(false, Ordering::SeqCst);
     // (its reads of its siblings filed with the nodes they passed, then
     // the line's structure count read, `Engine::struct_gen`: moved since
@@ -9621,6 +9630,124 @@ mod tests {
             cx.parked_on(s);
             Ok(cx.values().list(vec![first.map_or(ValueId::UNIT, |x| x.1), sum]))
         }
+    }
+
+    /// `[f]`: the first contribution to `f`, which going on from its last run's state
+    /// it has of that one; parks on the next.
+    struct First;
+
+    impl Operation for First {
+        fn name(&self) -> &'static str {
+            "first"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let f = crate::values::Field(cx.args()[0]);
+            let first = match cx.resumed() {
+                Some(x) => {
+                    met(cx, 1)?;
+                    x
+                }
+                None => cx.next_contribution(f, None)?.map_or(ValueId::UNIT, |x| x.1),
+            };
+            cx.park(first);
+            cx.parked_on(f);
+            Ok(first)
+        }
+    }
+
+    /// How far the two are: 0 the node that takes back has not begun, 1 it has, 2 the
+    /// reader's commit has said that it commits, 3 it has been asked.
+    static ASKED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    /// Waits for step `k`: the worker gives what it has queued away meanwhile.
+    fn met(cx: &mut Ctx<'_>, k: u64) -> Result<(), Stop> {
+        let t = std::time::Instant::now();
+        while ASKED.load(Ordering::SeqCst) < k && t.elapsed() < Duration::from_secs(10) {
+            cx.tick(1)?;
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    fn until(what: impl Fn() -> bool) {
+        let t = std::time::Instant::now();
+        while !what() && t.elapsed() < Duration::from_secs(10) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// `[f, x]`: contributes x to f; where x is the unit nothing, once the reader's
+    /// commit is under way.
+    struct TakesBack;
+
+    impl Operation for TakesBack {
+        fn name(&self) -> &'static str {
+            "takes_back"
+        }
+
+        fn contributes(&self, args: &[ValueId], _: &crate::values::Values, f: crate::values::Field) -> bool {
+            args[0] == f.0
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let x = cx.args()[1];
+            if x == ValueId::UNIT {
+                ASKED.store(1, Ordering::SeqCst);
+                met(cx, 2)?;
+            } else {
+                cx.contribute(crate::values::Field(cx.args()[0]), x);
+            }
+            Ok(x)
+        }
+    }
+
+    /// R, woken by the answer it parked on, goes on from its state and commits. As it
+    /// does, D takes back what R has of it: R is asked, to run again after its commit,
+    /// and is told that what it kept has moved. Its commit is not to forget that it was.
+    #[test]
+    fn a_reader_asked_as_it_commits_is_told_that_what_it_kept_moved() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let first = e.register(Arc::new(First));
+        let gives = e.register(Arc::new(Gives));
+        let takes = e.register(Arc::new(TakesBack));
+        let v = e.values();
+        let f = v.field("f");
+        let u = e.new_unit();
+        let r = e.push(u, first, vec![f.0]);
+        let d = e.push(u, takes, vec![f.0, v.int(1)]);
+        let b = e.push(u, gives, vec![f.0, v.int(2)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(v.int(1)));
+        ASKED.store(0, Ordering::SeqCst);
+        let weak = Arc::downgrade(&e);
+        e.set_move_hook(Box::new(move |at, _, n| {
+            if at == "filing"
+                && n == r
+                && ASKED.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+                && let Some(e) = weak.upgrade()
+            {
+                let asked = || e.node(r).state() == crate::node::State::RunningDirty;
+                until(asked);
+                // (D's walk done with it: it says so again after)
+                std::thread::sleep(Duration::from_millis(20));
+                if asked() {
+                    ASKED.store(3, Ordering::SeqCst);
+                }
+            }
+        }));
+        let more = crate::node::Wake {
+            by: Some(b),
+            cause: crate::Cause::Range { field: f, by: b },
+            at_ns: 0,
+        };
+        assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), more));
+        e.replace(d, takes, vec![f.0, ValueId::UNIT]);
+        e.evaluate(2).unwrap();
+        assert_eq!(ASKED.load(Ordering::SeqCst), 3, "asked as it committed");
+        assert_eq!(e.output(r), Some(v.int(2)));
+        assert_eq!(e.check_invariants(), Vec::<String>::new());
     }
 
     #[test]
