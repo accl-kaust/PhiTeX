@@ -56,8 +56,8 @@ pub(crate) struct BreakIn {
     /// `\uchyph`.
     pub lc: ValueId,
     pub uc_hyph: i32,
-    /// The hyphenation patterns' value (the `PATTERNS` cell), the key of
-    /// the process's pattern cache.
+    /// The hyphenation patterns' value, the key of the process's pattern
+    /// cache.
     pub patterns: ValueId,
     /// `\baselineskip`, `\lineskip`, `\lineskiplimit` (§679): the
     /// interline glue parameters every line carries.

@@ -383,8 +383,8 @@ impl Run<'_, '_> {
             || self.cut.is_some()
             || self.stop_at.is_some()
             || self.interp.is_some()
-            || !self.cand_marks.iter().any(|m| m.fresh)
             || self.count_reg(loc).is_none()
+            || !self.cand_marks.iter().any(|m| m.fresh)
             || !crate::defer::deferrable(self, loc)
         {
             return Ok(());

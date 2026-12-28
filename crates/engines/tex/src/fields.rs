@@ -59,7 +59,6 @@ const STATIC: &[&str] = &[
     "pages",
     "parshape",
     "partoken",
-    "patterns",
     "pdf:carry",
     "pdf:colorstacks",
     "pdf:exact",
@@ -94,6 +93,18 @@ const STATIC: &[&str] = &[
     "streams",
     "writes",
 ];
+
+/// The field of language `lang`'s hyphenation patterns (`kind` `p`: a list
+/// of each `\\patterns`' words, §960), its exceptions (`h`: of each
+/// `\\hyphenation`'s, §934) or the codes `\\savinghyphcodes` saved with its
+/// patterns (`c`). A field each: a paragraph reads the languages it is
+/// hyphenated in, a `\\hyphenation` the exceptions before it. (One field
+/// held all: a class with one `\\hyphenation`, and a document's first
+/// paragraph, made values of the patterns of every language of the format,
+/// 75 ms.)
+pub(crate) fn hyph_name(kind: char, lang: u16) -> String {
+    format!("hyph:{kind}:{lang}")
+}
 
 /// The parameters (`param:<name>`) known by name.
 /// Declares the parameters known by name: their names (`PARAMS`) and
@@ -301,7 +312,6 @@ pub(crate) mod cell {
     pub(crate) const PAGES: u32 = (STATIC0 + static_index("pages")) as u32;
     pub(crate) const PARSHAPE: u32 = (STATIC0 + static_index("parshape")) as u32;
     pub(crate) const PARTOKEN: u32 = (STATIC0 + static_index("partoken")) as u32;
-    pub(crate) const PATTERNS: u32 = (STATIC0 + static_index("patterns")) as u32;
     pub(crate) const PDF_CARRY: u32 = (STATIC0 + static_index("pdf:carry")) as u32;
     pub(crate) const PDF_COLORSTACKS: u32 = (STATIC0 + static_index("pdf:colorstacks")) as u32;
     pub(crate) const PDF_EXACT: u32 = (STATIC0 + static_index("pdf:exact")) as u32;

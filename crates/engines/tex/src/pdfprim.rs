@@ -2800,10 +2800,11 @@ fn pdf_mode(r: &mut Run<'_, '_>) -> R<bool> {
 
 /// Appends `text` to the accumulated string field `name`.
 fn append_text(r: &mut Run<'_, '_>, name: &str, text: ValueId) -> R<()> {
-    let v = r.v;
-    let mut xs = r.get(name)?.map(|x| list_of(v, x)).unwrap_or_default();
-    xs.push(text);
-    r.set(name, v.list(xs), true);
+    let f = r.v.field(name);
+    let loc = r.loc_of(f);
+    r.load(loc)?;
+    let e = r.st.push_list(loc, text, r.v);
+    r.set_loc(loc, e, true);
     Ok(())
 }
 
