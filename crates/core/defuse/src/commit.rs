@@ -4378,8 +4378,8 @@ pub(crate) fn reask_final_all(eng: &Engine) {
 /// At a quiet point (nothing queued or running), on one thread: each
 /// loop-back value marked since the last (`reask_final`) published again
 /// as the field's last definition now, then the readers whose answer
-/// moved re-asked (`sched::allow_final_rerun`: past the limit one is left
-/// as it is). The readers of their own definition first, alone: a file's
+/// moved re-asked (past the limit, `Shared::passes_spent`, all are left
+/// as they are). The readers of their own definition first, alone: a file's
 /// node keeping what it wrote and running the tools on it, as latexmk runs
 /// makeindex between two runs, its new definitions published at the next
 /// quiet point; then, with none of those left, the readers of others'
@@ -4410,7 +4410,18 @@ pub(crate) fn publish_finals(eng: &Engine, w: &Worker) -> (usize, bool) {
                 continue;
             }
             let n = eng.node(r.node());
-            if n.state() != State::Clean || !allow_final_rerun(eng, w, n) {
+            if n.state() != State::Clean {
+                continue;
+            }
+            if own && !allow_final_rerun(eng, w, n) {
+                continue;
+            }
+            // (no pass left: every reader stays on the last one's state)
+            if !own && w.shared.passes_spent() {
+                let mut log = w.log.lock();
+                if !log.capped.contains(&n.id) {
+                    log.capped.push(n.id);
+                }
                 continue;
             }
             let wake = Wake {

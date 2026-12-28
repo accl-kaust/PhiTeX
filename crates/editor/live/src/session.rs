@@ -323,6 +323,10 @@ pub struct Report {
     pub warnings: Vec<String>,
     pub notes: Vec<String>,
     pub wall: Duration,
+    /// The files the document reads back still changed at latexmk's
+    /// maximum runs ([`phitex_tex::Build::no_fixpoint`]): the output is
+    /// the last run's, and no state for an edit to go on from.
+    pub unsettled: bool,
     /// The engine's own account of why it stopped (its state dumped: for
     /// `-v` and a bug report, not the error shown).
     pub internal: Option<String>,
@@ -664,6 +668,10 @@ pub struct Session {
     /// The last run ended at a quiet point (no evaluation failure): its
     /// graph may be saved.
     graph_quiet: bool,
+    /// The last build did not settle ([`Report::unsettled`]).
+    unsettled: bool,
+    /// The next build is made from nothing ([`Session::build_from_nothing`]).
+    from_nothing: bool,
     /// What the builds read outside the environment (XeTeX's fonts, its
     /// PDF's files), where graphs are kept ([`crate::graph::Outside`]).
     outside: Option<crate::graph::Outside>,
@@ -866,6 +874,8 @@ impl Session {
             graph_first: true,
             graph_notes: Mutex::default(),
             graph_quiet: false,
+            unsettled: false,
+            from_nothing: false,
             outside: crate::graph::on().then(Arc::default),
             system_fonts: None,
             system_key: Arc::default(),
@@ -2008,11 +2018,34 @@ impl Session {
 
     pub fn build(&mut self) -> Report {
         let t0 = Instant::now();
+        // (a document whose files never settle has no state of its own: its
+        // output is the one its passes from nothing end with, the last as
+        // many as latexmk's. An edit goes on from the state it finds: from
+        // one that did not settle, or to one that does not, it ended with
+        // another of the states the document goes through, and a text that
+        // settles with a clean build's could stop short of it. Both are
+        // built from nothing)
+        if std::mem::take(&mut self.unsettled) {
+            self.build_from_nothing();
+        }
         let why = if self.build.is_some() { "edit" } else { "cold" };
         self.builds += 1;
-        let r = self.run(why, t0);
+        let mut r = self.run(why, t0);
+        let went_on = r.runs.first().is_some_and(|x| x.why != "cold");
+        if r.unsettled && went_on && r.internal.is_none() {
+            self.build_from_nothing();
+            r = self.run("cold", t0);
+        }
+        self.unsettled = r.unsettled;
         self.status.set("");
         r
+    }
+
+    /// The next build is made from nothing: no build to go on from, no saved
+    /// graph, and none of the files the job wrote ([`Session::written_init`]).
+    fn build_from_nothing(&mut self) {
+        self.drop_build();
+        self.from_nothing = true;
     }
 
     /// A clean build's options, its format found (read from the store, or
@@ -2225,6 +2258,7 @@ impl Session {
             warnings: Vec::new(),
             notes: Vec::new(),
             wall: t0.elapsed(),
+            unsettled: false,
             internal,
             diagnostics: Vec::new(),
             format_failed: false,
@@ -2397,6 +2431,7 @@ impl Session {
                 self.store_prelude(&b, prelude.as_deref(), cached_key);
                 phitex_tex::timeline::lap("session: the format stored (when new)");
                 self.build = Some(b);
+                self.from_nothing = false;
             }
             Ok(())
         });
@@ -2627,7 +2662,9 @@ impl Session {
             .collect();
         let internal = (!failures.is_empty()).then(|| failures.join("\n"));
         // (an evaluation that ended: its graph is quiet, and may be saved)
-        self.graph_quiet = internal.is_none();
+        // (one that did not settle is no graph to go on from,
+        // [`Session::build`])
+        self.graph_quiet = internal.is_none() && no_fixpoint.is_empty();
         // (the graph as loaded, nothing run: the file stays)
         self.graph_same &= why == "loaded graph" && b.stats.nodes_run == 0 && b.stats.runs == 0;
         // (the format's own errors first, with their places: a format
@@ -2783,6 +2820,7 @@ impl Session {
                 values_bytes: s.values_bytes,
                 collections: s.collections,
             }],
+            unsettled: !no_fixpoint.is_empty(),
             internal,
             diagnostics,
             warnings,
@@ -3249,6 +3287,9 @@ impl Session {
         if !self.job.fixpoint {
             return Vec::new();
         }
+        if self.from_nothing {
+            return vec![(format!("{}.aux", self.job.jobname), LATEXMK_AUX.to_owned())];
+        }
         let read = |n: &str| -> Option<String> {
             let bytes = self.sink.get(n)?;
             Some(bytes.iter().map(|&c| char::from(c)).collect())
@@ -3303,7 +3344,7 @@ impl Session {
     /// ([`Options::made_init`], a fixpoint's): the store's `toolmade`,
     /// as TeX's next run finds the `.bbl` the tool left.
     fn made_init(&self) -> Vec<u8> {
-        if !self.job.fixpoint {
+        if !self.job.fixpoint || self.from_nothing {
             return Vec::new();
         }
         self.store
