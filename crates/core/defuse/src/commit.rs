@@ -6149,12 +6149,82 @@ pub(crate) fn check_inserted(eng: &Engine, w: Option<&Worker>, n: &Node) {
     }
 }
 
+/// `s`, or what holds it, has been moved: where it does not stand after its
+/// claimer, up to that claim's end, no walk of the claimer's comes to it again, and
+/// it is given back here. The claimer runs again in any case: what follows it is
+/// other nodes now, which its reads do not say where they have the same text (two
+/// blank lines).
+fn give_back_unreached(eng: &Engine, w: Option<&Worker>, s: &Arc<Node>, st: &mut CommitStats) {
+    let Some(c) = s.claimer() else {
+        return;
+    };
+    let cn = eng.node(c);
+    let freed = {
+        // (no walk of the claimer's meanwhile)
+        let _walk = cn.claim_mx.lock();
+        if s.claimer() != Some(c) {
+            return;
+        }
+        let end = cn
+            .claim_end
+            .load(Ordering::Acquire)
+            .checked_sub(1)
+            .map(NodeId::from_raw);
+        let reached = read::on_one_layout(eng, || {
+            let at = |n: NodeId| read::pos_of(eng, n);
+            matches!((at(c), at(s.id), end.and_then(at)), (Some(c), Some(s), Some(end)) if c < s && s <= end)
+        });
+        if reached {
+            None
+        } else {
+            // (under the segment's lock, as `claim_walk` frees one)
+            let freed = own_write(eng, s).map(|_lock| {
+                s.claimer.store(0, Ordering::Release);
+                eng.structure_changed();
+                s.release()
+            });
+            // (its claim ends with the last it holds yet: its next walk frees to
+            // there what that run claims no more)
+            if end == Some(s.id) {
+                let last = held_to(eng, cn, None).last().map_or(0, |x| x.id.raw() + 1);
+                cn.claim_end.store(last, Ordering::Release);
+            }
+            freed
+        }
+    };
+    if let Some(queue) = freed {
+        file_effect(eng, w, s, None, st);
+        check_pullers(eng, w, s, None);
+        if queue {
+            let wake = Wake {
+                by: Some(c),
+                cause: Cause::Structure,
+                at_ns: eng.now_ns(),
+            };
+            enqueue(eng, w, s, wake);
+        }
+    }
+    if cn.state() != State::Gone {
+        let wake = Wake {
+            by: Some(s.id),
+            cause: Cause::Structure,
+            at_ns: eng.now_ns(),
+        };
+        mark_stale(eng, w, cn, wake);
+    }
+}
+
 /// The nodes `m`'s claim holds: from it up to its claim's end
 /// (`Node::claim_end`), those whose claimer it is.
 fn held_by(eng: &Engine, m: &Node) -> Vec<Arc<Node>> {
-    let Some(end) = m.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) else {
-        return Vec::new();
-    };
+    match m.claim_end.load(Ordering::Acquire).checked_sub(1).map(NodeId::from_raw) {
+        Some(end) => held_to(eng, m, Some(end)),
+        None => Vec::new(),
+    }
+}
+
+/// The nodes `m` holds from where it stands to `end`, or to its unit's end.
+fn held_to(eng: &Engine, m: &Node, end: Option<NodeId>) -> Vec<Arc<Node>> {
     let mut out = Vec::new();
     let mut cur = Some(m.seg_hint());
     let mut lower = Some(m.pos_hint());
@@ -6170,7 +6240,7 @@ fn held_by(eng: &Engine, m: &Node) -> Vec<Arc<Node>> {
                 if x.claimer() == Some(m.id) {
                     out.push(x.clone());
                 }
-                if *id == end {
+                if Some(*id) == end {
                     return out;
                 }
             }
@@ -6835,6 +6905,13 @@ pub(crate) fn relocate(
         }
         // then the old place
         lifted_walks(eng, w, &m, left, st);
+        // (what a claim holds stands after it, up to its end: this one, where a
+        // claim holds it, and what its own did, looked at where it has landed.
+        // Where it was to land is where the node it goes after stands, and that
+        // one may be on the move itself as the look above is made)
+        for h in held.iter().chain([&m]) {
+            give_back_unreached(eng, w, h, st);
+        }
         // (the runs that read their siblings over it where it stood, and
         // over where it stands now)
         check_pullers(eng, w, &m, None);
