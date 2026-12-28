@@ -339,6 +339,12 @@ impl Run<'_, '_> {
             // §442
             self.get_token();
             self.ck()?;
+            // (a symbol, `crate::defer`: the character TeX had there. Taken
+            // for a control sequence, a digit of the job's date was an
+            // improper constant, 48, and left what followed to be read
+            // again: pdfescape's hex digits of it, XeTeX's, broke a
+            // `\\csname`)
+            self.unsym_cur()?;
             let t = self.cur.tok;
             // (a brace taken as a constant does not count in
             // `align_state`: get_next counted it)
