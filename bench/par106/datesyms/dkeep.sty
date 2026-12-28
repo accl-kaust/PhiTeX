@@ -1,0 +1,5 @@
+\ProvidesPackage{dkeep}
+\ifdefined\pdfcreationdate \edef\dk{\pdfcreationdate}\else \edef\dk{\creationdate}\fi
+\edef\dkjob{\jobname}
+\def\dk@cut#1:#2#3#4#5#6#7#8#9\relax{\def\dkya{#2}\def\dkyd{#5}\def\dkma{#6}\def\dkmb{#7}}
+\expandafter\dk@cut\dk\relax
