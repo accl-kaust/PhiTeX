@@ -7387,6 +7387,23 @@ impl Build {
         if let Some(t) = env.get(g.eng.values(), "pdf:glyphtounicode", &made) {
             crate::pdfout::warm_g2u(g.eng.values(), t);
         }
+        // (XeTeX's exact file: what its link starts from, made beside too)
+        if g.threads > 1
+            && let Some(p) = opts.xetex.as_ref().and_then(|x| x.pdf.as_ref())
+        {
+            let v = g.eng.values();
+            let mag = env.get(v, "param:mag", &made).and_then(|x| v.as_int(x));
+            let p = crate::xdvpdf::XdvPdf {
+                date: opts.epoch.unwrap_or(p.date),
+                ..p.clone()
+            };
+            crate::xdvpdf::warm(
+                &p,
+                v.instance(),
+                mag.and_then(|m| i32::try_from(m).ok()).unwrap_or(1000),
+                opts.comment.clone(),
+            );
+        }
         // §1337: `\everyjob`, before the job's first line
         let every = env.get(g.eng.values(), "param:everyjob", &made);
         if let Some(t) = every {
