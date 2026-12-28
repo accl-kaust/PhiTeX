@@ -1669,6 +1669,32 @@ mod tests {
         }
     }
 
+    /// What the roots' giver makes as it gives them, the first to ask for a name,
+    /// is one value after as before: found by its content, with what it holds.
+    #[test]
+    fn a_value_made_while_the_roots_are_given_keeps_its_id() {
+        let v = super::Values::new();
+        let old = v.list(vec![v.str("held by one made now")]);
+        let mut made = Vec::new();
+        // (more than a thread's run of slots, so that some are past those there
+        // were as the collection began)
+        v.collect(&mut |keep: &mut dyn FnMut(ValueId)| {
+            for i in 0..200 {
+                made.push(v.str(&format!("asked for first by a collection {i}")));
+            }
+            let l = v.list(vec![old, made[0]]);
+            made.push(l);
+            keep(l);
+        });
+        let l = made.pop().unwrap();
+        for (i, &x) in made.iter().enumerate() {
+            assert_eq!(v.str(&format!("asked for first by a collection {i}")), x);
+        }
+        assert_eq!(v.with_list(l, <[ValueId]>::to_vec), Some(vec![old, made[0]]));
+        assert!(v.with_list(old, |xs| xs.len()).is_some(), "held by it, and taken");
+        assert_eq!(v.list(vec![old, made[0]]), l);
+    }
+
     /// A content whose id is a probe's, its content hash's slot held by
     /// another that is collected: the slot stays a tombstone, and the
     /// content made again walks past it to its id, one id still; the
