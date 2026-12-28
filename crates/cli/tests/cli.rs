@@ -1746,8 +1746,8 @@ fn watch_cold_build_under_no_time_limit_finishes() {
     );
 }
 
-/// A build the engine does not finish (here its time limit, in a loop on
-/// the third page) leaves the viewer the last one's pages, as it leaves the
+/// A build the engine does not finish (here past its time limit, a long
+/// text put on the third page) leaves the viewer the last one's pages, as it leaves the
 /// PDF file: of 15 pages it showed the few the stopped build had reached,
 /// and no PDF to draw them from. The fix's build is shown as any other.
 #[test]
@@ -1757,9 +1757,9 @@ fn watch_unfinished_build_keeps_the_viewers_pages() {
     let doc = |third: &str| {
         let mut t = "\\pdfoutput=1\n".to_string() + &plain();
         for k in 1..=15 {
-            let _ = write!(
+            let _ = writeln!(
                 t,
-                "Page {k}{}.\\vfill\\eject\n",
+                "Page {k}{}.\\vfill\\eject",
                 if k == 3 { third } else { "" }
             );
         }
@@ -1769,9 +1769,9 @@ fn watch_unfinished_build_keeps_the_viewers_pages() {
     std::fs::write(dir.join("doc.tex"), doc("")).expect("the document");
     let mut child = command(Path::new(env!("CARGO_BIN_EXE_phitex")), &dir)
         .args([
-            "watch", "--write", "--json", "--ini", "--etex", "-j", "4", "doc.tex",
+            "watch", "--write", "--json", "--ini", "--etex", "-j", "1", "doc.tex",
         ])
-        .env("PHITEX_TIME_LIMIT_SECS", "10")
+        .env("PHITEX_TIME_LIMIT_SECS", "2")
         .env("XDG_RUNTIME_DIR", &dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1796,9 +1796,12 @@ fn watch_unfinished_build_keeps_the_viewers_pages() {
     };
     let had = pages(&mut viewer);
     assert_eq!(had.len(), 15);
-    std::fs::write(dir.join("doc.tex"), doc(" {\\def\\a{\\a}\\a}")).expect("the edit");
+    let long = "\n\nA paragraph of some words that takes more than one line of the page it stands on, so that it is broken into lines and set. ".repeat(100_000);
+    std::fs::write(dir.join("doc.tex"), doc(&long)).expect("the edit");
     let stopped = until(&mut lines, "build", &2.into(), &mut seen);
     assert_ne!(stopped["ok"], true, "{stopped}");
+    let why = stopped.to_string();
+    assert!(why.contains("time limit"), "not past its limit: {why}");
     assert_eq!(pages(&mut viewer), had, "after {stopped}");
     let last = viewer.ask(&json!({"id": 2, "op": "frame", "page": 14, "scale": 1.0}));
     assert_eq!(last["ok"], true, "the last page's frame: {last}");
