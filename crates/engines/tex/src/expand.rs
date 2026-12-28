@@ -2079,7 +2079,19 @@ impl Run<'_, '_> {
         let text = xs[1];
         let path = str_of(self.v, xs[0]);
         self.log("open", &path)?;
-        self.push_toks([Tok::cs("\u{10FFFE}eof")]);
+        // (a package load is cut where a large file begins, and where it
+        // ends, its marker saying so, `Run::load_cut`)
+        let big = self.rec_load
+            && self
+                .v
+                .with_str(text, str::len)
+                .is_some_and(|n| n >= crate::cut::load_cut_min());
+        self.rd.load_cut |= big;
+        self.push_toks([Tok::cs(if big {
+            crate::etex::EOF_LARGE
+        } else {
+            "\u{10FFFE}eof"
+        })]);
         // (a file the job writes: its units, read where a run reads its
         // lines, a piece each where it slices, `Run::doc_file_regions`)
         let f = match xs.get(2) {
