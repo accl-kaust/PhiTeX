@@ -1726,16 +1726,19 @@ fn unsettled_before_where(eng: &Engine, me: &Node, counts: impl Fn(&Node) -> boo
     None
 }
 
-/// The last node before `me` in its unit that has something left to commit
-/// in this pass ([`unsettled_before`], which gives the first), but for its
-/// placer and that one's: any of them may be waiting, or come to wait, for
-/// what `me` makes (`Ctx::wait_for_placed`), and each would wait for the
-/// other. Looked for from `me` back: where many wait, each in its turn, the
-/// one before is the first looked at.
-pub(crate) fn last_unsettled_before(eng: &Engine, me: &Node) -> Option<NodeId> {
+/// The last node before `me` in its unit, back to the one of its own
+/// operation before it, that has something left to commit in this pass
+/// ([`unsettled_before`]): the text of its own page, for a page's routine.
+/// Not its placer nor that one's: any of them may be waiting, or come to
+/// wait, for what `me` makes (`Ctx::wait_for_placed`), and each would wait
+/// for the other.
+pub(crate) fn unsettled_since_last_alike(eng: &Engine, me: &Node) -> Option<NodeId> {
     let to = pos_of(eng, me.id)?;
     let from = unit_start(eng, me);
     let placers: Vec<NodeId> = std::iter::successors(me.parent, |&p| eng.placed_node(p)?.parent).collect();
+    // (several of its operation side by side, two pages fired at one place:
+    // the text before the first of them is all of theirs)
+    let mut beside = true;
     let mut cur = eng.seg_for_pos(to).map(|s| s.id);
     while let Some(sid) = cur {
         let seg = eng.seg(sid);
@@ -1743,9 +1746,17 @@ pub(crate) fn last_unsettled_before(eng: &Engine, me: &Node) -> Option<NodeId> {
             let inner = seg.inner.read();
             for (_, id) in inner.nodes.range((Excluded(from), Excluded(to))).rev() {
                 let n = eng.node(*id);
-                if *id != me.id
-                    && n.unit == me.unit
-                    && matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
+                if n.unit != me.unit {
+                    continue;
+                }
+                if n.op() == me.op() {
+                    if beside {
+                        continue;
+                    }
+                    return None;
+                }
+                beside = false;
+                if matches!(n.state(), State::Dirty | State::Running | State::RunningDirty)
                     && !eng.op(n.op()).final_only()
                     && !n.held_panic.load(Ordering::Acquire)
                     && !placers.contains(id)

@@ -3360,33 +3360,19 @@ fn work(eng: &Engine, pool: &Pool, w: &Worker, n: NodeId) -> Result<(), EvalErro
         return Ok(());
     }
     // (what the settling layer makes for it is still being made)
-    node.held_input.store(false, Ordering::Release);
     if !quiet
         && pool.shared.n > 1
         && eng.holds_on.load(Ordering::Acquire)
         && node.run_record().is_some()
         && eng.op(node.op()).waits_for_input()
+        && let Some(x) = input_open(eng, node)
     {
-        match input_open(eng, node) {
-            Some(Open::Node(x)) => {
-                if run_log() {
-                    elog!("input: node {} waits for {}", n.raw(), x.raw());
-                }
-                node.held.store(true, Ordering::Release);
-                park_waiting(eng, pool, w, node, Some(x));
-                return Ok(());
-            }
-            Some(Open::Frontier) => {
-                if run_log() {
-                    elog!("input: node {} waits for the frontier", n.raw());
-                }
-                node.held_input.store(true, Ordering::Release);
-                node.held_settled.store(true, Ordering::Release);
-                park_frontier(eng, pool, w, node);
-                return Ok(());
-            }
-            None => {}
+        if run_log() {
+            elog!("input: node {} waits for {}", n.raw(), x.raw());
         }
+        node.held.store(true, Ordering::Release);
+        park_waiting(eng, pool, w, node, Some(x));
+        return Ok(());
     }
     // (not where its last run stands: nothing is run then. amsldoc's \section
     // at -j8 waited up to 17 ms for a trial of a run that stood. What the
@@ -4408,61 +4394,30 @@ pub(crate) fn past_frontier(eng: &Engine, node: &Node, fr: u64) -> bool {
             .is_some_and(|x| x.state() != State::Gone && node.pos_hint() > x.pos_hint())
 }
 
-/// What a node of `Operation::waits_for_input` waits for.
-enum Open {
-    /// This node's commit.
-    Node(NodeId),
-    /// The frontier to come to the node it was placed after.
-    Frontier,
-}
-
 /// What is left to do before the settling layer has made `node` what it
-/// reads (`Operation::waits_for_input`), if anything: the last node before
-/// it that has yet to commit, and, all of those through, the layer itself:
-/// its frontier comes to the node a fire is placed after as it makes that
-/// fire's page, and the layer's node that placed `node` has nothing to run.
+/// reads (`Operation::waits_for_input`), if anything: the last node of the
+/// text it is made of, that since the node of its own operation before it,
+/// that has yet to commit; and, those through, the layer's node that placed
+/// it, where that one is to run. Not what stands before that text: it may
+/// yet move where the text is cut, and seldom does, and a page's routine
+/// that waited for every page before it ran beside nothing.
 ///
-/// It cannot wait for ever. A node it waits for stands before it, and that
-/// one waits for others before itself or for a child it placed, which
-/// stands before `node` too: what a page's routine sets is read by the text
-/// after it alone, and the layer reads for this page the text before it and
-/// what the routines before this one gave back. So the earliest that waits
-/// waits for one that runs. Where a node before it does wait for it, the one
-/// that placed it and takes its output, it goes first: no node waits here
-/// for its placer (`read::last_unsettled_before`). And a quiet point,
+/// It cannot wait for ever. The text it waits for stands before it, waits
+/// for others before itself or for a child it placed, which stands before
+/// `node` too, and reads nothing that `node` sets: that is read by what
+/// stands after it. The layer's node parks on no node, a give-back it misses
+/// ends its run. Where a node before it does wait for it, the one that
+/// placed it and takes its output, it goes first: no node waits here for
+/// such a placer (`read::unsettled_since_last_alike`). And a quiet point,
 /// where nothing is left to run, lets every waiter go (`work_loop`).
-fn input_open(eng: &Engine, node: &Node) -> Option<Open> {
-    if let Some(x) = crate::read::on_one_layout(eng, || crate::read::last_unsettled_before(eng, node)) {
-        return Some(Open::Node(x));
+fn input_open(eng: &Engine, node: &Node) -> Option<NodeId> {
+    if let Some(x) = crate::read::on_one_layout(eng, || crate::read::unsettled_since_last_alike(eng, node)) {
+        return Some(x);
     }
-    if before_its_place(eng, node, eng.frontier.load(Ordering::Acquire)) {
-        return Some(Open::Frontier);
-    }
-    // (the frontier there already, where the text that moved is the node
-    // the page fired after: the layer's node that made the page is asked
-    // again. It parks on no node, a give-back it misses ends its run)
     let maker = eng.placed_node(node.parent?)?;
     (eng.op(maker.op()).works_at_frontier()
         && matches!(maker.state(), State::Dirty | State::Running | State::RunningDirty))
-    .then_some(Open::Node(maker.id))
-}
-
-/// Whether the frontier `fr` stands before the node that `node` was placed
-/// after: that of the first of its own operation there, where several
-/// stand one after another.
-fn before_its_place(eng: &Engine, node: &Node, fr: u64) -> bool {
-    let Some(f) = fr.checked_sub(1).and_then(|f| eng.placed_node(NodeId::from_raw(f))) else {
-        return false;
-    };
-    let after = |n: &Node| {
-        let a = n.anchor.load(Ordering::Acquire).checked_sub(1)?;
-        eng.placed_node(NodeId::from_raw(a))
-    };
-    let mut at = after(node);
-    while let Some(a) = at.filter(|a| a.op() == node.op()) {
-        at = after(a);
-    }
-    f.state() != State::Gone && at.is_some_and(|a| f.pos_hint() < a.pos_hint())
+    .then_some(maker.id)
 }
 
 /// Whether `node`'s run waits at frontier `fr`: held by the window alone
@@ -4472,11 +4427,6 @@ fn before_its_place(eng: &Engine, node: &Node, fr: u64) -> bool {
 /// and as it is let go (`release_frontier`): a run let go is never parked
 /// again by a test that disagrees (docs/spec-window.md, Progress).
 pub(crate) fn frontier_holds(eng: &Engine, node: &Node, fr: u64) -> bool {
-    // (for what the layer makes for it: no pass lets it by, it has nothing
-    // to run on)
-    if node.held_input.load(Ordering::Acquire) {
-        return before_its_place(eng, node, fr);
-    }
     if node.frontier_pass.load(Ordering::Acquire) {
         return false;
     }
