@@ -219,6 +219,12 @@ impl Drop for Slot {
 /// The reader pins' shards ([`Values::pins`]).
 const PIN_SHARDS: usize = 16;
 
+#[cfg(feature = "observe")]
+thread_local! {
+    /// This thread makes the collection under way.
+    static COLLECTS: Cell<bool> = const { Cell::new(false) };
+}
+
 thread_local! {
     /// The store whose evaluation's task this thread runs ([`TaskGuard`]),
     /// 0 for none.
@@ -270,6 +276,10 @@ pub struct Values {
     /// Whether `bytes` is kept ([`Values::count_payload`]): only for a
     /// store that collects.
     counting: std::sync::atomic::AtomicBool,
+    /// (observe) A collection is under way: whoever makes a value now, but its
+    /// own thread ([`COLLECTS`]), was to wait for it (`Engine::beside`).
+    #[cfg(feature = "observe")]
+    collecting: std::sync::atomic::AtomicBool,
     /// Collections made ([`Values::collections`]).
     collections: AtomicU64,
     /// (observe) The sequence nodes collected: a use of one not made again
@@ -368,6 +378,8 @@ impl Values {
             seqs: (0..SHARDS).map(|_| Padded(Lock::new(FxHashMap::default()))).collect(),
             bytes: (0..BYTE_SHARDS).map(|_| Padded(AtomicU64::new(0))).collect(),
             counting: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "observe")]
+            collecting: std::sync::atomic::AtomicBool::new(false),
             pins: (0..PIN_SHARDS).map(|_| Padded(AtomicUsize::new(0))).collect(),
             graveyard: Lock::new(Vec::new()),
             collections: AtomicU64::new(0),
@@ -510,6 +522,11 @@ impl Values {
     /// A string, list or big integer by content hash; a hash held by
     /// another value probes on with a salted hash.
     fn intern_plain(&self, v: Value, tag: u64) -> ValueId {
+        #[cfg(feature = "observe")]
+        assert!(
+            !self.collecting.load(Ordering::SeqCst) || COLLECTS.with(Cell::get),
+            "a value made while the store is collected: {v:?}"
+        );
         let of_v = plain_hash(&v);
         let mut h = of_v;
         loop {
@@ -575,6 +592,19 @@ impl Values {
     /// stays, its probe chains whole.
     #[allow(unsafe_code)]
     pub(crate) fn collect(&self, roots: &mut Roots<'_>) -> Collected {
+        #[cfg(feature = "observe")]
+        let _said = {
+            struct Said<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for Said<'_> {
+                fn drop(&mut self) {
+                    COLLECTS.with(|c| c.set(false));
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+            COLLECTS.with(|c| c.set(true));
+            self.collecting.store(true, Ordering::SeqCst);
+            Said(&self.collecting)
+        };
         let counting = self.counting.load(Ordering::SeqCst);
         let before = if counting {
             self.payload_bytes()

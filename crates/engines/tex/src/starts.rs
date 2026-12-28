@@ -338,15 +338,25 @@ impl Kept {
         let mut fan = crate::exec::Inner(threads);
         let (vals, names) = (self.vals.len(), self.names.len());
         let part = |i: usize, n: usize| (i * PART..((i + 1) * PART).min(n)).map(len32);
-        crate::exec::Fan::for_each(&mut fan, names.div_ceil(PART), &|i| {
+        // (each part beside no collection, none once the evaluation is over)
+        let made = |f: &mut dyn FnMut()| {
             eng.beside(|| {
+                let on = eng.starts_on();
+                if on {
+                    f();
+                }
+                on
+            })
+        };
+        crate::exec::Fan::for_each(&mut fan, names.div_ceil(PART), &|i| {
+            made(&mut || {
                 part(i, names).for_each(|k| {
                     let _ = self.field(v, k);
                 });
             });
         });
         crate::exec::Fan::for_each(&mut fan, vals.div_ceil(PART), &|i| {
-            eng.beside(|| {
+            made(&mut || {
                 part(i, vals).for_each(|k| {
                     let _ = self.value(v, k);
                 });
@@ -354,7 +364,7 @@ impl Kept {
         });
         let mut left: FxHashMap<Field, Vec<Defined>> = FxHashMap::default();
         for i in 0..self.n_triples.div_ceil(PART) {
-            let on = eng.beside(|| {
+            let on = made(&mut || {
                 for i in part(i, self.n_triples) {
                     if let Some((f, x)) = self.triple(v, i).filter(|x| x.1.1.is_some()) {
                         left.entry(f).or_default().push(x);

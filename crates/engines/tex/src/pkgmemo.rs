@@ -824,13 +824,17 @@ impl Memo {
     /// found there (`base`, which makes each once), and its commands. One run
     /// applies a record, in order; of the 0.2 s acmart's class took it, first
     /// of all in the text, this was most.
+    ///
+    /// Each part beside no collection ([`phitex_defuse::Engine::beside`]); its
+    /// values are the table's, which a collection keeps ([`Memo::roots`]).
     pub(crate) fn warm_reads(
         &self,
-        v: &Values,
+        eng: &phitex_defuse::Engine,
         base: &(dyn Fn(&Values, Field) -> Option<ValueId> + Sync),
         threads: usize,
     ) {
         const PART: usize = 256;
+        let v = eng.values();
         // (held: an application that comes meanwhile waits for them)
         let mut ahead = self.ahead.locked();
         let t0 = std::time::Instant::now();
@@ -841,7 +845,8 @@ impl Memo {
                 .collect();
         let of = |i: usize| self.cmds[i * PART..].iter().take(PART);
         crate::exec::Fan::for_each(&mut fan, parts.len(), &|i| {
-            let _ = parts[i].set(of(i).map(|c| self.command(v, c)).collect());
+            let made = || of(i).map(|c| self.command(v, c)).collect();
+            let _ = parts[i].set(eng.beside(made));
         });
         let made: Option<Vec<_>> = parts
             .into_iter()
@@ -850,12 +855,14 @@ impl Memo {
         *ahead = made.map(|x| x.into_iter().flatten().collect());
         drop(ahead);
         crate::exec::Fan::for_each(&mut fan, self.reads.len().div_ceil(PART), &|i| {
-            for r in self.reads[i * PART..].iter().take(PART) {
-                let f = self.field(v, r.f);
-                if r.kind == FIELD && r.seen == Seen::Format {
-                    base(v, f);
+            eng.beside(|| {
+                for r in self.reads[i * PART..].iter().take(PART) {
+                    let f = self.field(v, r.f);
+                    if r.kind == FIELD && r.seen == Seen::Format {
+                        base(v, f);
+                    }
                 }
-            }
+            });
         });
         crate::timeline::note(
             &format!(

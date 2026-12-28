@@ -528,7 +528,7 @@ impl LoadHints {
         crate::exec::thread(move || {
             for k in l.ahead.get().into_iter().flatten() {
                 if let Some(m) = l.memos(k).first() {
-                    m.warm_reads(eng.values(), &*base, n);
+                    m.warm_reads(&eng, &*base, n);
                 }
             }
         });

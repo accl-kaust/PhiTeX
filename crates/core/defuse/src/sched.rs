@@ -5595,6 +5595,42 @@ mod barrier_tests {
         }
     }
 
+    /// No collection is made while a thread that is no worker's makes values
+    /// (`Engine::beside`), and what it made is found by its name after.
+    #[test]
+    fn a_collection_waits_for_values_made_beside_the_workers() {
+        let e = Arc::new(Engine::new());
+        let [begun, on, collected] = [(); 3].map(|()| Arc::new(AtomicBool::new(false)));
+        let made = std::thread::spawn({
+            let (e, begun, on) = (e.clone(), begun.clone(), on.clone());
+            move || {
+                e.beside(|| {
+                    begun.store(true, Ordering::SeqCst);
+                    while !on.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    e.values().str("made beside")
+                })
+            }
+        });
+        while !begun.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let c = std::thread::spawn({
+            let (e, collected) = (e.clone(), collected.clone());
+            move || {
+                e.collect();
+                collected.store(true, Ordering::SeqCst);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!collected.load(Ordering::SeqCst), "it did not wait");
+        on.store(true, Ordering::SeqCst);
+        let x = made.join().unwrap();
+        c.join().unwrap();
+        assert_eq!(e.values().str("made beside"), x);
+    }
+
     /// A worker that saw a collection wanted and comes once it was made
     /// waits for none: nobody else would come.
     #[test]

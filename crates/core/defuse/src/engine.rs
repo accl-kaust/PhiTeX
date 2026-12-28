@@ -1564,19 +1564,23 @@ impl Engine {
         self.front.on.store(true, Ordering::Release);
     }
 
-    /// Makes values of the starts given ([`Engine::set_starts`]) on a thread
-    /// that is no worker's, `f` a part of them; false, and none made, once the
-    /// evaluation they are for is over. No collection is made meanwhile: its
-    /// barrier waits for the workers alone, and a value made during one had two
-    /// ids, or was gone before the starts, whose values are kept
-    /// ([`crate::Starts::roots`]), had it.
-    pub fn beside(&self, f: impl FnOnce()) -> bool {
+    /// `f`, which makes values on a thread that is no worker's while an
+    /// evaluation goes on, with no collection made meanwhile: a collection's
+    /// barrier waits for the workers alone. What `f` makes is where a collection
+    /// finds it (`Operation::roots`, `Starts::roots`) as it ends. Not one within
+    /// another: a collection that waits between the two is waited for by both.
+    /// (A string made as a collection made the store's index anew was in none,
+    /// and was made again, with another id, by who asked for it next: `amsldoc`
+    /// on starts, its first page's keys defined under the one name and looked for
+    /// under the other, the page dropped as nobody's, and no PDF written after.)
+    pub fn beside<R>(&self, f: impl FnOnce() -> R) -> R {
         let _none_collects = self.beside.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let on = self.front.on.load(Ordering::Acquire);
-        if on {
-            f();
-        }
-        on
+        f()
+    }
+
+    /// Whether starts are given and the evaluation they are for is not over.
+    pub fn starts_on(&self) -> bool {
+        self.front.on.load(Ordering::Acquire)
     }
 
     /// The value each field read back (`At::Final`) begins the next
