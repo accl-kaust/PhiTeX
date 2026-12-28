@@ -45,6 +45,7 @@ CLASSES = {
 }
 if "amsldoc0" in sys.argv + os.environ.get("CLASSES", "").split():
     CLASSES["amsldoc0"] = ("@amsldoc", 0)
+ALL = dict(CLASSES)  # (the formats are made with one of each engine)
 if os.environ.get("CLASSES"):
     CLASSES = {k: v for k, v in CLASSES.items() if k in os.environ["CLASSES"].split()}
 
@@ -93,7 +94,7 @@ def lines(cls, which):
 
 
 def put(name, which):
-    cls, _ = CLASSES[name]
+    cls, _ = ALL[name]
     d = f"{W}/{'paper' if which == 'a' else 'other-notes'}"
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -111,9 +112,9 @@ def build(b, cache, name, which, j=8, env=None, cores=None):
     gone()
     d, m = put(name, which)
     e = dict(os.environ, PHITEX_CACHE_DIR=cache, NO_COLOR="1", **(env or {}))
-    if CLASSES[name][1]:
+    if ALL[name][1]:
         e["FONTCONFIG_FILE"] = os.path.abspath("scripts/xetex/fonts.conf")
-    cmd = (["taskset", "-c", cores] if cores else []) + [b, "build", "--exact-pdf", "--no-synctex", "--engine", "xelatex" if CLASSES[name][1] else "pdflatex", "-j", str(j), m]
+    cmd = (["taskset", "-c", cores] if cores else []) + [b, "build", "--exact-pdf", "--no-synctex", "--engine", "xelatex" if ALL[name][1] else "pdflatex", "-j", str(j), m]
     # (its words to a file: a pipe stays open until the worker that keeps
     # the graph after the command has returned ends, and that was timed)
     err = f"{W}/err.txt"
