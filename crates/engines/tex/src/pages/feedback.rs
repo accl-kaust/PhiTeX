@@ -376,9 +376,18 @@ impl Run<'_, '_> {
     /// before that page: the run ends at the candidate instead
     /// ([`Run::order_after_own_page`]), its rest a resume after the
     /// page's finisher, which reads the routine's value.
+    ///
+    /// Not a read the builder itself makes for that answer (an insertion's
+    /// class, §1009, whose `\count` a routine may set too): TeX's builder
+    /// has the registers as they stand where it runs, which up to the first
+    /// page that fires is what reaches the run, and at that page the run
+    /// ends. Asked there as well, the fold asked for itself without end, in
+    /// an edit (what a routine sets is known from the build before): the
+    /// watch gone by a stack overflow, aastex's sample at -j8.
     pub(crate) fn order_page_reg_read(&mut self, loc: crate::state::Loc) -> R<()> {
         let op = self.cx.op();
-        if !(op == self.ops.exec || op == self.ops.resume)
+        if self.page_folding
+            || !(op == self.ops.exec || op == self.ops.resume)
             || !(self.top || self.doc)
             || self.cut.is_some()
             || self.stop_at.is_some()
@@ -471,7 +480,9 @@ impl Run<'_, '_> {
     fn page_so_far(&mut self) -> R<(crate::vprof::ScanState, Option<bool>, Vec<u32>)> {
         let from = self.cx.reads_len();
         self.page_read_mark = from;
+        let folding = std::mem::replace(&mut self.page_folding, true);
         let r = self.page_so_far_reads();
+        self.page_folding = folding;
         self.cx.own_cut_reads(from);
         r
     }

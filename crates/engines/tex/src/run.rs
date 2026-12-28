@@ -1562,6 +1562,9 @@ pub(crate) struct Run<'c, 'a> {
     /// The run's reads made before its last look at the page so far
     /// ([`Run::page_so_far`], `Ctx::reads_len`).
     pub(crate) page_read_mark: usize,
+    /// The page so far is being folded ([`Run::page_so_far`]): what the
+    /// builder reads for it asks for no page ([`Run::order_page_reg_read`]).
+    pub(crate) page_folding: bool,
     /// With a [`Halt::Recut`], the reads made before the read that asked
     /// for the second pass (the page after the run's own, the pages'
     /// objects): those the second pass's record keeps
@@ -1799,6 +1802,7 @@ impl<'c, 'a> Run<'c, 'a> {
             text_cut: false,
             stop_at: None,
             page_read_mark: 0,
+            page_folding: false,
             recut_reads: 0,
             tool_cut: None,
             size_read: false,
