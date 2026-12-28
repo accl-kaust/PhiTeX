@@ -9848,6 +9848,56 @@ mod tests {
         undone("looked");
     }
 
+    /// `[f, g]`: the first contribution to `f`, read by each run, one that goes on from
+    /// the last one's state too; parks on `g`.
+    struct ReadsAgain;
+
+    impl Operation for ReadsAgain {
+        fn name(&self) -> &'static str {
+            "reads_again"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [f, g] = [0, 1].map(|i| crate::values::Field(cx.args()[i]));
+            cx.resumed();
+            let x = cx.next_contribution(f, None)?.map_or(ValueId::UNIT, |x| x.1);
+            cx.park(x);
+            cx.parked_on(g);
+            Ok(x)
+        }
+    }
+
+    /// A node that goes on from its state and makes a read again has one reader filed
+    /// for it, not one for each of its commits.
+    #[test]
+    fn a_read_made_again_by_a_run_that_went_on_leaves_no_reader_behind() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Engine::new();
+        let gives = e.register(Arc::new(Gives));
+        let again = e.register(Arc::new(ReadsAgain));
+        let v = e.values();
+        let (f, g) = (v.field("f"), v.field("g"));
+        let u = e.new_unit();
+        let a = e.push(u, gives, vec![f.0, v.int(1)]);
+        let r = e.push(u, again, vec![f.0, g.0]);
+        e.evaluate(1).unwrap();
+        for _ in 0..20 {
+            let woke = crate::node::Wake {
+                by: Some(a),
+                cause: crate::Cause::Changed { field: g, site: None },
+                at_ns: 0,
+            };
+            assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), woke));
+            e.evaluate(1).unwrap();
+        }
+        let filed = e.ranges.holding(f, e.node(a).pos_hint());
+        let live = filed.iter().filter(|x| super::live(&e, x.1.node, x.1.serial)).count();
+        assert_eq!(live, 1, "of {} on file", filed.len());
+        e.replace(a, gives, vec![f.0, v.int(2)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(v.int(2)));
+    }
+
     #[test]
     fn a_queued_reader_is_told_that_what_it_kept_moved_too() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
