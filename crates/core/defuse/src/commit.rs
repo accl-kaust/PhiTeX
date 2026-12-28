@@ -9396,6 +9396,52 @@ mod tests {
     }
 
     #[test]
+    fn a_node_moved_while_it_commits_asks_the_reader_its_commit_asked() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // C commits what it gives s where it stands before R, and asks R, which
+        // runs on it and is done while C's commit goes on. C's placer now moves C
+        // past R: R reads s without it, and is asked again.
+        let e = Engine::new();
+        let gives = e.register(Arc::new(Gives));
+        let folds = e.register(Arc::new(Folds));
+        let v = e.values();
+        let s = v.field("s").0;
+        let u = e.new_unit();
+        let c = e.push(u, gives, vec![s, v.int(5)]);
+        let r = e.push(u, folds, vec![s]);
+        e.evaluate(1).unwrap();
+        let had = e.output(r);
+        let (cn, rn) = (e.node(c), e.node(r));
+        cn.committing.store(true, Ordering::SeqCst);
+        let ask = || {
+            crate::sched::mark_stale(
+                &e,
+                None,
+                rn,
+                crate::node::Wake {
+                    by: Some(c),
+                    cause: crate::Cause::Range {
+                        field: crate::values::Field(s),
+                        by: c,
+                    },
+                    at_ns: 0,
+                },
+            )
+        };
+        assert!(ask(), "C's commit asks R");
+        e.evaluate(1).unwrap();
+        assert_eq!(rn.state(), crate::node::State::Clean);
+        assert!(!ask(), "once for all C's commit has published");
+        let mut st = super::CommitStats::default();
+        let to = super::Target::After(r);
+        assert!(super::relocate(&e, None, c, cn, to, &Default::default(), &mut st));
+        assert_ne!(rn.state(), crate::node::State::Clean, "R kept what C gave it before");
+        cn.committing.store(false, Ordering::SeqCst);
+        e.evaluate(1).unwrap();
+        assert_ne!(e.output(r), had);
+    }
+
+    #[test]
     fn a_nodes_old_place_is_told_by_a_neighbour_that_stayed() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // E and D define f, D nearer to N, which steps it; B stands between
