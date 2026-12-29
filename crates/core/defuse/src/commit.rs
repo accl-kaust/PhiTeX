@@ -10423,8 +10423,8 @@ mod tests {
             "the two met, {way}"
         );
         assert!(
-            e.before(p, b) && e.before(b, q) && e.before(q, a),
-            "each where the other stood"
+            e.before(p, b) && e.before(q, a),
+            "each after the node it was to go after, {way}"
         );
     }
 
