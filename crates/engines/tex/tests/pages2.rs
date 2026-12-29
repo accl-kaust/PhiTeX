@@ -522,3 +522,49 @@ fn an_outer_groups_value_a_cut_passes_on_is_no_read() {
         }
     }
 }
+
+/// What a group hides across a cut, its definition the same and its value
+/// moved: a counter each piece steps, published as a relation (one node's
+/// definition, whose value follows the counter's start), and a macro made
+/// an alias of another by `\let`. The rest does not run for them, and what
+/// it reads after the group's close is what they are now: as a clean build
+/// has it, the start and the macro edited, at one and four threads.
+#[test]
+fn what_a_cut_group_hides_is_read_as_it_is_after_the_close() {
+    let src = |start: i32, word: &str| {
+        let mut s = format!(
+            "\\count201={start} \\def\\Word{{{word}}}\\let\\Same=\\Word\n\
+             \\def\\Work{{\\count200=0 \\loop\\ifnum\\count200<12000 \\advance\\count200 1 \\repeat}}\
+             \\def\\Pic{{\\setbox1\\hbox{{\\Work A picture}}\\relax\\leavevmode\\box1 }}\nFirst.\n\n"
+        );
+        for i in 0..12 {
+            let _ = write!(
+                s,
+                "\\advance\\count201 1 Step {i}.\n\n\
+                 \\begingroup\\count201=7 \\def\\Same{{inner}}\\Pic, number {i}: \\the\\count201, \\Same.\\endgroup{{}} \
+                 And now \\the\\count201, \\Same.\n\n"
+            );
+        }
+        s.push_str("\\bye\n");
+        s
+    };
+    for threads in [1, 4] {
+        let dir = common::scratch(&format!("pages2-hidden-{threads}"));
+        let opts = Options {
+            threads: Some(threads),
+            ..common::options("./p.tex", "p", "", &dir)
+        };
+        let mut b = common::build(opts.clone(), Some(&common::plain()), &src(0, "one"));
+        let first = b.output().0;
+        for (start, word) in [(5, "one"), (5, "two"), (0, "one")] {
+            common::rebuild(&mut b, &src(start, word));
+            let clean = common::build(opts.clone(), Some(&common::plain()), &src(start, word));
+            assert_eq!(
+                b.output().0,
+                clean.output().0,
+                "-j{threads}: {start} {word}"
+            );
+        }
+        assert_eq!(b.output().0, first, "-j{threads}: taken back");
+    }
+}
