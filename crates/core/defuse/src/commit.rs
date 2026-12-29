@@ -10072,6 +10072,66 @@ mod tests {
         }
     }
 
+    /// `[op, x]`: places one node of `op`, which outputs x.
+    struct Parent;
+
+    impl Operation for Parent {
+        fn name(&self) -> &'static str {
+            "parent"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let op = cx.values().as_int(cx.args()[0]).and_then(|x| u32::try_from(x).ok());
+            cx.child(crate::OpId(op.expect("an operation")), vec![cx.args()[1]]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// Two nodes change places: each is to go after the other, and both are off the
+    /// line at once. Neither waits for the other.
+    #[test]
+    fn two_nodes_moved_each_to_where_the_other_stands_both_land() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let parent = e.register(Arc::new(Parent));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let of = |x: i64| vec![v.int(i64::from(text.0)), v.int(x)];
+        let (p, q) = (e.push(u, parent, of(1)), e.push(u, parent, of(2)));
+        e.evaluate(1).unwrap();
+        let (a, b) = (e.children(p)[0], e.children(q)[0]);
+        let off = Arc::new(AtomicU64::new(0));
+        let off2 = Arc::clone(&off);
+        e.set_move_hook(Box::new(move |w, _, _| {
+            if w == "land" {
+                off2.fetch_add(1, Ordering::SeqCst);
+                let t = std::time::Instant::now();
+                while off2.load(Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(10) {
+                    std::thread::yield_now();
+                }
+            }
+        }));
+        let (say, done) = std::sync::mpsc::channel();
+        for (n, to) in [(a, q), (b, p)] {
+            let (e, say) = (Arc::clone(&e), say.clone());
+            std::thread::spawn(move || {
+                let mut st = super::CommitStats::default();
+                let to = super::Target::AfterChildren(to);
+                let moved = super::relocate(&e, None, p, e.node(n), to, &Default::default(), &mut st);
+                let _ = say.send(moved);
+            });
+        }
+        for _ in 0..2 {
+            assert_eq!(done.recv_timeout(Duration::from_secs(20)), Ok(true), "both land");
+        }
+        assert_eq!(off.load(Ordering::SeqCst), 2, "the two were off the line at once");
+        assert!(
+            e.before(p, b) && e.before(b, q) && e.before(q, a),
+            "each where the other stood"
+        );
+    }
+
     /// C, which holds T after it, is moved after E while E is on the move itself: off
     /// the line as C's move looks whether it goes past what it holds, which then lands
     /// further on. T is left before C: held no more, it runs.
