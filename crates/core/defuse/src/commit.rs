@@ -6760,6 +6760,58 @@ pub(crate) fn relocate(
     moving: &FxHashSet<NodeId>,
     st: &mut CommitStats,
 ) -> bool {
+    relocate_under(eng, w, placer, k, to, moving, None, st)
+}
+
+/// `relocate`; `under`: while `k` stands under that node, looked at as it is lifted.
+#[allow(clippy::too_many_arguments)]
+fn relocate_under(
+    eng: &Engine,
+    w: Option<&Worker>,
+    placer: NodeId,
+    k: &Arc<Node>,
+    to: Target,
+    moving: &FxHashSet<NodeId>,
+    under: Option<NodeId>,
+    st: &mut CommitStats,
+) -> bool {
+    let mut astray = Vec::new();
+    let moved = relocate_once(eng, w, placer, k, to, moving, under, &mut astray, st);
+    // (those put down without the node they were to follow, `land`: where one stands
+    // before the node it is placed by now, it goes after it. That node is waited
+    // for with none lifted)
+    for m in astray {
+        let Some(an) = m.anchor() else { continue };
+        drop(own_write(eng, eng.node(an)));
+        let astray = read::on_one_layout(eng, || {
+            let at = |n: &Node| (n.state() != State::Gone).then(|| n.pos_hint());
+            matches!((at(&m), at(eng.node(an))), (Some(m), Some(a)) if m < a)
+        });
+        if astray && m.anchor() == Some(an) {
+            let to = if m.slot() == 1 {
+                Target::AfterChildren(an)
+            } else {
+                Target::After(an)
+            };
+            let by = m.parent.unwrap_or(placer);
+            relocate_under(eng, w, by, &m, to, &FxHashSet::default(), Some(an), st);
+        }
+    }
+    moved
+}
+
+#[allow(clippy::too_many_arguments)]
+fn relocate_once(
+    eng: &Engine,
+    w: Option<&Worker>,
+    placer: NodeId,
+    k: &Arc<Node>,
+    to: Target,
+    moving: &FxHashSet<NodeId>,
+    under: Option<NodeId>,
+    astray: &mut Vec<Arc<Node>>,
+    st: &mut CommitStats,
+) -> bool {
     // its subtree, as it stands
     let mut sub: Vec<NodeId> = Vec::new();
     let mut skip: FxHashSet<NodeId> = FxHashSet::default();
@@ -6808,13 +6860,22 @@ pub(crate) fn relocate(
         }
     }
     // where it goes: after `end`, or before `before`
+    let end_of = || {
+        read::on_one_layout(eng, || match to {
+            Target::AfterChildren(at) => children_end_skip(eng, at, Some(&skip)).0,
+            Target::After(at) | Target::Before(_, at) => subtree_end_skip(eng, at, Some(&skip)),
+        })
+    };
     let (end, before) = match to {
-        Target::AfterChildren(at) => (children_end_skip(eng, at, Some(&skip)).0, None),
-        Target::After(at) => (subtree_end_skip(eng, at, Some(&skip)), None),
-        Target::Before(b, at) => match eng.placed_node(b) {
-            Some(bn) if bn.state() != State::Gone && bn.pos_hint() != Pos(0) && !skip.contains(&b) => (at, Some(b)),
-            _ => (subtree_end_skip(eng, at, Some(&skip)), None),
-        },
+        Target::Before(b, at)
+            if !skip.contains(&b)
+                && eng
+                    .placed_node(b)
+                    .is_some_and(|bn| bn.state() != State::Gone && bn.pos_hint() != Pos(0)) =>
+        {
+            (at, Some(b))
+        }
+        _ => (end_of(), None),
     };
     if skip.contains(&end) || eng.placed_node(end).is_none() {
         return false;
@@ -6864,9 +6925,17 @@ pub(crate) fn relocate(
         // (what it holds, where it stands now: moved past a reader, each
         // is held before that reader or no more, `Node::held_before`)
         let held = held_by(eng, &m);
-        let left = lift(eng, &m, under_k.contains(&m.id).then_some(k.id));
+        let stands_under = if m.id == k.id {
+            under
+        } else {
+            under_k.contains(&m.id).then_some(k.id)
+        };
+        let left = lift(eng, &m, stands_under);
         drop(claims);
         let Some(left) = left else {
+            if m.id == k.id && under.is_some() {
+                return false;
+            }
             continue;
         };
         if let Some(h) = eng.move_hook.get() {
@@ -6883,16 +6952,21 @@ pub(crate) fn relocate(
             Target::AfterChildren(at) if first && m.slot() == 1 && m.rank() > 0 => Some((at, m.rank())),
             _ => None,
         };
+        let instead = || {
+            let on = |n: &&Arc<Node>| n.state() != State::Gone && n.pos_hint() != Pos(0);
+            landed.iter().rev().find(on).map_or_else(end_of, |n| n.id)
+        };
         let place = land(
             eng,
             &m,
             prev,
             if first { before } else { None },
+            &instead,
             (parent, ranked),
             &skip,
             left.hole,
         );
-        let Some((npos, nseg, defs, b)) = place else {
+        let Some(((npos, nseg, defs, b), elsewhere)) = place else {
             // (its place gone with its placer: it goes with it, its old
             // place's readers asked again, and its placements with it,
             // from the record it had: one cleared first left them on the
@@ -6910,6 +6984,9 @@ pub(crate) fn relocate(
             check_pullers(eng, w, &m, None);
             continue;
         };
+        if elsewhere && !first {
+            astray.push(m.clone());
+        }
         first = false;
         prev = m.id;
         // (the fields read at it are in the set of the segment it stands
@@ -7102,6 +7179,31 @@ fn old_place(eng: &Engine, left: &Left) -> (Pos, SegId) {
     (Pos(seg.lo.0.saturating_sub(1)), left.seg)
 }
 
+/// Where a node that others move stands ([`own_look`]).
+enum Own<'a> {
+    On(&'a Arc<Segment>, crate::lock::RWriteGuard<'a, Inner>),
+    /// Lifted, to land elsewhere.
+    Off,
+    Gone,
+}
+
+/// [`own_write`], but for a node off the line now, which it does not wait for.
+fn own_look<'a>(eng: &'a Engine, node: &Node) -> Own<'a> {
+    loop {
+        if node.state() == State::Gone {
+            return Own::Gone;
+        }
+        if node.pos_hint() == Pos(0) {
+            return Own::Off;
+        }
+        let seg = eng.seg(node.seg_hint());
+        let inner = seg.inner.write();
+        if node.seg_hint() == seg.id && inner.nodes.get(&node.pos_hint()) == Some(&node.id) {
+            return Own::On(seg, inner);
+        }
+    }
+}
+
 /// Takes a node off its label for `relocate`, under its segment's lock:
 /// out of the segment's nodes and its operation's list, its definitions,
 /// contributions and brackets taken out, others' readers anchored at it
@@ -7240,6 +7342,9 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
     })
 }
 
+/// Where a node landed: its label and segment, the definitions filed, its brackets.
+type Landed = (Pos, SegId, Vec<DefRec>, Brackets);
+
 /// Puts a lifted node back on the line for `relocate`: before `before`,
 /// or after `after` (a continuation of `attach`'s after what stands under
 /// it there, `attached_end`, passing over `skip`), under that node's
@@ -7247,17 +7352,24 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
 /// (its record stays: its run diffs against it) and its brackets, its
 /// last run's (none while a claim holds it). Its label and segment, the definitions filed, the
 /// brackets; None when the node it goes by is gone.
+///
+/// A node it goes by that is off the line itself is not waited for while `m` is: two
+/// moves each held what the other was to go by, for ever (acm at -j16 with waits, two
+/// workers at one tree of finishers, 1 build in some hundreds). `m` goes after
+/// `instead` then, `true` with its place. That is the same node only where it is the
+/// one `m` is placed by: those waits go up the tree of anchors, never round.
 #[allow(clippy::too_many_arguments)]
 fn land(
     eng: &Engine,
     m: &Arc<Node>,
-    after: NodeId,
-    before: Option<NodeId>,
+    mut after: NodeId,
+    mut before: Option<NodeId>,
+    instead: &dyn Fn() -> NodeId,
     (attach, ranked): (Option<NodeId>, Option<(NodeId, u64)>),
     skip: &FxHashSet<NodeId>,
     hole: bool,
-) -> Option<(Pos, SegId, Vec<DefRec>, Brackets)> {
-    let by = eng.node(before.unwrap_or(after));
+) -> Option<(Landed, bool)> {
+    let mut elsewhere = false;
     let rec = m.record();
     let defs: Vec<DefRec> = rec.as_ref().map(|r| r.defs.clone()).unwrap_or_default();
     let b = match rec.as_ref().filter(|r| !r.provisional) {
@@ -7269,7 +7381,19 @@ fn land(
     };
     let mut tries = 0;
     loop {
-        let (seg, mut inner) = own_write(eng, by)?;
+        let (seg, mut inner) = match own_look(eng, eng.node(before.unwrap_or(after))) {
+            Own::On(seg, inner) => (seg, inner),
+            Own::Gone => return None,
+            Own::Off => {
+                let other = instead();
+                if before.take().is_none() && other == after {
+                    std::thread::yield_now();
+                }
+                elsewhere |= other != after;
+                after = other;
+                continue;
+            }
+        };
         if Segment::needs_split(&inner) {
             let sid = SegId(u32::try_from(eng.segs.reserve()).expect("segment ids"));
             seg.split(&mut inner, eng, sid);
@@ -7363,7 +7487,7 @@ fn land(
         // (as where it was lifted: what it gives, it gives here now)
         m.restated.fetch_add(1, Ordering::AcqRel);
         log_placed(eng, m, "moved after", after);
-        return Some((p, seg.id, defs, b));
+        return Some(((p, seg.id, defs, b), elsewhere));
     }
 }
 
@@ -9337,7 +9461,7 @@ mod tests {
         let f = crate::values::Field(f);
         let mut st = super::CommitStats::default();
         let left = super::lift(&e, hn, None).expect("on the line");
-        assert!(super::land(&e, hn, d, None, (None, None), &Default::default(), left.hole).is_some());
+        assert!(super::land(&e, hn, d, None, &|| d, (None, None), &Default::default(), left.hole).is_some());
         let at = hn.pos_hint();
         assert!(at < e.node(r).pos_hint());
         assert!(super::stop_at(&e, None, (at, h), f, 0, &mut st));
@@ -9960,7 +10084,7 @@ mod tests {
         let (bn, dn, nn) = (e.node(b), e.node(d), e.node(n));
         let mut st = super::CommitStats::default();
         let left = super::lift(&e, dn, None).expect("on the line");
-        assert!(super::land(&e, dn, z, None, (None, None), &Default::default(), left.hole).is_some());
+        assert!(super::land(&e, dn, z, None, &|| z, (None, None), &Default::default(), left.hole).is_some());
         let to_end = super::Target::After(z);
         assert!(super::relocate(&e, None, b, bn, to_end, &Default::default(), &mut st));
         let seg = nn.seg_hint();
