@@ -477,3 +477,48 @@ fn end_comes_round_again_its_earlier_penalty_10000() {
     assert!(pages[0] > 4, "pages {pages:?}");
     assert_eq!(pages[0], pages[1], "the same pages at one thread and eight");
 }
+
+/// Pieces cut where a picture closes inside a group of their own that hides a macro of the group
+/// around, which a piece before them opened: LaTeX's `\begin` notes its
+/// line there (`\@currenvline`), and lines inserted above change it. The
+/// inner groups' closes put it back and nothing looks at it, so neither a
+/// piece nor its rest runs. The text after the outer note is typeset last,
+/// which reads it: as a clean build has it, at one and four threads; and a
+/// page's routine that sets the macro between a cut and its rest is seen.
+#[test]
+fn an_outer_groups_value_a_cut_passes_on_is_no_read() {
+    let src = |above: &str, routine: &str| {
+        let mut s = format!(
+            "\\vsize=50pt \\catcode`\\@=11 \\def\\@cel{{none}}\\output={{\\shipout\\box255\\global\\advance\\count0 1 {routine}}}\n\
+             \\def\\Inner{{\\begingroup\\def\\@cel{{inner}}}}\n\
+             \\def\\Work{{\\count200=0 \\loop\\ifnum\\count200<12000 \\advance\\count200 1 \\repeat}}\\def\\Pic{{\\setbox1\\hbox{{\\Work A picture}}\\relax\\leavevmode\\box1 }}\n{above}First.\n\n\
+             \\begingroup\\edef\\@cel{{ on input line \\the\\inputlineno}}\n\n"
+        );
+        for i in 0..20 {
+            let _ = write!(
+                s,
+                "\\Inner\\Pic, number {i}, and text after it.\n\nThe second one, {i}.\n\nThe third.\n\nThe last.\\endgroup\n\n"
+            );
+        }
+        s.push_str("The last, begun\\@cel.\\endgroup\n\n\\bye\n");
+        s
+    };
+    let more = "% a line\n% and another\n";
+    for threads in [1, 4] {
+        for routine in ["", "\\gdef\\@cel{routine}"] {
+            let dir = common::scratch(&format!("pages2-envline-{threads}-{}", routine.len()));
+            let opts = Options {
+                threads: Some(threads),
+                ..common::options("./p.tex", "p", "", &dir)
+            };
+            let mut b = common::build(opts.clone(), Some(&common::plain()), &src("", routine));
+            let r = common::rebuild(&mut b, &src(more, routine));
+            let clean = common::build(opts, Some(&common::plain()), &src(more, routine));
+            assert_eq!(b.output().0, clean.output().0, "-j{threads} {routine:?}");
+            if routine.is_empty() {
+                let runs = runs_of_report(&r, "exec") + runs_of_report(&r, "resume");
+                assert!(runs <= 6, "-j{threads}: {runs} pieces ran: {r:?}");
+            }
+        }
+    }
+}
