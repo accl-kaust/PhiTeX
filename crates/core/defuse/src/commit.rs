@@ -100,6 +100,16 @@ pub(crate) fn own_write<'a>(
         if node.state() == State::Gone {
             return None;
         }
+        // (`relocate`, Waiting)
+        #[cfg(debug_assertions)]
+        if node.pos_hint() == Pos(0) {
+            let held = LIFTED.get();
+            assert!(
+                held.is_none(),
+                "a move holds {held:?} off the line and waits for {:?}",
+                node.id
+            );
+        }
         let seg = eng.seg(node.seg_hint());
         let inner = seg.inner.write();
         if node.seg_hint() == seg.id && inner.nodes.get(&node.pos_hint()) == Some(&node.id) {
@@ -6751,6 +6761,16 @@ struct Left {
 /// ends at, and the finisher stood past that frame's later pieces, its
 /// slides out of order in the PDF
 /// (`relocate::a_node_its_placer_moved_while_another_move_listed_it_stays_where_its_placer_put_it`).
+///
+/// **Waiting.** A move has one node off the line at a time, and while it has it waits
+/// for no other that is off the line, but the one this node is placed by: those waits
+/// go up the tree of anchors, and never round. (Two moves of one tree each held what
+/// the other's was to go after, for ever: acm at -j16 with waits, two workers at one
+/// tree of finishers, 1 build in some hundreds.) A node whose neighbour is off the
+/// line goes where it would without it (`land`); after the move, with none lifted,
+/// one that stands before the node it is placed by goes after that. This ends: only a
+/// node below the one a move is of is put down so, by that move alone, so each such
+/// round is one lower in the tree; and the lower waits for the higher.
 pub(crate) fn relocate(
     eng: &Engine,
     w: Option<&Worker>,
@@ -6866,16 +6886,24 @@ fn relocate_once(
             Target::After(at) | Target::Before(_, at) => subtree_end_skip(eng, at, Some(&skip)),
         })
     };
-    let (end, before) = match to {
+    // (the end, and how often it had been lifted as it was that)
+    let end_now = || loop {
+        let end = end_of();
+        let lifts = eng.node(end).lifts.load(Ordering::SeqCst);
+        if end_of() == end {
+            return (end, Some(lifts));
+        }
+    };
+    let ((end, lifts), before) = match to {
         Target::Before(b, at)
             if !skip.contains(&b)
                 && eng
                     .placed_node(b)
                     .is_some_and(|bn| bn.state() != State::Gone && bn.pos_hint() != Pos(0)) =>
         {
-            (at, Some(b))
+            ((at, None), Some(b))
         }
-        _ => (end_of(), None),
+        _ => (end_now(), None),
     };
     if skip.contains(&end) || eng.placed_node(end).is_none() {
         return false;
@@ -6888,7 +6916,7 @@ fn relocate_once(
     rest.sort_by_cached_key(|c| c.pos_hint());
     movers.extend(rest);
     let (lo, mut hi) = (k.pos_hint().min(lim), k.pos_hint().max(lim));
-    let mut prev = end;
+    let mut prev = (end, lifts);
     let mut first = true;
     let mut landed: Vec<Arc<Node>> = Vec::with_capacity(movers.len());
     for m in movers {
@@ -6954,7 +6982,7 @@ fn relocate_once(
         };
         let instead = || {
             let on = |n: &&Arc<Node>| n.state() != State::Gone && n.pos_hint() != Pos(0);
-            landed.iter().rev().find(on).map_or_else(end_of, |n| n.id)
+            landed.iter().rev().find(on).map_or_else(end_now, |n| (n.id, None))
         };
         let place = land(
             eng,
@@ -6966,6 +6994,8 @@ fn relocate_once(
             &skip,
             left.hole,
         );
+        #[cfg(debug_assertions)]
+        LIFTED.set(None);
         let Some(((npos, nseg, defs, b), elsewhere)) = place else {
             // (its place gone with its placer: it goes with it, its old
             // place's readers asked again, and its placements with it,
@@ -6988,7 +7018,7 @@ fn relocate_once(
             astray.push(m.clone());
         }
         first = false;
-        prev = m.id;
+        prev = (m.id, None);
         // (the fields read at it are in the set of the segment it stands
         // in now: filed by `land`)
         // the new place first: a walk from the old label stops at it
@@ -7179,6 +7209,12 @@ fn old_place(eng: &Engine, left: &Left) -> (Pos, SegId) {
     (Pos(seg.lo.0.saturating_sub(1)), left.seg)
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The node this thread's move has off the line (`relocate`, Waiting).
+    static LIFTED: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+}
+
 /// Where a node that others move stands ([`own_look`]).
 enum Own<'a> {
     On(&'a Arc<Segment>, crate::lock::RWriteGuard<'a, Inner>),
@@ -7232,6 +7268,8 @@ fn lift(eng: &Engine, m: &Arc<Node>, under: Option<NodeId>) -> Option<Left> {
         }
     });
     let beside = Beside::of(eng, &inner, pos, true);
+    #[cfg(debug_assertions)]
+    LIFTED.set(Some(m.id));
     m.lifts.fetch_add(1, Ordering::AcqRel);
     // (it may be committing now: a reader that commit asked, and that has run
     // since, is asked again by this move for what it gave there,
@@ -7353,18 +7391,17 @@ type Landed = (Pos, SegId, Vec<DefRec>, Brackets);
 /// last run's (none while a claim holds it). Its label and segment, the definitions filed, the
 /// brackets; None when the node it goes by is gone.
 ///
-/// A node it goes by that is off the line itself is not waited for while `m` is: two
-/// moves each held what the other was to go by, for ever (acm at -j16 with waits, two
-/// workers at one tree of finishers, 1 build in some hundreds). `m` goes after
-/// `instead` then, `true` with its place. That is the same node only where it is the
-/// one `m` is placed by: those waits go up the tree of anchors, never round.
+/// Where the node it goes by is off the line itself, `m` goes after `instead`, `true`
+/// with its place (`relocate`, Waiting). That is the same node only where it is the one
+/// `m` is placed by. So too where that node has been lifted since its `lifts` were
+/// counted: landed elsewhere, it took `m` with it, before the node `m` is placed by.
 #[allow(clippy::too_many_arguments)]
 fn land(
     eng: &Engine,
     m: &Arc<Node>,
-    mut after: NodeId,
+    (mut after, mut lifts): (NodeId, Option<u64>),
     mut before: Option<NodeId>,
-    instead: &dyn Fn() -> NodeId,
+    instead: &dyn Fn() -> (NodeId, Option<u64>),
     (attach, ranked): (Option<NodeId>, Option<(NodeId, u64)>),
     skip: &FxHashSet<NodeId>,
     hole: bool,
@@ -7385,15 +7422,21 @@ fn land(
             Own::On(seg, inner) => (seg, inner),
             Own::Gone => return None,
             Own::Off => {
-                let other = instead();
-                if before.take().is_none() && other == after {
+                let had = (before.take(), after);
+                (after, lifts) = instead();
+                if had == (None, after) {
                     std::thread::yield_now();
                 }
-                elsewhere |= other != after;
-                after = other;
+                elsewhere |= had.1 != after;
                 continue;
             }
         };
+        // (it has moved since the place was looked for: it is no end of anything here)
+        if before.is_none() && lifts.is_some_and(|l| eng.node(after).lifts.load(Ordering::SeqCst) != l) {
+            drop(inner);
+            (after, lifts) = instead();
+            continue;
+        }
         if Segment::needs_split(&inner) {
             let sid = SegId(u32::try_from(eng.segs.reserve()).expect("segment ids"));
             seg.split(&mut inner, eng, sid);
@@ -9461,7 +9504,19 @@ mod tests {
         let f = crate::values::Field(f);
         let mut st = super::CommitStats::default();
         let left = super::lift(&e, hn, None).expect("on the line");
-        assert!(super::land(&e, hn, d, None, &|| d, (None, None), &Default::default(), left.hole).is_some());
+        assert!(
+            super::land(
+                &e,
+                hn,
+                (d, None),
+                None,
+                &|| (d, None),
+                (None, None),
+                &Default::default(),
+                left.hole
+            )
+            .is_some()
+        );
         let at = hn.pos_hint();
         assert!(at < e.node(r).pos_hint());
         assert!(super::stop_at(&e, None, (at, h), f, 0, &mut st));
@@ -10084,7 +10139,19 @@ mod tests {
         let (bn, dn, nn) = (e.node(b), e.node(d), e.node(n));
         let mut st = super::CommitStats::default();
         let left = super::lift(&e, dn, None).expect("on the line");
-        assert!(super::land(&e, dn, z, None, &|| z, (None, None), &Default::default(), left.hole).is_some());
+        assert!(
+            super::land(
+                &e,
+                dn,
+                (z, None),
+                None,
+                &|| (z, None),
+                (None, None),
+                &Default::default(),
+                left.hole
+            )
+            .is_some()
+        );
         let to_end = super::Target::After(z);
         assert!(super::relocate(&e, None, b, bn, to_end, &Default::default(), &mut st));
         let seg = nn.seg_hint();
@@ -10211,10 +10278,101 @@ mod tests {
         }
     }
 
-    /// Two nodes change places: each is to go after the other, and both are off the
-    /// line at once. Neither waits for the other.
+    /// `[op, at, x]`: places one node of `op` after `at`, which outputs x.
+    struct After;
+
+    impl Operation for After {
+        fn name(&self) -> &'static str {
+            "after"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let int = |i: usize| u32::try_from(cx.values().as_int(cx.args()[i]).expect("a number")).expect("small");
+            let (op, at) = (crate::OpId(int(0)), NodeId::from_raw(u64::from(int(1))));
+            cx.follow_after(at, op, vec![cx.args()[2]]);
+            Ok(ValueId::UNIT)
+        }
+    }
+
+    /// Y is placed after X, and X after K. One moves all three, met with Y before X; one
+    /// puts Y after X. The first has X in hand as the other has Y: X, the higher,
+    /// does not wait for Y, and Y waits for X. They end in the order of their anchors.
     #[test]
-    fn two_nodes_moved_each_to_where_the_other_stands_both_land() {
+    fn two_moves_at_one_tree_end_in_the_order_of_its_anchors() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Arc::new(Engine::new());
+        let after = e.register(Arc::new(After));
+        let text = e.register(Arc::new(Text));
+        let v = e.values();
+        let u = e.new_unit();
+        let node = |k: i64| e.push(u, text, vec![v.int(k)]);
+        let of = |at: NodeId, x: i64| {
+            let int = |k: u64| v.int(i64::try_from(k).unwrap());
+            let by = e.push(u, after, vec![int(u64::from(text.0)), int(at.raw()), v.int(x)]);
+            e.evaluate(1).unwrap();
+            (by, e.children(by)[0])
+        };
+        let (k, _, q) = (node(0), node(1), node(2));
+        let (px, x) = of(k, 3);
+        let (py, y) = of(x, 4);
+        assert!(e.before(k, x) && e.before(x, y));
+        let go = |by, n, to| {
+            let mut st = super::CommitStats::default();
+            super::relocate(&e, None, by, e.node(n), to, &Default::default(), &mut st)
+        };
+        assert!(go(py, y, super::Target::After(k)));
+        assert!(e.before(y, x), "met with Y before X");
+        // (1: X is about to be lifted; 2, 3: X, Y are off the line)
+        let step = Arc::new(AtomicU64::new(0));
+        let wait = |step: &AtomicU64, k: u64| {
+            let t = std::time::Instant::now();
+            while step.load(Ordering::SeqCst) < k && t.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+        };
+        let step2 = Arc::clone(&step);
+        e.set_move_hook(Box::new(move |w, by, n| {
+            if w == "lift" && by == px && n == x {
+                let _ = step2.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+            } else if w == "land" && ((by == px && n == x) || (by == py && n == y)) && step2.load(Ordering::SeqCst) < 3
+            {
+                step2.fetch_add(1, Ordering::SeqCst);
+                wait(&step2, 3);
+            }
+        }));
+        let (say, done) = std::sync::mpsc::channel();
+        for (by, n, to) in [
+            (px, k, super::Target::After(q)),
+            (py, y, super::Target::AfterChildren(x)),
+        ] {
+            let (e, say, step) = (Arc::clone(&e), say.clone(), Arc::clone(&step));
+            std::thread::spawn(move || {
+                if by == py {
+                    wait(&step, 1);
+                }
+                let mut st = super::CommitStats::default();
+                let _ = say.send(super::relocate(
+                    &e,
+                    None,
+                    by,
+                    e.node(n),
+                    to,
+                    &Default::default(),
+                    &mut st,
+                ));
+            });
+        }
+        for _ in 0..2 {
+            assert_eq!(done.recv_timeout(Duration::from_secs(25)), Ok(true), "both end");
+        }
+        assert_eq!(step.load(Ordering::SeqCst), 3, "X and Y were off the line at once");
+        assert!(e.before(q, k) && e.before(k, x) && e.before(x, y), "K, X, Y after Q");
+    }
+
+    /// Two nodes change places: each is to go after the other, and both are off the
+    /// line at once, or one lands before the other does. Neither waits for the other,
+    /// nor goes after it to where it went.
+    fn change_places(way: &'static str) {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let e = Arc::new(Engine::new());
         let parent = e.register(Arc::new(Parent));
@@ -10225,15 +10383,26 @@ mod tests {
         let (p, q) = (e.push(u, parent, of(1)), e.push(u, parent, of(2)));
         e.evaluate(1).unwrap();
         let (a, b) = (e.children(p)[0], e.children(q)[0]);
-        let off = Arc::new(AtomicU64::new(0));
-        let off2 = Arc::clone(&off);
-        e.set_move_hook(Box::new(move |w, _, _| {
-            if w == "land" {
-                off2.fetch_add(1, Ordering::SeqCst);
-                let t = std::time::Instant::now();
-                while off2.load(Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(10) {
-                    std::thread::yield_now();
-                }
+        // (both have looked where to go before either is lifted; then as `way` says)
+        let steps = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let steps2 = Arc::clone(&steps);
+        let meet = |k: &AtomicU64| {
+            let t = std::time::Instant::now();
+            while k.load(Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+        };
+        e.set_move_hook(Box::new(move |w, _, n| {
+            if w == "held" {
+                steps2[0].fetch_add(1, Ordering::SeqCst);
+                meet(&steps2[0]);
+            } else if w == "land" && way == "at once" {
+                steps2[1].fetch_add(1, Ordering::SeqCst);
+                meet(&steps2[1]);
+            } else if w == "land" && n == a {
+                meet(&steps2[1]);
+            } else if w == "done" && n == b {
+                steps2[1].store(2, Ordering::SeqCst);
             }
         }));
         let (say, done) = std::sync::mpsc::channel();
@@ -10249,11 +10418,20 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(done.recv_timeout(Duration::from_secs(20)), Ok(true), "both land");
         }
-        assert_eq!(off.load(Ordering::SeqCst), 2, "the two were off the line at once");
+        assert!(
+            steps.iter().all(|k| k.load(Ordering::SeqCst) == 2),
+            "the two met, {way}"
+        );
         assert!(
             e.before(p, b) && e.before(b, q) && e.before(q, a),
             "each where the other stood"
         );
+    }
+
+    #[test]
+    fn two_nodes_moved_each_to_where_the_other_stands_both_land() {
+        change_places("at once");
+        change_places("in turn");
     }
 
     /// C, which holds T after it, is moved after E while E is on the move itself: off
