@@ -978,6 +978,25 @@ impl<'a> Ctx<'a> {
 
     /// [`Ctx::read_at`] with an alias definition as it is.
     fn read_at_raw(&mut self, f: Field, at: At) -> Result<FieldAt, Stop> {
+        Ok(match self.reaching_there(f, at, PathId::WHOLE)? {
+            None => FieldAt::Gone,
+            Some(x) => match x.value {
+                Some(v) => FieldAt::Def(v, x.by),
+                None => FieldAt::Unset,
+            },
+        })
+    }
+
+    /// The node whose definition of `f` reaches `at` ([`Ctx::def_site`];
+    /// the inner none: the environment), none where that node is gone:
+    /// what it defines is not looked at, and moving it asks me nothing.
+    #[allow(clippy::option_option)]
+    pub fn def_site_at(&mut self, f: Field, at: At) -> Result<Option<Option<NodeId>>, Stop> {
+        Ok(self.reaching_there(f, at, SITE)?.map(|x| x.by))
+    }
+
+    /// The definition of `f` reaching `at`, recorded as read through `p`.
+    fn reaching_there(&mut self, f: Field, at: At, p: PathId) -> Result<Option<read::Reaching>, Stop> {
         self.check()?;
         self.before_read(f);
         let (anchor, r) = match at {
@@ -1001,18 +1020,9 @@ impl<'a> Ctx<'a> {
             self.wait_for_settling(x)?;
             self.hold_at_frontier(f, n)?;
         }
-        self.record(
-            ReadKind::Field { f, at: anchor },
-            PathId::WHOLE,
-            r.and_then(|x| x.value),
-        );
-        Ok(match r {
-            None => FieldAt::Gone,
-            Some(x) => match x.value {
-                Some(v) => FieldAt::Def(v, x.by),
-                None => FieldAt::Unset,
-            },
-        })
+        let seen = r.and_then(|x| through(self.eng, x, p));
+        self.record(ReadKind::Field { f, at: anchor }, p, seen);
+        Ok(r)
     }
 
     /// My read of `f` at `at` (made by [`Ctx::read_at`]) taken as having

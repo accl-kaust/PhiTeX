@@ -2070,12 +2070,27 @@ impl Run<'_, '_> {
         for s in &c.slots {
             let f = self.loc_field(s.loc);
             if s.group_local {
-                let base = match s.base {
-                    Some(x) => x,
-                    None => self.eng_read(f)?,
-                };
                 let after = v.int(self.made_after(s.ldef.map(|d| d.0)));
-                overrides.push(v.list(vec![f.0, opt_val(base), after]));
+                // (the value outside the groups, for the rest to tell
+                // whether one was defined since: this run's own; one that
+                // reaches it only passes through, not looked at, and the
+                // rest asks whether the same definition reaches it
+                // (`Run::cont_state`). Read here, `\begin`'s line of the
+                // environment around (LaTeX's `\@currenvline`) moved with
+                // each line inserted above, and every piece cut inside
+                // another environment in it ran again, and its rest:
+                // circuitikz's manual, a paragraph added, 1.9 s of which
+                // 1.4 for that. A package load's run is kept for other
+                // builds, whose definers are others: read)
+                let base = match s.base {
+                    Some(x) => Some(x),
+                    None if self.rec_load => Some(self.eng_read(f)?),
+                    None => None,
+                };
+                overrides.push(v.list(match base {
+                    Some(x) => vec![f.0, opt_val(x), after],
+                    None => vec![f.0, ValueId::UNIT, after, v.int(1)],
+                }));
                 locals.push(v.list(vec![f.0, opt_val(s.cur), after]));
             }
             let (stamp, local, gid) = s.ldef.map_or((-1, 0, None), |(st, l, g)| {
@@ -2349,9 +2364,24 @@ impl Run<'_, '_> {
                 continue;
             }
             let f = Field(ys[0]);
-            let x0 = some(ys[1]);
-            let x1 = self.eng_read(f)?;
             let after = ys.get(2).map_or(-1, |&c| int_of(v, c));
+            // (what reached the piece, which did not look at it
+            // (`Run::cont_encode_with`): where the same definition
+            // reaches here none was made since, whatever it is)
+            let (x0, x1) = if ys.len() > 3 {
+                let from = phitex_defuse::NodeId::from_raw(u64::from_ne_bytes(piece.to_ne_bytes()));
+                let was = self.cx.def_site_at(f, phitex_defuse::At::Before(from))?;
+                if was == Some(self.cx.def_site(f)?) && !replaced(&gdefs, f, piece, after) {
+                    continue;
+                }
+                let x0 = match self.field_at(f, from, true)? {
+                    phitex_defuse::FieldAt::Def(x, _) => Some(x),
+                    _ => None,
+                };
+                (x0, self.eng_read(f)?)
+            } else {
+                (some(ys[1]), self.eng_read(f)?)
+            };
             // (§279: a global definition replaces the group's local value
             // whatever it defines, the value outside the group too: by
             // the definition, not the value; a routine's at a candidate

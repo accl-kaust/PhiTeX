@@ -1,0 +1,26 @@
+[
+ {
+  "name": "broken-picture",
+  "line": 4788,
+  "old": "|div)",
+  "new": "|div) This sentence was added to make the paragraph longer, so that its lines and perhaps the page break after it move."
+ },
+ {
+  "name": "picture-number",
+  "line": 4787,
+  "old": "2.5",
+  "new": "2.6"
+ },
+ {
+  "name": "paragraph",
+  "line": 4860,
+  "old": "There is a situation",
+  "new": "A paragraph was added here with a few sentences of its own. A paragraph was added here with a few sentences of its own. A paragraph was added here with a few sentences of its own. A paragraph was added here with a few sentences of its own. \n\nThere is a situation"
+ },
+ {
+  "name": "one-letter-in-picture",
+  "line": 4787,
+  "old": "{Q}",
+  "new": "{Qx}"
+ }
+]

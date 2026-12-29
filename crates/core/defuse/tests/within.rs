@@ -143,3 +143,63 @@ fn a_reader_of_one_place_stands_while_the_others_move() {
         assert!(e.check_invariants().is_empty());
     }
 }
+
+/// `[f, at]`: whether the definition of f that reaches node `at` reaches
+/// here too, neither one's value looked at; counts its runs.
+struct Same {
+    runs: AtomicU64,
+}
+
+impl Operation for Same {
+    fn name(&self) -> &'static str {
+        "same"
+    }
+
+    fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        let v = cx.values();
+        let (f, at) = (Field(cx.args()[0]), v.as_int(cx.args()[1]).unwrap_or(0));
+        let at = phitex_defuse::NodeId::from_raw(at.unsigned_abs());
+        let there = cx.def_site_at(f, phitex_defuse::At::Before(at))?;
+        let here = cx.def_site(f)?;
+        Ok(v.bool(there == Some(here)))
+    }
+}
+
+/// A reader that asks only whether two places have one definition stands
+/// while that definition's value moves, and is asked again when another is
+/// made between the two, of the same value even, and when it goes.
+#[test]
+fn a_reader_of_a_definitions_place_stands_while_its_value_moves() {
+    for threads in [1, 4] {
+        let e = Engine::new();
+        let v = e.values();
+        let def = e.register(Arc::new(Def));
+        let c = Arc::new(Same {
+            runs: AtomicU64::new(0),
+        });
+        let same = e.register(c.clone());
+        let (f, g) = (v.field("f"), v.field("g"));
+        let u = e.new_unit();
+        let first = e.push(u, def, vec![f.0, v.int(1)]);
+        let at = e.push(u, def, vec![g.0, v.int(0)]);
+        let between = e.push(u, def, vec![g.0, v.int(0)]);
+        let at = v.int(i64::try_from(at.raw()).expect("an id"));
+        let r = e.push(u, same, vec![f.0, at]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(e.output(r), Some(v.bool(true)));
+        let r0 = c.runs.load(Ordering::SeqCst);
+        for n in 2..5 {
+            e.replace(first, def, vec![f.0, v.int(n)]);
+            let rep = e.evaluate(threads).unwrap();
+            assert_eq!(c.runs.load(Ordering::SeqCst), r0, "-j{threads}: {rep:?}");
+        }
+        e.replace(between, def, vec![f.0, v.int(4)]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(e.output(r), Some(v.bool(false)), "-j{threads}: made between, as it was");
+        e.replace(between, def, vec![g.0, v.int(1)]);
+        e.evaluate(threads).unwrap();
+        assert_eq!(e.output(r), Some(v.bool(true)), "-j{threads}: gone again");
+        assert!(e.check_invariants().is_empty());
+    }
+}
