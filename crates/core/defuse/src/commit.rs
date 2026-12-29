@@ -1127,6 +1127,14 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // did not reach this run, past where it stopped, its state does
         // not rest on, and kept it would refute the state when that
         // placement runs)
+        // (what that run filed itself stands as what it kept filed does (`plan_reads`,
+        // `FILED`), though it is not marked so: taken for a reader of that commit
+        // alone, one read again was neither kept nor retired, and stood beside the
+        // new one. A page loop of 14 900 runs had 12 300 readers for one read; each
+        // paragraph taken back asked it for every one, each asking made another run
+        // and another reader, and the build went on for ever: acm at -j16 with
+        // waits, a claim that took 80 paragraphs, 1 build in some 4000)
+        let filed = |x: &crate::node::ReadRec| x.filed() || (r.state.is_some() && stays_filed(x.kind(), x));
         // (a filed read this run read again with the same answer stays
         // filed, and this run's own read of it is dropped: filed again it
         // would be one more live reader of the same read, one a commit,
@@ -1134,7 +1142,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
         // floor (xassoccnt's manual 8% slower at -j1))
         let filed_again: FxHashSet<(ReadKind, PathId)> = rreads
             .iter()
-            .filter(|x| x.filed() && again.get(&x.key()) == Some(&x.seen()))
+            .filter(|x| filed(x) && again.get(&x.key()) == Some(&x.seen()))
             .map(crate::node::ReadRec::key)
             .collect();
         if !filed_again.is_empty() {
@@ -1146,7 +1154,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 .iter()
                 .filter(|x| {
                     let read_again = again.get(&x.key());
-                    if x.filed() {
+                    if filed(x) {
                         let keep = read_again.is_none_or(|&seen| seen == x.seen()) && !gone(x);
                         lost_filed |= !keep;
                         return keep;
@@ -1155,7 +1163,7 @@ pub(crate) fn commit(eng: &Engine, w: &Worker, node: &Arc<Node>, mut p: Product)
                 })
                 .map(|x| {
                     let mut y = *x;
-                    y.set_filed(r.state.is_some() && stays_filed(x.kind(), x));
+                    y.set_filed(filed(x));
                     y
                 }),
         );
@@ -9846,6 +9854,56 @@ mod tests {
     fn a_run_that_ends_undone_leaves_the_next_one_its_cause() {
         undone("begins");
         undone("looked");
+    }
+
+    /// `[f, g]`: the first contribution to `f`, read by each run, one that goes on from
+    /// the last one's state too; parks on `g`.
+    struct ReadsAgain;
+
+    impl Operation for ReadsAgain {
+        fn name(&self) -> &'static str {
+            "reads_again"
+        }
+
+        fn run(&self, cx: &mut Ctx<'_>) -> Result<ValueId, Stop> {
+            let [f, g] = [0, 1].map(|i| crate::values::Field(cx.args()[i]));
+            cx.resumed();
+            let x = cx.next_contribution(f, None)?.map_or(ValueId::UNIT, |x| x.1);
+            cx.park(x);
+            cx.parked_on(g);
+            Ok(x)
+        }
+    }
+
+    /// A node that goes on from its state and makes a read again has one reader filed
+    /// for it, not one for each of its commits.
+    #[test]
+    fn a_read_made_again_by_a_run_that_went_on_leaves_no_reader_behind() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = Engine::new();
+        let gives = e.register(Arc::new(Gives));
+        let again = e.register(Arc::new(ReadsAgain));
+        let v = e.values();
+        let (f, g) = (v.field("f"), v.field("g"));
+        let u = e.new_unit();
+        let a = e.push(u, gives, vec![f.0, v.int(1)]);
+        let r = e.push(u, again, vec![f.0, g.0]);
+        e.evaluate(1).unwrap();
+        for _ in 0..20 {
+            let woke = crate::node::Wake {
+                by: Some(a),
+                cause: crate::Cause::Changed { field: g, site: None },
+                at_ns: 0,
+            };
+            assert!(crate::sched::mark_dirty_now(&e, None, e.node(r), woke));
+            e.evaluate(1).unwrap();
+        }
+        let filed = e.ranges.holding(f, e.node(a).pos_hint());
+        let live = filed.iter().filter(|x| super::live(&e, x.1.node, x.1.serial)).count();
+        assert_eq!(live, 1, "of {} on file", filed.len());
+        e.replace(a, gives, vec![f.0, v.int(2)]);
+        e.evaluate(1).unwrap();
+        assert_eq!(e.output(r), Some(v.int(2)));
     }
 
     #[test]
